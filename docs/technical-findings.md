@@ -2311,7 +2311,8 @@ against the fake helper by `click.test.ts` and `menu.test.ts`, which post nothin
   `safari-web-extension://…`, `moz-extension://…` [I: WebKit and Chromium expose AXURL on AXWebArea]; that a password manager's frame
   inside a page (an inline autofill menu) is a web area of its own with the extension's address, or only part of the page's [I];
 - how long the walk takes on a deep page (a web mail, a large spreadsheet): a check that reads one must end within `Targeting.maxCheckMs`
-  (300 ms) of its window list, else `stale` [I: a few hundred reads of an answering app take milliseconds];
+  (300 ms) of its window list, else `stale` [I: a few hundred reads of an answering app take milliseconds]; and a drag within a page
+  (a slider, a list item): its press reads both ends' pages, its drop none [E: SourceRulesTests] — that it drops [I];
 - the toolbar button of an installed password manager (1Password, Bitwarden): its AXTitle or AXDescription names it, so a click on it is
   refused [I]; and which process owns a Safari app extension's pop-up (the extension's own, which the never list may name) [I];
 - that the browser's own password pages (chrome://password-manager, about:logins) are refused, and that other pages and the browser's

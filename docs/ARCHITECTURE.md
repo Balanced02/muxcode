@@ -5371,7 +5371,8 @@ nothing here runs until main asks.
   `…/settings/autofill`, `edge://wallet`, `about:logins`, … — and the best-known password managers' web vaults), a control of the
   browser's own named after a password manager (its toolbar button, its row in the extensions menu: whole words, `PASSWORD_MANAGER_NAMES`),
   an element there of another, never-listed process, or what it couldn't read (a failed read, `e.data.page: 'unreadable'`, failing
-  closed; the review's finding 15) — **and after such a read the window list is read again**, every point still on the very window it was on (a menu that closed while
+  closed; the review's finding 15; a drag's drop, checked by owner only, reads no page: its press read both ends') — **and after such a
+  read the window list is read again**, every point still on the very window it was on (a menu that closed while
   its item or page was read, and whatever it uncovered, is `stale`: `Targeting.pointsRefusal`), and no check's verdict is older than 300 ms from
   the list it rests on (`maxCheckMs`, `stale`) —, and a window on another Space is not on screen at all;
   (4) a mouse button already down is the owner's (`owner_active`, `e.data.owner: 'pressing'`: the helper releases whatever it presses

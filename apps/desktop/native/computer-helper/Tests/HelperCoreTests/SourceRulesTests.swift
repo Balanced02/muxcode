@@ -199,7 +199,8 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertLessThan(source.lowerBound, run.lowerBound)
     XCTAssertTrue(text.contains("""
                 Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check), context: context,
-                                policy: policy, menu: AX.menuItemRefusal, page: page, dragImagesOf: check.drop ? expect.pid : nil)
+                                policy: policy, menu: AX.menuItemRefusal, page: check.drop ? { _, _ in nil } : page,
+                                dragImagesOf: check.drop ? expect.pid : nil)
       """))
     XCTAssertFalse(try file("HelperCore/InputRun.swift").contains(".post("))
     // One `.post(`, in the one function that posts, and every call of that function after the checks.
@@ -270,7 +271,8 @@ final class SourceRulesTests: XCTestCase {
     let input = try file("MuxCodeComputerHelper/Input.swift")
     XCTAssertTrue(input.contains("let page = { (point: CGPoint, pid: pid_t) in AX.pageRefusal(at: point, pid: pid, policy: policy) }"))
     XCTAssertEqual(input.components(separatedBy: "menu: AX.menuItemRefusal,").count - 1, 2)
-    XCTAssertEqual(input.components(separatedBy: "page: page").count - 1, 2)
+    XCTAssertEqual(input.components(separatedBy: "page: page").count - 1, 1)
+    XCTAssertTrue(input.contains("page: check.drop ? { _, _ in nil } : page,"))   // a drop is checked by owner only
     let targets = try file("MuxCodeComputerHelper/Targets.swift")
     XCTAssertTrue(targets.contains("owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem, page: page,"))
     XCTAssertTrue(targets.contains("if let kind = found.page { data[\"page\"] = kind.rawValue }"))

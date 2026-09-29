@@ -11,7 +11,8 @@
 //      under another app, in a never-listed app, on a window Claude's screenshot didn't show or that moved since: refused, with what is
 //      there; a point inside a menu the target has open, on the Apple menu, Services or an item it can't read (AX.swift); and, in a
 //      browser, a point on a password manager — an extension's own page, a page of saved passwords, a password manager's control, or
-//      what couldn't be read there (AX.pageRefusal, HelperCore PageRules; the review's finding 15);
+//      what couldn't be read there (AX.pageRefusal, HelperCore PageRules; the review's finding 15) — at a drag's drop, checked by
+//      owner only, no page is read (the press looked at both ends' pages; Accessibility there could answer through the drag's image);
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
 //      keyboard event of theirs in the last 2 s means they started using the Mac since main's hold last looked (the same reading:
 //      Activity.swift): `owner_active`, with `e.data.owner` "pressing" or "active";
@@ -84,7 +85,8 @@ final class InputPoster: @unchecked Sendable {
         steps: steps, points: points, stopped: stopped,
         check: { check in
           Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check), context: context,
-                          policy: policy, menu: AX.menuItemRefusal, page: page, dragImagesOf: check.drop ? expect.pid : nil)
+                          policy: policy, menu: AX.menuItemRefusal, page: check.drop ? { _, _ in nil } : page,
+                          dragImagesOf: check.drop ? expect.pid : nil)
         },
         send: { step, release in post(step, flags: release ? [] : flags, source: source) },
         pause: { usleep(useconds_t(max($0, 0) * 1000)) })
