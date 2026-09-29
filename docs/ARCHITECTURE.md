@@ -3519,16 +3519,18 @@ event (§4); the accelerators are `MENU_ACCELERATORS`, and every item carries it
 greyed at the ends of the ladder. `MENU_ALT_ACCELERATORS` adds the companion items (`label: ''`, `visible: false`,
 `acceleratorWorksWhenHidden: true`, same `click`): a menu item holds exactly one accelerator, so ⌘= and the numpad keys need their own.
 
-**UI scale** (`index.ts`): main owns it. `AppSettings.uiScale` is applied as the window's **Chromium page-zoom factor**
+**UI scale** (`index.ts`, `uiScale.ts`): main owns it. `AppSettings.uiScale` is applied as the window's **Chromium page-zoom factor**
 (`webContents.setZoomFactor`), never as a CSS transform — the renderer states its sizes in px (arbitrary Tailwind values,
 `--mux-titlebar-height`, `--mux-sidebar-width`, icon sizes), and page zoom is the only mechanism that moves all of them together.
 `applyUiScale(win, scale)` zooms one window; `applyUiScaleEverywhere(raw)` snaps with `nearestZoomStep` first (`setZoomFactor` takes
 whatever it is given, so an unsnapped value would leave the window and `AppSettings` disagreeing), applies it to every window, and
 greys **Zoom In** / **Zoom Out** at the ends of the ladder (`Menu.getApplicationMenu()` by item id). Three call sites: `createMainWindow`
-**before the page loads**, so the first paint is already scaled — it uses `services.settings()` when they exist and otherwise
-`savedUiScale()`, which reads `<userData>/settings.json` straight off disk, because `startServices` probes the CLI binary before it
-resolves and waiting for it would paint at 100 % and then visibly jump on every launch; `startServices`, once the settings are real;
-and `onSettingsChanged`, for every live change. Because the title bar is part of the page and grows with the zoom while the macOS
+through `holdUiScale(win, currentUiScale)` — **before the page loads, and again at every committed navigation of its page**
+(`did-navigate`: the first load and a reload), because Chromium drops a zoom set on a new window before its first navigation (verified
+on Electron 44: journey 17's relaunch otherwise came up at 100 %); `currentUiScale()` uses `services.settings()` when they exist and
+otherwise `savedUiScale()`, which reads `<userData>/settings.json` straight off disk, because `startServices` probes the CLI binary
+before it resolves and waiting for it would paint at 100 % and then visibly jump on every launch; `startServices`, once the settings are
+real; and `onSettingsChanged`, for every live change. Because the title bar is part of the page and grows with the zoom while the macOS
 traffic lights are native and do not, every application of the scale re-centres them with `win.setWindowButtonPosition({ x: 14 * scale,
 y: (40 * scale − 14) / 2 })` (`setTrafficLightPosition` no longer exists in Electron 44). `MIN_WINDOW_SIZE` is deliberately **not**
 scaled: at 1.5 a minimum-size window is still 1002 / 1.5 = 668 CSS px wide, which the layout already handles by shedding the sidebar

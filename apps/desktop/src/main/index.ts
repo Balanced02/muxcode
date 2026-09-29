@@ -32,6 +32,7 @@ import { createServices, type Services } from './services';
 import { electronNotificationHost, launchNotificationTarget, type NotificationTarget } from './sessions/notifier';
 import { TOOL_IMAGE_SCHEME } from './sessions/toolImages';
 import { JsonStore } from './store/jsonStore';
+import { applyUiScale, holdUiScale, trafficLightPosition } from './uiScale';
 import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, type WindowStateFile } from './windowState';
 
 app.setName('MuxCode');
@@ -84,15 +85,6 @@ const QUIT_TIMEOUT_MS = 10_000;
 const QUIT_ANSWER_TIMEOUT_MS = 5_000;
 /** Once every window has closed, Electron's own shutdown gets this long before the exit watchdog ends the process (exitWatchdog.ts). */
 const EXIT_GRACE_MS = 5_000;
-
-// UI scale (AppSettings.uiScale, ⌘+/⌘−/⌘0). Main owns it: the renderer only writes the setting, main turns it into the window's
-// page-zoom factor, so one value drives the shortcut, the menu, Settings and a paired phone alike (ARCHITECTURE §5.10).
-/** Native traffic-light height in DIP. Page zoom scales the page, never the window's own native chrome, so this stays fixed. */
-const TRAFFIC_LIGHT_HEIGHT = 14;
-/** Their inset from the window's left edge at 100 % (DESIGN §0 R1); it scales with the bar so the gap stays proportional. */
-const TRAFFIC_LIGHT_INSET = 14;
-/** globals.css --mux-titlebar-height, in CSS px — so the bar paints TITLEBAR_HEIGHT * scale DIP tall once zoomed. */
-const TITLEBAR_HEIGHT = 40;
 
 let mainWindow: BrowserWindow | null = null;
 /** The notification whose click launched the app, until the main window exists (app 'ready' launchInfo, §5.8b). */
@@ -182,17 +174,6 @@ function windowBackground(): string {
   return nativeTheme.shouldUseDarkColors ? DARK_BG : LIGHT_BG;
 }
 
-function applyUiScale(win: BrowserWindow, scale: number): void {
-  if (win.isDestroyed()) return;
-  win.webContents.setZoomFactor(scale);
-  // The title bar is part of the page and grows with the zoom; the traffic lights are native and do not, so re-centre them on it
-  // (DESIGN §0 R1 fixes them to a 40 px bar). setTrafficLightPosition is gone in Electron 44; setWindowButtonPosition replaces it.
-  if (process.platform === 'darwin') {
-    const y = Math.round((TITLEBAR_HEIGHT * scale - TRAFFIC_LIGHT_HEIGHT) / 2);
-    win.setWindowButtonPosition({ x: Math.round(TRAFFIC_LIGHT_INSET * scale), y });
-  }
-}
-
 /** Apply a scale to every window and grey out the menu item that has nowhere left to go. */
 function applyUiScaleEverywhere(raw: number | undefined): void {
   // Always snap before applying: setZoomFactor takes whatever it is given, so an unsnapped value would leave the window and
@@ -218,6 +199,11 @@ function savedUiScale(): number {
   } catch {
     return DEFAULT_UI_SCALE;
   }
+}
+
+/** The scale a window should show now: the services' setting once they exist, else the one saved on disk (uiScale.ts holdUiScale). */
+function currentUiScale(): number {
+  return services ? nearestZoomStep(services.settings().uiScale) : savedUiScale();
 }
 
 /** The renderer page this app loads (dev server origin, or out/renderer/index.html); anything else is not trusted. */
@@ -427,8 +413,8 @@ function createMainWindow(): BrowserWindow {
     show: false,
     titleBarStyle: 'hiddenInset',
     // Native buttons are ~14 px tall: y = (40 px title bar - 14) / 2 centres them on the title-bar controls (DESIGN §0 R1).
-    // applyUiScale() below recomputes exactly this at scale 1, and re-centres them whenever the zoomed title bar changes height.
-    trafficLightPosition: { x: TRAFFIC_LIGHT_INSET, y: (TITLEBAR_HEIGHT - TRAFFIC_LIGHT_HEIGHT) / 2 },
+    // holdUiScale() below re-centres them whenever the zoomed title bar changes height (uiScale.ts).
+    trafficLightPosition: trafficLightPosition(1),
     backgroundColor: windowBackground(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -439,7 +425,9 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  applyUiScale(win, services ? nearestZoomStep(services.settings().uiScale) : savedUiScale());
+  // The saved scale now, and again when the page commits: Chromium drops a zoom set before the first navigation (uiScale.ts), and the
+  // services may have started — with the setting then — in between.
+  holdUiScale(win, currentUiScale);
 
   win.once('ready-to-show', () => {
     if (saved?.maximized) win.maximize();
