@@ -18,7 +18,7 @@ import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_TAKEN_BACK, dragLetGoCovered, FINDER_UNREADABLE, FUSES_OPEN, HELPER_BAD_REQUEST, OPENS_ITEM, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
-  levelTooLow, outOfShot, scrolled, stopped,
+  levelTooLow, notAllowed, outOfShot, scrolled, stopped,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
 import { ComputerRules } from '../../../src/main/computer/rules';
@@ -1446,6 +1446,50 @@ describe('a session that can no longer act lets go of the lock (the re-review of
     await twoSessions(s);
     s.revokeApp('c1', 'com.apple.Notes');
     expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+  });
+
+  /** A click of c1's still being placed (the helper's hit test answers late): a mode switch lands before it reaches the lock. */
+  async function placing(s: ComputerService, c: ComputerCallContext) {
+    const asked = h.requests('hitTest').length;
+    h.setWorld({ ...WORLD, delay: { hitTest: 300 } });
+    const pending = s.call(c, 'click', { x: 686, y: 491 });
+    await waitFor(() => h.requests('hitTest').length > asked, 'the hit test asked');
+    return { pending };
+  }
+
+  it('switched to plan mode while its next click is still being placed (the final review): that click never takes the lock back', async () => {
+    const s = await make();
+    const { a, b } = await twoSessions(s);
+    const { pending } = await placing(s, a.c);
+    s.permissionModeChanged('c1', 'plan');
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false, phase: 'idle' });
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([PLAN_MODE, true]);
+    // It never read Controlling again, and the Mac is free: the other session clicks.
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false, phase: 'idle' });
+    expect(s.getState().lock).toBeUndefined();
+    h.setWorld(WORLD);
+    expect(textOf(await s.call(b.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    expect(posted()).toHaveLength(2);
+    expect(s.auditLog(2).map((e) => e.detail)).toContain('PLAN_MODE · click (686, 491)');
+  });
+
+  it.each(['default', 'plan'] as const)('bypass mode left for %s mode while a click is being placed: no bypass grant is recorded again, no lock taken', async (mode) => {
+    const s = await make();
+    const { c } = ctx({ id: `c-${mode}`, mode: 'bypassPermissions' });
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot/);
+    const { pending } = await placing(s, c);
+    s.permissionModeChanged(c.conversationId, mode);
+    expect(s.sessionState(c.conversationId).grants).toEqual([]);
+    const r = await pending;
+    expect([textOf(r), r.isError], mode).toEqual(mode === 'plan' ? [PLAN_MODE, true] : [notAllowed('Preview'), true]);
+    // The call begun in bypass mode judged with the mode as it is now: nothing given back, the lock left alone.
+    expect(s.sessionState(c.conversationId), mode).toMatchObject({ grants: [], holdsLock: false });
+    expect(s.getState().lock, mode).toBeUndefined();
+    const log = s.auditLog(10).map((e) => e.detail);
+    expect(log.indexOf('access taken back: the session left bypass mode'), mode).toBeGreaterThanOrEqual(0);
+    expect(log.slice(0, log.indexOf('access taken back: the session left bypass mode')), mode).not.toContain('auto-granted (bypass mode)');
+    expect(posted(), mode).toEqual([]);
   });
 });
 

@@ -5592,7 +5592,13 @@ this order — the first failure is the answer, every outcome audited with the t
    (`decideUse`: the session's grant, a rule, bypass mode; a browser's default ceiling of `see` holds unless a rule or bypass mode lifts
    it; the never list at every setting) → `NOT_ALLOWED` / `LEVEL_TOO_LOW` / `APP_NEVER`. A finance app is clicked with its warning on
    every audit entry.
-5. **The lock**: taken (or refreshed) here, so a refused try takes none. The session is `controlling`; the overlay says so; the helper's
+5. **The lock**: taken (or refreshed) here, so a refused try takes none — and judged, like the grant above it, with **the session's
+   mode as it is now** (`modeOf`: the mode as last heard, from `permissionModeChanged` or a later call of the session; a call's own
+   `ctx.permissionMode` is only the mode when it began): a click or a menu choice still being placed when the session switched to plan
+   mode — its picture, its hit test, the running apps answered meanwhile — is refused `PLAN_MODE` before any grant is recorded or the
+   lock taken, and one begun in bypass mode that has left it records no bypass grant again (the final review: such a call took the lock
+   back after plan mode let it go, reading Controlling, and re-recorded the grant leaving bypass mode had just taken back; nothing is
+   awaited from there to the lock). The session is `controlling`; the overlay says so; the helper's
    watch now asks for the owner (`watch {owner: true}`: the helper times the owner's mouse with its listen-only tap, which ignores its
    own tagged events). The turn's end, 60 s with no computer call, Stop, exit, archive or turning it off let go, and the session is idle
    again; so do **a switch to plan mode** (`permissionModeChanged`, or plan mode heard from a call of the session: it can only look) and
@@ -5715,8 +5721,8 @@ pointer click (`MENU_BAR`, pointing to `menu`).
   Services or Quick Actions in any language AppKit or Finder ships — `@shared/computer` `MENU_SERVICES_TITLES` (AppKit's own
   Services.loctable: 44 locales, 31 strings) and `MENU_QUICK_ACTIONS_TITLES` (FinderKit's, 35), `isRefusedMenuTitle` → `SERVICES_MENU`;
   both errors, the helper never asked); the app, running (bundle id or exact name, as the other tools; the frontmost copy when several
-  run), which must hold `click` (`decideUse`: a grant, a rule, bypass mode; the never list at every setting); the one-session lock
-  (the session is `controlling`); for a choice, **the owner's rail** (`holdForOwner` with no point and no picture: held while the owner
+  run), which must hold `click` (`decideUse`: a grant, a rule, bypass mode; the never list at every setting; plan mode since the call
+  began → `PLAN_MODE` first, both with the mode as it is now, as for a click); the one-session lock (the session is `controlling`); for a choice, **the owner's rail** (`holdForOwner` with no point and no picture: held while the owner
   is active — `paused`, `pausedFront`, and no held marker —, at most 30 s, then checked again: another app in front →
   `heldChangedMenu(app, 'front')`; the app itself in front at a reading at which the owner was active (they used it: its selection may
   have changed — File › Move to Trash would trash theirs; the review's finding 10) → `heldChangedMenu(app, 'target')`; the app's own
@@ -8255,3 +8261,15 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `messages.test.ts`, journey 26 (the overlays' own session and zoom), Swift `ClickMethodsTests` (the corner, the drag's way) and
   `SourceRulesTests` (the way looked at before the owner and any event), the fake helper mirroring the helper's checks; each fix broken
   on purpose, a test failed. `npm run test:helper`: 182 tests; the rebuilt dev helper answered the negative probe as before.
+
+### 9.39 Computer control, Phase C: the final review of the fixes
+
+- **A call judges with the session's mode as it is now** (the final review's two plan-mode findings): the grant, the lock and plan
+  mode were judged with `ctx.permissionMode`, the mode when the call began, and `permissionModeChanged('plan')` aborts only calls
+  that already act on an app (`targetOf`, set once the lock is taken). So a click or a menu choice still being placed when the owner
+  switched the session to plan mode — its picture, its hit test or the running apps answering — took the lock back right after plan
+  mode let it go: the session read Controlling in plan mode, the owner watch came back on, every other session got `LOCK_HELD` until
+  its next call, its turn's end or 60 s, and only `stillAllowed` then answered `PLAN_MODE`; leaving bypass mode the same way recorded a
+  bypass grant again ("auto-granted (bypass mode)" after "access taken back: the session left bypass mode"). Now `modeOf` (the mode as
+  last heard, else the call's) feeds `appFacts`, `run`'s checks and `stillAllowed`, and `input` and `menu` refuse `PLAN_MODE` before
+  `decideUse`, so no grant is recorded and no lock taken; nothing is awaited from there to the lock.

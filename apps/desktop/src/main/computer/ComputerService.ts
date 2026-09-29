@@ -187,7 +187,11 @@ interface SessionRec {
    * taking one of them back aborts it, so no picture or title of that app comes after (the re-review).
    */
   lookingAt: WeakMap<AbortSignal, AppRef[]>;
-  /** The session's permission mode as last heard (a call's, then SessionManager's changes): the check right before an action goes. */
+  /**
+   * The session's permission mode as last heard (a call's, then SessionManager's changes): what every judgement of a call uses once it
+   * has awaited anything (`modeOf`) — a call's own `ctx.permissionMode` is only the mode when it began (the final review: a click begun
+   * in default or bypass mode judged by it after a switch to plan mode took the lock back, and recorded a bypass grant again).
+   */
   mode?: PermissionMode;
   lastShot?: LastShot;
   shots: number;
@@ -836,7 +840,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       helperReady: this.helperReady(),
       helperCurrent: this.helperCurrent(),
       screenRecording: this.tcc?.screenRecording ?? 'unknown',
-      mode: ctx.permissionMode,
+      // The mode now: permissionModeChanged may have come while the helper was started or its status read.
+      mode: this.modeOf(ctx, rec),
       conversationId: ctx.conversationId,
       ...(holder !== undefined ? { lockHolder: holder } : {}),
       ...this.inputFacts(),
@@ -930,6 +935,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return { error: appNotRunning(arg) };
   }
 
+  /** The session's permission mode now: as last heard (SessionManager's change, or a later call's), else the call's own. */
+  private modeOf(ctx: ComputerCallContext, rec: SessionRec): PermissionMode {
+    return rec.mode ?? ctx.permissionMode;
+  }
+
   private appFacts(ctx: ComputerCallContext, rec: SessionRec, app: TargetApp) {
     const rules = this.o.rules;
     return {
@@ -937,7 +947,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       ownerNever: rules?.ownerNever() ?? new Set<string>(),
       grants: rec.grants,
       ...(rules?.get(app.ref) ? { rule: rules.get(app.ref)! } : {}),
-      mode: ctx.permissionMode,
+      // The mode now, not when the call began: a call that left bypass mode behind while it awaited records no bypass grant again.
+      mode: this.modeOf(ctx, rec),
     };
   }
 
@@ -1260,6 +1271,10 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const owner = (await this.runningApps(signal)).find((a) => a.pid === judged.target.pid && lower(a.bundleId) === lower(judged.target.bundleId));
     if (!owner) return refused({ code: 'STALE_SHOT', text: STALE_SHOT, isError: false });
     const app: TargetApp = { ref: refOf(owner), category: owner.category, signed: owner.signed, enclosing: enclosingOf(owner) };
+    // Plan mode since the call began (it was placed meanwhile: the picture, the hit test, the apps): looking only, so nothing below —
+    // no grant recorded, no lock taken (the final review: taking it back undid permissionModeChanged's release, and read Controlling).
+    // From here to the lock nothing is awaited.
+    if (this.modeOf(ctx, rec) === 'plan') return refused({ code: 'PLAN_MODE', text: PLAN_MODE, isError: true }, app);
     const d = decideUse(tool, 'click', this.appFacts(ctx, rec, app));
     if (!d.ok) {
       this.noteRefusal(rec, app.ref, d);
@@ -1362,6 +1377,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if ('error' in r) return refused({ code: 'APP_NOT_RUNNING', text: r.error, isError: true });
     const { app, process } = r;
     if (!process) return refused({ code: 'APP_NOT_RUNNING', text: appNotRunning(p.app), isError: true });
+    // Plan mode since the call began (the app was being found): no grant recorded, no lock taken — as for a click (the final review).
+    if (this.modeOf(ctx, rec) === 'plan') return refused({ code: 'PLAN_MODE', text: PLAN_MODE, isError: true }, app);
     const d = decideUse(tool, 'click', this.appFacts(ctx, rec, app));
     if (!d.ok) {
       this.noteRefusal(rec, app.ref, d);
@@ -1523,7 +1540,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * while the owner took the app back used to go once they were idle, with no grant and no lock).
    */
   private stillAllowed(ctx: ComputerCallContext, rec: SessionRec, tool: ComputerToolName, app: TargetApp): { code: string; text: string; isError: boolean } | undefined {
-    const mode = rec.mode ?? ctx.permissionMode;
+    const mode = this.modeOf(ctx, rec);
     // Plan mode since (the guard's step 2 — decideUse knows only bypass mode): looking only. permissionModeChanged aborts the call first.
     // Asked before the lock: plan mode lets go of it (the re-review), and PLAN_MODE is why.
     if (mode === 'plan') return { code: 'PLAN_MODE', text: PLAN_MODE, isError: true };
@@ -1532,7 +1549,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (holder !== rec.conversationId) {
       return holder === undefined ? { code: 'LOCK_LOST', text: CANCELLED, isError: true } : { code: 'LOCK_HELD', text: LOCK_HELD, isError: true };
     }
-    const d = decideUse(tool, 'click', { ...this.appFacts(ctx, rec, app), mode });
+    const d = decideUse(tool, 'click', this.appFacts(ctx, rec, app));
     if (!d.ok) return d;
     // The grant the call went ahead on (a rule's and bypass mode's were recorded then): gone since, it is not given again mid-action.
     if (d.by !== 'session') return { code: 'ACCESS_TAKEN_BACK', text: accessTakenBack(app.ref.name), isError: true };

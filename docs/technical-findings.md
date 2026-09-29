@@ -2433,7 +2433,10 @@ against the fake helper — nothing posted, no file read):
 - **the lock follows what a session can do** (main only; covered against the fake helper by `click.test.ts` [E]): a session holding
   the Mac never reads idle or viewing between its calls, and its "Claude used your Mac" entry comes once it lets go (checklist C8.8);
   switched to plan mode, or left with only `see` grants, it lets go at once and another session clicks (C8.9) [I: the chip and the pill
-  live, and SessionManager's plan-mode switch reaching `permissionModeChanged` from the composer].
+  live, and SessionManager's plan-mode switch reaching `permissionModeChanged` from the composer]; a click or a menu choice still being
+  placed when the switch came is refused `PLAN_MODE` without taking the lock back, and one begun in bypass mode records no bypass
+  grant once the session has left it — every judgement after an await uses the mode as last heard (`modeOf`; the final review) [E:
+  `click.test.ts`, `menu.test.ts` with the fake helper's hit test or apps answering late].
 
 **The review's finding 14, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 176 tests; `npm run helper:dev`;
 `npm run helper:probe -- --negative`): the rebuilt, signed dev helper — reading, in Finder, the item a double click or a drop would open —

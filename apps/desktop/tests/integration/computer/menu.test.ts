@@ -471,6 +471,24 @@ describe('a menu choice taken back or cancelled on its way (the review)', () => 
     expect(s.auditLog(5).map((e) => e.detail)).toContain('menu choose File › Export as PDF…: not done: the session switched to plan mode while it waited');
   });
 
+  it('the session switched to plan mode while the app is still being found (the final review): no lock taken, nothing pressed', async () => {
+    const s = await make();
+    const { c } = ctx();
+    await allowClick(s, c);
+    const asked = h.requests('apps').length;
+    h.setWorld({ ...WORLD, delay: { apps: 300 } });
+    const pending = s.call(c, 'menu', { app: 'Preview', action: 'choose', path: ['File', 'Export as PDF…'] });
+    await waitFor(() => h.requests('apps').length > asked, 'the running apps asked');
+    s.permissionModeChanged('c1', 'plan');
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([PLAN_MODE, true]);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: false, phase: 'idle' });
+    expect(s.getState().lock).toBeUndefined();
+    expect(h.requests('menuChoose')).toEqual([]);
+    expect(pressed()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'menu', outcome: 'refused', detail: 'PLAN_MODE · menu choose File › Export as PDF…' });
+  });
+
   it('the CLI cancels it while the helper has it: `stop` goes to the helper, nothing is pressed, and the audit says cut short', async () => {
     const s = await make();
     const cancel = new AbortController();
