@@ -15,10 +15,11 @@
 //              web area, the first few elements' titles and descriptions — PageRules refuses a browser extension's own page, a page of
 //              saved passwords, a password manager's control, and what it can't read (the review's finding 15).
 //   the item under a point in Finder, before a double-click or a drag's drop there (Input.swift): the element, its parents up to its
-//              window, and the first address among them (AXURL: the item's file) — FinderRules refuses an app, a program, a document a
-//              never-listed app opens, and an item it can't read (the review's finding 14) —; and again, within 300 ms, right before
-//              the press or release that opens it (a double click's second press, a drag's drop: FinderRules.lookAgain; the final
-//              review).
+//              window, and the first address among them (AXURL: the item's file) with that element's place (AXPosition, AXSize) —
+//              FinderRules refuses an app, a program, a document a never-listed app opens, and an item it can't read (the review's
+//              finding 14) —; and again, within 300 ms, right before the press or release that opens it (a double click's second
+//              press, a drag's drop: FinderRules.lookAgain; the final review), as two reads 20 ms apart, so a view still moving
+//              under the point is told from a settled one (the final review's re-check).
 // They need Accessibility; the gate answers `no_accessibility` without it, and each read checks the preflight again first. An
 // unresponsive app is given half a second (the messaging timeout), and the reads run on their own queue, never the server's.
 
@@ -74,6 +75,15 @@ enum AX {
     read(element, attribute) { CFGetTypeID($0) == AXUIElementGetTypeID() ? unsafeDowncast($0, to: AXUIElement.self) : nil }
   }
 
+  /// An AXValue attribute (a position, a size), as `type` reads it.
+  private static func readValue<Value>(_ element: AXUIElement, _ attribute: String, _ type: AXValueType, _ empty: Value) -> AXRead<Value> {
+    read(element, attribute) { raw in
+      guard CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+      var value = empty
+      return AXValueGetValue(unsafeDowncast(raw, to: AXValue.self), type, &value) ? value : nil
+    }
+  }
+
   /// A pointer click inside a menu `pid` has open (Targets.refusal, for a point on its pop-up menu window): the item under the point
   /// and the submenus that hold it, read up to the menu bar item the menu hangs from, if any, and that item's place in the menu bar;
   /// MenuRules.readPoint walks, MenuRules.pointRefusal decides. Nothing readable there, another process's element, or a walk that
@@ -122,8 +132,8 @@ enum AX {
   }
 
   /// The item at a point in Finder, for a double-click or a drag's drop there (Input.swift; the review's finding 14): the element under
-  /// the point, then its parents up to its window, for the first address (AXURL: the item's); FinderRules.readPoint walks. nil: no
-  /// grant, nothing there, or another process's element there. `within`: the seconds the whole read may take (the second read, right
+  /// the point, then its parents up to its window, for the first address (AXURL: the item's) and that element's frame (AXPosition and
+  /// AXSize: the item's place); FinderRules.readPoint walks. nil: no grant, nothing there, or another process's element there. `within`: the seconds the whole read may take (the second read, right
   /// before the press or release that opens: each read gets what is left as its messaging timeout, and one past it fails, ending the
   /// walk incomplete); nil, each read has the messaging timeout.
   static func finderRead(at point: CGPoint, pid: pid_t, within seconds: Double? = nil) -> FinderRead? {
@@ -150,6 +160,15 @@ enum AX {
       from: start,
       role: { timed($0) { readString($0, kAXRoleAttribute) } },
       url: { timed($0) { read($0, kAXURLAttribute) { ($0 as? URL)?.absoluteString ?? ($0 as? String) } } },
+      frame: { element in
+        let origin = timed(element) { readValue($0, kAXPositionAttribute, .cgPoint, CGPoint.zero) }
+        let size = timed(element) { readValue($0, kAXSizeAttribute, .cgSize, CGSize.zero) }
+        switch (origin, size) {
+        case (.value(let o), .value(let s)): return .value(CGRect(origin: o, size: s))
+        case (.failed, _), (_, .failed): return .failed
+        default: return .absent
+        }
+      },
       parent: { timed($0) { readElement($0, kAXParentAttribute) } })
   }
 
@@ -162,10 +181,14 @@ enum AX {
   }
 
   /// The item at an action's opening point in Finder read again right before the press or release that opens it (a double click's
-  /// second press, a drag's drop; the final review), within `seconds`, against the first read: FinderRules.lookAgain.
+  /// second press, a drag's drop; the final review), against the first read: FinderRules.lookAgain. Two reads `FinderRules.settleMs`
+  /// apart, both within `seconds` (the final review's re-check: one read can't tell a view still moving from a settled one).
   static func finderLookAgain(_ first: FinderRead, at point: CGPoint, pid: pid_t, policy: Policy, within seconds: Double) -> FinderLookAgain {
-    FinderRules.lookAgain(first: first, now: finderRead(at: point, pid: pid, within: seconds), describe: Opening.describe,
-                          never: { policy.neverReason(bundleId: $0) })
+    let deadline = ProcessInfo.processInfo.systemUptime + seconds
+    let now = finderRead(at: point, pid: pid, within: seconds)
+    usleep(useconds_t(FinderRules.settleMs * 1000))
+    let after = finderRead(at: point, pid: pid, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))
+    return FinderRules.lookAgain(first: first, now: now, after: after, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
   }
 
   /// `elementAt`: `{pid, role, subrole?, label?}`, or nil.

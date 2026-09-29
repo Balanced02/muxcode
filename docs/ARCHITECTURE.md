@@ -5435,12 +5435,16 @@ nothing here runs until main asks.
   Finder a window raised with an app's icon at the drop took the file); past the drag's own image (a window at the dragging layer, 500,
   of the target's or the Window Server's), and reading no menu (a drop onto one is refused) and no page. **In Finder, the press or
   release that opens** — a double click's second press, a drag's drop (`StepCheck.opens`) — **reads the item there again first**,
-  within 300 ms (`AX.finderLookAgain`, HelperCore `FinderRules.lookAgain`; the final review), then the window list: a second press goes
-  only on the very item the first read found — another item is refused `opens_item` with its `e.data.item` (or `stale` when it would
-  be allowed on its own), and what the read can't tell `opens_item` 'unreadable', each with `partial` (main: `CHANGED_MIDWAY`) —; a
-  drop is taken back when another item is plainly there (an address other than the first read's), and what the read can't tell
-  there goes on the first read and the window check (at a drop Accessibility may answer through the drag's own image; TF 5.17 "to
-  verify live"). The move, a click's release and a drag's moves are not looked at again: they go to the window that took the press.
+  within 300 ms (`AX.finderLookAgain`, HelperCore `FinderRules.lookAgain`; the final review), then the window list. That read is **two
+  reads 20 ms apart** (`FinderRules.settleMs`), each with the item's place — the frame (AXPosition, AXSize) of the element that names
+  its address, read with it —, and two that disagree (another address, or the same one moved by more than a point: a view still
+  scrolling under the point, which a single read can't tell from a settled one) are `moved` (the final review's re-check); an item
+  whose place can't be read is refused `unreadable` before the first event. A second press goes only on the very item the first read
+  found, holding still — another item is refused `opens_item` with its `e.data.item` (or `stale` when it would be allowed on its
+  own), a view still moving `stale`, and what the read can't tell `opens_item` 'unreadable', each with `partial` (main:
+  `CHANGED_MIDWAY`) —; a drop is taken back when another item is plainly there (an address other than the first read's) or the view
+  under it is still moving, and what the read can't tell there goes on the first read and the window check (at a drop Accessibility
+  may answer through the drag's own image; TF 5.17 "to verify live"). The move, a click's release and a drag's moves are not looked at again: they go to the window that took the press.
   Refused there, the action stops with that refusal and its `e.data.hit`, plus `partial: true` when a press or a scroll event had
   already gone (a double click's first click, part of a scroll); **a drop refused is taken back**:
   dragged back along the same even steps to `from` — the last point found to be the target's, right before the press — and released

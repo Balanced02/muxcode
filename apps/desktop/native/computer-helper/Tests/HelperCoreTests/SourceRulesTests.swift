@@ -252,9 +252,11 @@ final class SourceRulesTests: XCTestCase {
     let text = try file("MuxCodeComputerHelper/AX.swift")
     let attributes = Set(text.matches(of: /kAX[A-Za-z]+Attribute/).map { String($0.output) })
     // A label: role, subrole, title, description; the focus; for a click inside an open menu, the parents and the menu bar's items;
-    // and, in a browser, a web area's address (the review's finding 15: the page's, never a value typed in it).
+    // and, in a browser, a web area's address (the review's finding 15: the page's, never a value typed in it); in Finder an item's
+    // place, read with its address (the final review's re-check: a view still moving under the point).
     XCTAssertEqual(attributes, ["kAXRoleAttribute", "kAXSubroleAttribute", "kAXTitleAttribute", "kAXDescriptionAttribute",
-                                "kAXFocusedUIElementAttribute", "kAXParentAttribute", "kAXChildrenAttribute", "kAXURLAttribute"])
+                                "kAXFocusedUIElementAttribute", "kAXParentAttribute", "kAXChildrenAttribute", "kAXURLAttribute",
+                                "kAXPositionAttribute", "kAXSizeAttribute"])
     XCTAssertFalse(text.contains("Action"), "AX.swift reads; only Menu.swift acts")
     // The menu item under a point is the expected app's, or nothing (failing closed), and MenuRules decides.
     XCTAssertTrue(text.contains("self.pid(of: start) == pid else { return .unreadable }"))
@@ -310,7 +312,14 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertLessThan(again.lowerBound, recheck.lowerBound)
     XCTAssertTrue(input.contains("AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, policy: policy, within: Targeting.maxCheckMs / 1000)"))
     XCTAssertTrue(input.contains("guard let again, let (failure, item) = FinderRules.lookAgainRefusal(again, drop: check.drop) else { return nil }"))
-    XCTAssertTrue(ax.contains("FinderRules.lookAgain(first: first, now: finderRead(at: point, pid: pid, within: seconds), describe: Opening.describe,"))
+    // Two reads a moment apart, both within the look's time, each with the item's place (the final review's re-check).
+    let look = try XCTUnwrap(ax.range(of: "static func finderLookAgain("))
+    let lookBody = String(ax[look.lowerBound...].prefix(900))
+    XCTAssertTrue(lookBody.contains("let now = finderRead(at: point, pid: pid, within: seconds)\n    usleep(useconds_t(FinderRules.settleMs * 1000))"))
+    XCTAssertTrue(lookBody.contains("let after = finderRead(at: point, pid: pid, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))"))
+    XCTAssertTrue(lookBody.contains("return FinderRules.lookAgain(first: first, now: now, after: after, describe: Opening.describe,"))
+    XCTAssertTrue(ax.contains("let origin = timed(element) { readValue($0, kAXPositionAttribute, .cgPoint, CGPoint.zero) }"))
+    XCTAssertTrue(ax.contains("let size = timed(element) { readValue($0, kAXSizeAttribute, .cgSize, CGSize.zero) }"))
     let owner = try XCTUnwrap(input.range(of: "let idle = owner.snapshot()"))
     let post = try XCTUnwrap(input.range(of: "send: { step, release in post("))
     XCTAssertLessThan(targets.lowerBound, finder.lowerBound)

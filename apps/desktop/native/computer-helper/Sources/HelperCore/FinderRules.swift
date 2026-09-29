@@ -28,7 +28,11 @@
 // can scroll the view under its drop point. A double click's second press goes only on the very item the first read found (another
 // item, or what can't be told, refuses it: its first click went, `partial`); a drop is taken back when another item is plainly there —
 // an address other than the first read's — and what the second read can't tell is left to the first read and the window check (at a
-// drop Accessibility may answer through the drag's own image; TF 5.17 "to verify live").
+// drop Accessibility may answer through the drag's own image; TF 5.17 "to verify live"). That second read is two, `settleMs` apart,
+// each with the item's place (its frame, read with its address): a view still moving under the point — a scroll the first click set
+// off, which one read can't tell from a settled one, and which can bring another item under the point between the read and the press
+// — reads `moved`, never `same` (the final review's re-check), and refuses the second press or takes the drop back. An item whose
+// place can't be read is refused before the first event (`unreadable`), since nothing could then tell it holds still.
 // Left as it is (TF 5.17 "to verify live", the instructions say it to the model): a single click on an app the owner put in Finder's
 // sidebar or toolbar; File › Open and Open With (the menu tool, a context menu); ⌘O and ⌘↓ once keys exist; whether Finder names every
 // item's address in each of its views, and whether each view's empty area is the view itself; an alias or a symbolic link, judged by
@@ -37,6 +41,7 @@
 // to an app or a script goes as a PDF (the final review; to verify live which address Finder names). Pure: AX.swift reads, Opening.swift asks
 // Launch Services, Input.swift asks only in Finder.
 
+import CoreGraphics
 import Foundation
 
 /// Why a double-click or a drop at a point in Finder is refused (`e.data.item`).
@@ -59,8 +64,11 @@ public enum FinderRefusal: String, Equatable, Sendable {
 /// A second read of the item at an action's opening point, right before the press or release that opens it, against the first read
 /// (before the first event): FinderRules.lookAgain.
 public enum FinderLookAgain: Equatable, Sendable {
-  /// The very item the first read found (the same address), or still no item where there was none.
+  /// The very item the first read found (the same address), or still no item where there was none — and holding still: two reads a
+  /// moment apart agree on it and on its place.
   case same
+  /// What is under the point is moving: the two reads a moment apart disagree — the item's place, or which item (a view scrolling).
+  case moved
   /// Another item, by its address (an address other than the first read's, or one where there was none); with why it would be
   /// refused on its own (nil: a folder or a document an app Claude may use opens).
   case changed(FinderRefusal?)
@@ -73,14 +81,18 @@ public enum FinderLookAgain: Equatable, Sendable {
 public struct FinderRead: Equatable, Sendable {
   /// The first address on the way up (the item's), if any.
   public var url: String?
+  /// Where that item is (the frame of the element that names the address, in global points), read with it; nil with no address, or
+  /// when the element has none.
+  public var frame: CGRect?
   /// Something that may be an item or a control was passed with no address: anything but a view's own empty area and the layout
   /// around it (FinderRules.readPoint).
   public var itemWithoutAddress = false
   /// It found an address, or reached the window, the application or an element with nothing above it, every read on the way answered.
   public var complete = false
 
-  public init(url: String? = nil, itemWithoutAddress: Bool = false, complete: Bool = false) {
+  public init(url: String? = nil, frame: CGRect? = nil, itemWithoutAddress: Bool = false, complete: Bool = false) {
     self.url = url
+    self.frame = frame
     self.itemWithoutAddress = itemWithoutAddress
     self.complete = complete
   }
@@ -118,6 +130,11 @@ public enum FinderRules {
 
   /// The walk goes at most this far up (an icon's image, its item, the list, the scroll area, the split view, the window).
   public static let maxSteps = 16
+  /// The second read, right before the press or release that opens, is two reads this far apart (a frame of the display and some):
+  /// a view still moving shows in the item's place, or in which item is there.
+  public static let settleMs = 20
+  /// How far, in points, an item's frame may differ between those two reads and still count as holding still (rounding).
+  public static let placeTolerance: CGFloat = 1
 
   public static let windowRole = "AXWindow"
   public static let applicationRole = "AXApplication"
@@ -164,13 +181,14 @@ public enum FinderRules {
   }
 
   /// The walk up from the element under a point in Finder (AX.finderRefusal hands it the live reads; FinderRulesTests a tree): each
-  /// element's role and address, then its parent, until an address — to its window, the application, or an element with nothing
-  /// above it (`complete`); a failed read, or `maxSteps` run out, ends it incomplete. With no address, the point is on no item only
-  /// when everything passed is a view's own area or layout (`viewRoles` — not reached from below a group —, `layoutRoles`, a group
-  /// outside any view); anything else is an item or a control the helper couldn't read (`itemWithoutAddress`: failing closed — a
-  /// toolbar's button, which may be an app, a tab, a role it doesn't know).
+  /// element's role and address, then its parent, until an address — and that element's frame, the item's place — to its window,
+  /// the application, or an element with nothing above it (`complete`); a failed read, or `maxSteps` run out, ends it incomplete.
+  /// With no address, the point is on no item only when everything passed is a view's own area or layout (`viewRoles` — not reached
+  /// from below a group —, `layoutRoles`, a group outside any view); anything else is an item or a control the helper couldn't read
+  /// (`itemWithoutAddress`: failing closed — a toolbar's button, which may be an app, a tab, a role it doesn't know).
   public static func readPoint<Element>(from start: Element, maxSteps: Int = maxSteps, role: (Element) -> AXRead<String>,
-                                        url: (Element) -> AXRead<String>, parent: (Element) -> AXRead<Element>) -> FinderRead {
+                                        url: (Element) -> AXRead<String>, frame: (Element) -> AXRead<CGRect>,
+                                        parent: (Element) -> AXRead<Element>) -> FinderRead {
     var read = FinderRead()
     var here = start
     // A group was passed: a view above it means the point was on one of its items.
@@ -189,6 +207,11 @@ public enum FinderRules {
       switch url(here) {
       case .value(let v) where !v.isEmpty:
         read.url = v
+        switch frame(here) {
+        case .value(let f): read.frame = f
+        case .absent: break
+        case .failed: return read
+        }
         read.complete = true
         return read
       case .value, .absent: break
@@ -218,7 +241,8 @@ public enum FinderRules {
   public static func refusal(_ read: FinderRead, describe: (FinderAddress) -> FinderOpening?, never: (String) -> String?) -> FinderRefusal? {
     guard read.complete else { return .unreadable }
     guard let url = read.url else { return read.itemWithoutAddress ? .unreadable : nil }
-    guard let address = address(url) else { return .unreadable }
+    // An item whose place can't be read: nothing could tell it holds still right before it opens (`lookAgain`).
+    guard read.frame != nil, let address = address(url) else { return .unreadable }
     // The extension alone first: it needs nothing from Launch Services.
     if address.ext == "app" { return .app }
     if programExtensions.contains(address.ext) { return .program }
@@ -237,20 +261,33 @@ public enum FinderRules {
     return nil
   }
 
-  /// The item at an action's opening point read again (`now`; nil: the element there is another process's, or none) against the first
-  /// read, which passed `refusal`.
-  public static func lookAgain(first: FinderRead, now: FinderRead?, describe: (FinderAddress) -> FinderOpening?,
+  /// Whether two reads a moment apart found the same thing in the same place: the same address (or none, the same way), and for an
+  /// item both frames, within `placeTolerance`.
+  public static func holdsStill(_ a: FinderRead, _ b: FinderRead) -> Bool {
+    guard a.url == b.url, a.itemWithoutAddress == b.itemWithoutAddress else { return false }
+    guard a.url != nil else { return true }
+    guard let p = a.frame, let q = b.frame else { return false }
+    return abs(p.minX - q.minX) <= placeTolerance && abs(p.minY - q.minY) <= placeTolerance
+      && abs(p.width - q.width) <= placeTolerance && abs(p.height - q.height) <= placeTolerance
+  }
+
+  /// The item at an action's opening point read again, twice, `settleMs` apart (`now`, then `after`; nil: the element there is
+  /// another process's, or none), against the first read, which passed `refusal`. Two reads that disagree are a view still moving
+  /// (`moved`); the later one is judged.
+  public static func lookAgain(first: FinderRead, now: FinderRead?, after: FinderRead?, describe: (FinderAddress) -> FinderOpening?,
                                never: (String) -> String?) -> FinderLookAgain {
-    guard let now, now.complete else { return .unknown }
-    if let url = now.url {
-      return url == first.url ? .same : .changed(refusal(now, describe: describe, never: never))
+    guard let now, now.complete, let after, after.complete else { return .unknown }
+    guard holdsStill(now, after) else { return .moved }
+    if let url = after.url {
+      return url == first.url ? .same : .changed(refusal(after, describe: describe, never: never))
     }
-    return first.url == nil && !now.itemWithoutAddress ? .same : .unknown
+    return first.url == nil && !after.itemWithoutAddress ? .same : .unknown
   }
 
   /// Whether the press or release that opens goes, from the second read: nil, it goes. A double click's second press only on the very
-  /// item (another one: why it would be refused on its own, else `stale`; what can't be told: `unreadable`). A drop (`drop`) is taken
-  /// back only when another item is plainly there; what can't be told goes on the first read and the window check. `item` is `e.data.item`.
+  /// item, holding still (another one: why it would be refused on its own, else `stale`; a view still moving: `stale`; what can't be
+  /// told: `unreadable`). A drop (`drop`) is taken back when another item is plainly there or the view under it is still moving; what
+  /// can't be told goes on the first read and the window check. `item` is `e.data.item`.
   public static func lookAgainRefusal(_ look: FinderLookAgain, drop: Bool) -> (failure: HelperFailure, item: String?)? {
     switch look {
     case .same:
@@ -260,6 +297,9 @@ public enum FinderRules {
     case .changed(nil):
       return (HelperFailure(.stale, drop ? "Another item in Finder came under the drop point during the drag."
                                          : "Another item in Finder came under the point after the first click."), nil)
+    case .moved:
+      return (HelperFailure(.stale, drop ? "The view in Finder was still moving under the drop point."
+                                         : "The view in Finder was still moving under the point after the first click."), nil)
     case .unknown:
       return drop ? nil : (FinderRefusal.unreadable.failure, FinderRefusal.unreadable.rawValue)
     }

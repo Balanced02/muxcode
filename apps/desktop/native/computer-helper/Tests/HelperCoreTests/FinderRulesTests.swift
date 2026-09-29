@@ -1,6 +1,7 @@
 // The review's finding 14 (docs/ARCHITECTURE.md §5.21): a double-click or a drop in Finder never opens an app, runs a program or opens a
 // document in a never-listed app, and an item the helper can't read there is not opened either. HelperCore's FinderRules on fixture
 // element trees and addresses, with Launch Services' answers given as fixtures. Pure: nothing here reads another app or a file.
+import CoreGraphics
 import XCTest
 @testable import HelperCore
 
@@ -10,6 +11,8 @@ final class FinderRulesTests: XCTestCase {
     var role: AXRead<String>
     var url: AXRead<String> = .absent
     var parent: AXRead<Int> = .absent
+    /// Its place (AXPosition and AXSize); an element that names an address has one unless a test says otherwise.
+    var frame: AXRead<CGRect> = .value(CGRect(x: 120, y: 200, width: 64, height: 80))
   }
 
   let image = AXRead<String>.value("AXImage"), group = AXRead<String>.value("AXGroup"), row = AXRead<String>.value("AXRow")
@@ -47,9 +50,13 @@ final class FinderRulesTests: XCTestCase {
     ["com.1password.1password": "passwordManager", "com.apple.scripteditor2": "scriptEditor"][bundleId.lowercased()]
   }
 
+  func read(_ nodes: [AXNode], maxSteps: Int = FinderRules.maxSteps) -> FinderRead {
+    FinderRules.readPoint(from: 0, maxSteps: maxSteps, role: { nodes[$0].role }, url: { nodes[$0].url }, frame: { nodes[$0].frame },
+                          parent: { nodes[$0].parent })
+  }
+
   func refusal(_ nodes: [AXNode], maxSteps: Int = FinderRules.maxSteps, describe: ((FinderAddress) -> FinderOpening?)? = nil) -> FinderRefusal? {
-    let read = FinderRules.readPoint(from: 0, maxSteps: maxSteps, role: { nodes[$0].role }, url: { nodes[$0].url }, parent: { nodes[$0].parent })
-    return FinderRules.refusal(read, describe: describe ?? self.describe, never: never)
+    FinderRules.refusal(read(nodes, maxSteps: maxSteps), describe: describe ?? self.describe, never: never)
   }
 
   /// An icon in icon view: its image, inside the item that names its address, inside the list, the scroll area, the window.
@@ -195,9 +202,10 @@ final class FinderRulesTests: XCTestCase {
   /// read and the window check).
   func testWhatOpensIsReadAgainRightBeforeItOpens() {
     let describe = self.describe, never = self.never
-    let read = { (nodes: [AXNode]) in FinderRules.readPoint(from: 0, role: { nodes[$0].role }, url: { nodes[$0].url }, parent: { nodes[$0].parent }) }
+    let read = { (nodes: [AXNode]) in self.read(nodes) }
+    // The second read is two reads a moment apart; a still view reads the same both times.
     func again(_ first: [AXNode], _ now: [AXNode]?) -> FinderLookAgain {
-      FinderRules.lookAgain(first: read(first), now: now.map(read), describe: describe, never: never)
+      FinderRules.lookAgain(first: read(first), now: now.map(read), after: now.map(read), describe: describe, never: never)
     }
     let tools = icon("file:///Users/alex/Tools/"), setup = icon("file:///Users/alex/Tools/setup.command")
     let report = icon("file:///Users/alex/Tools/Report.pdf")
@@ -227,6 +235,45 @@ final class FinderRulesTests: XCTestCase {
     XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.app), drop: true)?.item, "app")
     XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), drop: true)?.failure.code, .stale)
     XCTAssertNil(FinderRules.lookAgainRefusal(.unknown, drop: true))
+  }
+
+  /// The final review's re-check: one read right before the second press can't tell a view still moving from a settled one — the
+  /// first click set off a scroll (a column view scrolling left, a gallery's strip centring what was clicked), the item is found only
+  /// slightly moved, the address matches, and between that read and the press the scroll brings its neighbour under the point. So the
+  /// second read is two reads a moment apart, each with the item's place: the very item holding still is `same`; anything that moved
+  /// between them is `moved`, which refuses the second press and takes a drop back.
+  func testASecondReadWhileTheViewStillMovesIsNeverTheSame() {
+    let describe = self.describe, never = self.never
+    let tools = icon("file:///Users/alex/Tools/")
+    var slid = tools
+    slid[1].frame = .value(CGRect(x: 108, y: 200, width: 64, height: 80))   // 12 pt left: the strip still scrolling
+    var nudged = tools
+    nudged[1].frame = .value(CGRect(x: 120.5, y: 200, width: 64, height: 80))   // rounding, not motion
+    let setup = icon("file:///Users/alex/Tools/setup.command")
+    let empty = [AXNode(role: .value("AXBrowser"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
+    func again(_ first: [AXNode], _ now: [AXNode]?, _ after: [AXNode]?) -> FinderLookAgain {
+      FinderRules.lookAgain(first: read(first), now: now.map { read($0) }, after: after.map { read($0) }, describe: describe, never: never)
+    }
+    XCTAssertEqual(again(tools, tools, tools), .same)
+    XCTAssertEqual(again(tools, tools, nudged), .same)
+    XCTAssertEqual(again(tools, tools, slid), .moved)          // the same address, found moving
+    XCTAssertEqual(again(tools, slid, setup), .moved)          // another item came under the point between the two reads
+    XCTAssertEqual(again(tools, tools, empty), .moved)
+    XCTAssertEqual(again(empty, empty, tools), .moved)
+    XCTAssertEqual(again(tools, setup, setup), .changed(.program))
+    XCTAssertEqual(again(tools, tools, nil), .unknown)         // the read a moment later found nothing of Finder's there
+    var failed = tools
+    failed[1].frame = .failed
+    XCTAssertEqual(again(tools, tools, failed), .unknown)      // a place that couldn't be read is a read cut short
+    // Moving refuses the second press (its first click went: `partial`, main's CHANGED_MIDWAY) and takes a drop back.
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.moved, drop: false)?.failure.code, .stale)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.moved, drop: true)?.failure.code, .stale)
+    // An item whose place can't be read is refused before the first event: nothing could tell it holds still.
+    var placeless = tools
+    placeless[1].frame = .absent
+    XCTAssertEqual(refusal(placeless), .unreadable)
+    XCTAssertEqual(read(tools).frame, CGRect(x: 120, y: 200, width: 64, height: 80))
+    XCTAssertNil(read(empty).frame)
   }
 
   func testAddresses() {

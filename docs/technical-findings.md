@@ -2416,7 +2416,16 @@ against the fake helper — nothing posted, no file read):
   FinderRulesTests, InputRunTests, fake: `CHANGED_MIDWAY`]. Whether Finder's column view in a narrow window moves within the 100 ms
   between the two presses at all (a double-click on the rightmost column's folder: opened, or cut short "the screen changed partway
   through") [I]; the second read takes at most 300 ms, so the presses stay within the double-click interval (a very fast "Double-click
-  speed" could part them: two single clicks, nothing opened) [I];
+  speed" could part them: two single clicks, nothing opened) [I]. **The second read is two reads 20 ms apart, each with the item's
+  place** (the final review's re-check: one read found the item only slightly moved by a scroll the first click set off, the address
+  matched, and the neighbour could come under the point before the press): the frame (AXPosition, AXSize) of the element that names
+  the address, and two reads that disagree — another address, or the same one moved by more than 1 pt — are `moved`, a second press
+  refused and a drop taken back [E: FinderRulesTests, fake]. To verify live: that Finder's elements that name an address answer
+  AXPosition and AXSize in every view (one that doesn't refuses its double-clicks and drops `FINDER_UNREADABLE` before anything
+  moves) [I]; that Accessibility reports a scroll's frames as it goes rather than only its end (if only its end, a click lands where
+  the view already is, and the race is moot) [I]; and that an item's frame holds still once selected — a long name in icon view shows
+  in full when selected, and if the element that names the address grows with it between the two reads, the double-click is cut
+  short "the screen changed partway through" (checklist C8.10) [I];
 - **an alias or a symbolic link** (the final review): FinderRules decides from the address Finder names, and a link is an item with
   its own name — whether Finder's AXURL for a symlink or a Finder alias names the link itself or what it points to is not known [I:
   needs the grant]. A symlink named `Notes.pdf` in a scratch folder pointing to `/System/Applications/Calculator.app`, and a Finder

@@ -25,9 +25,10 @@
 //      and every press, a drag's drop and each scroll event looked at again right before it goes (HelperCore InputRun over
 //      InputChecks, through Targets.refusal again; the review's finding 8) — a drop and where a drag lets go against the window the
 //      shot showed there, whatever its frame (or the dragged window, moved there), no menu read; and in Finder, right before the press
-//      or release that opens (a double click's second press, a drag's drop), the item there read again first, within 300 ms
-//      (AX.finderLookAgain: a second press only on the very item; a drop taken back when another item is plainly there; the final
-//      review): refused there, the action stops with that refusal and what is there, `partial` when a press or a scroll already
+//      or release that opens (a double click's second press, a drag's drop), the item there read again first, twice a moment apart,
+//      within 300 ms (AX.finderLookAgain: a second press only on the very item, holding still; a drop taken back when another item is
+//      plainly there or the view under it is still moving; the final review and its re-check): refused there, the action stops with
+//      that refusal and what is there, `partial` when a press or a scroll already
 //      went; a drop refused is taken back — dragged back to where the drag started and released there once that point is looked at
 //      again (InputPlan.dragBack, InputRun.letGo), never released onto what came over the drop point — and answers its refusal with
 //      `partial` and `dragReturned` (`dropCovered` and `droppedOn` when a window lay over the start too and outlasted the wait).
