@@ -93,6 +93,28 @@ describe('Settings › Computer control', () => {
     expect(cell('accessibility').getAttribute('data-tone')).toBe('neutral');
   });
 
+  it('Accessibility with a packaged MuxCode whose fuses stop clicking: their sentence and no button, granted or not (the review\'s finding 17)', async () => {
+    // Granted: never "Claude can click in the apps you allow" while main refuses every click with FUSES_OPEN.
+    useComputerStore.setState({ state: { ...base, accessibility: 'granted', postEvents: 'granted', click: 'fuses', fuses: 'open' } });
+    let view = await renderSection();
+    expect(cell('accessibility').textContent).toBe('AccessibilityThis MuxCode can’t click: its Electron fuses aren’t closed. A packaged MuxCode closes them.');
+    expect(cell('accessibility').getAttribute('data-tone')).toBe('warn');
+    expect(screen.queryByTestId('computer-grant-accessibility')).toBeNull();
+    expect(screen.queryByTestId('computer-accessibility-action')).toBeNull();
+    view.unmount();
+    // Not granted: no "Grant Accessibility to the helper" either — granting it would not let Claude click.
+    useComputerStore.setState({ state: { ...base, accessibility: 'denied', click: 'fuses', fuses: 'open' } });
+    view = await renderSection();
+    expect(cell('accessibility').textContent).toBe('AccessibilityThis MuxCode can’t click: its Electron fuses aren’t closed. A packaged MuxCode closes them.');
+    expect(screen.queryByTestId('computer-grant-accessibility')).toBeNull();
+    view.unmount();
+    // MuxCode couldn't read its own while the helper read them closed (`state.fuses` says closed): the fuses cell is not green beside it.
+    useComputerStore.setState({ state: { ...base, accessibility: 'granted', postEvents: 'granted', click: 'fuses', fuses: 'closed' } });
+    await renderSection();
+    expect(cell('fuses').getAttribute('data-tone')).toBe('neutral');
+    expect(cell('fuses').textContent).toBe('Electron fusesMuxCode couldn’t read them from its own app.');
+  });
+
   it('the fuses cell as a dev build shows it (open), and when MuxCode could not read them', async () => {
     useComputerStore.setState({ state: { ...base, fuses: 'open' } });
     const view = await renderSection();

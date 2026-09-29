@@ -5617,7 +5617,7 @@ Click whenever main put it in `options`, preselected when Claude asked for it ("
 (`components/computer/AccessibilityAction.tsx`) is the one button that sends `computer.requestPermission('accessibility')`, only on the
 owner's click: in the card (under the matrix, while Click is the level shown and `ComputerState.click` is `accessibility`), in the chip's
 popover (a session that may click), in Settings (the Accessibility cell — "Granted to the helper", "Not granted: Claude can look but not
-click", an older helper's sentence — and a full-width action row under it) and in setup's step 2 (an **optional** card: setup is done
+click", an older helper's or unclosed fuses' sentence with no action row — and a full-width action row under it) and in setup's step 2 (an **optional** card: setup is done
 without it). `clickBlocker(state)` reads `ComputerState.click`; `helper` and `fuses` get their sentence and no button. The tool rows
 (`@shared/computer` `computerTarget` / `computerMeta` / `computerNotice`, through `@shared/transcript/tools`, so the phone says the same):
 a click row's target is the answer's own first words ("Clicked “Continue” in Preview", "Double-clicked in Finder", "Scrolled in Preview",

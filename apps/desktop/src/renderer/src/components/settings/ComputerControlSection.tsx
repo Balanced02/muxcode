@@ -245,8 +245,8 @@ function helperCell(state: ComputerState): { tone: Tone; title: string; detail: 
 
 /**
  * The helper's Accessibility (Phase C: clicking needs it; setup does not): granted to the helper; or not yet, with the one button that asks
- * macOS for it — for MuxCode Computer Helper, never MuxCode; or what else stands in the way of a click (an older helper). Known only while
- * the helper runs.
+ * macOS for it — for MuxCode Computer Helper, never MuxCode; or what else stands in the way of a click (an older helper, this MuxCode's
+ * fuses), in its sentence and with no button, as the card and setup say it (ARCHITECTURE §5.21). Known only while the helper runs.
  */
 function accessibilityCell(state: ComputerState): { tone: Tone; detail: string; grant?: boolean } {
   const blocker = clickBlocker(state);
@@ -255,7 +255,8 @@ function accessibilityCell(state: ComputerState): { tone: Tone; detail: string; 
       ? { tone: 'warn', detail: 'Granted, but macOS doesn’t let the helper click yet', grant: true }
       : { tone: 'warn', detail: 'Not granted: Claude can look but not click', grant: true };
   }
-  if (blocker === 'helper') return { tone: 'warn', detail: CLICK_BLOCKER_TEXT.helper };
+  // Before Accessibility is looked at (guard.ts clickReadiness): whatever it reads, Claude can't click, and granting it changes nothing.
+  if (blocker === 'helper' || blocker === 'fuses') return { tone: 'warn', detail: CLICK_BLOCKER_TEXT[blocker] };
   if (state.accessibility === 'granted') return { tone: 'ok', detail: 'Granted to the helper: Claude can click in the apps you allow' };
   if (state.helper.phase !== 'ready') return { tone: 'neutral', detail: 'Needed to click; known once the helper runs' };
   return { tone: 'warn', detail: 'Not granted: Claude can look but not click', grant: true };
@@ -270,6 +271,9 @@ function StatusGrid({ state }: { state: ComputerState }) {
     : ['neutral', 'Screen Recording', 'Known once the helper runs'];
   const access = accessibilityCell(state);
   const refusals = state.helper.peerRefusals ?? 0;
+  // A packaged MuxCode clicks only on its OWN reading of its fuses (guard.ts fusesAllowInput); `state.fuses` also takes the helper's
+  // (fuses.ts combineFuses). Its own read failing while the helper's reads closed is not "closed" here: it is what main couldn't read.
+  const fuses = clickBlocker(state) === 'fuses' && state.fuses === 'closed' ? 'unknown' : state.fuses;
   return (
     <div className="grid grid-cols-3" data-testid="computer-status">
       <Cell tone={helper.tone} title={helper.title} detail={helper.detail} testId="computer-status-helper" />
@@ -296,13 +300,13 @@ function StatusGrid({ state }: { state: ComputerState }) {
         className="border-t border-border-soft"
       />
       <Cell
-        tone={state.fuses === 'closed' ? 'ok' : state.fuses === 'open' ? 'warn' : 'neutral'}
-        icon={state.fuses === 'closed' ? ShieldCheck : state.fuses === 'open' ? ShieldAlert : undefined}
-        title={state.fuses === 'closed' ? 'Electron fuses closed' : state.fuses === 'open' ? 'Electron fuses open' : 'Electron fuses'}
+        tone={fuses === 'closed' ? 'ok' : fuses === 'open' ? 'warn' : 'neutral'}
+        icon={fuses === 'closed' ? ShieldCheck : fuses === 'open' ? ShieldAlert : undefined}
+        title={fuses === 'closed' ? 'Electron fuses closed' : fuses === 'open' ? 'Electron fuses open' : 'Electron fuses'}
         detail={(
           <>
-            {state.fuses === 'closed' ? 'Another program can’t start MuxCode as Node or open its debugger to pose as it.'
-              : state.fuses === 'open' ? 'MuxCode’s fuses are open: another program could pose as MuxCode. A packaged build closes them.'
+            {fuses === 'closed' ? 'Another program can’t start MuxCode as Node or open its debugger to pose as it.'
+              : fuses === 'open' ? 'MuxCode’s fuses are open: another program could pose as MuxCode. A packaged build closes them.'
               : 'MuxCode couldn’t read them from its own app.'}
             {refusals > 0 && <span className="mt-1 block text-warning-text" data-testid="computer-peer-refusals">The helper turned away {plural(refusals, 'connection')} from something other than MuxCode.</span>}
           </>

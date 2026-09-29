@@ -1610,8 +1610,9 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   - **Five status cells** (12.5/600 over 11 `text-3`, a `success` / `warning` / `error` / dashed `text-3` icon): **Helper running** ("MuxCode
     Computer Helper 1.0, signed", "Test helper"); **Screen Recording** "Granted to the helper"; **Accessibility** — the helper's — `success`
     "Granted to the helper: Claude can click in the apps you allow", `warning` "Not granted: Claude can look but not click" (or "Granted, but
-    macOS doesn't let the helper click yet"), `warning` for an older helper ("This computer helper can't click…"), neutral "Needed to click;
-    known once the helper runs"; when it can be granted, a full-width row under the first three cells (`computer-accessibility-action`, a
+    macOS doesn't let the helper click yet"), `warning` for an older helper ("This computer helper can't click…") or a packaged MuxCode
+    whose own fuses don't read closed ("This MuxCode can't click: its Electron fuses aren't closed…") — their sentence and no grant row,
+    whatever Accessibility reads —, neutral "Needed to click; known once the helper runs"; when it can be granted, a full-width row under the first three cells (`computer-accessibility-action`, a
     `warning-soft` wash): "Grant it to **MuxCode Computer Helper** — never to MuxCode. macOS asks, then opens Privacy & Security ›
     Accessibility: switch the helper on there." and a small secondary **Grant Accessibility to the helper ↗**; **MuxCode holds neither** "So
     no command Claude runs inherits them" — `error` "MuxCode holds Screen Recording" if it
@@ -1619,7 +1620,7 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
     runs): **Electron fuses closed** "Another program can't start MuxCode as Node or open its debugger to pose as it." — what every
     packaged build shows —, `warning` **Electron fuses open** "MuxCode's fuses are open: another program could pose as MuxCode. A
     packaged build closes them." (the dev and E2E Electron), or a neutral **Electron fuses** "MuxCode couldn't read them from its own
-    app."; with "The helper turned away 2 connections from something other than MuxCode." when any.
+    app." (also when only the helper read them closed while they stop MuxCode clicking: main clicks on its own reading); with "The helper turned away 2 connections from something other than MuxCode." when any.
   - **Where the helper lives** (`computer-helper-location`, `data-install`; absent for the test helper): a folder icon (`error` when
     something else is there), 12.5/600 "Where the helper lives", the mono path `~/Applications/MuxCode Computer Helper.app` (selectable),
     and 11 `text-3` by install state — installed "Installed. An app of its own, outside MuxCode, so macOS names it — not MuxCode — in its
