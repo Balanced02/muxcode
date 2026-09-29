@@ -1,7 +1,8 @@
 // The notifications service (docs/ARCHITECTURE.md §5.8b): what MuxCode says out loud when the owner is not watching the window.
 //
 // Three events reach it — a session needs approval, a turn finished, a usage limit or an error — and it decides *whether* to show
-// one, *what it says* and *which sound* it makes, from Settings › Notifications and whether a MuxCode window is focused. It also
+// one, *what it says* and *which sound* it makes, from Settings › Notifications and whether the window holding that session is focused
+// (with session windows, §5.10: the session's own window, else the main window). It also
 // owns the dock badge: the number of sessions with a card waiting for the owner, plus one bounce when a new one arrives.
 //
 // No electron import here (SessionManager and its tests load this in plain node): index.ts passes the Electron pieces in, so the
@@ -98,13 +99,21 @@ export interface ElectronNotificationApi {
   BrowserWindow: { getFocusedWindow(): unknown | null; getAllWindows(): { isDestroyed(): boolean; show(): void; focus(): void }[] };
   /** `app.dock`, which exists on macOS only. Without it there is no badge and no bounce, and everything else still works. */
   dock?: { setBadge(text: string): void; bounce(type?: 'critical' | 'informational'): number };
+  /**
+   * The focused app window holds this session (§5.10 session windows: its own window when it is out, else the main window). Without it,
+   * any focused window counts, as before session windows.
+   */
+  focusedHolds?(conversationId: string): boolean;
 }
 
 export interface NotificationServiceOptions {
   /** The current AppSettings; read at every event so a change takes effect without a restart. */
   settings: () => AppSettings;
-  /** True while a MuxCode window has focus. */
-  focused: () => boolean;
+  /**
+   * True while the window that holds `conversationId` has the focus (§5.10: its own window, else the main window); with no session, while
+   * any MuxCode window has it. With no session windows open the main window holds every session, so this is "MuxCode is focused".
+   */
+  focused: (conversationId?: string) => boolean;
   /**
    * Shows one notification; its click focuses the app. `false` means the OS would not show it at all, which is what lets the
    * Settings "Test" button say why nothing happened instead of looking broken.
@@ -217,7 +226,7 @@ export function createNotificationService(o: NotificationServiceOptions): Notifi
   const fire = (n: SessionNotification, o2: { force?: boolean; sound?: string | null } = {}): void => {
     try {
       const settings = o.settings();
-      if (!o2.force && !shouldNotify(n.kind, settings, o.focused())) return;
+      if (!o2.force && !shouldNotify(n.kind, settings, o.focused(n.conversationId || undefined))) return;
       // `sound` in hand means the owner is choosing one in Settings: ring *that*, not the one saved a moment ago.
       const sound = 'sound' in o2 ? (o2.sound ?? null) : soundFor(n.kind, settings);
       o.show({ kind: n.kind, conversationId: n.conversationId, title: notificationTitle(n), body: n.body, sound, ...(n.routineId ? { routineId: n.routineId } : {}) });
@@ -323,8 +332,9 @@ export function launchNotificationTarget(launchInfo: unknown): NotificationTarge
 }
 
 /**
- * The Electron side: shows a native notification and, when one is clicked, focuses the app and calls `onClick` with what it opens
- * (notificationTarget).
+ * The Electron side: shows a native notification and, when one is clicked, calls `onClick` with what it opens (notificationTarget),
+ * which raises the window that holds it (§5.10: never an arbitrary first window, which could switch desktops twice). A notification
+ * with nowhere to go (the Settings "Test" sample) only brings the app forward.
  *
  * Every notification it shows is HELD until it is clicked or fails. Electron forgets a Notification object's `click` once the object
  * is garbage collected — the notification can stay in Notification Center, and clicking it then only brings the app forward. There is
@@ -345,10 +355,13 @@ export function electronNotificationHost(
     const release = () => void held.delete(note);
     note.on('click', () => {
       release();
+      if (target && onClick) {
+        onClick(target);
+        return;
+      }
       const win = electron.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());
       win?.show();
       win?.focus();
-      if (target) onClick?.(target);
     });
     note.on('close', release);
     note.on('failed', release);
@@ -356,7 +369,8 @@ export function electronNotificationHost(
   let restored = false;
 
   return {
-    focused: () => !!electron.BrowserWindow.getFocusedWindow(),
+    focused: (conversationId) =>
+      conversationId !== undefined && electron.focusedHolds ? electron.focusedHolds(conversationId) : !!electron.BrowserWindow.getFocusedWindow(),
     show(n) {
       if (!electron.Notification.isSupported()) return false;
       const target = notificationTarget(n);

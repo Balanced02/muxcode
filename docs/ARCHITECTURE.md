@@ -3118,8 +3118,15 @@ archives a session can still find it again.
 
 What MuxCode says out loud when the owner is not watching the window, so a session that needs them does not sit waiting. The module
 has no `electron` import (SessionManager and its tests load it in plain node): `index.ts` passes the Electron pieces in as
-`electronNotificationHost({ Notification, BrowserWindow, dock: app.dock })`, and `services.ts` builds the service with the same
-`settings()` everything else reads.
+`electronNotificationHost({ Notification, BrowserWindow, dock: app.dock, focusedHolds }, (target) => windows.openTarget(target))`, and
+`services.ts` builds the service with the same `settings()` everything else reads.
+
+**Quiet only in the window that holds the session** (§5.10 session windows, owner decision 5). "Focused" is asked per event:
+`NotificationServiceOptions.focused(conversationId?)` is true while the window holding that session has the focus — its own window
+when it is out, else the main window (`focusedHolds(id)`: `registry.hostOwner(id)` is the focused app window) — and, for an event with
+no session, while any MuxCode window has it. With no session window open the main window holds every session, so nothing changes; with
+one on Desktop 2, working in it still tells you about the sessions in main, and a focused main still tells you about the popped one.
+Approvals notify whatever has the focus, as before.
 
 **The build must sign the app, or none of this works.** macOS keys notification permission to the **code-signing identifier**,
 not to `CFBundleIdentifier`, and it will not register an app whose signature does not verify. `mac.identity: null` in
@@ -3159,7 +3166,8 @@ export function notificationId(target: NotificationTarget | undefined, unique: s
 export function targetFromNotificationId(id: string): NotificationTarget | undefined;              // the inverse; undefined for another app's or an "app" id
 export function notificationGroup(target: NotificationTarget): string;                             // "session:<id>" | "routine:<routineId>": the Notification Center thread
 export function launchNotificationTarget(launchInfo: unknown): NotificationTarget | undefined;     // app 'ready' launchInfo → the click that launched the app
-export type NotificationHost = Pick<NotificationServiceOptions, 'focused' | 'show' | 'badge' | 'bounce'>;
+export type NotificationHost = Pick<NotificationServiceOptions, 'focused' | 'show' | 'badge' | 'bounce'>;   // focused(conversationId?: string): the window holding it
+// ElectronNotificationApi (additive): focusedHolds?(conversationId): the focused app window holds this session (without it: any focused window)
 export interface NotificationService extends SessionNotifications {
   test(): void;            // Settings › Notifications "Test": the real path, ignoring the `approvals` switch alone
   refresh(): void;         // re-read the settings and bring the dock badge in line
@@ -3217,8 +3225,11 @@ defaulted on with Glass / Tink. `app.testNotification` fires `TEST_NOTIFICATION`
 down the real path with the real sound; it is `never` in the remote policy, as is the whole `notifications` settings group — a phone
 must not decide what a Mac it is not sitting at chimes about.
 
-**Clicking one** shows the window and sends `{ type: 'session.open', conversationId }` to it, queued by `index.ts` until the page has
-loaded (a window re-created by the click starts empty); `index.ts` `openNotificationTarget` does it for every path below. A routine's
+**Clicking one** raises the window that holds its session (`windows.openTarget` → `focusHost`, §5.10: the session's own window when it
+is out, which is only raised and never opened a second time in main, else the main window, made again if it was closed) and, when
+that is the main window, sends it `{ type: 'session.open', conversationId }`, queued until the page has loaded (a window re-created by
+the click starts empty); it does it for every path below. The host no longer shows and focuses "the first window" before that: with session windows that could
+switch desktops twice. Only a notification with nowhere to go (the Settings sample) brings the app forward that way. A routine's
 notice with no session (skipped, or failed before its session existed, §5.17) carries `SessionNotification.routineId` and sends
 `{ type: 'routines.open', routineId }`: the renderer sets the Runs tab's filter to that routine (a filter left from earlier must not hide
 the run) and shows Routines › Runs, where the run is listed with its reason. The Settings "Test" sample has neither and only focuses the
@@ -3686,7 +3697,7 @@ walks `IPC_CHANNELS`):
 
 **Bootstrap and lifecycle** (`index.ts`):
 - `app.setName('MuxCode')`, `app.setPath('userData', MUXCODE_USER_DATA)` and the single-instance lock stay first; a second instance
-  shows (or re-creates) the main window.
+  raises the window used last (below).
 - Tool images (§5.8): `protocol.registerSchemesAsPrivileged` registers `muxcode-image` (standard, secure, **corsEnabled**) before ready;
   `whenReady` installs `protocol.handle('muxcode-image', …)` on the default session, which first answers `snapshot/<id>.jpg` from
   `services.pageSnapshots` (`snapshotResponse`, §5.8f: CORS for the app's own origin only), then serves `services.toolImages.fileFor(url)`
@@ -3720,7 +3731,13 @@ walks `IPC_CHANNELS`):
   after a relaunch every session is in the main window (the owner's decision). Links open externally through the same scheme
   check; the page never navigates away. Renderer permission requests and checks are denied (`session.defaultSession`
   permission handlers) except `clipboard-sanitized-write`; notifications and the clipboard go through main.
-- `window-all-closed` keeps the app running on macOS; `activate` (Dock click) shows the main window or re-creates it after it was closed.
+- `window-all-closed` keeps the app running on macOS. `activate` (a Dock click) goes to `windows.activate()`: the main window is made
+  when it does not exist and shown when no MuxCode window is visible and unminimised (`dockClickShowsMain`), else nothing happens, so a
+  click never pulls the owner to a window on another desktop. macOS's own `hasVisibleWindows` is not read: computer control's overlays
+  are visible panels on every desktop and would make it true with no MuxCode window open (a unit test reads index.ts to hold both). A
+  second instance goes to `windows.secondInstance()`: the window focused last (`registry.lastFocused`) is raised, else the main window
+  (made when closed). A notification that launched the app (`launchNotificationTarget`) is opened through `windows.openTarget` once the
+  main window exists.
 - **The quit sequence** (`quitSequence.ts`, pure: `index.ts` hands it `app.quit`, the windows and the services' dispose, and wires
   `before-quit`, `will-quit` and every window's `will-prevent-unload` to it). **Nothing stops until the quit can no longer be called off.**
   Every way to quit runs one order in Electron 44, checked against the real binary with a scratch app logging each event: ⌘Q and the app
@@ -3787,7 +3804,7 @@ walks `IPC_CHANNELS`):
 - **An isolated instance never activates MuxCode** (`NEVER_ACTIVATE`: `MUXCODE_HOME` in an unpackaged build, which every E2E launch is):
   every window — the main window and each session window, all made by `createAppWindow` — is shown with `showInactive()` rather than
   `show()` (on macOS `show()` activates the app and the window takes the keyboard), a raised window (`focusHost`) is only shown inactive,
-  and `showMainWindow` — `activate`, a second instance, a notification click, and a menu action with no focused window, which in a test
+  and `showMainWindow` / `focusHost` — `activate`, a second instance, a notification click, and a menu action with no focused window, which in a test
   run is every one — shows a hidden window inactive and never calls `focus()`. So a test run never takes the keyboard from the app the
   owner is typing in (it was the frontmost app in 14 of 27 samples of journey 22 before). Nothing in a journey needs the OS focus:
   Playwright drives the page over CDP and turns on `Emulation.setFocusEmulationEnabled` for every page it attaches (playwright-core
@@ -3937,13 +3954,16 @@ export const LOAD_WATCHDOG_MS = 15_000; export const RECORD_SAVE_DEBOUNCE_MS = 5
 export const MAIN_RELOAD_DELAY_MS = 500; export const MAIN_RELOADS_MAX = 3; export const MAIN_RELOAD_WINDOW_MS = 60_000;
 export interface ManagedWindow { owner: string /* String(webContents.id) */; isDestroyed; isVisible; isMinimized; isMaximized; isFullScreen;
   show; showInactive; focus; restore; close; destroy; getBounds; getNormalBounds; setDocumentEdited(edited); reload() /* webContents */;
-  send(e: MuxEvent) }
+  setFocusable(focusable); send(e: MuxEvent) }
 export type WindowSpec = { kind: 'main'; show: ShowMode } | { kind: 'session'; conversationId; hash; bounds; maximized; title; show };
 export interface WindowManagerDeps { createWindow(spec: WindowSpec, hooks: AppWindowHooks): ManagedWindow; neverActivate: boolean;
   quitPhase(): QuitPhase; services(): { releaseOwner; parkTerminals; windowsList } | undefined;
   describe(id): { title: string; project?: string } | undefined; cursor(): Point; workAreas(): Rect[];
   records: { session(id); lastSize(); saveSession(record); saveMain(frame) };   // window-state.json, each kind its own part
-  mainLoaded?(win): void /* the startup notices */; now?; timers?; log? }
+  mainLoaded?(win): void /* the startup notices */; keepDesktopOnClose?: boolean; now?; timers?; log? }
+export const CLOSE_REFOCUS_DELAY_MS = 150;
+export type OpenTarget = { kind: 'session'; conversationId: string } | { kind: 'routines'; routineId?: string };
+export function dockClickShowsMain(mainOpen: boolean, windows: { isVisible(); isMinimized() }[]): boolean;   // no main, or nothing on screen
 export function createWindowManager(deps: WindowManagerDeps): WindowManager;
 export interface WindowManager { registry: WindowRegistry; binding: WindowsBinding /* ElectronBindings.windows */;
   main(): ManagedWindow | null; windows(): ManagedWindow[]; windowOf(owner): ManagedWindow | undefined; createMain(): ManagedWindow;
@@ -3951,7 +3971,10 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   deliver(win, e: MuxEvent): void;               // held until the window's page has loaded; dropped with the window
   isLoaded(win): boolean;
   focusHost(conversationId, hash?): boolean;     // an explicit act: raise the session's host at `hash`
-  saveFrames(): void }                           // before a quit asks: every window's frame, each kind into its own part
+  saveFrames(): void;                            // before a quit asks: every window's frame, each kind into its own part
+  openTarget(target: OpenTarget): void;          // a notification click, a launch click: the session's host raised, or Runs in main
+  activate(): void;                              // a Dock click (dockClickShowsMain)
+  secondInstance(): void }                       // the window focused last, raised; else the main window
 ```
 - **One factory** (`createAppWindow`). The main window and a session window get the same hardening, so a session window can never miss a
   piece: the sandboxed preload (context isolation, no node integration, no spellcheck), the hidden-inset title bar with the traffic
@@ -4012,6 +4035,16 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   window is only shown inactive, never focused. The renderer follows `window.navigate` like any hash (lib/bootstrap.ts: the router parses
   it, and a route it does not know, or onboarding, is not followed); main has already checked it (`sessionRouteHash`, `assertAppRoute`).
 - **`setEdited`** marks the calling window's close button (`setDocumentEdited`); **`hostOwner`** is the registry's.
+- **The Dock, a second launch, a notification and the tray** (`activate`, `secondInstance`, `openTarget`): see Bootstrap and §5.8b.
+  `openTarget` raises the session's host (`focusHost`) for a session, and brings main forward with `routines.open` for a routine's
+  notice. The tray's "Show session…" (§5.21) is `focusHost`.
+- **Closing without a desktop jump** (`keepDesktopOnClose`, off; the owner's spike decides, owner-checklist S11). When the key window
+  closes, AppKit makes another window of the app key, and with "When switching to an application, switch to a Space with open windows"
+  that can move the owner to that window's desktop. With the option on, every other MuxCode window is `setFocusable(false)` while a
+  session window closes (at its `close`), and made focusable again `CLOSE_REFOCUS_DELAY_MS` (150 ms) after it has gone, at once if its
+  page refused to close; never during a quit. It is off because its cost is certain and its benefit unverified: after a close on the
+  same desktop no MuxCode window has the focus. `index.ts` turns it on only in a build from the checkout with
+  `MUXCODE_KEEP_DESKTOP_ON_CLOSE=1`.
 
 **Git binary** (`git/gitBinary.ts`): candidates are the captured login-shell `PATH` entries in order, then `/opt/homebrew/bin`,
 `/usr/local/bin`, `/usr/bin`; the first executable `git` that is not Apple's `/usr/bin/git` stub (also through a symlink) wins. With only
@@ -6402,7 +6435,8 @@ card is `OVER_STOP_BAR`; the collapsed rect again once the pointer left. When th
 page drops it with no "left"), that window goes back to click-through (the review's finding 7). Other displays pass clicks through
 throughout. Main sends the helper `setOverlays {windowIds, stopBar}` (window numbers from
 `getMediaSourceId()`); the helper's `overlayCheck` warns once if an overlay is not hidden from capture. The "👁 Claude" menu-bar item
-(`Tray` with a title; "Stop Claude", "Show session…" — the one explicit way computer control brings MuxCode forward) shows with it.
+(`Tray` with a title; "Stop Claude", "Show session…" — the one explicit way computer control brings MuxCode forward, to the window that
+holds the session: `windows.focusHost`, §5.10) shows with it.
 `MUXCODE_COMPUTER_OVERLAY=hidden` (unpackaged only; E2E) keeps the windows off screen with their pages painting.
 
 **Stop.** The chip, the Stop pill, the menu-bar item, Settings, a phone (`computer.stop`, audited as `phone:<deviceId>`) and **Esc twice

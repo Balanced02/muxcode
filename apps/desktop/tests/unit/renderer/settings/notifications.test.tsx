@@ -70,7 +70,7 @@ describe('Settings › Notifications', () => {
 
     // The one exception the owner should not have to discover, and the two silences that otherwise read as a bug.
     expect(screen.getByTestId('notify-approvals').textContent).toContain('also notifies while MuxCode is open');
-    expect(section().textContent).toContain('MuxCode stays quiet while one of its windows is focused');
+    expect(section().textContent).toContain('MuxCode stays quiet about a session while you are in the window that holds it');
     expect(section().textContent).toContain('Background tasks never notify');
   });
 

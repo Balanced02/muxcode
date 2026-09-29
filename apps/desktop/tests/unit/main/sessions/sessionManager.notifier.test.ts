@@ -203,6 +203,7 @@ describe('the Electron host', () => {
   function fakeElectron(o: {
     focused?: boolean; supported?: boolean; dock?: boolean; removeGroup?: (groupId: string) => void;
     history?: () => Promise<{ id: string; on(event: string, cb: () => void): unknown }[]>;
+    focusedHolds?: (conversationId: string) => boolean;
   } = {}) {
     const made: Made[] = [];
     const notes: Handlers[] = [];   // one per notification shown, in order: its listeners by event
@@ -220,6 +221,7 @@ describe('the Electron host', () => {
       } as any, { isSupported: () => o.supported !== false, ...(o.history ? { getHistory: o.history } : {}), ...(o.removeGroup ? { removeGroup: o.removeGroup } : {}) }),
       BrowserWindow: { getFocusedWindow: () => (o.focused ? win : null), getAllWindows: () => [win] },
       ...(o.dock === false ? {} : { dock: { setBadge: (t: string) => void badges.push(t), bounce: (t?: string) => (bounces.push(t ?? ''), 1) } }),
+      ...(o.focusedHolds ? { focusedHolds: o.focusedHolds } : {}),
     };
     return { api, made, notes, badges, bounces, win };
   }
@@ -242,14 +244,40 @@ describe('the Electron host', () => {
     expect(electronNotificationHost(fakeElectron({ focused: true }).api).focused()).toBe(true);
   });
 
-  it('focuses the window on click and asks for that session', () => {
+  it('asks for that session on click, and leaves raising a window to whoever holds it (§5.10: never an arbitrary first window)', () => {
     const e = fakeElectron();
     const onClick = vi.fn();
     electronNotificationHost(e.api, onClick).show(shown());
     e.notes[0]!.click!();
-    expect(e.win.show).toHaveBeenCalled();
-    expect(e.win.focus).toHaveBeenCalled();
     expect(onClick).toHaveBeenCalledWith({ kind: 'session', conversationId: 'conv-1' });
+    expect(e.win.show).not.toHaveBeenCalled();
+    expect(e.win.focus).not.toHaveBeenCalled();
+  });
+
+  it('is quiet about a session only while the window that holds it is focused (§5.10 session windows)', () => {
+    const holds = new Set(['conv-main']);   // the focused window holds conv-main; conv-out is out in a window of its own
+    const e = fakeElectron({ focused: true, focusedHolds: (id) => holds.has(id) });
+    const host = electronNotificationHost(e.api);
+    expect(host.focused('conv-main')).toBe(true);
+    expect(host.focused('conv-out')).toBe(false);
+    expect(host.focused()).toBe(true);   // no session: any focused window
+    // Without the registry's answer (a host built before session windows): any focused window, as before.
+    expect(electronNotificationHost(fakeElectron({ focused: true }).api).focused('conv-out')).toBe(true);
+    // The service asks about the event's own session.
+    const asked: (string | undefined)[] = [];
+    const service = createNotificationService({
+      settings: () => settingsWith(NOTIFICATION_DEFAULTS), focused: (id) => (asked.push(id), holds.has(id ?? '')), show: () => true,
+    });
+    const shownNow: string[] = [];
+    const counting = createNotificationService({
+      settings: () => settingsWith(NOTIFICATION_DEFAULTS), focused: (id) => holds.has(id ?? ''), show: (n) => void shownNow.push(n.conversationId),
+    });
+    service.notify({ kind: 'turn', conversationId: 'conv-out', body: TURN_DONE_BODY });
+    service.notify({ kind: 'turn', conversationId: '', body: TURN_DONE_BODY });
+    expect(asked).toEqual(['conv-out', undefined]);
+    counting.notify({ kind: 'turn', conversationId: 'conv-main', body: TURN_DONE_BODY });
+    counting.notify({ kind: 'turn', conversationId: 'conv-out', body: TURN_DONE_BODY });
+    expect(shownNow).toEqual(['conv-out']);
   });
 
   it("a routine's notice with no session opens Routines › Runs for that routine; one with nowhere to go only focuses the app", () => {
@@ -261,9 +289,11 @@ describe('the Electron host', () => {
     expect(e.made.map((m) => [m.id, m.groupId])).toEqual([['muxcode:routines:routine-pr:n1', 'routine:routine-pr'], ['muxcode:app:n2', undefined]]);
     e.notes[0]!.click!();
     expect(onClick).toHaveBeenCalledWith({ kind: 'routines', routineId: 'routine-pr' });
+    expect(e.win.focus).not.toHaveBeenCalled();   // the target decides which window comes forward
     onClick.mockClear();
     e.notes[1]!.click!();
-    expect(e.win.focus).toHaveBeenCalledTimes(2);
+    expect(e.win.show).toHaveBeenCalledTimes(1);
+    expect(e.win.focus).toHaveBeenCalledTimes(1);
     expect(onClick).not.toHaveBeenCalled();
   });
 

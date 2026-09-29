@@ -42,6 +42,7 @@ class FakeWin implements ManagedWindow {
   getNormalBounds(): Rect { return this.getBounds(); }
   setDocumentEdited() {}
   reload() { this.calls.push('reload'); }
+  setFocusable() {}
   send(e: MuxEvent) { this.sent.push(e); }
   close() {
     this.hooks.closing();

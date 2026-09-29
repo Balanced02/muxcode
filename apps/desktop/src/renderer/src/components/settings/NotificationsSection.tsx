@@ -71,7 +71,8 @@ export function NotificationsSection({ settings }: { settings: AppSettings }) {
         />
         <div className="px-4 py-3.5">
           <p className="text-[11.5px] leading-relaxed text-text-3">
-            Apart from a session needing you, MuxCode stays quiet while one of its windows is focused — you are already looking.
+            Apart from a session needing you, MuxCode stays quiet about a session while you are in the window that holds it — the main
+            window, or the session's own window — because you are already looking.
             Background tasks never notify: a sub-agent finishing is not something to come back for.
           </p>
         </div>

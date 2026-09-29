@@ -9,7 +9,8 @@ import type { QuitPhase } from '../../../../src/main/quitSequence';
 import type { MainWindowFrame, Rect, SessionWindowRecord } from '../../../../src/main/windowState';
 import type { AppWindowHooks } from '../../../../src/main/windows/appWindow';
 import {
-  createWindowManager, LOAD_WATCHDOG_MS, RECORD_SAVE_DEBOUNCE_MS, type ManagedWindow, type WindowManager, type WindowSpec,
+  CLOSE_REFOCUS_DELAY_MS, createWindowManager, dockClickShowsMain, LOAD_WATCHDOG_MS, RECORD_SAVE_DEBOUNCE_MS, type ManagedWindow, type WindowManager,
+  type WindowSpec,
 } from '../../../../src/main/windows/manager';
 
 const DISPLAY: Rect = { x: 0, y: 25, width: 1728, height: 1080 };
@@ -41,6 +42,8 @@ class FakeWin implements ManagedWindow {
   getNormalBounds() { return { ...this.bounds }; }
   setDocumentEdited(edited: boolean) { this.calls.push(`edited:${edited}`); }
   reload() { this.calls.push('reload'); }
+  focusable = true;
+  setFocusable(focusable: boolean) { this.calls.push(`focusable:${focusable}`); this.focusable = focusable; }
   send(e: MuxEvent) { this.sent.push(e); }
   /** The red button: close, then the page's beforeunload, then (unless it refuses) the window goes. */
   close() {
@@ -69,7 +72,7 @@ class FakeWin implements ManagedWindow {
   page(reason: PageGoneReason) { this.hooks.pageGone(reason); }
 }
 
-function world(o: { neverActivate?: boolean; records?: SessionWindowRecord[]; cursor?: { x: number; y: number } } = {}) {
+function world(o: { neverActivate?: boolean; records?: SessionWindowRecord[]; cursor?: { x: number; y: number }; keepDesktopOnClose?: boolean } = {}) {
   const made: FakeWin[] = [];
   const log: string[] = [];
   const saved: { main: MainWindowFrame[]; sessions: SessionWindowRecord[] } = { main: [], sessions: [] };
@@ -105,6 +108,7 @@ function world(o: { neverActivate?: boolean; records?: SessionWindowRecord[]; cu
       return win;
     },
     neverActivate: o.neverActivate ?? false,
+    ...(o.keepDesktopOnClose ? { keepDesktopOnClose: true } : {}),
     quitPhase: () => phase,
     services: () => (state.services ? services : undefined),
     describe: (id) => (id === 'conv-1' ? { title: 'Fix flaky login test', project: 'Harbor' } : id === 'conv-2' ? { title: 'Berth booking' } : undefined),
@@ -466,6 +470,107 @@ describe('how the session comes back', () => {
     main.page('crash');
     w.advance(1_000);
     expect(main.calls).not.toContain('reload');
+  });
+});
+
+describe('the Dock, a second launch and a notification click (never pulling you to another desktop for nothing)', () => {
+  it('a Dock click makes the main window when it does not exist, shows it when no MuxCode window is on screen, and else does nothing', async () => {
+    const vis = (visible: boolean, minimized = false) => ({ isVisible: () => visible, isMinimized: () => minimized });
+    expect(dockClickShowsMain(false, [vis(true)])).toBe(true);
+    expect(dockClickShowsMain(true, [vis(false), vis(true, true)])).toBe(true);
+    expect(dockClickShowsMain(true, [vis(false), vis(true)])).toBe(false);
+
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    main.calls.length = 0;
+    win.calls.length = 0;
+    // A session window on screen (on another desktop, maybe): a Dock click leaves every window where it is.
+    main.visible = false;
+    w.m.activate();
+    expect([...main.calls, ...win.calls]).toEqual([]);
+    // Nothing on screen: main is shown.
+    win.minimized = true;
+    w.m.activate();
+    expect(main.calls).toEqual(['show', 'focus']);
+    // No main window at all: one is made, even with a session window on screen.
+    main.close();
+    win.minimized = false;
+    w.m.activate();
+    expect(w.m.main()).not.toBeNull();
+  });
+
+  it('a second launch raises the window used last, else the main window', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    main.calls.length = 0;
+    win.calls.length = 0;
+    w.m.secondInstance();
+    expect(main.calls).toEqual(['focus']);   // nothing focused yet: main
+    win.hooks.focused();
+    main.calls.length = 0;
+    w.m.secondInstance();
+    expect(win.calls).toEqual(['focus']);
+    expect(main.calls).toEqual([]);
+    win.close();
+    w.m.secondInstance();
+    expect(main.calls).toEqual(['focus']);
+  });
+
+  it('a notification click (or the tray) raises the window that holds its session, and a routine’s opens Runs in main', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    main.calls.length = 0;
+    main.sent.length = 0;
+    w.m.openTarget({ kind: 'session', conversationId: 'conv-1' });
+    expect(win.calls).toContain('focus');
+    expect(main.calls).toEqual([]);                 // never opened a second time in main
+    expect(main.sent.filter((e) => e.type === 'session.open')).toEqual([]);
+    w.m.openTarget({ kind: 'session', conversationId: 'conv-2' });
+    expect(main.calls).toEqual(['focus']);
+    expect(main.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-2' });
+    w.m.openTarget({ kind: 'routines', routineId: 'routine-pr' });
+    w.m.openTarget({ kind: 'routines' });
+    expect(main.sent.filter((e) => e.type === 'routines.open')).toEqual([{ type: 'routines.open', routineId: 'routine-pr' }, { type: 'routines.open' }]);
+    expect(win.sent.filter((e) => e.type === 'routines.open')).toEqual([]);
+  });
+
+  it('keepDesktopOnClose (off unless asked for): no other window may become key while a session window closes', async () => {
+    const off = world();
+    const main0 = off.main();
+    await off.m.binding.popOut(main0.owner, 'conv-1', { hash: '#/s/conv-1' });
+    off.session('conv-1').close();
+    off.advance(1_000);
+    expect(off.made.flatMap((x) => x.calls).filter((c) => c.startsWith('focusable'))).toEqual([]);
+
+    const w = world({ keepDesktopOnClose: true });
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    const one = w.session('conv-1');
+    const two = w.session('conv-2');
+    one.close();
+    expect([main.focusable, two.focusable]).toEqual([false, false]);
+    w.advance(CLOSE_REFOCUS_DELAY_MS - 1);
+    expect(main.focusable).toBe(false);
+    w.advance(1);
+    expect([main.focusable, two.focusable]).toEqual([true, true]);
+    // A close its page refuses gives the focus back at once.
+    two.refuse = true;
+    two.close();
+    expect(main.focusable).toBe(true);
+    expect(main.calls.filter((c) => c.startsWith('focusable'))).toEqual(['focusable:false', 'focusable:true', 'focusable:false', 'focusable:true']);
+    // Never during a quit.
+    w.setPhase('asking');
+    two.refuse = false;
+    two.close();
+    expect(main.calls.filter((c) => c.startsWith('focusable'))).toHaveLength(4);
   });
 });
 

@@ -19,6 +19,11 @@
 //   gone          its session was archived or deleted (closeFor): nothing goes back and main is left alone.
 // A crashed main window's page is reloaded after MAIN_RELOAD_DELAY_MS, at most MAIN_RELOADS_MAX times in MAIN_RELOAD_WINDOW_MS; one that
 // keeps crashing is closed (a Dock click makes a new one). Its fresh page takes over whatever waits for it, like any page at boot.
+//
+// Raising a window can switch desktops, so only an act of the owner does it (focusHost: a notification click, the tray's "Show
+// session…", "Show window", Move back). A Dock click makes or shows the main window only when no MuxCode window is on screen at all
+// (activate), and a second launch raises the window the owner used last (secondInstance): neither pulls anyone to another desktop for
+// nothing.
 
 import type { MuxEvent } from '@shared/ipc';
 import type { WindowsList } from '@shared/sessionWindows';
@@ -41,6 +46,21 @@ export const MAIN_RELOAD_DELAY_MS = 500;
 /** …at most this many times within MAIN_RELOAD_WINDOW_MS; a main window that crashes more often is closed instead. */
 export const MAIN_RELOADS_MAX = 3;
 export const MAIN_RELOAD_WINDOW_MS = 60_000;
+/** keepDesktopOnClose: the other windows may take the focus again this long after a session window has closed. */
+export const CLOSE_REFOCUS_DELAY_MS = 150;
+
+/** What a clicked notification opens (sessions/notifier.ts NotificationTarget). */
+export type OpenTarget = { kind: 'session'; conversationId: string } | { kind: 'routines'; routineId?: string };
+
+/**
+ * A Dock click (app 'activate'): the main window is made when it does not exist, and shown when no MuxCode window is on screen (visible
+ * and not minimised). Otherwise nothing: the windows the owner has are where they left them, maybe on another desktop, and a Dock click
+ * must not pull them there. macOS's own `hasVisibleWindows` is not asked: computer control's overlays (§5.21) are visible panels on
+ * every desktop, which would make it true with no MuxCode window open. `windows` are the app's own (never an overlay or a snapshot).
+ */
+export function dockClickShowsMain(mainOpen: boolean, windows: readonly Pick<ManagedWindow, 'isVisible' | 'isMinimized'>[]): boolean {
+  return !mainOpen || !windows.some((w) => w.isVisible() && !w.isMinimized());
+}
 
 /** The part of a BrowserWindow the manager uses (index.ts adapts Electron's). `owner` is String(webContents.id), HandlerScope's key. */
 export interface ManagedWindow {
@@ -61,6 +81,8 @@ export interface ManagedWindow {
   setDocumentEdited(edited: boolean): void;
   /** webContents.reload(): a crashed page comes back. */
   reload(): void;
+  /** Whether macOS may make it the key window (keepDesktopOnClose). */
+  setFocusable(focusable: boolean): void;
   /** One MuxEvent to its page (the manager only calls it once the page has loaded). */
   send(e: MuxEvent): void;
 }
@@ -99,6 +121,15 @@ export interface WindowManagerDeps {
   };
   /** The main window's page finished loading (the startup notices go to it). */
   mainLoaded?(win: ManagedWindow): void;
+  /**
+   * While a session window closes, no other MuxCode window may become the key window (setFocusable(false), put back
+   * CLOSE_REFOCUS_DELAY_MS after it has gone, at once if its page refused to close). Off unless asked for: it stops AppKit making another
+   * MuxCode window key, which with "When switching to an application, switch to a Space with open windows" can move the owner to that
+   * window's desktop, but it also leaves no MuxCode window focused after a close on the same desktop. Whether it is needed is the owner's
+   * to see at the Mac (the P0 spike, owner-checklist S11); index.ts turns it on with MUXCODE_KEEP_DESKTOP_ON_CLOSE=1 in a build from the
+   * checkout.
+   */
+  keepDesktopOnClose?: boolean;
   now?(): number;
   timers?: { set(fn: () => void, ms: number): unknown; clear(timer: unknown): void };
   log?(message: string, err?: unknown): void;
@@ -131,6 +162,12 @@ export interface WindowManager {
   focusHost(conversationId: string, hash?: string): boolean;
   /** Before a quit asks the windows: every window's frame, each kind into its own part of window-state.json. */
   saveFrames(): void;
+  /** A clicked notification (or the tray's "Show session…"): its session's window, raised; a routine's: Routines › Runs in main. */
+  openTarget(target: OpenTarget): void;
+  /** A Dock click (dockClickShowsMain). */
+  activate(): void;
+  /** A second launch of MuxCode: the window the owner used last is raised, else the main window (made when closed). */
+  secondInstance(): void;
 }
 
 export function createWindowManager(deps: WindowManagerDeps): WindowManager {
@@ -164,6 +201,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const gone = new Set<string>();
   /** When the main window's page was last reloaded after a crash (the newest last). */
   const mainReloads: number[] = [];
+  /** keepDesktopOnClose: the windows kept from taking the focus while a session window closes, by the closing window. */
+  const heldFocus = new Map<string, ManagedWindow[]>();
 
   const alive = (w: ManagedWindow | null | undefined): w is ManagedWindow => !!w && !w.isDestroyed();
 
@@ -336,6 +375,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     everLoaded.delete(owner);
     const ending = endings.get(owner);
     endings.delete(owner);
+    if (heldFocus.has(owner)) timers.set(() => giveBackFocus(owner), CLOSE_REFOCUS_DELAY_MS);
     registry.remove(owner);   // windows.changed: the main window takes over what waits
     if (role?.kind !== 'session') return;
     const id = role.conversationId;
@@ -364,6 +404,19 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     const title = d?.title.trim();
     if (!title) return APP_TITLE;
     return d?.project ? `${title} · ${d.project}` : title;
+  };
+
+  /** keepDesktopOnClose: while `closing` closes, the other windows cannot become the key window (see WindowManagerDeps). */
+  const holdFocus = (closing: ManagedWindow): void => {
+    if (!deps.keepDesktopOnClose || deps.quitPhase() !== 'idle' || heldFocus.has(closing.owner)) return;
+    const others = windows().filter((w) => w !== closing);
+    for (const w of others) w.setFocusable(false);
+    heldFocus.set(closing.owner, others);
+  };
+  const giveBackFocus = (closing: string): void => {
+    const others = heldFocus.get(closing);
+    heldFocus.delete(closing);
+    for (const w of others ?? []) if (alive(w)) w.setFocusable(true);
   };
 
   /** Gives up a session window that did not load: it is destroyed, and its session goes back with a notice. */
@@ -416,12 +469,14 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       closing: () => {
         const role = registry.roleOf(owner());
         if (role?.kind === 'session') saveSession(win, role.conversationId);
+        holdFocus(win);
       },
       closed: () => {},
       refused: () => {
         // Its page kept it open (unsaved edits): a "Move back" is called off. An archived session's window stays gone.
         const role = registry.roleOf(owner());
         if (role?.kind === 'session') showOnClose.delete(role.conversationId);
+        giveBackFocus(owner());
       },
       focused: () => registry.noteFocus(owner()),
       frameChanged: () => {
@@ -538,9 +593,28 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     hostOwner: (conversationId) => registry.hostOwner(conversationId),
   };
 
+  const openTarget = (target: OpenTarget): void => {
+    if (target.kind === 'session') {
+      focusHost(target.conversationId);
+      return;
+    }
+    const main = showMainWindow();
+    if (main) deliver(main, { type: 'routines.open', ...(target.routineId ? { routineId: target.routineId } : {}) });
+  };
+
   return {
     registry,
     binding,
+    openTarget,
+    activate() {
+      if (dockClickShowsMain(alive(mainWin), windows())) showMainWindow();
+    },
+    secondInstance() {
+      const last = registry.lastFocused();
+      const win = last !== null ? windowOf(last) : undefined;
+      if (win) raise(win);
+      else showMainWindow();
+    },
     main: () => (alive(mainWin) ? mainWin : null),
     windows,
     windowOf,

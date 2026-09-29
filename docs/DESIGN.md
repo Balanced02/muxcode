@@ -1408,8 +1408,10 @@ that never arrives is indistinguishable from a broken one, and the owner would b
     reading it here.
   - **When a turn finishes** (`notify-turns`): "Claude has stopped and the session is idle, with nothing left to answer."
   - **When a session hits a limit or an error** (`notify-limits`): "An account has run into its 5-hour or weekly limit, or a session stopped with an error."
-- **What stays quiet**, 11.5 `text-3`, directly under the three switches and said once: "Apart from a session needing you, MuxCode stays quiet while one
-  of its windows is focused — you are already looking. Background tasks never notify: a sub-agent finishing is not something to come back for."
+- **What stays quiet**, 11.5 `text-3`, directly under the three switches and said once: "Apart from a session needing you, MuxCode stays quiet about a
+  session while you are in the window that holds it — the main window, or the session's own window — because you are already looking. Background tasks
+  never notify: a sub-agent finishing is not something to come back for." With no session window open, the main window holds every session, so this is
+  "while MuxCode is focused"; working in a session window on another desktop still tells you about the sessions in the main window (§6.20).
 - **Two sounds**, one row each: **Needs you** (`notify-sound-needsyou`, "Plays when a session is waiting for you.") and **Finished**
   (`notify-sound-done`, "Plays when a turn finishes."). Each is a 180 px select listing **Silent** and the macOS system sounds by name
   (`/System/Library/Sounds`, alphabetical: Basso … Tink — the app ships no audio of its own), then a 24 px outlined play button ("Play the Needs you
@@ -1753,6 +1755,12 @@ carries a line of explanation. This section grows as each part is built; what is
   in a minute closes instead, and a click on the Dock icon opens a new one.
 - **Archived or deleted while out** (from any window, or from the phone): its window closes and nothing comes back to the main window. A
   window with unsaved edits stays open instead, and still gives nothing back when it is closed.
+- **Nothing switches your desktop for nothing.** Only an act of yours raises a window on another desktop: a notification you click (it
+  raises the window that holds that session — its own, or the main window — and never opens the session a second time in the main
+  window), the menu-bar item's "Show session…", "Show window", Move back. **A click on the Dock icon** opens the main window only when
+  there is none, or when no MuxCode window is on screen at all; otherwise it leaves every window where it is. **Opening MuxCode again**
+  (a second launch) raises the window you used last. **Notifications** stay quiet about a session only while you are in the window that
+  holds it (§6.16).
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

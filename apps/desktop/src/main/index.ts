@@ -174,6 +174,7 @@ function managed(win: BrowserWindow): ManagedWindow {
     getNormalBounds: () => win.getNormalBounds(),
     setDocumentEdited: (edited) => win.setDocumentEdited(edited),
     reload: () => win.webContents.reload(),
+    setFocusable: (focusable) => win.setFocusable(focusable),
     send: (e) => sendEvent(win, e),
   };
 }
@@ -212,6 +213,9 @@ const windows = createWindowManager({
   mainLoaded: (win) => {
     if (services) sendStartupNotices(win, services);   // the main window only (startupAudience), at every load of its page
   },
+  // The owner's spike (owner-checklist S11): no other MuxCode window may become key while a session window closes. Off unless asked for
+  // in a build from the checkout.
+  keepDesktopOnClose: DEV && process.env.MUXCODE_KEEP_DESKTOP_ON_CLOSE === '1',
 });
 /**
  * Which window hosts which session (windows/registry.ts, §5.10 session windows). The events' audience asks it who is main and which window
@@ -394,10 +398,17 @@ async function startServices(): Promise<Services> {
   const pickOptions: OpenDialogOptions = { properties: ['openDirectory', 'createDirectory'] };
   // Notifications (§5.8b). Only the Electron pieces are passed in — Notification, the focused window, and the dock badge and bounce
   // (macOS only: `app.dock` is undefined elsewhere) — so the decisions themselves stay free of electron and unit-testable.
-  // The window list it sees is the app's own (appWindows): a page-snapshot window is neither a focused app nor one to show.
+  // The window list it sees is the app's own (appWindows): a page-snapshot window is neither a focused app nor one to show. A turn or an
+  // alert stays quiet while the window holding its session is focused (§5.10: its own window, else main), and a click raises that window.
   const notificationHost = electronNotificationHost(
-    { Notification, BrowserWindow: { getAllWindows: appWindows, getFocusedWindow: focusedAppWindow }, dock: app.dock },
-    openNotificationTarget,
+    {
+      Notification, BrowserWindow: { getAllWindows: appWindows, getFocusedWindow: focusedAppWindow }, dock: app.dock,
+      focusedHolds: (conversationId) => {
+        const focused = focusedAppWindow();
+        return !!focused && windowRegistry.hostOwner(conversationId) === ownerOf(focused);
+      },
+    },
+    (target) => windows.openTarget(target),
   );
   const s = await createServices({
     home,
@@ -463,10 +474,8 @@ async function startServices(): Promise<Services> {
         ...(devUrl ? { devUrl } : {}),
         rendererDir: path.dirname(rendererIndex),
         hidden: DEV && process.env.MUXCODE_COMPUTER_OVERLAY === 'hidden',
-        showSession: (conversationId) => {
-          const win = windows.showMainWindow();
-          if (win) windows.deliver(win, { type: 'session.open', conversationId });
-        },
+        // The tray's "Show session…": the window that holds it, raised (an act of the owner), never a second view of it in main.
+        showSession: (conversationId) => void windows.focusHost(conversationId),
         log: (line) => console.warn(line),
       }),
       muxcodeHolds: () => ({
@@ -502,18 +511,6 @@ async function startServices(): Promise<Services> {
   return s;
 }
 
-/**
- * A clicked notification (§5.8b): the main window, shown, then its session — or Routines › Runs for a routine's notice — once the
- * page has loaded (a window re-created by the click starts empty).
- */
-function openNotificationTarget(target: NotificationTarget): void {
-  const win = windows.showMainWindow();
-  if (!win) return;
-  windows.deliver(win, target.kind === 'session'
-    ? { type: 'session.open', conversationId: target.conversationId }
-    : { type: 'routines.open', ...(target.routineId ? { routineId: target.routineId } : {}) });
-}
-
 function sendStartupNotices(win: Pick<ManagedWindow, 'send'>, s: Services): void {
   for (const n of s.startupNotices()) win.send(n);
 }
@@ -547,8 +544,9 @@ nativeTheme.on('updated', () => {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // A second launch raises the window the owner used last (else the main window, made when closed): never main for its own sake (§5.10).
   app.on('second-instance', () => {
-    if (app.isReady()) windows.showMainWindow();
+    if (app.isReady()) windows.secondInstance();
   });
 
   // A click on one of MuxCode's notifications that LAUNCHED the app: Electron hands it over only here, as 'ready's launchInfo, not as a
@@ -556,7 +554,7 @@ if (!app.requestSingleInstanceLock()) {
   app.once('ready', (_event, launchInfo) => {
     const target = launchNotificationTarget(launchInfo);
     if (!target) return;
-    if (windows.main()) openNotificationTarget(target);
+    if (windows.main()) windows.openTarget(target);
     else launchTarget = target;
   });
 
@@ -601,7 +599,7 @@ if (!app.requestSingleInstanceLock()) {
 
     windows.createMain();
     if (launchTarget) {
-      openNotificationTarget(launchTarget);
+      windows.openTarget(launchTarget);
       launchTarget = undefined;
     }
 
@@ -615,10 +613,10 @@ if (!app.requestSingleInstanceLock()) {
     powerMonitor.on('suspend', () => {
       void services?.remote.suspend();
     });
-    // Clicking the Dock icon with no window open (macOS keeps the app running after the last window closes) opens a new one.
-    app.on('activate', () => {
-      windows.showMainWindow();
-    });
+    // Clicking the Dock icon: the main window when it does not exist or no MuxCode window is on screen, else nothing, so a click never
+    // pulls the owner to a window on another desktop. macOS's own hasVisibleWindows is not read: computer control's overlays make it
+    // true on every desktop (windows/manager.ts dockClickShowsMain).
+    app.on('activate', () => windows.activate());
   });
 
   app.on('window-all-closed', () => {

@@ -40,6 +40,20 @@ describe('index.ts wires the session windows (§5.10)', () => {
     expect(source).toMatch(/^      windows: windows\.binding,$/m);
   });
 
+  it('a Dock click, a second launch, a notification click and the tray go through the window manager, never to main for its own sake', () => {
+    // The Dock: the manager decides (dockClickShowsMain), and macOS's hasVisibleWindows is never read (the overlays make it true).
+    expect(source).toMatch(/app\.on\('activate', \(\) => windows\.activate\(\)\);/);
+    expect(source.split('\n').filter((line) => !/^\s*(\/\/|\*)/.test(line) && /hasVisibleWindows/.test(line))).toEqual([]);
+    expect(block("app.on('second-instance', () => {")).toMatch(/windows\.secondInstance\(\)/);
+    // A notification click opens its target through the manager (the session's host), and a turn is quiet only while the window
+    // holding its session has the focus.
+    expect(source).toMatch(/\(target\) => windows\.openTarget\(target\),/);
+    expect(block('focusedHolds: (conversationId) => {')).toMatch(/windowRegistry\.hostOwner\(conversationId\) === ownerOf\(focused\)/);
+    expect(source).toMatch(/showSession: \(conversationId\) => void windows\.focusHost\(conversationId\),/);
+    for (const launch of source.match(/launchTarget[^\n]*/g) ?? []) expect(launch).not.toMatch(/showMainWindow/);
+    expect(source.match(/windows\.openTarget\(/g)).toHaveLength(3);   // the click, a launch click before and after the main window exists
+  });
+
   it('sends every event to its audience, and the startup notices to the main window only', () => {
     const senders = [...source.matchAll(/createEventSender\(([^\n]*)/g)].map((m) => m[1]!);
     expect(senders).toHaveLength(1);
