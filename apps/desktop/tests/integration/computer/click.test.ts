@@ -970,6 +970,45 @@ describe('a call aborted while the helper has its click (the review): the helper
   }, 15_000);
 });
 
+describe('the lock stays with a session that only looks after its click (the review’s finding 5)', () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('a wait, list_windows and a screenshot keep it: its idle clock starts over when each call ends', async () => {
+    const s = await make({ lockIdleMs: 300 });
+    const { c } = ctx();
+    await readyToClick(s, c);
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    // Never 300 ms without a computer call, but far more than 300 ms since the click.
+    await s.call(c, 'wait', { seconds: 0.25 });
+    await sleep(150);
+    await s.call(c, 'list_windows', {});
+    await sleep(150);
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    await sleep(150);
+    await s.call(c, 'wait', { seconds: 0.1 });
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+    // 300 ms with no call at all: it lets go, and the session no longer reads Controlling.
+    await waitFor(() => !s.sessionState('c1').holdsLock, 'the idle release');
+    expect(s.sessionState('c1').phase).toBe('idle');
+  });
+
+  it('a call still in flight when the 60 s run out keeps it: another session is refused, never clicks in between', async () => {
+    const s = await make({ lockIdleMs: 300 });
+    const a = ctx({ id: 'c1' });
+    const b = ctx({ id: 'c2', account: 'acc-work' });
+    await readyToClick(s, a.c);
+    expect(textOf(await s.call(a.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    const waiting = s.call(a.c, 'wait', { seconds: 0.8 });
+    await sleep(450);
+    expect(s.sessionState('c1')).toMatchObject({ holdsLock: true, phase: 'controlling' });
+    await readyToClick(s, b.c);
+    expect(textOf(await s.call(b.c, 'click', { x: 686, y: 491 }))).toBe(LOCK_HELD);
+    await waiting;
+    expect(textOf(await s.call(a.c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    expect(posted()).toHaveLength(2);
+  });
+});
+
 describe('a Stop for one session leaves another one clicking as it was (the re-review)', () => {
   it('the session still holding the lock gets its owner and window watch back after the helper’s stop', async () => {
     const ui = fakeUi();

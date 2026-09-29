@@ -133,6 +133,8 @@ export interface ComputerServiceOptions {
   now?: () => number;
   askTimeoutMs?: number;
   viewIdleMs?: number;
+  /** lock.ts LOCK_IDLE_MS (60 s with no computer call of the holder); tests shorten it. */
+  lockIdleMs?: number;
   /** STOP_SETTLE_MS; tests shorten it. */
   stopSettleMs?: number;
   // ---- Phase C
@@ -340,7 +342,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     super();
     this.o = o;
     this.version = o.appVersion;
-    this.lock = new ComputerLock((id) => this.lockReleased(id));
+    // Every computer call of the holder keeps the lock, and one still in flight when the 60 s run out does too (call(); the review).
+    this.lock = new ComputerLock((id) => this.lockReleased(id), undefined, o.lockIdleMs,
+      (id) => (this.sessions.get(id)?.inflight.size ?? 0) > 0);
     this.esc = new DoubleEsc(() => void this.stop(undefined, 'esc'), () => this.now());
     this.overlay = o.ui ? new OverlayManager({
       ui: o.ui,
@@ -724,6 +728,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     rec.inflight.add(controller);
     rec.lastActiveAt = this.now();
     this.armViewIdle(rec);
+    // Any computer call of the lock's holder — a screenshot, list_windows, wait, a menu list — keeps the lock: its 60 s start over now
+    // and again when the call ends (ARCHITECTURE §5.21 step 5; the review: a session that only looked after a click lost it mid-turn).
+    this.lock.touch(rec.conversationId);
     try {
       const parsed = parseArgs(tool, args);
       if ('error' in parsed) return text(parsed.error, true);
@@ -736,6 +743,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     } finally {
       ctx.signal.removeEventListener('abort', onAbort);
       rec.inflight.delete(controller);
+      this.lock.touch(rec.conversationId);
     }
   }
 
@@ -1858,8 +1866,10 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
 
   private lockReleased(conversationId: string): void {
     const rec = this.sessions.get(conversationId);
-    // The holder let go (its turn ended, 60 s with no computer call, Stop, exit): it no longer controls the Mac.
-    if (rec && (rec.phase === 'controlling' || rec.phase === 'paused') && rec.inflight.size === 0) this.endUse(rec);
+    // The holder let go (its turn ended, 60 s with no computer call, Stop, exit): it no longer controls the Mac — even with a call still
+    // in flight, which then answers as it can (an action held for the owner finds the lock gone: LOCK_LOST). A session never reads
+    // Controlling without the lock (the review: its chip did while another session clicked).
+    if (rec && (rec.phase === 'controlling' || rec.phase === 'paused')) this.endUse(rec);
     if (rec) this.emitSession(rec);
     this.emitState();
     this.refreshOverlay();

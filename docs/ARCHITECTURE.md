@@ -5545,7 +5545,12 @@ this order — the first failure is the answer, every outcome audited with the t
 5. **The lock**: taken (or refreshed) here, so a refused try takes none. The session is `controlling`; the overlay says so; the helper's
    watch now asks for the owner (`watch {owner: true}`: the helper times the owner's mouse with its listen-only tap, which ignores its
    own tagged events). The turn's end, 60 s with no computer call, Stop, exit, archive or turning it off let go, and the session is idle
-   again.
+   again. **Every computer call of the holder counts**, not only its clicks — a screenshot, `list_windows`, `wait`, a menu list: `call`
+   touches the lock (`ComputerLock.touch(id)`, the holder's only) when one starts and again when it ends, so the 60 s run from the end of
+   its last call — and a call still in flight when they run out keeps it (the lock's `busy`: a long `wait`, a card the owner has not
+   answered). A session let go of the lock is never left `controlling` or `paused`, a call in flight or not (the review: a session
+   that clicked and then only looked lost the lock mid-turn, its chip still reading Controlling, and another session clicked in between
+   its steps).
 6. **The owner's rail** (`hold.ts` `holdForOwner`, plan §5.3 step 8): the helper's `activity` — the owner active (`active`, or either
    idle time under 2 s) → **held**: the session is `paused` (`ComputerSessionState.phase`), the overlay model carries `pausedFront` (the
    app the owner is using) and `held {at, label}` ("Held: click", then "Held: click “Continue”" once the helper's `elementAt` reads a
@@ -8018,3 +8023,15 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   format holds on the owner's macOS (without it: the workflows and the built-in names only). Tests: Swift `ServiceNamesTests` (the cache
   and a workflow read, the placeholder, one word, a click in a context menu and in the app menu's own-language Services, the menu tool),
   `SourceRulesTests` (what is read, and how); each rule broken on purpose, a test failed.
+
+
+### 9.36 Computer control, Phase C: the review's findings on main's rails — the lock, the picture's size, the Stop pill, the helper's stop, the Esc watch
+
+- **The lock stays with a session that only looks after its click** (the review's finding 5): only an input action refreshed the lock's
+  60 s idle release, so a session that clicked and then took screenshots and waited (an export polled) lost the lock mid-turn; with a
+  call in flight at that moment it stayed `controlling` without it, and another session could take the Mac and click between its steps
+  (the first then got `LOCK_HELD`). Now every computer call of the holder touches the lock when it starts and when it ends
+  (`ComputerLock.touch(id)`, never another session's), a call in flight when the 60 s run out keeps it (`busy`), and a session the lock
+  let go of is idle whatever is in flight. Tests: `auditRulesLock.test.ts` (touch, busy), `click.test.ts` (a wait, list_windows and a
+  screenshot keep it; a wait across the idle mark keeps another session out; then it lets go and the session is idle); each rule broken
+  on purpose, a test failed.

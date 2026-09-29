@@ -3,7 +3,11 @@
 // looks does not (owner decision 5), so several sessions may view at once.
 //
 // The holder lets go at the end of its turn, after 60 s with no computer call, and on Stop, exit, archive or turning computer control
-// off. Pure bookkeeping with an injectable clock and timer: ComputerService shows the overlay and arms the Stop key around it.
+// off. EVERY computer call of the holder counts, not only its clicks (a screenshot, list_windows, wait, a menu list: ComputerService
+// touches the lock when one starts and when it ends), and a call still in flight when the 60 s run out keeps it (`busy`: a long wait, a
+// card the owner has not answered) — the review: a session that clicked and then only looked lost the lock mid-turn, still showing
+// Controlling, and another session clicked in between its steps. Pure bookkeeping with an injectable clock and timer: ComputerService
+// shows the overlay and arms the Stop key around it.
 
 export const LOCK_IDLE_MS = 60_000;
 
@@ -24,8 +28,12 @@ export class ComputerLock {
   private sinceAt = 0;
   private idle: unknown;
 
+  /**
+   * `busy(id)`: whether the session has a computer call in flight. When the idle release comes due while it does, the 60 s start over
+   * instead: the holder is still using the computer.
+   */
   constructor(private readonly onRelease: (conversationId: string, why: 'idle' | 'released') => void, private readonly t: LockTimers = REAL,
-    private readonly idleMs: number = LOCK_IDLE_MS) {}
+    private readonly idleMs: number = LOCK_IDLE_MS, private readonly busy: (conversationId: string) => boolean = () => false) {}
 
   holder(): { conversationId: string; since: number } | undefined {
     return this.holderId ? { conversationId: this.holderId, since: this.sinceAt } : undefined;
@@ -42,13 +50,20 @@ export class ComputerLock {
     return true;
   }
 
-  /** A computer call by the holder: the 60 s idle release starts over. */
-  touch(): void {
+  /**
+   * A computer call by the holder (any, when `conversationId` is omitted): the 60 s idle release starts over. False, and nothing
+   * changes, when that session does not hold the lock.
+   */
+  touch(conversationId?: string): boolean {
+    if (this.holderId === undefined || (conversationId !== undefined && this.holderId !== conversationId)) return false;
     if (this.idle !== undefined) this.t.clearTimeout(this.idle);
     const id = this.holderId;
-    this.idle = id === undefined ? undefined : this.t.setTimeout(() => {
-      if (this.holderId === id) this.drop('idle');
+    this.idle = this.t.setTimeout(() => {
+      if (this.holderId !== id) return;
+      if (this.busy(id)) this.touch(id);
+      else this.drop('idle');
     }, this.idleMs);
+    return true;
   }
 
   /** Lets go when `conversationId` holds it (any holder when omitted). */

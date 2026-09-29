@@ -137,6 +137,34 @@ describe('ComputerLock', () => {
       vi.useRealTimers();
     }
   });
+
+  it('any call of the holder touches it, never another session’s; a call in flight when the idle comes due keeps it (the review)', () => {
+    vi.useFakeTimers();
+    try {
+      const released: string[] = [];
+      let busy = false;
+      const lock = new ComputerLock((id) => released.push(id), undefined, 1_000, (id) => id === 'c1' && busy);
+      expect(lock.touch('c1')).toBe(false);   // nobody holds it: nothing to touch
+      lock.acquire('c1');
+      vi.advanceTimersByTime(900);
+      expect(lock.touch('c2')).toBe(false);   // another session's call does not keep c1's lock
+      vi.advanceTimersByTime(200);
+      expect(released).toEqual(['c1']);
+      lock.acquire('c1');
+      vi.advanceTimersByTime(900);
+      expect(lock.touch('c1')).toBe(true);   // a screenshot, a wait, a menu list: the 60 s start over
+      vi.advanceTimersByTime(900);
+      busy = true;   // a long wait in flight across the idle mark
+      vi.advanceTimersByTime(2_500);
+      expect(lock.holder()?.conversationId).toBe('c1');
+      busy = false;
+      vi.advanceTimersByTime(1_000);
+      expect(lock.holder()).toBeUndefined();
+      expect(released).toEqual(['c1', 'c1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('the Stop key: a double Esc (owner decision 4)', () => {
