@@ -53,8 +53,8 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * also, with `e.data.path: true`, a point on a drag's straight way there or its take-back's way home, though neither end is in one;
  * `off_display` with `path` is such a point between two displays, on neither), `edge` (within 2 pt of a display's outer edge — one no
  * other display continues past —, where the move there brings up the Dock or a full-screen space's menu bar over what was looked at,
- * and a drag taken back or stopped would be let go onto it; with `e.data.path: true` a point on a drag's way; the final review's
- * re-check),
+ * and a drag taken back or stopped would be let go onto it; with `e.data.path: true` a point on a drag's way; the re-check's
+ * review),
  * `stop_bar` (on MuxCode's Stop pill or within 4 pt of it), `no_window` (only the desktop there), `muxcode` (MuxCode's or the helper's
  * own window, or MuxCode as the expected app), `menu_bar` (the menu bar strip: the menu bar, or anyone's status item on it — an app's
  * menus are chosen with `menuChoose`), `covered` (another app's window on top: `e.data.hit` names it), `never_app` (the expected app is

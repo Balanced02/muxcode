@@ -2521,7 +2521,10 @@ against the fake helper — nothing posted, no file read):
   `control` → `DRAG_FROM_CONTROL`, nothing posted [E: ControlRulesTests, SourceRulesTests, fake: click.test.ts]. To verify live
   (checklist C8.13): a drag from a scratch Reminders item's completion circle, or from TextEdit's toolbar button, is refused and
   nothing is pressed [I]; a browser tab still drags (its role AXRadioButton, subrole AXTabButton — record them) [I]; a web page's drag
-  handle that is a button is refused, and that is left as it is [I];
+  handle that is a button is refused, and that is left as it is [I]. Also left as it is: a page element that is no control by its role
+  but listens for clicks itself (a `<div>` with a click handler, read as AXGroup or AXStaticText) still takes a take-back's or a Stop's
+  release at the start as a click, since its role says nothing of the handler and refusing every such start would refuse every drag on
+  a page (the final verification of the re-check's review) [I];
 - **a display's corners are never reached** (`Targeting.cornerMargin`, 8 pt along both edges; `Targeting.pathRefusal`): every action
   begins with a move to its point, and the Dock sets off a hot corner (Quick Note, Mission Control, the screen saver, the lock screen)
   on the move alone, before any press is looked at again. With a harmless hot corner set (bottom-left → Mission Control) and a zoomed

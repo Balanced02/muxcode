@@ -103,8 +103,8 @@ describe('the input tools and their arguments', () => {
     // model is told plainly not to open one any other way (File › Open, Open With) — the helper can't tell those apart.
     // The final review's re-check: another file manager opens what it shows too, and is read the same way.
     expect(COMPUTER_INSTRUCTIONS).toContain('Never open an app, a script, an installer or another program from Finder or another file manager — by double-clicking it, by dropping a file onto an app, or with File › Open or Open With —, and never open a file in an app you may not use: ask the user (double_click and drag say more).');
-    // What only a double-click or a drop in a file manager needs is said in those two tools' descriptions (the final review's
-    // re-check: the instructions had grown past the CLI's cut, below).
+    // What only a double-click or a drop in a file manager needs is said in those two tools' descriptions (the re-check's
+    // review: the instructions had grown past the CLI's cut, below).
     for (const name of ['double_click', 'drag']) {
       const text = tools[name]!.description;
       expect(text).toContain('In Finder or another file manager (ForkLift, Path Finder, Commander One…) a double-click or a drop that would open an app or run a program is refused; opening folders and documents works as usual.');

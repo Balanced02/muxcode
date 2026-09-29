@@ -9,7 +9,10 @@
 // or the web page, are read before the first event (AX.startControl) and a drag starting on one is refused (`control`, `e.data`
 // {role, at: 'start'}), nothing posted. A tab (subrole AXTabButton) is not refused: a tab is chosen on its press, and dragging one
 // reorders it (its close button is a button of its own, under the point first). What can't be read goes as before: an app that
-// answers nothing through Accessibility would otherwise take no drag at all. Pure: AX.swift reads.
+// answers nothing through Accessibility would otherwise take no drag at all. Left as it is: a web page's element that is no control by
+// its role but listens for clicks itself (a `<div>` with a click handler: AXGroup, AXStaticText) still takes a take-back's or a stop's
+// release at the start as a click — its role says nothing of the handler, and refusing every such start would refuse every drag on a
+// page (the final verification of the re-check's review). Pure: AX.swift reads.
 
 import Foundation
 

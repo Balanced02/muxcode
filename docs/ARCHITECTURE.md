@@ -8491,7 +8491,9 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   guard (`DRAG_PATH_EDGE` for a way along one), and the instructions name the screen's very edges.
 - Left as it is (TF 5.17 "to verify live", checklist C8.12–C8.14): whether Accessibility at a drag's start or drop answers through
   the drag's own image (a Finder take-back then fails closed into "may have been moved"); whether a Finder window's toolbar and title
-  answer the window itself (then it still drags by them) or a control (then refused); a web page's drag handle that is a `<button>`,
+  answer the window itself (then it still drags by them) or a control (then refused); a page element that is no control by its role
+  but listens for clicks itself (a `<div>` with a click handler), which a take-back's or a stop's release at the start still clicks, since
+  its role says nothing of the handler (the final verification); a web page's drag handle that is a `<button>`,
   now refused; whether the Dock's and a full-screen menu bar's reveal zone lies within 2 pt.
 - Tests: Swift `FinderRulesTests` (no item and the window itself on a second read, the starts refused), `InputRunTests` (a whole
   take-back through Finder's rules: folder G, then its empty area → `dropCovered` 'other'; Finder itself → 'unreadable'),
@@ -8501,3 +8503,14 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   (the old instructions: "expected 2639 to be less than or equal to 2048"). `npm run test:helper`: 198 tests; the rebuilt dev helper
   answered the negative probe as before. Typecheck passed; the desktop unit tests passed but for the installed-Chrome spec d602c4e
   already recorded (it fails alone too); journeys 20–27: 57 passed.
+- The final verification (2026-09-29): every finding of the three rounds is fixed or mitigated with its residual written down. It
+  added one residual of the control rule, now in the list above and TF 5.17: a page element that is no control by its role but has a
+  click handler of its own is still clicked by a take-back's or a stop's release at the start. The installed-Chrome spec
+  (`interactive.test.ts`, C2–C4) is the environment, not this branch: it fails the same way on `main` in a temporary worktree
+  ("expected 1280 to be 1000", where it checks that an emulation override outlives its CDP session's detach, C3). The installed
+  Chrome updated from 153 to 154 that morning, before the first failure was seen, and 154 clears the override on detach, so TF 5.14's C3
+  needs measuring again on `main`. Only `mcpServer.ts` differs from `main` among the browser files. Results: typecheck passed; unit
+  tests 4,682 of 4,683 (desktop), 279 (protocol), 417 (mobile); `npm run test:helper`: 198; the dev helper's negative probe answered
+  `no_accessibility` to every input and menu method; E2E: 157 passed; `npm run dist`: `codesign --verify --deep --strict` passed, the
+  fuses read back as set, and the payload, unzipped to a temp folder, verified with the hardened runtime and no entitlements, its cdhash
+  and size equal to the manifest's and its version equal to MuxCode's.

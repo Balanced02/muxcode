@@ -359,8 +359,8 @@ public enum FinderRules {
   /// Whether the press or release that opens goes, from the second read: nil, it goes. A double click's second press only on the very
   /// item, holding still (another one: why it would be refused on its own, else `stale`; a view still moving: `stale`; what can't be
   /// told: `unreadable`). A drop is taken back when another item is plainly there, no item is where the first read found one (`stale`:
-  /// the view scrolled or a folder spring-loaded, and the drop would move the file into the folder shown; the final review's
-  /// re-check), or the view under it is still moving; what can't be told goes on the first read and the window check. Where a drag lets
+  /// the view scrolled or a folder spring-loaded, and the drop would move the file into the folder shown; the re-check's
+  /// review), or the view under it is still moving; what can't be told goes on the first read and the window check. Where a drag lets
   /// go at its start (`letGo`), only on the very item the drag started on, holding still (`same`: where it started on no item, still
   /// none): anything else is refused with what it is (`item` always named there — 'other' for another item that would be allowed on
   /// its own, no item where it started on one, or one still moving —, InputRun.letGo's `droppedOnItem` once the wait is up: the item
