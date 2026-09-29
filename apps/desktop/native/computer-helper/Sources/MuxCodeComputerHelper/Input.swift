@@ -12,17 +12,22 @@
 //      under another app, in a never-listed app, on a window Claude's screenshot didn't show or that moved since: refused, with what is
 //      there; a point inside a menu the target has open, on the Apple menu, Services or an item it can't read (AX.swift); and, in a
 //      browser, a point on a password manager — an extension's own page, a page of saved passwords, a password manager's control, or
-//      what couldn't be read there (AX.pageRefusal, HelperCore PageRules; the review's finding 15) — at a drag's drop, checked by
-//      owner only, no page is read (the press looked at both ends' pages; Accessibility there could answer through the drag's image);
+//      what couldn't be read there (AX.pageRefusal, HelperCore PageRules; the review's finding 15) — at a drag's drop no page is read
+//      (the press looked at both ends' pages; Accessibility there could answer through the drag's image);
 //      every other point the pointer will be put on — a drag's moves and the way back of a take-back — on a display and out of its
-//      corners too (Targeting.pathRefusal: `e.data.path`); then, in Finder, the item a double-click or a drag's drop would open (AX.finderRefusal, HelperCore FinderRules: never an app,
-//      a program, a document a never-listed app opens, nor an item it can't read — `opens_item`, `e.data.item`; the review's finding 14);
+//      corners too (Targeting.pathRefusal: `e.data.path`); then, in Finder, the item a double-click or a drag's drop would open (AX.finderRead and
+//      AX.finderRefusal, HelperCore FinderRules: never an app, a program — an internet location file among them —, a document a
+//      never-listed app opens, nor an item it can't read — `opens_item`, `e.data.item`; the review's finding 14);
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
 //      keyboard event of theirs in the last 2 s means they started using the Mac since main's hold last looked (the same reading:
 //      Activity.swift): `owner_active`, with `e.data.owner` "pressing" or "active";
 //   5. then the events, from a private event source, each tagged "MUXCC" (InputEvents.tag), posted at the HID level with short pauses —
 //      and every press, a drag's drop and each scroll event looked at again right before it goes (HelperCore InputRun over
-//      InputChecks, through Targets.refusal again; the review's finding 8): refused there, the action stops with that refusal and what is there, `partial` when a press or a scroll already
+//      InputChecks, through Targets.refusal again; the review's finding 8) — a drop and where a drag lets go against the window the
+//      shot showed there, whatever its frame (or the dragged window, moved there), no menu read; and in Finder, right before the press
+//      or release that opens (a double click's second press, a drag's drop), the item there read again first, within 300 ms
+//      (AX.finderLookAgain: a second press only on the very item; a drop taken back when another item is plainly there; the final
+//      review): refused there, the action stops with that refusal and what is there, `partial` when a press or a scroll already
 //      went; a drop refused is taken back — dragged back to where the drag started and released there once that point is looked at
 //      again (InputPlan.dragBack, InputRun.letGo), never released onto what came over the drop point — and answers its refusal with
 //      `partial` and `dragReturned` (`dropCovered` and `droppedOn` when a window lay over the start too and outlasted the wait).
@@ -83,9 +88,14 @@ final class InputPoster: @unchecked Sendable {
       }
       // 3b. In Finder, what a double-click or a drag's drop would open there: never an app, a program, a document a never-listed app
       //     opens, nor an item it can't read (AX.finderRefusal, HelperCore FinderRules; the review's finding 14). The window list is
-      //     looked at again right before the first press (step 5).
-      if let at = opensAt, FinderRules.applies(expect.bundleId), let refused = AX.finderRefusal(at: at, pid: expect.pid, policy: policy) {
-        return reply(.failure(refused.failure), ["item": refused.rawValue])
+      //     looked at again right before the first press (step 5), and the item right before the press or release that opens it.
+      var opening: (at: CGPoint, first: FinderRead)?
+      if let at = opensAt, FinderRules.applies(expect.bundleId) {
+        let first = AX.finderRead(at: at, pid: expect.pid)
+        if let refused = AX.finderRefusal(first, policy: policy) {
+          return reply(.failure(refused.failure), ["item": refused.rawValue])
+        }
+        opening = first.map { (at, $0) }
       }
       // 4. The owner's own press, and their use of the Mac since main last looked.
       let buttons: [CGMouseButton] = [.left, .right, .center]
@@ -102,12 +112,22 @@ final class InputPoster: @unchecked Sendable {
       let run = InputRun.run(
         steps: steps, points: points, stopped: stopped,
         check: { check in
-          Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check), context: context,
-                          policy: policy, menu: AX.menuItemRefusal, page: check.drop ? { _, _ in nil } : page,
-                          dragImagesOf: check.drop ? expect.pid : nil)
+          // In Finder, the item at the opening point read again first, right before the press or release that opens it (the final
+          // review); then the window list, the last look before the event. A drop reads no menu (a drop onto one is refused) and no page.
+          let again = check.opens ? opening.map {
+            AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, policy: policy, within: Targeting.maxCheckMs / 1000)
+          } : nil
+          if let refused = Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check),
+                                           context: context, policy: policy, menu: check.drop ? { _, _ in .unreadable } : AX.menuItemRefusal,
+                                           page: check.drop ? { _, _ in nil } : page, dragImagesOf: check.drop ? expect.pid : nil) {
+            return refused
+          }
+          guard let again, let (failure, item) = FinderRules.lookAgainRefusal(again, drop: check.drop) else { return nil }
+          return (failure, item.map { ["item": $0] })
         },
         send: { step, release in post(step, flags: release ? [] : flags, source: source) },
-        pause: { usleep(useconds_t(max($0, 0) * 1000)) })
+        pause: { usleep(useconds_t(max($0, 0) * 1000)) },
+        clock: { ProcessInfo.processInfo.systemUptime * 1000 })
       switch run.kind {
       case .stopped:
         log.info("an action was stopped between two events")

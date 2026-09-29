@@ -15,7 +15,11 @@
 // opened or the Dock the move revealed would otherwise get the rest. A drag whose drop point is no longer the target's is taken back:
 // dragged back to where it started — the last point found to be the target's, right before the press — and released there once that
 // point is looked at again, which apps take as no drop (InputPlan.dragBack, InputRun.letGo); releasing where it is would drop onto
-// whatever came over the point. A stop mid-drag lets go there too, never on the unchecked path between the two ends.
+// whatever came over the point. A stop mid-drag lets go there too, never on the unchecked path between the two ends. A drop and where
+// a drag lets go are held to the window the shot showed in front there, whatever its frame (the drag may move or resize the target's
+// windows), and a drop also to the window the drag started on once the drag has moved it there — never another window of the app
+// raised over either (the final review). The press or release that opens what is at its point (a double click's second press, a
+// drag's drop) is marked `opens`: in Finder the item there is read again right before it (Input.swift, FinderRules.lookAgain).
 
 import CoreGraphics
 import Foundation
@@ -82,8 +86,9 @@ public enum InputPlan {
   public static let dragStepPoints: CGFloat = 24
   public static let minDragSteps = 4
   public static let maxDragSteps = 24
-  /// A drag let go where it started (InputRun.letGo) while a window of another app lies over that point too: looked at again this
-  /// often, for at most this long, the button still down, before it is released there all the same.
+  /// A drag let go where it started (InputRun.letGo) while another window lies over that point too: looked at again this often, for at
+  /// most this long by the clock from the first look (and one look past it), the button still down, before it is released there all
+  /// the same.
   public static let coveredRecheckMs = 100
   public static let coveredWaitMs = 500
 
@@ -167,25 +172,34 @@ public enum InputPlan {
 public struct StepCheck: Equatable, Sendable {
   /// The action's points (indices into its `points`) that must still be the expected app's.
   public let points: [Int]
-  /// Only whose window it is — on a display, not the Stop pill, the desktop, MuxCode's, the menu bar, another app's or a never-listed
-  /// one —, not the screenshot's frames or the window in front: the drop at the end of a drag, which may itself have moved or resized
-  /// the target's window (a window dragged by its title bar) or put the drag's own image under the pointer.
-  public let ownerOnly: Bool
-  /// A drop: the drag's image (a window at the dragging layer of the target's, or the Window Server's) is not what takes it.
+  /// The window the shot showed in front at each point, whatever its frame now — not the screenshot's frames: the drop at the end of a
+  /// drag and where a drag lets go, since the drag may itself have moved or resized the target's windows (a window dragged by its title
+  /// bar or a corner); at those, the window the drag started on also counts, found moved (InputChecks.expect: `draggedWindow`). Any
+  /// other window there — another app's, or another of the target's raised over the point mid-drag — refuses it (the final review:
+  /// they were looked at by owner only, and a Finder window raised with an app's icon at the drop took the file).
+  public let anyFrame: Bool
+  /// A drop: the drag's image (a window at the dragging layer of the target's, or the Window Server's) is not what takes it, and a menu
+  /// there is not read (a drop onto a menu is refused: a look there is only the window list, so the wait over a covered start is
+  /// bounded).
   public let drop: Bool
+  /// The press or release that opens what is at the action's opening point — a double click's second press, a drag's drop —: in
+  /// Finder the item there is read again right before it goes (Input.swift, FinderRules.lookAgain; the final review).
+  public let opens: Bool
 
-  public init(points: [Int], ownerOnly: Bool = false, drop: Bool = false) {
+  public init(points: [Int], anyFrame: Bool = false, drop: Bool = false, opens: Bool = false) {
     self.points = points
-    self.ownerOnly = ownerOnly
+    self.anyFrame = anyFrame
     self.drop = drop
+    self.opens = opens
   }
 }
 
 public enum InputChecks {
   /// Which steps are checked right before they go, by index into `steps`, and against which of the action's `points`: every press
-  /// (all the points: a drag's press commits it to its drop, so both ends are looked at again then), each scroll event (its point), and
-  /// a release after drags — the drop — (its point, owner only). Unchecked: the move (the whole check before the first event covered
-  /// it), a click's release (it goes to the window that took the press, whatever is there then), a drag's moves (the same).
+  /// (all the points: a drag's press commits it to its drop, so both ends are looked at again then; a double click's second press is
+  /// the one that opens), each scroll event (its point), and a release after drags — the drop — (its point, the window in front there
+  /// whatever its frame, and it opens). Unchecked: the move (the whole check before the first event covered it), a click's release (it
+  /// goes to the window that took the press, whatever is there then), a drag's moves (the same).
   public static func checks(_ steps: [InputStep], points: [CGPoint]) -> [Int: StepCheck] {
     var out: [Int: StepCheck] = [:]
     var dragged = false
@@ -193,14 +207,14 @@ public enum InputChecks {
     let at = { (p: CGPoint) in points.indices.filter { points[$0] == p } }
     for (i, step) in steps.enumerated() {
       switch step {
-      case .down:
-        out[i] = StepCheck(points: all)
+      case .down(_, _, let clickState):
+        out[i] = StepCheck(points: all, opens: clickState >= 2)
       case .scroll(let p, _, _):
         out[i] = StepCheck(points: at(p))
       case .dragged:
         dragged = true
       case .up(_, let p, _) where dragged:
-        out[i] = StepCheck(points: at(p), ownerOnly: true, drop: true)
+        out[i] = StepCheck(points: at(p), anyFrame: true, drop: true, opens: true)
       case .up, .move, .pause:
         break
       }
@@ -208,12 +222,15 @@ public enum InputChecks {
     return out
   }
 
-  /// The expected target for a check: the action's own, held to the check's points (`front` one per point, in order), or — owner
-  /// only — its pid and bundle id alone.
+  /// The expected target for a check: the action's own, held to the check's points (`front` one per point, in order); at a drop and
+  /// where a drag lets go (`anyFrame`), the window in front at each point without the shot's frames, and the window the drag started on
+  /// (the shot's front window at the action's first point, with its frame then: `draggedWindow`), which takes the drop only once the
+  /// drag has moved or resized it. Main named no front windows: the owner alone, as before.
   public static func expect(_ expect: ExpectedTarget, for check: StepCheck) -> ExpectedTarget {
-    if check.ownerOnly { return ExpectedTarget(pid: expect.pid, bundleId: expect.bundleId) }
     let front = expect.front.map { front in check.points.compactMap { $0 < front.count ? front[$0] : nil } }
-    return ExpectedTarget(pid: expect.pid, bundleId: expect.bundleId, windows: expect.windows, front: front)
+    guard check.anyFrame else { return ExpectedTarget(pid: expect.pid, bundleId: expect.bundleId, windows: expect.windows, front: front) }
+    let started = expect.front?.first.flatMap { id in expect.windows?.first { $0.id == id } }
+    return ExpectedTarget(pid: expect.pid, bundleId: expect.bundleId, front: front, draggedWindow: started)
   }
 
   /// Whether a step that already went did something beyond moving the pointer (a press, a scroll): a refusal after it is partial, and

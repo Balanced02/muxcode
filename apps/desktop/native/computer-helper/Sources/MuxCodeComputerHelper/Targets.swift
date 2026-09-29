@@ -2,8 +2,8 @@
 // HelperCore's Targeting: the window list as CGWindowList has it at this moment (Windows.entries, no grant), each owner's bundle id
 // from its running process, and the sealed policy's never list (its own id, or an app its bundle sits inside). `hitTest` answers with
 // it, Input.swift runs `refusal` for every point of an action immediately before it posts anything — and again right before each press,
-// a drag's drop and each scroll event (a drop by owner only, past the drag's own image) —, and Menu.swift runs
-// `menuTargetRefusal` before it reads an app's menus.
+// a drag's drop and each scroll event (a drop against the window the shot showed there, whatever its frame, past the drag's own
+// image) —, and Menu.swift runs `menuTargetRefusal` before it reads an app's menus.
 
 import AppKit
 import CoreGraphics

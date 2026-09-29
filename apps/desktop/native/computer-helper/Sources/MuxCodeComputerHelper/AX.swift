@@ -16,7 +16,9 @@
 //              saved passwords, a password manager's control, and what it can't read (the review's finding 15).
 //   the item under a point in Finder, before a double-click or a drag's drop there (Input.swift): the element, its parents up to its
 //              window, and the first address among them (AXURL: the item's file) — FinderRules refuses an app, a program, a document a
-//              never-listed app opens, and an item it can't read (the review's finding 14).
+//              never-listed app opens, and an item it can't read (the review's finding 14) —; and again, within 300 ms, right before
+//              the press or release that opens it (a double click's second press, a drag's drop: FinderRules.lookAgain; the final
+//              review).
 // They need Accessibility; the gate answers `no_accessibility` without it, and each read checks the preflight again first. An
 // unresponsive app is given half a second (the messaging timeout), and the reads run on their own queue, never the server's.
 
@@ -119,24 +121,51 @@ enum AX {
     return PageRules.refusal(walked)
   }
 
-  /// A double-click or a drag's drop in Finder (Input.swift; the review's finding 14): the element under the point, then its parents up
-  /// to its window, for the first address (AXURL: the item's); FinderRules.readPoint walks, FinderRules.refusal decides, with Launch
-  /// Services' word on that address alone (Opening.describe: never the file). Another process's element there, nothing readable, or a
-  /// read that failed on the way up is refused (failing closed).
-  static func finderRefusal(at point: CGPoint, pid: pid_t, policy: Policy) -> FinderRefusal? {
-    guard AXIsProcessTrusted() else { return .unreadable }
+  /// The item at a point in Finder, for a double-click or a drag's drop there (Input.swift; the review's finding 14): the element under
+  /// the point, then its parents up to its window, for the first address (AXURL: the item's); FinderRules.readPoint walks. nil: no
+  /// grant, nothing there, or another process's element there. `within`: the seconds the whole read may take (the second read, right
+  /// before the press or release that opens: each read gets what is left as its messaging timeout, and one past it fails, ending the
+  /// walk incomplete); nil, each read has the messaging timeout.
+  static func finderRead(at point: CGPoint, pid: pid_t, within seconds: Double? = nil) -> FinderRead? {
+    guard AXIsProcessTrusted() else { return nil }
+    let deadline = seconds.map { ProcessInfo.processInfo.systemUptime + $0 }
+    let timeout = { () -> Float? in
+      guard let deadline else { return messagingTimeout }
+      let left = Float(deadline - ProcessInfo.processInfo.systemUptime)
+      return left > 0 ? min(left, messagingTimeout) : nil
+    }
+    // Each read with what is left of the time; once it is spent, a failed read.
+    func timed<Value>(_ element: AXUIElement, _ attribute: (AXUIElement) -> AXRead<Value>) -> AXRead<Value> {
+      guard let left = timeout() else { return .failed }
+      AXUIElementSetMessagingTimeout(element, left)
+      return attribute(element)
+    }
+    let wide = systemWide()
+    guard let left = timeout() else { return nil }
+    AXUIElementSetMessagingTimeout(wide, left)
     var found: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(systemWide(), Float(point.x), Float(point.y), &found) == .success, let start = found,
-          self.pid(of: start) == pid else { return .unreadable }
-    let walked = FinderRules.readPoint(
+    guard AXUIElementCopyElementAtPosition(wide, Float(point.x), Float(point.y), &found) == .success, let start = found,
+          self.pid(of: start) == pid else { return nil }
+    return FinderRules.readPoint(
       from: start,
-      role: { element in
-        AXUIElementSetMessagingTimeout(element, messagingTimeout)
-        return readString(element, kAXRoleAttribute)
-      },
-      url: { read($0, kAXURLAttribute) { ($0 as? URL)?.absoluteString ?? ($0 as? String) } },
-      parent: { readElement($0, kAXParentAttribute) })
-    return FinderRules.refusal(walked, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
+      role: { timed($0) { readString($0, kAXRoleAttribute) } },
+      url: { timed($0) { read($0, kAXURLAttribute) { ($0 as? URL)?.absoluteString ?? ($0 as? String) } } },
+      parent: { timed($0) { readElement($0, kAXParentAttribute) } })
+  }
+
+  /// Why a double-click or a drag's drop in Finder is refused (Input.swift; the review's finding 14): FinderRules.refusal over the walk
+  /// (`finderRead`), with Launch Services' word on that address alone (Opening.describe: never the file). Nothing read — another
+  /// process's element there, nothing readable — or a read that failed on the way up is refused (failing closed).
+  static func finderRefusal(_ read: FinderRead?, policy: Policy) -> FinderRefusal? {
+    guard let read else { return .unreadable }
+    return FinderRules.refusal(read, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
+  }
+
+  /// The item at an action's opening point in Finder read again right before the press or release that opens it (a double click's
+  /// second press, a drag's drop; the final review), within `seconds`, against the first read: FinderRules.lookAgain.
+  static func finderLookAgain(_ first: FinderRead, at point: CGPoint, pid: pid_t, policy: Policy, within seconds: Double) -> FinderLookAgain {
+    FinderRules.lookAgain(first: first, now: finderRead(at: point, pid: pid, within: seconds), describe: Opening.describe,
+                          never: { policy.neverReason(bundleId: $0) })
   }
 
   /// `elementAt`: `{pid, role, subrole?, label?}`, or nil.

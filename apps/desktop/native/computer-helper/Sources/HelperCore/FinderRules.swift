@@ -23,6 +23,12 @@
 // point on no item at all: a view's own empty area (the outline, list, browser, table or grid itself is what is under the point — a drop
 // there moves the item into the folder shown, a double-click opens nothing; the re-review), or only layout around it (a scroll area, a
 // split group, a group outside any view), up to the window.
+// Read again right before the press or release that opens it (`lookAgain`; the final review): a double click's first click can bring
+// another item under the point (a column view opening the folder's column and scrolling left, a gallery's strip scrolling), and a drag
+// can scroll the view under its drop point. A double click's second press goes only on the very item the first read found (another
+// item, or what can't be told, refuses it: its first click went, `partial`); a drop is taken back when another item is plainly there —
+// an address other than the first read's — and what the second read can't tell is left to the first read and the window check (at a
+// drop Accessibility may answer through the drag's own image; TF 5.17 "to verify live").
 // Left as it is (TF 5.17 "to verify live", the instructions say it to the model): a single click on an app the owner put in Finder's
 // sidebar or toolbar; File › Open and Open With (the menu tool, a context menu); ⌘O and ⌘↓ once keys exist; whether Finder names every
 // item's address in each of its views, and whether each view's empty area is the view itself. Pure: AX.swift reads, Opening.swift asks
@@ -45,6 +51,19 @@ public enum FinderRefusal: String, Equatable, Sendable {
     case .unreadable: return HelperFailure(.opensItem, "What is at that point in Finder could not be read, so the helper won't open it.")
     }
   }
+}
+
+/// A second read of the item at an action's opening point, right before the press or release that opens it, against the first read
+/// (before the first event): FinderRules.lookAgain.
+public enum FinderLookAgain: Equatable, Sendable {
+  /// The very item the first read found (the same address), or still no item where there was none.
+  case same
+  /// Another item, by its address (an address other than the first read's, or one where there was none); with why it would be
+  /// refused on its own (nil: a folder or a document an app Claude may use opens).
+  case changed(FinderRefusal?)
+  /// Nothing that says which item is there now: a read that failed or was cut short, another process's element under the point (at a
+  /// drop, the drag's own image), an item or a control with no address, or no item where there was one.
+  case unknown
 }
 
 /// What the walk up from the element under a point in Finder found.
@@ -213,5 +232,33 @@ public enum FinderRules {
       if never(opener) != nil { return .never }
     }
     return nil
+  }
+
+  /// The item at an action's opening point read again (`now`; nil: the element there is another process's, or none) against the first
+  /// read, which passed `refusal`.
+  public static func lookAgain(first: FinderRead, now: FinderRead?, describe: (FinderAddress) -> FinderOpening?,
+                               never: (String) -> String?) -> FinderLookAgain {
+    guard let now, now.complete else { return .unknown }
+    if let url = now.url {
+      return url == first.url ? .same : .changed(refusal(now, describe: describe, never: never))
+    }
+    return first.url == nil && !now.itemWithoutAddress ? .same : .unknown
+  }
+
+  /// Whether the press or release that opens goes, from the second read: nil, it goes. A double click's second press only on the very
+  /// item (another one: why it would be refused on its own, else `stale`; what can't be told: `unreadable`). A drop (`drop`) is taken
+  /// back only when another item is plainly there; what can't be told goes on the first read and the window check. `item` is `e.data.item`.
+  public static func lookAgainRefusal(_ look: FinderLookAgain, drop: Bool) -> (failure: HelperFailure, item: String?)? {
+    switch look {
+    case .same:
+      return nil
+    case .changed(let refused?):
+      return (refused.failure, refused.rawValue)
+    case .changed(nil):
+      return (HelperFailure(.stale, drop ? "Another item in Finder came under the drop point during the drag."
+                                         : "Another item in Finder came under the point after the first click."), nil)
+    case .unknown:
+      return drop ? nil : (FinderRefusal.unreadable.failure, FinderRefusal.unreadable.rawValue)
+    }
   }
 }

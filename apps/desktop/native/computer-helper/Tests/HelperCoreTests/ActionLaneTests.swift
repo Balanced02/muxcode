@@ -41,7 +41,7 @@ final class ActionLaneTests: XCTestCase {
                                     pressed.signal()
                                   }
                                 },
-                                pause: { usleep(useconds_t(max($0, 0) * 1000)) })
+                                pause: { usleep(useconds_t(max($0, 0) * 1000)) }, clock: { ProcessInfo.processInfo.systemUptime * 1000 })
       XCTAssertEqual(result.kind, .stopped)
       done.signal()
     }, cancelled: { XCTFail("the drag was asked for before the cancel") })

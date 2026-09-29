@@ -125,12 +125,17 @@ public struct ExpectedTarget: Equatable, Sendable {
   /// The window the shot showed in front at each point of the action, in order (a click's or a scroll's one, a drag's from and to);
   /// nil when main named none.
   public let front: [UInt32]?
+  /// Never on the wire: a drop's look (InputChecks.expect) — the window the drag started on, as the shot showed it. The drag itself may
+  /// have moved or resized it under the drop point (a window dragged by its title bar or a corner): found there with another frame, it
+  /// is the one the drop goes to; found there unmoved it was raised over the window Claude saw there, and it is `stale`.
+  public let draggedWindow: ExpectedWindow?
 
-  public init(pid: Int32, bundleId: String, windows: [ExpectedWindow]? = nil, front: [UInt32]? = nil) {
+  public init(pid: Int32, bundleId: String, windows: [ExpectedWindow]? = nil, front: [UInt32]? = nil, draggedWindow: ExpectedWindow? = nil) {
     self.pid = pid
     self.bundleId = bundleId
     self.windows = windows
     self.front = front
+    self.draggedWindow = draggedWindow
   }
 }
 
@@ -402,7 +407,9 @@ public enum Targeting {
       }
     }
     // One of the shot's windows raised over the one it showed in front here: its frame is the same, its content at this point is not.
+    // At a drop, the window the drag started on, moved there by the drag itself, is the drop's own (`draggedWindow`).
     if let front, window.id != front {
+      if let dragged = expect.draggedWindow, window.id == dragged.id, !sameFrame(dragged.frame, window.frame) { return nil }
       return HelperFailure(.stale, "At \(at) another window is in front of the one Claude's screenshot showed there.")
     }
     return nil

@@ -187,6 +187,48 @@ final class FinderRulesTests: XCTestCase {
     XCTAssertEqual(refusal(icon("file:///Users/alex/Documents/Report.pdf"), describe: { _ in nil }), .unreadable)
   }
 
+  /// The final review: the item a double click opens is read before its first click, and that click can bring another item under the
+  /// point (a column view opening the folder's column and scrolling left, a gallery's strip scrolling); a drop's is read before its
+  /// press, and the drag can scroll the view under the drop point. So the item is read again right before the press or release that
+  /// opens it: a double click's second press goes only on the very item the first read found; a drop is taken back when another item
+  /// is plainly there (Accessibility at a drop point may answer through the drag's own image, so what it can't tell is left to the first
+  /// read and the window check).
+  func testWhatOpensIsReadAgainRightBeforeItOpens() {
+    let describe = self.describe, never = self.never
+    let read = { (nodes: [AXNode]) in FinderRules.readPoint(from: 0, role: { nodes[$0].role }, url: { nodes[$0].url }, parent: { nodes[$0].parent }) }
+    func again(_ first: [AXNode], _ now: [AXNode]?) -> FinderLookAgain {
+      FinderRules.lookAgain(first: read(first), now: now.map(read), describe: describe, never: never)
+    }
+    let tools = icon("file:///Users/alex/Tools/"), setup = icon("file:///Users/alex/Tools/setup.command")
+    let report = icon("file:///Users/alex/Tools/Report.pdf")
+    let empty = [AXNode(role: .value("AXBrowser"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
+    XCTAssertEqual(again(tools, tools), .same)
+    XCTAssertEqual(again(empty, empty), .same)
+    XCTAssertEqual(again(tools, setup), .changed(.program))
+    XCTAssertEqual(again(tools, report), .changed(nil))
+    XCTAssertEqual(again(empty, report), .changed(nil))
+    XCTAssertEqual(again(tools, empty), .unknown)   // no item where there was one
+    XCTAssertEqual(again(tools, nil), .unknown)     // another process's element there (the drag's own image), or no hit
+    var failed = tools
+    failed[1].url = .failed
+    XCTAssertEqual(again(tools, failed), .unknown)
+    XCTAssertEqual(again(empty, [AXNode(role: image, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: window)]), .unknown)
+
+    // A double click's second press only on the very item; anything else is refused (its first click went: `partial`).
+    XCTAssertNil(FinderRules.lookAgainRefusal(.same, drop: false))
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.program), drop: false)?.failure.code, .opensItem)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.program), drop: false)?.item, "program")
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), drop: false)?.failure.code, .stale)
+    XCTAssertNil(FinderRules.lookAgainRefusal(.changed(nil), drop: false)?.item)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.unknown, drop: false)?.failure.code, .opensItem)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.unknown, drop: false)?.item, "unreadable")
+    // A drop, taken back only when another item is plainly there.
+    XCTAssertNil(FinderRules.lookAgainRefusal(.same, drop: true))
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(.app), drop: true)?.item, "app")
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.changed(nil), drop: true)?.failure.code, .stale)
+    XCTAssertNil(FinderRules.lookAgainRefusal(.unknown, drop: true))
+  }
+
   func testAddresses() {
     XCTAssertEqual(FinderRules.address("file:///Users/alex/Documents/Harbor/"), FinderAddress(ext: "", directory: true))
     XCTAssertEqual(FinderRules.address("file:///Users/alex/Tempo.APP/"), FinderAddress(ext: "app", directory: true))

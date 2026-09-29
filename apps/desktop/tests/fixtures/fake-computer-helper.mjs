@@ -56,6 +56,11 @@
 //   still reads idle: input is `owner_active`, e.data.owner 'active' — the helper's own reading right before its first event)
 //   finderItemsAt {"x,y": 'app' | 'program' | 'never' | 'unreadable'} (in Finder, the item a double click or a drag's drop at that exact
 //   global point would open: `opens_item` with e.data.item, nothing posted — HelperCore FinderRules, the review's finding 14)
+//   finderChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other'} (in Finder, the item there changes once the action has
+//   begun — the first click opened a column, the drag scrolled the view — and the helper reads it again right before the press or
+//   release that opens it, HelperCore FinderRules.lookAgain: a double click's second press is refused, `opens_item` with e.data.item
+//   ('other': `stale`) and partial; a drag's drop is taken back the same way with dragReturned — except 'unreadable', which at a drop
+//   goes on the first read — each logged {event: 'posted', partial: true}; the final review)
 //   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)   patchChangesAt [{x, y}] (only a
 //   patch whose square holds one of these global points hashes differently each time: the content there changed, as a scrolled list)
 //   elementLabels {"x,y": "Continue"} (the label elementAt and click report at that exact global point)
@@ -810,6 +815,14 @@ function answer(socket, state, frame) {
       const posted = m === 'drag' ? { from: p.from, to: p.to }
         : m === 'scroll' ? { at: { x: p.x, y: p.y }, dx: Number(p.dx) || 0, dy: Number(p.dy) || 0 }
           : { at: { x: p.x, y: p.y }, button: p.button ?? 'left', count: p.count ?? 1, mods: p.mods ?? [] };
+      // HelperCore FinderRules.lookAgain (the final review): the item read again right before the press or release that opens it.
+      const changed = opensAt && lower(p.expect.bundleId) === 'com.apple.finder' && w.finderChangesAt ? w.finderChangesAt[`${opensAt.x},${opensAt.y}`] : undefined;
+      if (changed && !(m === 'drag' && changed === 'unreadable')) {
+        log({ event: 'posted', m, ...posted, expect: p.expect, partial: true });
+        const data = { partial: true, ...(m === 'drag' ? { dragReturned: true } : {}), ...(changed === 'other' ? {} : { item: changed }) };
+        const message = changed === 'other' ? 'Another item in Finder came under the point after the first click.' : 'That would open it from Finder: never done.';
+        return socket.write(encode({ id, ok: false, e: { code: changed === 'other' ? 'stale' : 'opens_item', message, data } }));
+      }
       if (w.changesMidAction) {
         // HelperCore InputRun: refused at the first step looked at again once the action began; partial when a press or a scroll
         // event had already gone; a drop refused is taken back.

@@ -13,10 +13,12 @@
 // review's fixes: a stop used to let go wherever the pointer was on the straight path between the two ends, which nothing checks — over
 // another app's window lying between them, or one step short of a drop point just refused). Letting go where it started (`letGo`):
 // straight there from wherever the pointer is (one move, no pause, so a Stop stays immediate), then that point looked at again as a
-// drop is — whose window it is, past the drag's own image — and released there, which apps take as no drop (`dragReturned`). A window
-// that came over the start as well (the owner raised one over both ends) is waited out, the button still down, looking again every
-// `InputPlan.coveredRecheckMs` for at most `InputPlan.coveredWaitMs`; still there then, it is released there all the same — the helper
-// never leaves a button down — and said: `dropCovered`, with what was there (`droppedOn`), never `dragReturned`.
+// drop is — the window the shot showed there, whatever its frame, past the drag's own image — and released there, which apps take as
+// no drop (`dragReturned`). A window that came over the start as well (the owner raised one over both ends, or another of the app's)
+// is waited out, the button still down, looking again every `InputPlan.coveredRecheckMs` for at most `InputPlan.coveredWaitMs` BY THE
+// CLOCK from the first look (the final review: it counted looks, and six slow ones could outlast the helper's exit drain; a look there
+// is only the window list, a drop's never reading a menu); still there then, it is released there all the same — the helper never
+// leaves a button down — and said: `dropCovered`, with what was there (`droppedOn`), never `dragReturned`.
 
 import CoreGraphics
 import Foundation
@@ -43,10 +45,10 @@ public enum InputRun {
   /// Runs `steps` (an InputPlan) for the action at `points`: `stopped` is asked before every step; `check` looks again at the points
   /// of a step InputChecks names (nil: they are still the expected app's); `send` posts one step — `release` true for a step the
   /// helper makes on its own (a stop's, a refusal's, a drag let go where it started), which carries none of the action's modifiers;
-  /// `pause` sleeps.
+  /// `pause` sleeps; `clock` is a monotonic clock in milliseconds (the wait over a covered start is bounded by it).
   public static func run(steps: [InputStep], points: [CGPoint], stopped: () -> Bool,
                          check: (StepCheck) -> (HelperFailure, [String: Any]?)?,
-                         send: (_ step: InputStep, _ release: Bool) -> Void, pause: (Int) -> Void) -> InputRunResult {
+                         send: (_ step: InputStep, _ release: Bool) -> Void, pause: (Int) -> Void, clock: () -> Double) -> InputRunResult {
     let checks = InputChecks.checks(steps, points: points)
     var plan: [(check: StepCheck?, step: InputStep)] = steps.enumerated().map { (checks[$0.offset], $0.element) }
     var held: (button: MouseButton, at: CGPoint)?
@@ -61,7 +63,7 @@ public enum InputRun {
       if stopped() {
         guard let held else { return InputRunResult(kind: .stopped) }
         if dragging, let start = points.first {
-          return InputRunResult(kind: .stopped, data: letGo(held.button, at: start, from: held.at, check: check, send: send, pause: pause))
+          return InputRunResult(kind: .stopped, data: letGo(held.button, at: start, from: held.at, check: check, send: send, pause: pause, clock: clock))
         }
         send(.up(held.button, held.at, clickState: 1), true)
         return InputRunResult(kind: .stopped)
@@ -103,7 +105,7 @@ public enum InputRun {
       // The way back ended where the drag started, the button still down: let go there, looked at again first.
       var data = takenBack.data
       if let held, let start = points.first {
-        data.merge(letGo(held.button, at: start, from: held.at, check: check, send: send, pause: pause)) { _, new in new }
+        data.merge(letGo(held.button, at: start, from: held.at, check: check, send: send, pause: pause, clock: clock)) { _, new in new }
       }
       return InputRunResult(kind: .refused(takenBack.failure), data: data)
     }
@@ -111,22 +113,28 @@ public enum InputRun {
   }
 
   /// What a drag's start is looked at again with before its button is let go there: the drop's own check at the action's first point
-  /// (`from`) — whose window it is, by owner only, past the drag's own image.
-  public static let startCheck = StepCheck(points: [0], ownerOnly: true, drop: true)
+  /// (`from`) — the window the shot showed there, whatever its frame, past the drag's own image; nothing opens there, so Finder's item
+  /// is not read again.
+  public static let startCheck = StepCheck(points: [0], anyFrame: true, drop: true)
+
+  /// The pause before the next look at a covered start: `coveredRecheckMs`, never past the wait's end (`deadline`, ms).
+  public static func coveredPause(now: Double, deadline: Double) -> Int {
+    max(0, min(InputPlan.coveredRecheckMs, Int((deadline - now).rounded(.up))))
+  }
 
   /// Lets go of a drag's button where the drag started (`start`, the last point found to be the target's, right before its press):
   /// from `at`, straight there (the helper's own move, no pause), looked at again (`startCheck`), and released. Covered there too, the
-  /// button stays down and the start is looked at again every `coveredRecheckMs` for at most `coveredWaitMs` (no stop cuts that short:
-  /// it is bounded, and a release now would drop onto what came over it); still covered, it is released all the same. Answers what
-  /// happened, for `e.data`: `dragReturned` — or `dropCovered` with what was there (`droppedOn`, the check's `hit`).
+  /// button stays down and the start is looked at again every `coveredRecheckMs` until `coveredWaitMs` have gone by on `clock` since
+  /// the first look (no stop cuts that short: it is bounded, and a release now would drop onto what came over it) — so the button is
+  /// let go at most the wait and one look after that first look, however long a look takes; still covered, it is released all the
+  /// same. Answers what happened, for `e.data`: `dragReturned` — or `dropCovered` with what was there (`droppedOn`, the check's `hit`).
   static func letGo(_ button: MouseButton, at start: CGPoint, from at: CGPoint, check: (StepCheck) -> (HelperFailure, [String: Any]?)?,
-                    send: (_ step: InputStep, _ release: Bool) -> Void, pause: (Int) -> Void) -> [String: Any] {
+                    send: (_ step: InputStep, _ release: Bool) -> Void, pause: (Int) -> Void, clock: () -> Double) -> [String: Any] {
     if at != start { send(.dragged(button, start), true) }
+    let deadline = clock() + Double(InputPlan.coveredWaitMs)
     var found = check(startCheck)
-    var waited = 0
-    while found != nil && waited < InputPlan.coveredWaitMs {
-      pause(InputPlan.coveredRecheckMs)
-      waited += InputPlan.coveredRecheckMs
+    while found != nil && clock() < deadline {
+      pause(coveredPause(now: clock(), deadline: deadline))
       found = check(startCheck)
     }
     send(.up(button, start, clickState: 1), true)

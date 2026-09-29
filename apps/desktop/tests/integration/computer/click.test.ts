@@ -880,6 +880,35 @@ describe('the helper looks again before every press, a drop and each scroll even
     expect(posted().map((l) => l.m)).toEqual(['click', 'click']);
   });
 
+  it('in Finder the item is read again right before the press or release that opens it (the final review): another item there cuts a double click short and takes a drop back', async () => {
+    const FINDER = { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4110, category: null, signed: true, platform: true };
+    const icon = globalOf(686, 491);
+    const world = (changed?: NonNullable<FakeWorld['finderChangesAt']>[string]): FakeWorld => ({
+      ...WORLD, apps: [...APPS, FINDER], windows: [{ id: 210, bundleId: 'com.apple.finder', frame: PREVIEW_FRAME, displayId: 1, title: 'Tools' }, ...WINDOWS],
+      ...(changed ? { finderChangesAt: { [`${icon.x},${icon.y}`]: changed } } : {}),
+    });
+    h.setWorld(world());
+    const s = await make();
+    const { c } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Finder', level: 'click', reason: 'To file the report.' }))).toMatch(/^Allowed: Finder/);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Finder' }))).toMatch(/^Screenshot \d+ of Finder/);
+    // The first click opened the folder's column and the view moved: a script under the point now. The second press never goes.
+    for (const changed of ['program', 'other', 'unreadable'] as const) {
+      h.setWorld(world(changed));
+      const r = await s.call(c, 'double_click', { x: 686, y: 491 });
+      expect([textOf(r), r.isError], changed).toEqual([CHANGED_MIDWAY, undefined]);
+      expect(s.auditLog(1)[0], changed).toMatchObject({ tool: 'double_click', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · double_click (686, 491)' });
+    }
+    // The drag scrolled the view under its drop point, and an app's icon is there now: taken back.
+    h.setWorld(world('app'));
+    const dropped = await s.call(c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 });
+    expect([textOf(dropped), dropped.isError]).toEqual([DRAG_TAKEN_BACK, undefined]);
+    // What the second read can't tell at a drop (the drag's own image may answer there) goes on the first read.
+    h.setWorld(world('unreadable'));
+    expect(textOf(await s.call(c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 }))).toMatch(/^Dragged in Finder/);
+    expect(posted().map((l) => [l.m, l.partial ?? false])).toEqual([['click', true], ['click', true], ['click', true], ['drag', true], ['drag', false]]);
+  });
+
   it('a helper that reads the action otherwise (bad_request) is said in plain words, nothing posted', async () => {
     const s = await make();
     const { c } = ctx();

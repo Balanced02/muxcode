@@ -204,10 +204,14 @@ final class SourceRulesTests: XCTestCase {
     let run = try XCTUnwrap(text.range(of: "let run = InputRun.run("))
     XCTAssertLessThan(source.lowerBound, run.lowerBound)
     XCTAssertTrue(text.contains("""
-                Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check), context: context,
-                                policy: policy, menu: AX.menuItemRefusal, page: check.drop ? { _, _ in nil } : page,
-                                dragImagesOf: check.drop ? expect.pid : nil)
+                if let refused = Targets.refusal(points: check.points.map { points[$0] }, expect: InputChecks.expect(expect, for: check),
+                                                 context: context, policy: policy, menu: check.drop ? { _, _ in .unreadable } : AX.menuItemRefusal,
+                                                 page: check.drop ? { _, _ in nil } : page, dragImagesOf: check.drop ? expect.pid : nil) {
+                  return refused
+                }
       """))
+    // The wait over a covered start is bounded by a monotonic clock (the final review).
+    XCTAssertTrue(text.contains("clock: { ProcessInfo.processInfo.systemUptime * 1000 })"))
     XCTAssertFalse(try file("HelperCore/InputRun.swift").contains(".post("))
     // One `.post(`, in the one function that posts, and every call of that function after the checks.
     XCTAssertEqual(text.components(separatedBy: ".post(").count - 1, 1)
@@ -276,9 +280,10 @@ final class SourceRulesTests: XCTestCase {
     // Input.swift asks about the page at every look — the first and each press, drop and scroll event's — and Targets hands it on.
     let input = try file("MuxCodeComputerHelper/Input.swift")
     XCTAssertTrue(input.contains("let page = { (point: CGPoint, pid: pid_t) in AX.pageRefusal(at: point, pid: pid, policy: policy) }"))
-    XCTAssertEqual(input.components(separatedBy: "menu: AX.menuItemRefusal,").count - 1, 2)
+    XCTAssertEqual(input.components(separatedBy: "menu: AX.menuItemRefusal,").count - 1, 1)
+    XCTAssertEqual(input.components(separatedBy: "menu: check.drop ? { _, _ in .unreadable } : AX.menuItemRefusal,").count - 1, 1)
     XCTAssertEqual(input.components(separatedBy: "page: page").count - 1, 1)
-    XCTAssertTrue(input.contains("page: check.drop ? { _, _ in nil } : page,"))   // a drop is checked by owner only
+    XCTAssertTrue(input.contains("page: check.drop ? { _, _ in nil } : page,"))   // a drop reads no page: its press read both ends'
     let targets = try file("MuxCodeComputerHelper/Targets.swift")
     XCTAssertTrue(targets.contains("owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem, page: page,"))
     XCTAssertTrue(targets.contains("if let kind = found.page { data[\"page\"] = kind.rawValue }"))
@@ -289,12 +294,23 @@ final class SourceRulesTests: XCTestCase {
   /// owner and the events; Launch Services is asked about the address alone, and the file itself is never touched.
   func testFinderItemsAreReadBeforeADoubleClickOrADrop() throws {
     let ax = try file("MuxCodeComputerHelper/AX.swift")
-    XCTAssertTrue(ax.contains("let walked = FinderRules.readPoint("))
-    XCTAssertTrue(ax.contains("return FinderRules.refusal(walked, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })"))
-    XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return .unreadable }").count - 1, 2)
+    XCTAssertTrue(ax.contains("return FinderRules.readPoint("))
+    XCTAssertTrue(ax.contains("return FinderRules.refusal(read, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })"))
+    XCTAssertTrue(ax.contains("guard let read else { return .unreadable }"))   // nothing read is refused
+    XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return .unreadable }").count - 1, 1)   // the menu's
+    XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return nil }").count - 1, 1)           // Finder's
     let input = try file("MuxCodeComputerHelper/Input.swift")
     let targets = try XCTUnwrap(input.range(of: "if let (failure, data) = Targets.refusal("))
-    let finder = try XCTUnwrap(input.range(of: "if let at = opensAt, FinderRules.applies(expect.bundleId), let refused = AX.finderRefusal(at: at, pid: expect.pid, policy: policy) {"))
+    let finder = try XCTUnwrap(input.range(of: "if let at = opensAt, FinderRules.applies(expect.bundleId) {"))
+    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid)\n        if let refused = AX.finderRefusal(first, policy: policy) {"))
+    // The final review: the item is read again right before the press or release that opens it — before the window list, which stays
+    // the last look — and a second press goes only on the very item, a drop is taken back when another item is plainly there.
+    let again = try XCTUnwrap(input.range(of: "let again = check.opens ? opening.map {"))
+    let recheck = try XCTUnwrap(input.range(of: "if let refused = Targets.refusal(points: check.points.map { points[$0] }"))
+    XCTAssertLessThan(again.lowerBound, recheck.lowerBound)
+    XCTAssertTrue(input.contains("AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, policy: policy, within: Targeting.maxCheckMs / 1000)"))
+    XCTAssertTrue(input.contains("guard let again, let (failure, item) = FinderRules.lookAgainRefusal(again, drop: check.drop) else { return nil }"))
+    XCTAssertTrue(ax.contains("FinderRules.lookAgain(first: first, now: finderRead(at: point, pid: pid, within: seconds), describe: Opening.describe,"))
     let owner = try XCTUnwrap(input.range(of: "let idle = owner.snapshot()"))
     let post = try XCTUnwrap(input.range(of: "send: { step, release in post("))
     XCTAssertLessThan(targets.lowerBound, finder.lowerBound)
@@ -445,7 +461,7 @@ final class SourceRulesTests: XCTestCase {
     let run = try file("HelperCore/InputRun.swift")
     XCTAssertTrue(run.contains("if let held { send(.up(held.button, held.at, clickState: 1), true) }"))
     // A drag stopped is let go where it started, looked at again first (the re-review), and its answer says how.
-    XCTAssertTrue(run.contains("return InputRunResult(kind: .stopped, data: letGo(held.button, at: start, from: held.at, check: check, send: send, pause: pause))"))
+    XCTAssertTrue(run.contains("return InputRunResult(kind: .stopped, data: letGo(held.button, at: start, from: held.at, check: check, send: send, pause: pause, clock: clock))"))
     XCTAssertTrue(input.contains("reply(.failure(HelperFailure(.stopped, stoppedMessage)), run.data)"))
   }
 

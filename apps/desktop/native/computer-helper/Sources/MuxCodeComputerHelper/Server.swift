@@ -582,9 +582,10 @@ final class Server: @unchecked Sendable {
   }
 
   /// How long the exit waits for an action it stopped to let go of what it holds — a drag's button: the rest of one pause (at most
-  /// 80 ms), the move back to where the drag started, a look there, and the tagged release; with a window over the start as well, the
-  /// look again every 100 ms for at most 0.5 s first (InputRun.letGo) — and for a menu choice to close what it opened (one read: at
-  /// most the 0.5 s messaging timeout).
+  /// 80 ms) or of a look in progress (a drop's: in Finder the item read again within 300 ms, then the window list), the move back to
+  /// where the drag started, a look there (the window list alone: a drop's look reads no menu and no page), and the tagged release;
+  /// with a window over the start as well, 0.5 s by the clock from the first look there, and one look past it (InputRun.letGo; the
+  /// final review: it counted looks) — and for a menu choice to close what it opened (one read: at most the 0.5 s messaging timeout).
   static let exitDrainSeconds = 1.5
 
   /// Stops an action or a menu choice in flight and waits, bounded, until it has let go (a drag cut short by `quit`, SIGTERM or the

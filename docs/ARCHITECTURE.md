@@ -5382,7 +5382,7 @@ nothing here runs until main asks.
   `…/settings/autofill`, `edge://wallet`, `about:logins`, … — and the best-known password managers' web vaults), a control of the
   browser's own named after a password manager (its toolbar button, its row in the extensions menu: whole words, `PASSWORD_MANAGER_NAMES`),
   an element there of another, never-listed process, or what it couldn't read (a failed read, `e.data.page: 'unreadable'`, failing
-  closed; the review's finding 15; a drag's drop, checked by owner only, reads no page: its press read both ends') — **and after such a
+  closed; the review's finding 15; a drag's drop reads no page: its press read both ends') — **and after such a
   read the window list is read again**, every point still on the very window it was on (a menu that closed while
   its item or page was read, and whatever it uncovered, is `stale`: `Targeting.pointsRefusal`), and no check's verdict is older than 300 ms from
   the list it rests on (`maxCheckMs`, `stale`) —, and a window on another Space is not on screen at all; then **every other point the
@@ -5409,7 +5409,9 @@ nothing here runs until main asks.
   know: failing closed; the re-review); a folder, a document an app Claude may use opens, and a point on no item — a view's own empty
   area (the outline, list, browser, table or grid itself under the point: a drop there moves the item into the folder shown), a scroll
   area, a split group, a group outside any view — go. The window
-  list is looked at again right before the first press (step 5). Left as it is: a single click on an app the owner put in Finder's
+  list is looked at again right before the first press (step 5), and **the item is read again right before the press or release that
+  opens it** (step 5; the final review: a double click's first click can bring another item under the point — a column view opening
+  the folder's column and scrolling left, a gallery's strip —, and a drag can scroll the view under its drop point). Left as it is: a single click on an app the owner put in Finder's
   sidebar or toolbar, File › Open and Open With (the menu tool, a context menu) — the instructions tell the model never to open an app or
   a program from Finder any way —, and whether each of Finder's views names its items' addresses (TF 5.17 "to verify live");
   (4) a mouse button already down is the owner's (`owner_active`, `e.data.owner: 'pressing'`: the helper releases whatever it presses
@@ -5422,17 +5424,28 @@ nothing here runs until main asks.
   sends line events of at most 5 lines. `click` answers `{label?}`. **Each press, a drag's drop and each scroll event is looked at
   again right before it goes** (HelperCore `InputRun` over `InputChecks`; the review's finding 8), through step 3's door: a press
   against every point of the action as in step 3 (a drag's press against both ends: it commits the drag), a scroll event against its
-  point, and a drop against its point **by owner only** — whose window it is, not the shot's frames or the window in front (the drag may
-  itself move or resize the target's window, one dragged by its title bar), and past the drag's own image (a window at the dragging
-  layer, 500, of the target's or the Window Server's). The move, a click's release and a drag's moves are not looked at again: they go to
-  the window that took the press. Refused there, the action stops with that refusal and its `e.data.hit`, plus `partial: true` when a
+  point, and a drop against its point **and the window the shot showed in front there, whatever its frame** — not the shot's frames
+  (the drag may itself move or resize the target's windows) — or the window the drag started on once the drag has moved or resized it
+  there (a window dragged by its title bar: `ExpectedTarget.draggedWindow`, never on the wire); any other window there, another of the
+  target app's own raised over the point mid-drag included, is `stale` (the final review: the drop was looked at by owner only, and in
+  Finder a window raised with an app's icon at the drop took the file); past the drag's own image (a window at the dragging layer, 500,
+  of the target's or the Window Server's), and reading no menu (a drop onto one is refused) and no page. **In Finder, the press or
+  release that opens** — a double click's second press, a drag's drop (`StepCheck.opens`) — **reads the item there again first**,
+  within 300 ms (`AX.finderLookAgain`, HelperCore `FinderRules.lookAgain`; the final review), then the window list: a second press goes
+  only on the very item the first read found — another item is refused `opens_item` with its `e.data.item` (or `stale` when it would
+  be allowed on its own), and what the read can't tell `opens_item` 'unreadable', each with `partial` (main: `CHANGED_MIDWAY`) —; a
+  drop is taken back when another item is plainly there (an address other than the first read's), and what the read can't tell
+  there goes on the first read and the window check (at a drop Accessibility may answer through the drag's own image; TF 5.17 "to
+  verify live"). The move, a click's release and a drag's moves are not looked at again: they go to the window that took the press. Refused there, the action stops with that refusal and its `e.data.hit`, plus `partial: true` when a
   press or a scroll event had already gone (a double click's first click, part of a scroll); **a drop refused is taken back**:
   dragged back along the same even steps to `from` — the last point found to be the target's, right before the press — and released
   there, which apps take as no drop (a file back on its own place, a window back where it was), never released onto whatever came over
   `to`; it answers the refusal with `partial` and `dragReturned`. **A drag is let go only at its checked drop or where it started**
-  (HelperCore `InputRun.letGo`; the re-review of the review's fixes): before that release `from` is looked at again as a drop is (by
-  owner only, past the drag's own image); a window of another app over it too (one raised over both ends) is waited out with the
-  button still down, looked at again every 100 ms for at most 0.5 s (`InputPlan.coveredRecheckMs`, `coveredWaitMs`), and if it is
+  (HelperCore `InputRun.letGo`; the re-review of the review's fixes): before that release `from` is looked at again as a drop is (the
+  window the shot showed in front there, whatever its frame, past the drag's own image, no menu read); another window over it too
+  (another app's raised over both ends, or another of the target's) is waited out with the button still down, looked at again every
+  100 ms for at most 0.5 s **by the clock** from the first look, and one look past it (`InputPlan.coveredRecheckMs`, `coveredWaitMs`,
+  `InputRun.coveredPause`; the final review: it counted looks, and six slow ones could outlast the exit's drain), and if it is
   still there the button is released there all the same — the helper never leaves a button down — and the answer says so:
   `dropCovered: true` with what was there (`droppedOn`), never `dragReturned`.
 - **`stop`, a disconnect and the dead-man switch** cancel an action between two events (it answers `stopped`) and release any button it
@@ -5442,7 +5455,8 @@ nothing here runs until main asks.
   short of a drop point just refused (the re-review); the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main
   pings every 2 s). **The helper's exit** — `quit`, SIGTERM (main's restart of an unhealthy helper) and the idle exit — cancels the input
   and a menu choice the same way and waits for them to let go, at most 1.5 s (`Server.exitDrainSeconds`: a drag's button is released
-  within one pause, 80 ms at most, plus the move back and a look at `from` — up to 0.5 s more while a window lies over it), before the
+  within one pause, 80 ms at most, or a look in progress — a drop's, in Finder its item read again within 300 ms —, plus the move back
+  and a look at `from`, the window list alone — up to 0.5 s by the clock and one look more while a window lies over it), before the
   process ends (HelperCore `ActionLane`, the review's finding 21); only a SIGKILL can still
   end it with a button down (a helper launched after one reads the button state before it acts: `owner_active` while one reads down,
   if a posted press shows there — TF 5.17 "to verify live").
@@ -8290,3 +8304,28 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `com.apple.internet-location`, `public.stored-url`, `public.url`, `com.microsoft.internet-shortcut` and `com.apple.safari.bookmark`,
   and `programExtensions` .inetloc, .webloc, .url, .afploc, .ftploc, .mailloc, .newsloc and .webbookmark (a Mac whose Launch Services
   doesn't know the type); the instructions say such a file counts as a program. `FinderRulesTests` holds each, by extension and by type.
+- **A drop and where a drag lets go are held to the window the shot showed there** (the final review; d646e95 had written the gap
+  down): both were looked at by owner only, since a drag may move the target's own windows, so another window of the target app raised
+  over either mid-drag took the release — in Finder, one raised over the drop point with an app's icon there would open the file in
+  it. Now `StepCheck.anyFrame` holds them to the window the shot showed in front there, whatever its frame, and a drop also to the
+  window the drag started on once the drag has moved or resized it there (`ExpectedTarget.draggedWindow`, never on the wire: a window
+  dragged by its title bar); anything else is `stale`, a drop taken back. A browser tab dragged out into a window of its own is taken
+  back too (TF 5.17).
+- **In Finder the item is read again right before the press or release that opens it** (the final review's two Finder-timing
+  findings): the item a double click or a drop opens was read once, before the first event; the double click's first click can bring
+  another item under the point (a column view opening the folder's column and scrolling left in a narrow window, a gallery's strip),
+  and the drag can scroll the view under its drop point, and the second press or the release went on the window check alone. Now the
+  press or release that opens (`StepCheck.opens`) reads it again first, within 300 ms (`AX.finderLookAgain`, `FinderRules.lookAgain`):
+  a second press only on the very item (another item: `opens_item` with its item, or `stale`; what can't be told: `opens_item`
+  'unreadable'; each `partial`, main's `CHANGED_MIDWAY`); a drop taken back when another item is plainly there, and what the read can't
+  tell there left to the first read and the window check (Accessibility at a drop may answer through the drag's own image: TF 5.17 "to
+  verify live").
+- **The wait over a covered start is bounded by the clock** (the final review): `InputRun.letGo` counted its looks — six, each of which
+  could read a menu the target opened over the start (0.5 s a read) — so it could outlast the exit's 1.5 s drain and exit with the
+  button down. Now it runs 0.5 s from the first look and one look past it (`clock`, `coveredPause`), and a drop's or a start's look is
+  the window list alone: a menu there is not read (a drop onto one is refused).
+- Tests: `click.test.ts` and `menu.test.ts` (a mode switch while a call is placed, Finder's second read as main answers it),
+  `overlay.test.ts` (the zoom steps), `messages.test.ts` (the instructions), Swift `FinderRulesTests` (location files, the second read),
+  `InputRunTests` (the drop's window, what opens, the clock) and `SourceRulesTests` (the wiring), the fake helper mirroring the second
+  read (`finderChangesAt`); each fix broken on purpose, a test failed. `npm run test:helper`: 187 tests; the rebuilt dev helper
+  answered the negative probe as before.

@@ -1,7 +1,9 @@
 // The review's finding 8 (docs/ARCHITECTURE.md §5.21): every press, a drag's drop and each scroll event is looked at again right before
 // it goes, and a drop refused is taken back to where the drag started; the re-review: a drag is let go only there or at its drop, its
-// start looked at again first, whatever stops it. HelperCore's InputRun and InputChecks, driven with fakes: the steps are only recorded
-// here, NEVER posted (no event is even constructed).
+// start looked at again first, whatever stops it; the final review: a drop and where a drag lets go are held to the window the shot
+// showed there (or the dragged window, moved), the press or release that opens is marked for Finder's second look, and the wait over a
+// covered start is bounded by time. HelperCore's InputRun and InputChecks, driven with fakes: the steps are only recorded here, NEVER
+// posted (no event is even constructed).
 import CoreGraphics
 import XCTest
 @testable import HelperCore
@@ -17,25 +19,38 @@ final class InputRunTests: XCTestCase {
     var released: [InputStep] = []
     var checks: [StepCheck] = []
     var paused = 0
+    /// The fake clock at the end, in ms: every pause, and `lookMs` for every look.
+    var elapsed = 0.0
+    /// The clock as each look at where a drag lets go began.
+    var startLooks: [Double] = []
   }
 
   func run(_ steps: [InputStep], points: [CGPoint], refuse: (Int, StepCheck) -> Bool = { _, _ in false },
-           stopAfterSent: Int? = nil) -> (InputRunResult, Trace) {
+           stopAfterSent: Int? = nil, lookMs: Double = 0) -> (InputRunResult, Trace) {
     var trace = Trace()
     let result = InputRun.run(
       steps: steps, points: points,
       stopped: { stopAfterSent.map { trace.sent.count >= $0 } ?? false },
       check: { check in
         trace.checks.append(check)
+        if check == InputRun.startCheck { trace.startLooks.append(trace.elapsed) }
+        trace.elapsed += lookMs
         return refuse(trace.checks.count, check) ? (self.covered, ["hit": ["kind": "window"]]) : nil
       },
       send: { step, release in
         trace.sent.append(step)
         if release { trace.released.append(step) }
       },
-      pause: { trace.paused += $0 })
+      pause: {
+        trace.paused += $0
+        trace.elapsed += Double($0)
+      },
+      clock: { trace.elapsed })
     return (result, trace)
   }
+
+  /// A drag's drop as InputChecks names it: the window in front there, whatever its frame, past the drag's image, and what opens.
+  let dropCheck = StepCheck(points: [1], anyFrame: true, drop: true, opens: true)
 
   func presses(_ steps: [InputStep]) -> [InputStep] { steps.filter { if case .pause = $0 { return false } else { return true } } }
 
@@ -45,13 +60,15 @@ final class InputRunTests: XCTestCase {
     let double = InputPlan.click(at: p, button: .left, count: 2)
     let checks = InputChecks.checks(double, points: [p])
     XCTAssertEqual(checks.keys.sorted().map { double[$0] }, [.down(.left, p, clickState: 1), .down(.left, p, clickState: 2)])
-    XCTAssertTrue(checks.values.allSatisfy { $0 == StepCheck(points: [0]) })
+    // The second press is the one that opens (in Finder the item there is read again first: the final review).
+    XCTAssertEqual(checks.keys.sorted().map { checks[$0]! }, [StepCheck(points: [0]), StepCheck(points: [0], opens: true)])
+    XCTAssertEqual(InputChecks.checks(InputPlan.click(at: p, button: .left, count: 1), points: [p]).values.map(\.opens), [false])
 
     let drag = InputPlan.drag(from: from, to: to)
     let dragChecks = InputChecks.checks(drag, points: [from, to])
     XCTAssertEqual(dragChecks.keys.sorted().map { drag[$0] }, [.down(.left, from, clickState: 1), .up(.left, to, clickState: 1)])
     XCTAssertEqual(dragChecks[drag.firstIndex(of: .down(.left, from, clickState: 1))!], StepCheck(points: [0, 1]))   // both ends, before committing
-    XCTAssertEqual(dragChecks[drag.count - 1], StepCheck(points: [1], ownerOnly: true, drop: true))
+    XCTAssertEqual(dragChecks[drag.count - 1], dropCheck)
 
     let scroll = InputPlan.scroll(at: p, dx: 0, dy: 12)
     let scrollChecks = InputChecks.checks(scroll, points: [p])
@@ -59,15 +76,20 @@ final class InputRunTests: XCTestCase {
     XCTAssertTrue(scrollChecks.keys.allSatisfy { if case .scroll = scroll[$0] { return true } else { return false } })
   }
 
-  func testACheckHoldsTheShotsWindowsAndTheWindowInFrontExceptAtADrop() {
+  func testACheckHoldsTheShotsWindowsAndTheWindowInFrontAndADropTheWindowInFrontAlone() {
     let windows = [ExpectedWindow(id: 201, frame: CGRect(x: 0, y: 0, width: 900, height: 640))]
     let expect = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview", windows: windows, front: [201, 210])
     XCTAssertEqual(InputChecks.expect(expect, for: StepCheck(points: [0, 1])), expect)
     XCTAssertEqual(InputChecks.expect(expect, for: StepCheck(points: [1])).front, [210])
     XCTAssertEqual(InputChecks.expect(expect, for: StepCheck(points: [1])).windows, windows)
-    // The drop: whose window it is only (the drag may itself have moved the target's window, a window dragged by its title bar).
-    XCTAssertEqual(InputChecks.expect(expect, for: StepCheck(points: [1], ownerOnly: true, drop: true)), ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview"))
+    // The drop: the window the shot showed in front there, whatever its frame (the drag may itself have moved or resized the target's
+    // windows), or the window the drag started on, found there moved (a window dragged by its title bar; the final review).
+    XCTAssertEqual(InputChecks.expect(expect, for: dropCheck),
+                   ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview", front: [210], draggedWindow: windows[0]))
+    XCTAssertEqual(InputChecks.expect(expect, for: InputRun.startCheck),
+                   ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview", front: [201], draggedWindow: windows[0]))
     XCTAssertEqual(InputChecks.expect(ExpectedTarget(pid: 1, bundleId: "a.b"), for: StepCheck(points: [0])).front, nil)
+    XCTAssertEqual(InputChecks.expect(ExpectedTarget(pid: 1, bundleId: "a.b"), for: dropCheck), ExpectedTarget(pid: 1, bundleId: "a.b"))
   }
 
   // MARK: a click, a double click, a scroll
@@ -113,7 +135,7 @@ final class InputRunTests: XCTestCase {
     let (result, trace) = run(InputPlan.drag(from: from, to: to), points: [from, to])
     XCTAssertEqual(result.kind, .done)
     XCTAssertEqual(trace.sent.last, .up(.left, to, clickState: 1))
-    XCTAssertEqual(trace.checks, [StepCheck(points: [0, 1]), StepCheck(points: [1], ownerOnly: true, drop: true)])
+    XCTAssertEqual(trace.checks, [StepCheck(points: [0, 1]), dropCheck])
   }
 
   func testADragWhoseDropPointChangedIsTakenBackAndReleasedWhereItStarted() {
@@ -128,9 +150,10 @@ final class InputRunTests: XCTestCase {
     XCTAssertEqual(trace.sent, [.move(from), .down(.left, from, clickState: 1)] + out + back + [.up(.left, from, clickState: 1)])
     XCTAssertFalse(trace.sent.contains(.up(.left, to, clickState: 1)))
     XCTAssertEqual(trace.released, [.up(.left, from, clickState: 1)], "the helper's own release: no modifiers")
-    // The way back is not looked at again, but where it lets go is: the press, the drop, then the start (as a drop is: owner only).
-    XCTAssertEqual(trace.checks, [StepCheck(points: [0, 1]), StepCheck(points: [1], ownerOnly: true, drop: true), InputRun.startCheck])
-    XCTAssertEqual(InputRun.startCheck, StepCheck(points: [0], ownerOnly: true, drop: true))
+    // The way back is not looked at again, but where it lets go is: the press, the drop, then the start (as a drop is: the window in
+    // front there, whatever its frame, past the drag's image — and nothing opens there).
+    XCTAssertEqual(trace.checks, [StepCheck(points: [0, 1]), dropCheck, InputRun.startCheck])
+    XCTAssertEqual(InputRun.startCheck, StepCheck(points: [0], anyFrame: true, drop: true))
     XCTAssertFalse(InputPlan.dragBack(from: to, to: from).contains { if case .up = $0 { return true } else { return false } })
   }
 
@@ -234,5 +257,90 @@ final class InputRunTests: XCTestCase {
     XCTAssertEqual(Targeting.hit(to, windows: [image, finder], context: context).window, image)
     let raised = WindowEntry(id: 904, pid: 4104, layer: 3, frame: CGRect(x: 280, y: 80, width: 64, height: 64))
     XCTAssertEqual(Targeting.hit(to, windows: [raised, finder], context: context, dragImagesOf: 4104).window, raised)
+  }
+
+  // MARK: the final review
+
+  /// The press or release that opens what is at its point — a double click's second press, a drag's drop — is the check Input.swift
+  /// reads Finder's item again for (FinderRules.lookAgain). Refused there: a double click stops after its first click (`partial`), a
+  /// drop is taken back to where the drag started.
+  func testWhatOpensIsLookedAtAgainAndARefusalThereStopsItOrTakesItBack() {
+    let (double, doubleTrace) = run(InputPlan.click(at: p, button: .left, count: 2), points: [p], refuse: { _, check in check.opens })
+    XCTAssertEqual(double.kind, .refused(covered))
+    XCTAssertEqual(doubleTrace.sent, [.move(p), .down(.left, p, clickState: 1), .up(.left, p, clickState: 1)])
+    XCTAssertEqual(double.data?["partial"] as? Bool, true)
+    XCTAssertEqual(doubleTrace.checks.filter(\.opens).count, 1)
+    let (drop, dropTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: { _, check in check.opens })
+    XCTAssertEqual(drop.data?["dragReturned"] as? Bool, true)
+    XCTAssertFalse(dropTrace.sent.contains(.up(.left, to, clickState: 1)))
+    XCTAssertEqual(dropTrace.released, [.up(.left, from, clickState: 1)])
+    XCTAssertFalse(InputRun.startCheck.opens, "letting go where it started opens nothing: no second look there")
+  }
+
+  /// The re-review's wait over a covered start counted its looks, not time: six looks, each of which may read the window list — and a
+  /// menu the target opened there — could outlast the helper's exit drain. Now it is bounded by the clock: at most `coveredWaitMs` from
+  /// the first look, plus one look, whatever each look takes.
+  func testTheWaitOverACoveredStartIsBoundedByTimeNotLooks() {
+    let covered = { (_: Int, check: StepCheck) in check.drop }
+    // Instant looks: every 100 ms for 0.5 s, as before.
+    let (_, fast) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: covered)
+    XCTAssertEqual(fast.checks.filter { $0 == InputRun.startCheck }.count, 1 + InputPlan.coveredWaitMs / InputPlan.coveredRecheckMs)
+    // Slow looks (400 ms each): two, not six — 0.5 s of waiting past the first look, never six looks' worth.
+    let (slowResult, slow) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: covered, lookMs: 400)
+    XCTAssertEqual(slow.checks.filter { $0 == InputRun.startCheck }.count, 2)
+    XCTAssertEqual(slowResult.data?["dropCovered"] as? Bool, true)
+    XCTAssertEqual(slow.released, [.up(.left, from, clickState: 1)])
+    // From the first look at the start to the release: the wait and at most one look past it.
+    XCTAssertEqual(slow.elapsed - slow.startLooks[0], Double(InputPlan.coveredWaitMs) + 400)
+    XCTAssertEqual(fast.elapsed - fast.startLooks[0], Double(InputPlan.coveredWaitMs))
+    // A look that takes longer than the whole wait: one look, then released there, and said.
+    let (_, stuck) = run(InputPlan.drag(from: from, to: to), points: [from, to], refuse: covered, lookMs: 900)
+    XCTAssertEqual(stuck.checks.filter { $0 == InputRun.startCheck }.count, 1)
+    XCTAssertEqual(stuck.released, [.up(.left, from, clickState: 1)])
+    // The pause before a look never runs past the wait's end.
+    XCTAssertEqual(InputRun.coveredPause(now: 450, deadline: 500), 50)
+    XCTAssertEqual(InputRun.coveredPause(now: 0, deadline: 500), InputPlan.coveredRecheckMs)
+  }
+
+  /// The re-review left a drop and where a drag lets go looked at by owner only, so another window of the target app raised over either
+  /// mid-drag — in Finder, one with an app's icon at the drop — took the release. Now both are held to the window the shot showed in
+  /// front there, whatever its frame (the drag may resize it), and a drop also to the window the drag started on once the drag has moved
+  /// it there (a window dragged by its title bar); any other window of the app there is `stale`: a drop is taken back.
+  func testADropGoesOnlyOnTheWindowTheShotShowedThereOrTheDraggedWindowMovedThere() {
+    let display = DisplayFrame(id: 1, frame: CGRect(x: 0, y: 0, width: 1512, height: 982))
+    let context = TargetContext(peerPid: 900, selfPid: 901, overlays: [], stopBar: nil, displays: [display], windowServerPid: 150)
+    let a = WindowEntry(id: 203, pid: 4104, layer: 0, frame: CGRect(x: 40, y: 60, width: 300, height: 400))
+    let b = WindowEntry(id: 204, pid: 4104, layer: 0, frame: CGRect(x: 250, y: 60, width: 400, height: 400))
+    let start = CGPoint(x: 100, y: 200), drop = CGPoint(x: 300, y: 200)   // the drop is where A and B overlap: the shot showed B in front
+    let expect = ExpectedTarget(pid: 4104, bundleId: "com.apple.finder", windows: [a, b].map { ExpectedWindow(id: $0.id, frame: $0.frame) },
+                                front: [203, 204])
+    let finder = OwnerInfo(bundleId: "com.apple.finder", never: nil)
+    func look(_ check: StepCheck, _ windows: [WindowEntry]) -> HelperFailure? {
+      let points = check.points.map { [start, drop][$0] }
+      let checked = InputChecks.expect(expect, for: check)
+      guard case .success(let fronts) = Targeting.frontWindows(expect: checked, points: points.count) else { return HelperFailure(.badRequest, "") }
+      return Targeting.pointsRefusal(points: points, fronts: fronts, expect: checked, context: context, windows: { windows },
+                                     owner: { _ in finder }, menuItem: { _, _ in nil }, clock: { 0 }, dragImagesOf: 4104)?.failure
+    }
+    // As the shot showed it, and B moved or resized meanwhile: the drop goes on B.
+    XCTAssertNil(look(dropCheck, [b, a]))
+    XCTAssertNil(look(dropCheck, [WindowEntry(id: 204, pid: 4104, layer: 0, frame: CGRect(x: 240, y: 50, width: 500, height: 500)), a]))
+    // Another Finder window raised over the drop point mid-drag: stale, taken back.
+    let c = WindowEntry(id: 205, pid: 4104, layer: 0, frame: CGRect(x: 280, y: 150, width: 200, height: 200))
+    XCTAssertEqual(look(dropCheck, [c, b, a])?.code, .stale)
+    // The drag's own window raised over the drop point where it was (the press raised it): stale — Claude saw B there.
+    XCTAssertEqual(look(dropCheck, [a, b])?.code, .stale)
+    // The drag's own window moved there by the drag (a window dragged by its title bar): the drop is its own.
+    let moved = WindowEntry(id: 203, pid: 4104, layer: 0, frame: a.frame.offsetBy(dx: 200, dy: 0))
+    XCTAssertNil(look(dropCheck, [moved, b]))
+    // Where it lets go: the window the shot showed there, whatever its frame; another window of the app over it is covered.
+    XCTAssertNil(look(InputRun.startCheck, [a, b]))
+    XCTAssertNil(look(InputRun.startCheck, [WindowEntry(id: 203, pid: 4104, layer: 0, frame: a.frame.offsetBy(dx: 1, dy: 1)), b]))
+    XCTAssertEqual(look(InputRun.startCheck, [WindowEntry(id: 205, pid: 4104, layer: 0, frame: CGRect(x: 60, y: 150, width: 200, height: 200)), a, b])?.code, .stale)
+    // Another app over it: covered, as before.
+    let notes = WindowEntry(id: 202, pid: 4103, layer: 0, frame: CGRect(x: 280, y: 150, width: 200, height: 200))
+    XCTAssertEqual(Targeting.pointsRefusal(points: [drop], fronts: [204], expect: InputChecks.expect(expect, for: dropCheck), context: context,
+                                           windows: { [notes, b, a] }, owner: { $0 == 4103 ? OwnerInfo(bundleId: "com.apple.Notes", never: nil) : finder },
+                                           menuItem: { _, _ in nil }, clock: { 0 }, dragImagesOf: 4104)?.failure.code, .covered)
   }
 }

@@ -2260,7 +2260,7 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
   app take milliseconds];
 - the looks again while an action goes (the review's finding 8): a double click in TextEdit still selects a word — the check before its
   second press must not push the two presses past the double-click interval [I: a few ms against 100 ms of pauses]; a drag of a
-  window by its title bar ends where asked (its drop is checked by owner only); a file dragged onto a Finder folder drops — **who owns
+  window by its title bar ends where asked (its drop is the dragged window's, moved there: `draggedWindow`); a file dragged onto a Finder folder drops — **who owns
   the drag's image window and at which layer** (the drop's check looks past a window at layer 500 of the target's or the Window
   Server's; anyone else's there refuses the drop, and every such drag would be taken back) [I]; and a drop point covered on purpose
   (a window of another app raised over it mid-drag) is taken back: the file is back where it was, nothing dropped [I];
@@ -2409,6 +2409,14 @@ against the fake helper — nothing posted, no file read):
   bundle id comes from a running copy or its Info.plist in a standard place only (`Apps.bundleId`; the re-review: `Bundle(url:)` on an
   opener kept in ~/Downloads or on an external volume would have read it there), and a document whose default app sits elsewhere and
   isn't running is refused `FINDER_UNREADABLE` [E: source scan; I: live — checklist C8.5];
+- **the item read again right before the press or release that opens it** (the final review; `FinderRules.lookAgain` within 300 ms,
+  `AX.finderLookAgain`): a double click's first click can bring another item under the point — in column view, a folder in the
+  rightmost column opens its contents in a new column and, in a narrow window, the browser scrolls left under the fixed point; a
+  gallery's strip scrolls towards what was clicked — so the second press goes only on the very item the first read found [E:
+  FinderRulesTests, InputRunTests, fake: `CHANGED_MIDWAY`]. Whether Finder's column view in a narrow window moves within the 100 ms
+  between the two presses at all (a double-click on the rightmost column's folder: opened, or cut short "the screen changed partway
+  through") [I]; the second read takes at most 300 ms, so the presses stay within the double-click interval (a very fast "Double-click
+  speed" could part them: two single clicks, nothing opened) [I];
 - left as it is, and said to the model in the instructions ("never open an app, a script, an installer or another program from
   Finder…"): a single click on an app the owner put in Finder's sidebar or toolbar; File › Open and Open With, through the menu tool or
   a context menu; ⌘O and ⌘↓ once keys exist; a document whose type Launch Services would tell from its contents rather than its
@@ -2423,12 +2431,17 @@ against the fake helper — nothing posted, no file read):
   event]; and, with another app's window raised over both ends while Claude drags (C2b.4 with a window big enough to cover the start
   too), that the button stays down for at most half a second and the row reads "…what was dragged may have been dropped there" — and
   whether that window took the drop [I]. Left as it is: a window over the start that outlasts the half-second wait gets the release (the
-  helper never leaves a button down; a posted Esc to cancel the drag session would be a key event, Phase D's) [E: code]; the start and
-  the drop are looked at by owner only (the drag may move the target's own windows), so another window of the target app raised over
-  either mid-drag takes the release — in Finder, a window raised over the drop point with an app's icon there would open the file in
-  it, since the item is read only before the first event (Accessibility at the drop could answer through the drag's image) [E: code;
-  the re-review of the fixes, not measured]; and the half-second wait counts looks, not time, so a look that reads a menu the target
-  opened over the start could stretch it past the exit's 1.5 s drain [E: code];
+  helper never leaves a button down; a posted Esc to cancel the drag session would be a key event, Phase D's) [E: code]. **Changed by
+  the final review** (the three gaps d646e95 wrote down here): the start and the drop are held to the window the shot showed in front
+  there, whatever its frame, and a drop also to the window the drag started on once the drag has moved or resized it there — another
+  window of the target app raised over either mid-drag is `stale`, a drop taken back [E: InputRunTests]; whether a window dragged by
+  its title bar (C2b.2), a file dragged between two Finder windows (C2b.3) and a drop onto a Finder window's empty area (C8.3) still go,
+  and what a browser tab dragged out of its window does now (its new window is under the drop point: taken back) [I]; in Finder the
+  item at the drop is read again right before the release, and taken back when another item is plainly there (an address other than
+  the first read's) [E: FinderRulesTests, fake] — **whether Accessibility at a drop point answers Finder's item under the drag's own
+  image** (if it does, a drop it can't read there could fail closed too; if it answers the image, the second read tells nothing and
+  the first read and the window check stand) [I]; and the wait over a covered start is bounded by the clock, 0.5 s from the first look
+  and one look past it, each look only the window list (a drop's look reads no menu) [E: InputRunTests];
 - **a display's corners are never reached** (`Targeting.cornerMargin`, 8 pt along both edges; `Targeting.pathRefusal`): every action
   begins with a move to its point, and the Dock sets off a hot corner (Quick Note, Mission Control, the screen saver, the lock screen)
   on the move alone, before any press is looked at again. With a harmless hot corner set (bottom-left → Mission Control) and a zoomed
@@ -2457,6 +2470,15 @@ and a drag whose way there or back passes one — answered the negative probe as
 point on no display still `offDisplay`, the Stop pill still `stopBar`), `activity` from the HID state, a stranger refused, a helper
 started the wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`, `menuList` and `menuChoose` all
 `no_accessibility` [E]: the path's check comes after the Accessibility preflight, so without the grant it never runs.
+
+**The final review's helper checks, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 187 tests; `npm run
+helper:dev`; `npm run helper:probe -- --negative`): the rebuilt, signed dev helper — refusing an internet location file in Finder as a
+program, holding a drop and where a drag lets go to the window the shot showed there, reading Finder's item again right before the
+press or release that opens it, and bounding the wait over a covered start by the clock — answered the negative probe as before:
+hello with the same features, `hitTest` (a point on no display still `offDisplay`, the Stop pill still `stopBar`), `activity` from the
+HID state, a stranger refused, a helper started the wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`,
+`menuList` and `menuChoose` all `no_accessibility` [E]: every one of those checks comes after the Accessibility preflight, so without
+the grant none runs.
 
 **The overlay's zoom** (the re-review of the review's fixes, 2026-09-29; the dev Electron 44.4.1, a throwaway script with hidden,
 unfocusable windows, the accessory activation policy and its own userData in /tmp, loading only a loopback page; nothing posted, no

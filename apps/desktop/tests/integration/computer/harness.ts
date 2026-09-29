@@ -28,6 +28,8 @@ export interface LogLine {
   // Phase C: an input action the fake would have posted ({event: 'posted'})
   at?: { x: number; y: number }; from?: { x: number; y: number }; to?: { x: number; y: number }; button?: string; count?: number;
   mods?: string[]; dx?: number; dy?: number; expect?: Record<string, unknown>;
+  /** Part of it went before the helper refused the rest (a double click's first click, a drag taken back). */
+  partial?: boolean;
   // Phase C, menus: a menu choice the fake would have pressed ({event: 'pressed'})
   path?: string[];
 }
@@ -57,6 +59,8 @@ export interface FakeWorld {
   owner?: { active: boolean; mouseIdleMs?: number; keyIdleMs?: number; front?: { bundleId: string; name: string } | null };
   ownerButton?: boolean; ownerActiveAtPost?: boolean; changesMidAction?: boolean | { bundleId: string; name?: string; pid?: number; overStart?: boolean }; stopLetsGoOver?: { bundleId: string; name?: string; pid?: number }; patchChanges?: boolean; patchChangesAt?: { x: number; y: number }[]; elementLabels?: Record<string, string>; expectRejected?: boolean;
   finderItemsAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable'>;
+  /** The final review: in Finder, the item at that point changes once the action began (FinderRules.lookAgain); 'other': allowed but not the same. */
+  finderChangesAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable' | 'other'>;
   focused?: { pid?: number | null; bundleId?: string | null; role?: string; subrole?: string; secure?: boolean }; postEvents?: string;
   // Phase C, menus
   menus?: Record<string, FakeMenu[]>;
