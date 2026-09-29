@@ -168,10 +168,12 @@ export interface HelperMethods {
   activity: [Record<string, never>, HelperOwnerActivity];
   setOverlays: [{ windowIds: number[]; stopBar: Rect | null }, Record<string, never>];
   /** `maxBytes` (Phase B): a JPEG over it is encoded again 10 quality points lower, down to 60 (the CLI's 512 KB image cap, TF 5.14);
-   *  `quality` in the result is the one used. Only the listed apps are in the picture (bundle id AND signer); a never-listed one is
-   *  `never_app`. */
-  screenshot: [{ apps: HelperAppIdentity[]; displayId: number; crop: 'apps' | 'display'; maxEdge: number; format: 'jpeg' | 'png';
-    quality?: number; maxBytes?: number; background: 'black' | 'clear' }, { data: string; mediaType: string; width: number; height: number;
+   *  `quality` in the result is the one used. `maxTokens` (the review's finding 6): the picture costs the model at most this many
+   *  visual tokens, ⌈w / 28⌉ · ⌈h / 28⌉ — the largest size within it that keeps the aspect, as the API's own resize would find it — so
+   *  no model's API shrinks it and the model's pixels are the picture's (absent: the edge alone). Only the listed apps are in the
+   *  picture (bundle id AND signer); a never-listed one is `never_app`. */
+  screenshot: [{ apps: HelperAppIdentity[]; displayId: number; crop: 'apps' | 'display'; maxEdge: number; maxTokens?: number;
+    format: 'jpeg' | 'png'; quality?: number; maxBytes?: number; background: 'black' | 'clear' }, { data: string; mediaType: string; width: number; height: number;
     displayId: number; origin: Pt; scale: number; windows: { id: number; bundleId: string; frame: Rect }[]; sha256: string; quality?: number }];
   /** Phase C: a square of `size` pt (16-256, default 96) around `at`, at the display's resolution, of the listed apps only (the rest
    *  black), through the screenshot's door (Screen Recording, never-listed refused); only its SHA-256 leaves the helper. */

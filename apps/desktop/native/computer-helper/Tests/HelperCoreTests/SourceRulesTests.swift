@@ -290,6 +290,14 @@ final class SourceRulesTests: XCTestCase {
       "Targeting.pointsRefusal(points: points, fronts: fronts, expect: expect, context: context, windows: Windows.entries,"))
   }
 
+  /// The review's finding 6: a shot is sized by main's visual-token budget as well as its edge, and the picture captured is that size.
+  func testAShotIsSizedByTheModelsBudget() throws {
+    let text = try file("MuxCodeComputerHelper/Capture.swift")
+    XCTAssertTrue(text.contains("crop: p.crop, maxEdge: p.maxEdge, maxTokens: p.maxTokens,"))
+    XCTAssertTrue(text.contains("config.width = plan.fit.width"))
+    XCTAssertTrue(text.contains("config.height = plan.fit.height"))
+  }
+
   /// The review's finding 18: the hit test knows which process is the Window Server (only its pointer window is skipped), read from
   /// the kernel, never from a name an app gives itself.
   func testTheHitTestKnowsTheWindowServerFromTheKernel() throws {

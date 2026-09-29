@@ -2318,6 +2318,20 @@ against the fake helper by `click.test.ts` and `menu.test.ts`, which post nothin
 - that the browser's own password pages (chrome://password-manager, about:logins) are refused, and that other pages and the browser's
   own settings still click.
 
+**The model's image budget** (the review's finding 6, 2026-09-29; no grant, nothing run against a model): Claude sees an image in
+28 × 28 px patches, one visual token each, ⌈w / 28⌉ · ⌈h / 28⌉; a model's budget is 1568 px on an edge and 1568 tokens on the standard
+tier (every model before Claude 4.7: Haiku 4.5, Sonnet 4.6, Opus 4.6 and older) and 2576 px and 4784 tokens on the high-resolution tier
+(Claude 4.7 and later); an image over it is shrunk, keeping its aspect, to the largest size within both, and **the model answers in the
+shrunk image's pixels**; only an image returned to the API's own computer-use and browser-use toolsets is refused instead of shrunk,
+not an MCP tool's result [E: platform.claude.com build-with-claude/vision and vision-coordinates, read 2026-09-29]. The pinned CLI
+2.1.280 passes an MCP image on as it is up to 2000 × 2000 px (`maxWidth:2000,maxHeight:2000,maxBase64Size:5242880`, for every model
+it knows) and its own computer use fits screenshots client-side to `pxPerToken:28,maxTargetPx:1568,maxTargetTokens:1568` [E: strings of
+node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude]. So a shot within 1568 px and 1568 tokens reaches every model as it
+was taken, and MuxCode sizes every shot so (`SHOT_MAX_TOKENS`, the helper's `Geometry.fit`); a 1372 px edge alone fits a whole display
+(1372 × 891 = 1568 tokens) but not a squarer window (1372 × 983 = 1764, shrunk to 1290 × 924 for Haiku 4.5, a click 850 pt in about 50 pt
+short). To verify live: with Haiku 4.5 on a window about 900 × 650 pt, a click on a named button near the window's right edge lands
+on it (checklist C6.1) [I].
+
 **The review's helper-side findings 12, 13, 15, 21 and 22, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 164
 tests; `npm run helper:dev`; `npm run helper:probe -- --negative`): the rebuilt, signed dev helper — its menu walk now refusing a walk a
 failed read cut short, its services known by name, its browser pages read before a click, its exit draining the input, its owner tap

@@ -48,6 +48,8 @@ export interface FakeWorld {
   windows?: { id: number; bundleId: string; pid?: number; frame: Rect; displayId?: number; title?: string; onScreen?: boolean; layer?: number }[];
   policy?: { never: { exact: Record<string, string>; prefix: [string, string][] } };
   keyWatch?: boolean; overlaySharing?: 0 | 1;
+  /** An older helper that fits a screenshot's edge only, ignoring `maxTokens` (the review's finding 6). */
+  ignoreMaxTokens?: boolean;
   emitNow?: { id: string; ev: string; d?: Record<string, unknown> }[];
   secureInput?: boolean;
   // Phase C (click)

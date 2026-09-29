@@ -35,6 +35,8 @@
 //   list otherwise) — the fake refuses a never-listed app in `screenshot` exactly as the real helper does, so a main-side bug that
 //   forwards one shows up as a helper refusal
 //   keyWatch true | false (default: whether tcc.accessibility is 'granted')   overlaySharing 0 | 1 (0: the overlays are protected)
+//   `screenshot` fits the crop into `maxEdge` and, when asked, `maxTokens` visual tokens (⌈w / 28⌉ · ⌈h / 28⌉), as HelperCore
+//   Geometry.fit does (the review's finding 6); ignoreMaxTokens true: an older helper that fits the edge only
 //   emitNow [{id, ev, d}] (polled every 100 ms; each id is sent once — escape presses, tcc changes, windows)
 //   Phase C (click; the real helper's decisions are HelperCore Targeting.swift, mirrored here in order):
 //   untrusted true (the helper lacks Accessibility, whatever tcc says; default: tcc.accessibility isn't 'granted') — elementAt,
@@ -255,6 +257,30 @@ const union = (rects) => {
   const y = Math.min(...rects.map((r) => r.y));
   return { x, y, w: Math.max(...rects.map((r) => r.x + r.w)) - x, h: Math.max(...rects.map((r) => r.y + r.h)) - y };
 };
+/** HelperCore Geometry.visualTokens and Geometry.fit: the edge, the display's own pixels, then the visual-token budget if asked. */
+const visualTokens = (w, h) => Math.ceil(w / 28) * Math.ceil(h / 28);
+function fitShot(cw, ch, native, maxEdge, maxTokens) {
+  const scale = Math.min(native, maxEdge / Math.max(cw, ch));
+  const width = Math.max(1, Math.round(cw * scale));
+  const height = Math.max(1, Math.round(ch * scale));
+  if (!(maxTokens >= 1) || visualTokens(width, height) <= maxTokens) return { width, height, scale };
+  const long = Math.max(cw, ch);
+  const short = Math.min(cw, ch);
+  const size = (l) => {
+    const s = Math.max(Math.round((l * short) / long), 1);
+    return cw >= ch ? [l, s] : [s, l];
+  };
+  let lo = 1;
+  let hi = Math.max(width, height);
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const [a, b] = size(mid);
+    if (visualTokens(a, b) <= maxTokens) lo = mid;
+    else hi = mid;
+  }
+  const [fw, fh] = size(lo);
+  return { width: fw, height: fh, scale: fw / cw };   // the real helper reports the picture's width over the crop's
+}
 const clampTo = (r, d) => {
   const x = Math.max(r.x, d.x);
   const y = Math.max(r.y, d.y);
@@ -784,9 +810,7 @@ function answer(socket, state, frame) {
       const crop = p.crop === 'display' ? display.frame
         : clampTo((({ x, y, w: cw, h: ch }) => ({ x: x - 8, y: y - 8, w: cw + 16, h: ch + 16 }))(union(wins.map((x) => x.frame))), display.frame);
       const maxEdge = Number(p.maxEdge) || 1372;
-      const scale = Math.min(display.scale ?? 1, maxEdge / Math.max(crop.w, crop.h));
-      const width = Math.max(1, Math.round(crop.w * scale));
-      const height = Math.max(1, Math.round(crop.h * scale));
+      const { width, height, scale } = fitShot(crop.w, crop.h, display.scale ?? 1, maxEdge, w.ignoreMaxTokens === true ? undefined : Number(p.maxTokens));
       const rects = wins.map((x) => ({ x: Math.round((x.frame.x - crop.x) * scale), y: Math.round((x.frame.y - crop.y) * scale), w: Math.round(x.frame.w * scale), h: Math.round(x.frame.h * scale) }));
       const bytes = png(width, height, rects);
       return ok({

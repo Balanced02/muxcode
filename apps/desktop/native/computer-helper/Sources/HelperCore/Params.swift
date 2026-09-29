@@ -262,11 +262,15 @@ public struct ScreenshotParams: Equatable, Sendable {
   public static let defaultQuality = 80
   public static let qualityFloor = 60
   public static let minEdge = 16, maxEdgeLimit = 8192
+  /// A picture of 8192 × 8192 pixels, the most `maxEdge` allows, costs 293 · 293 visual tokens: no budget above that bounds anything.
+  public static let maxTokensLimit = 293 * 293
 
   public let scope: AppScope
   public let displayId: UInt32
   public let crop: Crop
   public let maxEdge: Int
+  /// The most visual tokens the picture may cost the model (Geometry.fit); nil: the edge alone bounds it.
+  public let maxTokens: Int?
   public let format: ImageFormat
   public let quality: Int
   public let maxBytes: Int?
@@ -283,6 +287,10 @@ public struct ScreenshotParams: Equatable, Sendable {
     }
     if p["quality"] != nil && jsonNumber(p["quality"]) == nil { return .failure(bad("screenshot's quality is a number.")) }
     if p["maxBytes"] != nil && jsonNumber(p["maxBytes"]) == nil { return .failure(bad("screenshot's maxBytes is a number.")) }
+    if p["maxTokens"] != nil && !(p["maxTokens"] is NSNull) && (jsonNumber(p["maxTokens"]).map { $0 < 1 } ?? true) {
+      return .failure(bad("screenshot's maxTokens is a number of visual tokens, at least 1."))
+    }
+    let maxTokens = jsonNumber(p["maxTokens"]).map { Int(min($0, Double(maxTokensLimit))) }
     let quality = jsonNumber(p["quality"]).map { Int($0.rounded()) } ?? defaultQuality
     let maxBytes = jsonNumber(p["maxBytes"]).map { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
     let background: Background
@@ -293,7 +301,7 @@ public struct ScreenshotParams: Equatable, Sendable {
       background = .black
     }
     return .success(ScreenshotParams(
-      scope: scope, displayId: display, crop: crop, maxEdge: min(max(Int(edge), minEdge), maxEdgeLimit), format: format,
+      scope: scope, displayId: display, crop: crop, maxEdge: min(max(Int(edge), minEdge), maxEdgeLimit), maxTokens: maxTokens, format: format,
       quality: min(max(quality, 1), 100), maxBytes: maxBytes, background: background
     ))
   }

@@ -9,7 +9,7 @@ import {
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
-  PAGE_UNREADABLE, PASSWORD_MANAGER,
+  PAGE_UNREADABLE, PASSWORD_MANAGER, SHOT_TOO_LARGE,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, accessTakenBack, DONE_BEFORE_CANCEL,
 } from '../../../../src/main/computer/messages';
 
@@ -123,6 +123,7 @@ describe('every answer a click can get reads in the owner’s words under its to
       [PASSWORD_MANAGER, 'Not done: that was a password manager or a browser extension’s page, which Claude never uses'],
       [PAGE_UNREADABLE, 'Not done: MuxCode couldn’t read that part of the browser'],
       [HELPER_RESTARTED, 'Not done: the computer helper restarted'],
+      [SHOT_TOO_LARGE, 'Not done: the computer helper may be out of date (its screenshot was too large)'],
       [HELPER_REFUSED_INPUT, 'Not done: the helper refused to act for this MuxCode'],
       [HELPER_REFUSED_NEVER, 'Not done: the helper refused an app Claude may never use'],
       [CANCELLED, 'Not done: cancelled'],

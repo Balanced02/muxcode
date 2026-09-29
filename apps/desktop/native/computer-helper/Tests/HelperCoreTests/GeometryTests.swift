@@ -32,6 +32,41 @@ final class GeometryTests: XCTestCase {
     XCTAssertEqual([portrait.width, portrait.height], [686, 1372])
   }
 
+  /// The review's finding 6: an edge of 1372 px caps the edge, not what the picture costs the model. A squarer crop went over the
+  /// standard tier's 1568 visual tokens, the API shrank it, and the model's clicks — in the shrunk picture's pixels — landed short.
+  func testFitIntoTheModelsVisualTokenBudget() {
+    XCTAssertEqual(Geometry.visualTokens(width: 1372, height: 891), 49 * 32)
+    XCTAssertEqual(Geometry.visualTokens(width: 1372, height: 983), 49 * 36)
+    XCTAssertEqual(Geometry.visualTokens(width: 28, height: 29), 2)
+    XCTAssertEqual(Geometry.visualTokens(width: 0, height: 10), 0)
+    // A full display already fits: the budget changes nothing.
+    let display = Geometry.fit(sizePt: CGSize(width: 1512, height: 982), displayScale: 2, maxEdge: 1372, maxTokens: 1568)
+    XCTAssertEqual([display.width, display.height], [1372, 891])
+    // One window of 900 × 640 pt, padded: 916 × 656 pt was 1372 × 983 (1764 tokens); now the largest size that fits, as the API's
+    // own resize finds it (1290 × 924, 1551 tokens), with the scale it has.
+    let window = Geometry.fit(sizePt: CGSize(width: 916, height: 656), displayScale: 2, maxEdge: 1372, maxTokens: 1568)
+    XCTAssertEqual([window.width, window.height], [1290, 924])
+    XCTAssertEqual(window.scale, 1290.0 / 916.0, accuracy: 1e-9)
+    XCTAssertLessThanOrEqual(Geometry.visualTokens(width: window.width, height: window.height), 1568)
+    XCTAssertGreaterThan(Geometry.visualTokens(width: window.width + 1, height: Int((Double(window.width + 1) * 656 / 916).rounded())), 1568)
+    // Square and portrait.
+    let square = Geometry.fit(sizePt: CGSize(width: 1100, height: 1100), displayScale: 2, maxEdge: 1372, maxTokens: 1568)
+    XCTAssertEqual([square.width, square.height], [1092, 1092])
+    let portrait = Geometry.fit(sizePt: CGSize(width: 700, height: 900), displayScale: 2, maxEdge: 1372, maxTokens: 1568)
+    XCTAssertEqual(portrait.height, Int((Double(portrait.width) * 900 / 700).rounded()))
+    XCTAssertLessThanOrEqual(Geometry.visualTokens(width: portrait.width, height: portrait.height), 1568)
+    XCTAssertGreaterThan(portrait.height, portrait.width)
+    // A small window at its display's own pixels is not touched, and no budget means the edge alone.
+    let small = Geometry.fit(sizePt: CGSize(width: 300, height: 200), displayScale: 2, maxEdge: 1372, maxTokens: 1568)
+    XCTAssertEqual([small.width, small.height, Int(small.scale)], [600, 400, 2])
+    let unbounded = Geometry.fit(sizePt: CGSize(width: 916, height: 656), displayScale: 2, maxEdge: 1372)
+    XCTAssertEqual([unbounded.width, unbounded.height], [1372, 983])
+    // The plan carries it.
+    let plan = Geometry.planCapture(display: r(0, 0, 1512, 982), windows: [r(120, 90, 900, 640)], crop: .apps, maxEdge: 1372, maxTokens: 1568,
+                                    pointPixelScale: 2)
+    XCTAssertEqual([plan?.fit.width, plan?.fit.height], [1290, 924])
+  }
+
   func testFitNeverUpscalesPastTheDisplay() {
     let retina = Geometry.fit(sizePt: CGSize(width: 300, height: 200), displayScale: 2, maxEdge: 1372)
     XCTAssertEqual([retina.width, retina.height], [600, 400])

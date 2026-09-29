@@ -60,16 +60,44 @@ public enum Geometry {
     intersection(r, display)
   }
 
-  /// The pixel size for `sizePt` points: the longer edge fits in `maxEdge` pixels, and the picture is never sharper than the display
-  /// itself (a scale above its native pixels per point would only invent pixels). Both edges are at least 1 pixel.
-  public static func fit(sizePt: CGSize, displayScale: Double, maxEdge: Int) -> Fit {
+  /// The side of the square patch a Claude model sees an image in: one visual token each (the API's vision docs).
+  public static let visualPatchPx = 28
+
+  /// What a `width` × `height` picture costs a model: ⌈w / 28⌉ · ⌈h / 28⌉ visual tokens. Over the model's budget, the API shrinks it
+  /// before the model sees it — and the model's coordinates are then in the shrunk picture's pixels, not the ones main maps back.
+  public static func visualTokens(width: Int, height: Int) -> Int {
+    let p = visualPatchPx
+    return ((max(width, 0) + p - 1) / p) * ((max(height, 0) + p - 1) / p)
+  }
+
+  /// The pixel size for `sizePt` points: the longer edge fits in `maxEdge` pixels, the picture costs at most `maxTokens` visual tokens
+  /// when that is given (a squarer picture than the edge alone allows: the review's finding 6), and it is never sharper than the
+  /// display itself (a scale above its native pixels per point would only invent pixels). Both edges are at least 1 pixel. Within the
+  /// token budget the size is the largest one that keeps the aspect, as the API's own resize finds it, so the API never resizes it.
+  public static func fit(sizePt: CGSize, displayScale: Double, maxEdge: Int, maxTokens: Int? = nil) -> Fit {
     let w = max(Double(sizePt.width), 1), h = max(Double(sizePt.height), 1)
     let native = displayScale.isFinite && displayScale > 0 ? displayScale : 1
     let edge = Double(max(maxEdge, 1))
     let scale = min(native, edge / max(w, h))
     let pw = min(max(Int((w * scale).rounded()), 1), Int(edge))
     let ph = min(max(Int((h * scale).rounded()), 1), Int(edge))
-    return Fit(width: pw, height: ph, scale: scale)
+    guard let budget = maxTokens, budget >= 1, visualTokens(width: pw, height: ph) > budget else {
+      return Fit(width: pw, height: ph, scale: scale)
+    }
+    // The largest long edge, in pixels, whose picture keeps the aspect and fits the budget (1 pixel always does).
+    let long = max(w, h), short = min(w, h)
+    func size(_ l: Int) -> (Int, Int) {
+      let s = max(Int((Double(l) * short / long).rounded()), 1)
+      return w >= h ? (l, s) : (s, l)
+    }
+    var lo = 1, hi = max(pw, ph)
+    while lo + 1 < hi {
+      let mid = (lo + hi) / 2
+      let (a, b) = size(mid)
+      if visualTokens(width: a, height: b) <= budget { lo = mid } else { hi = mid }
+    }
+    let (fw, fh) = size(lo)
+    return Fit(width: fw, height: fh, scale: Double(lo) / long)
   }
 
   /// The display that holds the largest part of `rect`; the first one on a tie; nil when it is on none.
@@ -97,7 +125,8 @@ public enum Geometry {
 
   /// What a screenshot captures. `apps`: the union of the apps' windows on the display, padded and clamped to it, on whole points;
   /// nil when none of them is on the display. `display`: the whole display.
-  public static func planCapture(display: CGRect, windows: [CGRect], crop: Crop, maxEdge: Int, pointPixelScale: Double) -> CapturePlan? {
+  public static func planCapture(display: CGRect, windows: [CGRect], crop: Crop, maxEdge: Int, maxTokens: Int? = nil,
+                                 pointPixelScale: Double) -> CapturePlan? {
     let rect: CGRect
     switch crop {
     case .display:
@@ -108,7 +137,8 @@ public enum Geometry {
       rect = clamped
     }
     let source = CGRect(x: rect.origin.x - display.origin.x, y: rect.origin.y - display.origin.y, width: rect.width, height: rect.height)
-    return CapturePlan(rect: rect, sourceRect: source, fit: fit(sizePt: rect.size, displayScale: pointPixelScale, maxEdge: maxEdge))
+    return CapturePlan(rect: rect, sourceRect: source,
+                       fit: fit(sizePt: rect.size, displayScale: pointPixelScale, maxEdge: maxEdge, maxTokens: maxTokens))
   }
 
   /// `items` front to back, in the order `frontToBack` (CGWindowList's own window numbers, which it lists front to back) lists their

@@ -21,6 +21,15 @@ export interface ShotGeometry {
   windows: readonly { id: number; bundleId: string; frame: Rect }[];
 }
 
+/**
+ * What a picture costs a Claude model: one visual token per 28 × 28 px patch, ⌈w / 28⌉ · ⌈h / 28⌉ (the API's vision docs). Over the
+ * model's budget the API shrinks the picture before the model sees it, and the model answers in the shrunk picture's pixels — which
+ * main would map back at the full picture's scale, short of the target (the review's finding 6).
+ */
+export function visualTokens(width: number, height: number): number {
+  return Math.ceil(Math.max(width, 0) / 28) * Math.ceil(Math.max(height, 0) / 28);
+}
+
 /** A window counts as where the picture saw it within this many points (Targeting.swift's tolerance for `expect.windows`). */
 export const FRAME_TOLERANCE_PT = 0.5;
 

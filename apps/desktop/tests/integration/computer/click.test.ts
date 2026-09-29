@@ -16,7 +16,7 @@ import { ComputerService, type ComputerServiceOptions } from '../../../src/main/
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DONE_BEFORE_CANCEL, DRAG_TAKEN_BACK, FUSES_OPEN, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
-  NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, accessTakenBack,
+  NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
   OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged,
   levelTooLow, outOfShot, scrolled, stopped,
 } from '../../../src/main/computer/messages';
@@ -41,10 +41,10 @@ const WINDOWS: NonNullable<FakeWorld['windows']> = [
 ];
 const WORLD: FakeWorld = {
   tcc: { screenRecording: 'granted', accessibility: 'granted' }, policy: computerPolicyDocument(), apps: APPS, windows: WINDOWS,
-  elementLabels: { '570,409.81': 'Continue' },
+  elementLabels: { '599.11,430.65': 'Continue' },
 };
-/** The fake's shot of Preview alone: its window ± 8 pt, fitted into 1372 px (916 pt wide). Pixel (686, 491) is global (570, 409.81). */
-const PREVIEW_SHOT = { origin: { x: 112, y: 82 }, scale: 1372 / 916 };
+/** The fake's shot of Preview alone: its window ± 8 pt, fitted into the model's image budget: 1290 × 924 px (916 pt wide; 1568 visual tokens at most). Pixel (686, 491) is global (599.11, 430.65). */
+const PREVIEW_SHOT = { origin: { x: 112, y: 82 }, scale: 1290 / 916 };
 const round2 = (v: number) => Math.round(v * 100) / 100;
 const globalOf = (px: number, py: number, s = PREVIEW_SHOT) => ({ x: round2(s.origin.x + px / s.scale), y: round2(s.origin.y + py / s.scale) });
 
@@ -113,7 +113,7 @@ const PREVIEW_EXPECT = { pid: 4102, bundleId: 'com.apple.Preview', windows: [{ i
 /** Preview allowed to click, and a screenshot of it: what every click below is read against. */
 async function readyToClick(s: ComputerService, c: ComputerCallContext) {
   expect(textOf(await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'To press Continue.' }))).toBe('Allowed: Preview — click for this session.');
-  expect(textOf(await s.call(c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot \d+ of Preview on display 1 · 1372 × 983 px\./);
+  expect(textOf(await s.call(c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot \d+ of Preview on display 1 · 1290 × 924 px\./);
 }
 
 describe('the tools the model is offered', () => {
@@ -125,6 +125,43 @@ describe('the tools the model is offered', () => {
     expect(COMPUTER_INSTRUCTIONS).toMatch(/pixels of your latest screenshot/);
     expect(COMPUTER_INSTRUCTIONS).toMatch(/the menu bar itself and its status items, the Dock and MuxCode's Stop button are never used/);
     expect(COMPUTER_INSTRUCTIONS).toMatch(/Typing and keys are not available/);
+  });
+});
+
+describe('the picture the model sees is the picture sent (the review’s finding 6)', () => {
+  /** What a picture costs a standard-tier model: past 1568 its API shrinks it, and the model's pixels are no longer the picture's. */
+  const tokens = (w: number, h: number) => Math.ceil(w / 28) * Math.ceil(h / 28);
+
+  it('every shot is sized within the smallest image budget of any model, and a click maps back at the size sent', async () => {
+    // A square window: 1372 × 1372 px would cost 2401 visual tokens; it comes at the largest size within 1568, 1092 × 1092.
+    const square = { x: 200, y: 100, w: 700, h: 700 };
+    h.setWorld({ ...WORLD, windows: [{ id: 201, bundleId: 'com.apple.Preview', frame: square, displayId: 1 }] });
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+    const caption = textOf(await s.call(c, 'screenshot', { app: 'Preview' }));
+    expect(h.requests('screenshot').at(-1)?.p).toMatchObject({ maxEdge: 1372, maxTokens: 1568 });
+    const [, w, hh] = /· (\d+) × (\d+) px\./.exec(caption)!.map(Number);
+    expect([w, hh]).toEqual([1092, 1092]);
+    expect(tokens(w!, hh!)).toBeLessThanOrEqual(1568);
+    // The window's centre is the picture's centre: the click lands there, not short of it.
+    expect(textOf(await s.call(c, 'click', { x: 546, y: 546 }))).toMatch(/^Clicked/);
+    const at = posted().at(-1)!.at!;
+    expect(Math.abs(at.x - (square.x + square.w / 2))).toBeLessThan(1);
+    expect(Math.abs(at.y - (square.y + square.h / 2))).toBeLessThan(1);
+  });
+
+  it('a helper that ignores the budget (an older one): its picture is refused and never kept, so no click is read against it', async () => {
+    h.setWorld({ ...WORLD, ignoreMaxTokens: true });
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+    const r = await s.call(c, 'screenshot', { app: 'Preview' });
+    expect([textOf(r), r.isError, r.content.map((x) => x.type)]).toEqual([SHOT_TOO_LARGE, true, ['text']]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'screenshot', outcome: 'refused', detail: 'SHOT_TOO_LARGE · 1372 × 983' });
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(NO_SCREENSHOT);
+    expect(posted()).toEqual([]);
+    expect(computerNotice(SHOT_TOO_LARGE)).toBe('Not done: the computer helper may be out of date (its screenshot was too large)');
   });
 });
 
@@ -142,7 +179,7 @@ describe('clicking, end to end', () => {
     expect(textOf(r)).toBe(clicked('Preview', { label: 'Continue' }));
     expect(textOf(r)).toBe('Clicked “Continue” in Preview. Take a screenshot to see the result.');
     expect(posted()).toEqual([expect.objectContaining({
-      m: 'click', at: { x: 570, y: 409.81 }, button: 'left', count: 1, mods: [], expect: PREVIEW_EXPECT,
+      m: 'click', at: { x: 599.11, y: 430.65 }, button: 'left', count: 1, mods: [], expect: PREVIEW_EXPECT,
     })]);
     expect(s.sessionState('c1')).toMatchObject({ phase: 'controlling', holdsLock: true, action: 'Clicking “Continue” in Preview' });
     expect(s.getState().lock).toMatchObject({ conversationId: 'c1' });
@@ -151,7 +188,7 @@ describe('clicking, end to end', () => {
     await waitFor(() => h.requests('watch').at(-1)?.p?.owner === true, 'the owner watch');
     expect(s.auditLog(1)[0]).toMatchObject({
       tool: 'click', app: { bundleId: 'com.apple.Preview' }, level: 'click', outcome: 'done',
-      detail: 'click (686, 491) · global (570, 409.81) · “Continue”',
+      detail: 'click (686, 491) · global (599.11, 430.65) · “Continue”',
     });
     // The turn ends: the lock goes, the owner watch with it.
     s.turnEnded('c1');
@@ -172,10 +209,10 @@ describe('clicking, end to end', () => {
     expect(textOf(await s.call(c, 'drag', { from_x: 150, from_y: 150, to_x: 1200, to_y: 900 })))
       .toBe(dragged('Preview', { x: 150, y: 150 }, { x: 1200, y: 900 }));
     expect(posted().map(({ m, at, from, to, button, count, mods, dx, dy }) => ({ m, at, from, to, button, count, mods, dx, dy }))).toEqual([
-      { m: 'click', at: { x: 570, y: 409.81 }, button: 'left', count: 2, mods: [] },
+      { m: 'click', at: { x: 599.11, y: 430.65 }, button: 'left', count: 2, mods: [] },
       { m: 'click', at: globalOf(700, 500), button: 'right', count: 1, mods: ['cmd'] },
-      { m: 'scroll', at: { x: 570, y: 409.81 }, dx: 0, dy: 5 },
-      { m: 'scroll', at: { x: 570, y: 409.81 }, dx: -3, dy: 0 },
+      { m: 'scroll', at: { x: 599.11, y: 430.65 }, dx: 0, dy: 5 },
+      { m: 'scroll', at: { x: 599.11, y: 430.65 }, dx: -3, dy: 0 },
       { m: 'drag', from: globalOf(150, 150), to: globalOf(1200, 900) },
     ]);
     // Every action names the app and the picture's windows of it; the drag names the window in front at both of its ends.
@@ -192,7 +229,7 @@ describe('refused before anything is sent', () => {
     const none = await s.call(c, 'click', { x: 10, y: 10 });
     expect([textOf(none), none.isError]).toEqual([NO_SCREENSHOT, true]);
     await s.call(c, 'screenshot', { app: 'Preview' });
-    expect(textOf(await s.call(c, 'click', { x: 1372, y: 10 }))).toBe(outOfShot(1372, 10, 1372, 983));
+    expect(textOf(await s.call(c, 'click', { x: 1372, y: 10 }))).toBe(outOfShot(1372, 10, 1290, 924));
     expect(textOf(await s.call(c, 'click', { x: -1, y: 10 }))).toMatch(/pixels of your latest screenshot: whole numbers from 0/);
     expect(textOf(await s.call(c, 'click', { x: 1.5, y: 10 }))).toMatch(/whole numbers/);
     expect(textOf(await s.call(c, 'click', { x: 1, y: 1, button: 'back' }))).toBe('"button" is one of left, right, middle.');
@@ -281,7 +318,7 @@ describe('refused before anything is sent', () => {
     const s = await make();
     const { c } = ctx();
     await readyToClick(s, c);
-    const pending = s.call(c, 'click', { x: 686, y: 491 });   // (570, 409.81): in both of Preview's windows; the picture showed 201
+    const pending = s.call(c, 'click', { x: 686, y: 491 });   // (599.11, 430.65): in both of Preview's windows; the picture showed 201
     await waitFor(() => h.requests('activity').length === 1, 'the owner rail to ask the helper');
     h.setWorld({ ...world, windows: [second, WINDOWS[0]!, ...WINDOWS.slice(1)] });   // 210 raised: one grant covers both
     const r = await pending;
@@ -389,7 +426,7 @@ describe("a password manager in a browser (the review's finding 15)", () => {
     const s = await make();
     const { c } = ctx();
     await readyToClick(s, c);
-    h.setWorld({ ...WORLD, pagesAt: { '570,409.81': 'extension' } });
+    h.setWorld({ ...WORLD, pagesAt: { '599.11,430.65': 'extension' } });
     expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked “Continue” in Preview\./);
   });
 });
@@ -517,15 +554,15 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
     const pending = s.call(c, 'click', { x: 686, y: 491 });
     await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
     await waitFor(() => ui.last()?.phase === 'paused' && ui.last()?.held?.label === 'Held: click “Continue”', 'the paused overlay');
-    expect(ui.last()).toMatchObject({ phase: 'paused', pausedFront: 'Notes', held: { at: { x: 570, y: 409.81 } } });
+    expect(ui.last()).toMatchObject({ phase: 'paused', pausedFront: 'Notes', held: { at: { x: 599.11, y: 430.65 } } });
     await new Promise((r) => setTimeout(r, 300));
     expect(posted()).toEqual([]);
     h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
     expect(textOf(await pending)).toBe(clicked('Preview', { label: 'Continue' }));
     expect(posted()).toHaveLength(1);
     expect(h.requests('patch').map((l) => l.p)).toEqual([
-      { apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], at: { x: 570, y: 409.81 }, size: 96 },
-      { apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], at: { x: 570, y: 409.81 }, size: 96 },
+      { apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], at: { x: 599.11, y: 430.65 }, size: 96 },
+      { apps: [{ bundleId: 'com.apple.Preview', teamId: null, platform: true }], at: { x: 599.11, y: 430.65 }, size: 96 },
     ]);
     expect(s.sessionState('c1').phase).toBe('controlling');
     await waitFor(() => ui.last()?.phase === 'controlling' && !ui.last()?.held, 'the overlay back to controlling');
@@ -970,7 +1007,7 @@ describe('a call aborted while the helper has its click (the review): the helper
     expect(textOf(r)).toBe(DONE_BEFORE_CANCEL);
     expect(h.requests('stop')).toHaveLength(1);
     expect(s.auditLog(1)[0]).toMatchObject({
-      tool: 'click', outcome: 'done', detail: 'click (686, 491) · global (570, 409.81) · “Continue” · done before the stop reached the helper',
+      tool: 'click', outcome: 'done', detail: 'click (686, 491) · global (599.11, 430.65) · “Continue” · done before the stop reached the helper',
     });
   });
 
@@ -1161,8 +1198,9 @@ describe('the audit', () => {
     const { c } = ctx();
     await s.call(c, 'request_access', { app: 'MetaTrader 5', level: 'click', reason: 'r' });
     await s.call(c, 'screenshot', { app: 'MetaTrader 5' });
-    // MetaTrader's window {10, 40, 800, 600} ± 8 pt; (50, 300) is its alone (Preview starts at x 120).
-    const mt = { origin: { x: 2, y: 32 }, scale: Math.min(2, 1372 / 816) };
+    // MetaTrader's window {10, 40, 800, 600} ± 8 pt, fitted into the model's image budget: 1261 × 952 px; (50, 300) is its alone
+    // (Preview starts at x 120).
+    const mt = { origin: { x: 2, y: 32 }, scale: 1261 / 816 };
     const px = { x: Math.round((50 - 2) * mt.scale), y: Math.round((300 - 32) * mt.scale) };
     expect(textOf(await s.call(c, 'click', { x: px.x, y: px.y }))).toBe(clicked('MetaTrader 5', {}));
     const done = s.auditLog(5).find((e) => e.outcome === 'done' && e.tool === 'click');

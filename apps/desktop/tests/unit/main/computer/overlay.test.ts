@@ -90,9 +90,9 @@ describe('OverlayManager', () => {
     const controlling: OverlayInput = { ...VIEWING, phase: 'controlling', action: 'Clicking “Continue” in Preview', scope: { click: [{ bundleId: 'com.apple.Preview', name: 'Preview' }], type: [], see: [] } };
     update(controlling);
     expect([b.tray.title, b.tray.tooltip]).toEqual(['✱ Claude', 'Claude is using your Mac · Harbor report']);
-    update({ ...controlling, phase: 'paused', pausedFront: 'Notes', held: { at: { x: 570, y: 409.81 }, label: 'Held: click “Continue”' } });
+    update({ ...controlling, phase: 'paused', pausedFront: 'Notes', held: { at: { x: 599.11, y: 430.65 }, label: 'Held: click “Continue”' } });
     expect([b.tray.title, b.tray.tooltip]).toEqual(['⏸ Paused', 'Claude is paused · Harbor report']);
-    expect(b.windows[0]!.views.at(-1)!.model).toMatchObject({ phase: 'paused', pausedFront: 'Notes', held: { at: { x: 570, y: 409.81 }, label: 'Held: click “Continue”' } });
+    expect(b.windows[0]!.views.at(-1)!.model).toMatchObject({ phase: 'paused', pausedFront: 'Notes', held: { at: { x: 599.11, y: 430.65 }, label: 'Held: click “Continue”' } });
     update(controlling);
     expect(b.tray.title).toBe('✱ Claude');
     update(VIEWING);

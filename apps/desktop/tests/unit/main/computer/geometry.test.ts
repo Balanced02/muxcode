@@ -1,7 +1,7 @@
 // Where a click lands (ARCHITECTURE §5.21, plan §5.2 "Coordinates"): the model's pixels of its latest screenshot → CoreGraphics global
 // points, over several displays, Retina and fitted scales, crops and negative origins; and when that picture no longer stands.
 import { describe, expect, it } from 'vitest';
-import { FRAME_TOLERANCE_PT, sameFrame, shotStale, shotToGlobal, shotWindowAt, type ShotGeometry } from '../../../../src/main/computer/geometry';
+import { FRAME_TOLERANCE_PT, sameFrame, shotStale, shotToGlobal, shotWindowAt, visualTokens, type ShotGeometry } from '../../../../src/main/computer/geometry';
 
 const shot = (o: Partial<ShotGeometry>): ShotGeometry => ({ origin: { x: 0, y: 0 }, scale: 1, width: 100, height: 100, windows: [], ...o });
 
@@ -13,13 +13,22 @@ describe('shotToGlobal: global = origin + (x, y) / scale', () => {
     expect(shotToGlobal(s, 3023, 1963)).toEqual({ x: 1511.5, y: 981.5 });
   });
 
-  it('a crop of one app, fitted into the model’s 1372 px box (a scale below the display’s)', () => {
-    // The fake helper's Preview shot: its window {120, 90, 900, 640} ± 8 pt, fitted: 916 pt → 1372 px.
-    const scale = 1372 / 916;
-    const s = shot({ origin: { x: 112, y: 82 }, scale, width: 1372, height: 983 });
-    expect(shotToGlobal(s, 686, 491)).toEqual({ x: 570, y: 409.81 });
+  it('a crop of one app, fitted into the model’s image budget (a scale below the display’s)', () => {
+    // The fake helper's Preview shot: its window {120, 90, 900, 640} ± 8 pt, fitted: 916 × 656 pt → 1290 × 924 px, the largest size
+    // within 1568 visual tokens (1372 px wide it would cost 1764, and the API would shrink it to this before the model saw it).
+    const scale = 1290 / 916;
+    const s = shot({ origin: { x: 112, y: 82 }, scale, width: 1290, height: 924 });
+    expect(shotToGlobal(s, 686, 491)).toEqual({ x: 599.11, y: 430.65 });
     expect(shotToGlobal(s, 0, 0)).toEqual({ x: 112, y: 82 });
-    expect(shotToGlobal(s, 1371, 982)).toEqual({ x: 1027.33, y: 737.62 });
+    expect(shotToGlobal(s, 1289, 923)).toEqual({ x: 1027.29, y: 737.4 });
+  });
+
+  it('what a picture costs the model: one visual token per 28 × 28 px patch (the review’s finding 6)', () => {
+    expect(visualTokens(1372, 891)).toBe(49 * 32);   // a 14" display whole: exactly the standard tier's 1568
+    expect(visualTokens(1372, 983)).toBe(1764);       // over it: the API would shrink it
+    expect(visualTokens(1290, 924)).toBe(1551);
+    expect(visualTokens(28, 29)).toBe(2);
+    expect(visualTokens(0, 100)).toBe(0);
   });
 
   it('a second display to the left of and above the main one: negative origins', () => {

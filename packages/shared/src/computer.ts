@@ -779,6 +779,7 @@ export function computerNotice(resultText: string): string | undefined {
     return `Not done: the drag went from ${x[1]} to ${x[2]}`;
   }
   if (m(/^Not done: the computer helper restarted/)) return 'Not done: the computer helper restarted';
+  if (m(/^Not done: the computer helper's screenshot was larger than Claude can see/)) return 'Not done: the computer helper may be out of date (its screenshot was too large)';
   // An app's own menus (Phase C, the owner's decision of 2026-09-28).
   if (m(/^Not done: that point is on the menu bar, which Claude never clicks/)) return 'Not done: that point is on the menu bar';
   if (m(/^Not done: the Apple menu is never available/)) return 'Not done: the Apple menu is never available to Claude';

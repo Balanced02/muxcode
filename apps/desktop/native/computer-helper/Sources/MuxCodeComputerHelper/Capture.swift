@@ -130,7 +130,8 @@ enum Capture {
     filter.includeMenuBar = false
     let pointPixelScale = filter.pointPixelScale > 0 ? Double(filter.pointPixelScale) : Displays.nativeScale(display.displayID)
     guard !windows.isEmpty, let plan = Geometry.planCapture(
-      display: display.frame, windows: windows.map(\.frame), crop: p.crop, maxEdge: p.maxEdge, pointPixelScale: pointPixelScale
+      display: display.frame, windows: windows.map(\.frame), crop: p.crop, maxEdge: p.maxEdge, maxTokens: p.maxTokens,
+      pointPixelScale: pointPixelScale
     ) else {
       reply(.failure(HelperFailure(.noWindow, "None of those apps has a window on screen on display \(p.displayId) (minimised, hidden or on another Space).")))
       return

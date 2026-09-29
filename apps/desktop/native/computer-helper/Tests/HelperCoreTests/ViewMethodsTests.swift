@@ -122,6 +122,10 @@ final class ViewMethodsTests: XCTestCase {
     XCTAssertEqual(p.displayId, 1)
     XCTAssertEqual(p.crop, .apps)
     XCTAssertEqual(p.maxEdge, 1372)
+    XCTAssertNil(p.maxTokens)
+    XCTAssertEqual(try ScreenshotParams.parse(with(shot, ["maxTokens": 1568])).get().maxTokens, 1568)
+    XCTAssertNil(try ScreenshotParams.parse(with(shot, ["maxTokens": NSNull()])).get().maxTokens)
+    XCTAssertEqual(try ScreenshotParams.parse(with(shot, ["maxTokens": 1e300])).get().maxTokens, ScreenshotParams.maxTokensLimit)
     XCTAssertEqual(p.format, .jpeg)
     XCTAssertEqual(p.quality, 80)
     XCTAssertNil(p.maxBytes)
@@ -141,6 +145,7 @@ final class ViewMethodsTests: XCTestCase {
       ["displayId": nil], ["displayId": true], ["displayId": -1], ["displayId": 1.5], ["displayId": "1"],
       ["crop": "window"], ["crop": nil], ["maxEdge": 0], ["maxEdge": nil], ["format": "gif"], ["format": nil],
       ["quality": "high"], ["maxBytes": true], ["background": "white"], ["background": NSNull()],
+      ["maxTokens": 0], ["maxTokens": "1568"], ["maxTokens": true],
     ] {
       XCTAssertEqual(code(ScreenshotParams.parse(with(shot, bad))), .badRequest, "\(bad)")
     }

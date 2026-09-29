@@ -27,11 +27,11 @@ const PREVIEW = { id: 201, bundleId: 'com.apple.Preview', frame: { x: 120, y: 90
 const NOTES = { id: 202, bundleId: 'com.apple.Notes', frame: { x: 700, y: 200, w: 600, h: 500 }, displayId: 1, title: 'Groceries' };
 const PREVIEW_APP = { bundleId: 'com.apple.Preview', name: 'Preview', teamId: null, pid: 4102, category: null, signed: true, platform: true, active: true };
 const NOTES_APP = { bundleId: 'com.apple.Notes', name: 'Notes', teamId: null, pid: 4103, category: null, signed: true, platform: true };
-/** The fake's screenshot of Preview alone: its window ± 8 pt, fitted into 1372 px (916 pt wide), as main maps it back (geometry.ts). */
-const SHOT = { origin: { x: 112, y: 82 }, scale: 1372 / 916 };
+/** The fake's screenshot of Preview alone: its window ± 8 pt, fitted into the model's image budget: 1290 × 924 px (916 pt wide; 1568 visual tokens at most), as main maps it back (geometry.ts). */
+const SHOT = { origin: { x: 112, y: 82 }, scale: 1290 / 916 };
 const round2 = (v: number) => Math.round(v * 100) / 100;
 const at = (px: number, py: number) => ({ x: round2(SHOT.origin.x + px / SHOT.scale), y: round2(SHOT.origin.y + py / SHOT.scale) });
-const CONTINUE = at(686, 491);   // (570, 409.81): the element labelled "Continue"
+const CONTINUE = at(686, 491);   // (599.11, 430.65): the element labelled "Continue"
 /** The small window the Stop pill test puts over the pill: 120 × 40 pt, so its shot is 272 × 112 px at scale 2 and pixel (136, 56) is the
  *  window's centre — the pill's centre. */
 const PILL_WINDOW = { w: 120, h: 40 };
@@ -242,7 +242,7 @@ test('the card offers Click, and its button asks for the helper’s Accessibilit
     { m: 'scroll', at: CONTINUE, dx: 0, dy: 3, ...expectPreview },
     { m: 'drag', from: at(300, 600), to: at(900, 600), ...expectPreview },
   ].map((p) => ({ from: undefined, to: undefined, at: undefined, button: undefined, count: undefined, mods: undefined, dx: undefined, dy: undefined, ...p })));
-  expect(CONTINUE).toEqual({ x: 570, y: 409.81 });
+  expect(CONTINUE).toEqual({ x: 599.11, y: 430.65 });
 
   await expect(row(page, 'click').first()).toContainText('Clicked “Continue” in Preview');
   await expect(row(page, 'click').first()).toContainText('(686, 491)');

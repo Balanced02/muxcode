@@ -55,8 +55,8 @@ const WORLD: FakeWorld = {
   tcc: { screenRecording: 'granted', accessibility: 'granted' }, policy: computerPolicyDocument(), apps: APPS, windows: WINDOWS,
   menus: { 'com.apple.Preview': PREVIEW_MENUS, 'com.apple.Notes': NOTES_MENUS },
 };
-/** The fake's shot of Preview alone: its window ± 8 pt, fitted into 1372 px (916 pt wide). */
-const SHOT = { origin: { x: 112, y: 82 }, scale: 1372 / 916 };
+/** The fake's shot of Preview alone: its window ± 8 pt, fitted into the model's image budget: 1290 × 924 px (916 pt wide; 1568 visual tokens at most). */
+const SHOT = { origin: { x: 112, y: 82 }, scale: 1290 / 916 };
 const round2 = (v: number) => Math.round(v * 100) / 100;
 /** The pixel of the shot nearest a global point, and the global point main reads that pixel as. */
 const pixelAt = (g: { x: number; y: number }) => {
@@ -505,7 +505,7 @@ describe('pointer clicks and menus', () => {
     h.setWorld({ ...WORLD, owner: { active: true, front: null } });
     const pending = s.call(c, 'click', { x: 686, y: 491 });
     await waitFor(() => s.sessionState('c1').phase === 'paused', 'paused');
-    const g = { x: 570, y: 409.81 };
+    const g = { x: 599.11, y: 430.65 };
     h.setWorld({ ...WORLD, owner: { active: false, front: null }, windows: [{ ...MENU_BAR_WINDOW, frame: { x: g.x - 20, y: g.y - 10, w: 40, h: 20 } }, ...WINDOWS] });
     expect(textOf(await pending)).toBe(MENU_BAR);
     expect(posted()).toEqual([]);

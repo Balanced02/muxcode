@@ -26,7 +26,7 @@ import type { ComputerAccessAnswer, ComputerCallContext, SessionComputerHost } f
 import type { ComputerAudit } from './audit';
 import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type InputArgs, type MenuArgs, type ParsedArgs } from './computerTools';
 import { combineFuses } from './fuses';
-import { shotStale, shotToGlobal } from './geometry';
+import { shotStale, shotToGlobal, visualTokens } from './geometry';
 import {
   MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, fusesAllowInput, grantStands, isInputTool, judgePoints, menuPathRefusal,
   withinRate, type FeatureFacts, type GuardRefusal, type TargetApp,
@@ -45,7 +45,7 @@ import {
   OWNER_STILL_ACTIVE, PLAN_MODE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
   appSignersDiffer, chose, clicked, covered, denied, dragged, granted, heldChanged, heldChangedMenu, heldChangedNoShot, menuAppGone,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, noAnswer, noWindow, noWindowOnDisplay, outOfShot,
-  screenshotCaption, scrolled, stopped, unknownDisplay, unsignedNotRunning,
+  screenshotCaption, scrolled, SHOT_TOO_LARGE, stopped, unknownDisplay, unsignedNotRunning,
 } from './messages';
 import { OFF_INPUT, OverlayManager, type ComputerUiBindings, type OverlayInput } from './overlay';
 import type { ComputerRules } from './rules';
@@ -68,6 +68,13 @@ export const SCREENSHOTS_PER_SECOND = 2;
 export const STOP_SETTLE_MS = 2_000;
 /** The model's pictures: fit this box, JPEG, stepping quality down while over the byte cap (the CLI's image cap is 512 KB, TF 5.14). */
 export const SHOT_MAX_EDGE = 1372;
+/**
+ * …and cost the model at most this many visual tokens (geometry.ts visualTokens): the standard tier's budget, the smallest of any model
+ * (1568 px and 1568 tokens; Claude 4.7 and later allow 2576 px and 4784), so no model's API shrinks a picture and the pixels the model
+ * answers in are the picture's own, whichever model the session runs (TF 5.17; the review's finding 6: a squarer window's 1372 × 983
+ * shot was shrunk to 1290 × 924 for Haiku 4.5, and a click aimed 850 pt in landed about 50 pt short). A full display already fits.
+ */
+export const SHOT_MAX_TOKENS = 1568;
 export const SHOT_MAX_BYTES = 400_000;
 export const ICON_PX = 64;
 export const ICON_MAX_BYTES = 16 * 1024;
@@ -1130,7 +1137,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     let shot;
     try {
       shot = await this.ask(signal, 'screenshot', {
-        apps, displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, format: 'jpeg', quality: 80, maxBytes: SHOT_MAX_BYTES, background: 'black',
+        apps, displayId, crop: 'apps', maxEdge: SHOT_MAX_EDGE, maxTokens: SHOT_MAX_TOKENS, format: 'jpeg', quality: 80, maxBytes: SHOT_MAX_BYTES,
+        background: 'black',
       });
     } catch (e) {
       if (e instanceof HelperRequestError) {
@@ -1143,6 +1151,13 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         if (e.code === 'not_found') return { refused: text(unknownDisplay(displayId, displayIds ?? []), true) };
       }
       throw e;
+    }
+    // Checked again here: a picture the model's API would shrink (a helper that ignored `maxTokens`: an older one) is never kept, since
+    // the pixels the model answers in would not be the picture's — every click read against it would land off target. Fails closed.
+    if (!(shot.width >= 1 && shot.height >= 1 && Math.max(shot.width, shot.height) <= SHOT_MAX_EDGE
+      && visualTokens(shot.width, shot.height) <= SHOT_MAX_TOKENS)) {
+      this.audit(ctx, { tool: 'screenshot', outcome: 'refused', detail: `SHOT_TOO_LARGE · ${shot.width} × ${shot.height}`, level: 'see' });
+      return { refused: text(SHOT_TOO_LARGE, true) };
     }
     rec.shots += 1;
     rec.lastShot = {
