@@ -12,7 +12,7 @@ import type { McpTool } from '../browser/mcpServer';
 
 /**
  * Shown to the model with the server (MCP `instructions`). The pinned CLI cuts a server's instructions, and each tool's description, to
- * `MCP_TEXT_MAX` characters (2,048; TF 5.14): the final review's re-check found these at 2,639, so the model read them only up to "…drop
+ * `MCP_TEXT_MAX` characters (2,048; TF 5.14): the re-check's review found these at 2,639, so the model read them only up to "…drop
  * anything onto one" — never the rules on untrusted content, passwords, asking first and Stop. So the rules that keep the user safe come
  * first, what only one tool needs is in that tool's description (a file manager's in double_click's and drag's, the menus' in menu's),
  * and messages.test.ts holds every text to the cap.

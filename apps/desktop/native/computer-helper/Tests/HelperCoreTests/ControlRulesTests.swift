@@ -1,4 +1,4 @@
-// The final review's re-check (docs/ARCHITECTURE.md §5.21): a drag taken back or stopped is let go where it started, and a control
+// The re-check's review (docs/ARCHITECTURE.md §5.21): a drag taken back or stopped is let go where it started, and a control
 // that tracks the mouse there takes the press, the move out and back and that release as a click — a Stop pressed the button the drag
 // started on, answered "taken back". HelperCore's ControlRules on fixture element chains. Pure: nothing here reads another app.
 import XCTest

@@ -32,7 +32,7 @@
 // can scroll the view under its drop point. A double click's second press goes only on the very item the first read found (another
 // item, or what can't be told, refuses it: its first click went, `partial`); a drop is taken back when another item is plainly there —
 // an address other than the first read's — or no item is where the first read found one (a view's own empty area: the view scrolled or
-// spring-loaded a folder, and the drop would move the file into the folder shown; the final review's re-check), and what the second
+// spring-loaded a folder, and the drop would move the file into the folder shown; the re-check's review), and what the second
 // read can't tell is left to the first read and the window check (at a drop Accessibility may answer through the drag's own image —
 // another process's element, or Finder's own window or application element itself, `windowItself`, never taken for a view's empty
 // area; TF 5.17 "to verify live"). That second read is two, `settleMs` apart, each with the item's place (its frame, read with its
@@ -45,7 +45,7 @@
 // hovered — can bring another item under the start as well: a release there then moves the file into that folder or opens it with
 // that app. So the item at the start is read before the first event (`startRefusal`: only what can't be read is refused — dragging
 // an app moves it, it doesn't open it —, an item or a control with no address among it: a toolbar, a tab, a sidebar row Finder names no
-// address for, which no second read could hold the release to; the final review's re-check), and read again before the release there:
+// address for, which no second read could hold the release to; the re-check's review), and read again before the release there:
 // it goes only on the very item the drag started on,
 // holding still, or, where the drag started on no item, on no item still; anything else — another item, no item where the drag
 // started on one (a spring-loaded folder's empty area: the file would move into it), what can't be told — is waited out like a window
@@ -90,7 +90,7 @@ public enum FinderLookAgain: Equatable, Sendable {
   case moved
   /// No item now where the first read found one: a view's own empty area, or layout (the item moved away, the view scrolled, or a
   /// folder spring-loaded in the same window). Another target, like another item: a drop there is taken back, and where a drag lets go
-  /// it is waited out (the final review's re-check).
+  /// it is waited out (the re-check's review).
   case noItem
   /// Another item, by its address (an address other than the first read's, or one where there was none); with why it would be
   /// refused on its own (nil: a folder or a document an app Claude may use opens).
@@ -122,7 +122,7 @@ public struct FinderRead: Equatable, Sendable {
   /// The element under the point was itself the window or the application: nothing inside the window answered there. Before the first
   /// event that is the window's own frame; at a second read it may be the drag's own image — Finder's, since the drag started in
   /// Finder — answering with Finder's window or application, which says nothing of what is under it (`lookAgain`: `unknown`, never
-  /// a view's empty area; the final review's re-check).
+  /// a view's empty area; the re-check's review).
   public var windowItself = false
   /// It found an address, or reached the window, the application or an element with nothing above it, every read on the way answered.
   public var complete = false
@@ -346,7 +346,7 @@ public enum FinderRules {
   /// Why a drag in Finder is refused before its first event for what its start is (StepCheck.start): only what can't be read there —
   /// nothing of Finder's there, a read cut short, an item whose place can't be read, an item or a control with no address (a toolbar,
   /// the window's title, a tab, a sidebar row with no address: `lookAgain` reads any of them again as `unknown`, so a take-back or a
-  /// stop would wait half a second over it and say it may have dropped; the final review's re-check) —, since the release where it
+  /// stop would wait half a second over it and say it may have dropped; the re-check's review) —, since the release where it
   /// started, if the drag is taken back or stopped, is held to that very item (`lookAgainRefusal` at `letGo`). What the item is doesn't
   /// matter: dragging an app or a script moves it, and opens nothing. A view's own empty area and the window's own frame go: a second
   /// read tells them (`same`).

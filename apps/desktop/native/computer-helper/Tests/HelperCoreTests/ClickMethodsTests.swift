@@ -573,7 +573,7 @@ final class ClickMethodsTests: XCTestCase {
     XCTAssertEqual(HelperErrorCode.corner.rawValue, "corner")
   }
 
-  /// The final review's re-check: the Dock — auto-hidden, or over a full-screen space — comes up when the pointer reaches the edge it
+  /// The re-check's review: the Dock — auto-hidden, or over a full-screen space — comes up when the pointer reaches the edge it
   /// sits on, and a full-screen space's menu bar at the top. A drag whose start was in the last point row of a zoomed window pressed there
   /// before the Dock came, and when it was taken back or stopped the pointer went back to that edge, the Dock came up over the start, and
   /// the release there — after the half-second wait over a covered start — dropped the file on a Dock tile (opened with that app) or
@@ -631,7 +631,7 @@ final class ClickMethodsTests: XCTestCase {
   /// before anything is posted (Input.swift step 3a), and a line that leaves every display between two of them is refused too.
   func testADragWhoseWayCutsACornerIsRefusedBeforeAnythingIsPosted() throws {
     let full = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 0, y: 0, width: 1512, height: 982))
-    let from = CGPoint(x: 10, y: 980), to = CGPoint(x: 3, y: 970)   // two points or more off every edge (the final review's re-check)
+    let from = CGPoint(x: 10, y: 980), to = CGPoint(x: 3, y: 970)   // two points or more off every edge (the re-check's review)
     XCTAssertEqual(Targeting.hit(from, windows: [full], context: context).kind, .window)
     XCTAssertEqual(Targeting.hit(to, windows: [full], context: context).kind, .window)
     let steps = InputPlan.drag(from: from, to: to)

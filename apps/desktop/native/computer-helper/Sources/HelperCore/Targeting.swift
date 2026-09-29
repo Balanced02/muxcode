@@ -7,7 +7,7 @@
 //   hot corner — Quick Note, Mission Control, the screen saver, locking the screen — before any press is looked at again; the
 //   re-review), within a point or two of a display's outer edge (`edge`: the Dock, auto-hidden or over a full-screen space, comes up
 //   when the pointer reaches the edge it sits on, and a full-screen space's menu bar at the top, over what the helper looked at — and a
-//   drag taken back or stopped is let go where it started, onto what came up; the final review's re-check), inside MuxCode's Stop pill
+//   drag taken back or stopped is let go where it started, onto what came up; the re-check's review), inside MuxCode's Stop pill
 //   or a few points around it (`stop_bar`), on nothing but the desktop
 //   (`no_window`), on a window of MuxCode or of this helper (`muxcode`), on another app's window (`covered`: the owner pid or its
 //   bundle id is not the expected app's), on a never-listed app's window (`never_app`), or on a window of the expected app that is not
@@ -189,11 +189,11 @@ public enum Targeting {
     return dx < cornerMargin && dy < cornerMargin
   }
 
-  /// How close to a display's outer edge, in points, a point is refused (`edge`; the final review's re-check): the Dock — auto-hidden, or
+  /// How close to a display's outer edge, in points, a point is refused (`edge`; the re-check's review): the Dock — auto-hidden, or
   /// over a full-screen space — comes up when the pointer reaches the edge it sits on, and a full-screen space's menu bar when it reaches
   /// the top; a drag's start there, let go on a take-back or a stop, was let go onto the Dock (a file dropped on an app's tile opens in
-  /// it, on the Trash is trashed) or a status item. Wider than a model pixel's rounding at the edge (the last row of a shot lands 1/scale
-  /// pt in) and than the reveal's own few pixels (TF 5.17 "to verify live").
+  /// it, on the Trash is trashed) or a status item. Wider than the reveal's own few pixels (TF 5.17 "to verify live"); a shot's first
+  /// row and column map onto the edge itself, its last ones 1/scale pt in (half a point at a Retina display's full scale).
   public static let edgeMargin: CGFloat = 2
 
   /// Whether `point` is within `edgeMargin` of an edge of `frame` beyond which lies no display: the pointer stops there, and what the
@@ -212,7 +212,7 @@ public enum Targeting {
   /// points `hit` looks at), each on a display and out of its corners and off its outer edges, before anything is posted: the pointer
   /// only ever lands on the points the helper posts, and a drag's straight line between two ends clear of a corner can still cut through
   /// it — from (10, 980) to (3, 970) on a 1512 x 982 display passes (6.5, 975) — or, between two displays, leave them both or run along
-  /// an outer edge (the re-review; the final review's re-check). The failure is the point's (`corner`, `edge`, `off_display`) with what
+  /// an outer edge (the re-review; the re-check's review). The failure is the point's (`corner`, `edge`, `off_display`) with what
   /// is there; nil when the whole path is clear.
   public static func pathRefusal(_ path: [CGPoint], context: TargetContext) -> (HelperFailure, Hit)? {
     for point in path {

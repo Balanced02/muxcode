@@ -47,13 +47,13 @@ export const DISPLAY_CORNER =
 export const DRAG_PATH_CORNER =
   "Not done: the drag's straight line from start to end passes through a corner of the screen, where moving the pointer can set off a hot corner. Pick points that keep the line further from the corner.";
 /**
- * Phase C (the final review's re-check): a point within 2 pt of a display's outer edge (`edge`): the move there brings up the Dock (hidden,
+ * Phase C (the re-check's review): a point within 2 pt of a display's outer edge (`edge`): the move there brings up the Dock (hidden,
  * or over a full-screen app) or a full-screen app's menu bar over what the helper looked at, and a drag taken back or stopped there
  * would be let go onto it.
  */
 export const DISPLAY_EDGE =
   "Not done: that point is at the very edge of the screen, where moving the pointer can bring up the Dock or the menu bar over it. Pick a point a little further in.";
-/** Phase C (the final review's re-check): a drag whose straight line runs along a display's outer edge (`edge` with `e.data.path`). */
+/** Phase C (the re-check's review): a drag whose straight line runs along a display's outer edge (`edge` with `e.data.path`). */
 export const DRAG_PATH_EDGE =
   "Not done: the drag's straight line from start to end runs along the very edge of the screen, where moving the pointer can bring up the Dock or the menu bar. Pick points that keep the line further in.";
 /** Phase C: nothing but the desktop is at the point, and the screenshot showed nothing there either. */
@@ -140,7 +140,7 @@ export const dragLetGoOverItem = (app: string): string =>
 export const dragStartUnreadable = (app: string): string =>
   `Not done: MuxCode couldn't read the item the drag starts on in ${app}, so it didn't drag it (in a file manager a drag starts on a file, a folder or an empty spot of a window's list, not on a toolbar, a tab or the sidebar). Take a new screenshot and try again, or ask the user.`;
 /**
- * Phase C (the final review's re-check; DRAG_FROM_CONTROL's code): a drag whose start is on a control that tracks the mouse — a button, a
+ * Phase C (the re-check's review; DRAG_FROM_CONTROL's code): a drag whose start is on a control that tracks the mouse — a button, a
  * checkbox, a pop-up… (`control`, `e.data.role`, `e.data.at: 'start'`). A take-back or a stop lets a drag go where it started, and a
  * release inside the control it pressed there clicks it: nothing was done.
  */

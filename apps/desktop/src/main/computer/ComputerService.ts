@@ -1757,7 +1757,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'off_display': return notDone('OFF_DISPLAY', OFF_DISPLAY);
       // A display's corner (a hot corner; the re-review): the point itself, or a point on the drag's way there or back (`e.data.path`).
       case 'corner': return notDone('DISPLAY_CORNER', e.data?.path === true ? DRAG_PATH_CORNER : DISPLAY_CORNER);
-      // A display's outer edge, where the move brings up the Dock or a full-screen app's menu bar (the final review's re-check).
+      // A display's outer edge, where the move brings up the Dock or a full-screen app's menu bar (the re-check's review).
       case 'edge': return notDone('DISPLAY_EDGE', e.data?.path === true ? DRAG_PATH_EDGE : DISPLAY_EDGE);
       case 'stop_bar': return notDone('OVER_STOP_BAR', OVER_STOP_BAR);
       case 'no_window': return notDone('NOTHING_THERE', NOTHING_THERE);
@@ -1781,7 +1781,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         if (e.data?.at === 'start') return notDone('FINDER_UNREADABLE', dragStartUnreadable(app.ref.name));
         return e.data?.item === 'unreadable' ? notDone('FINDER_UNREADABLE', itemUnreadable(app.ref.name))
           : { code: 'OPENS_ITEM', text: opensItem(app.ref.name), isError: true };
-      // A drag whose start is on a button or another control that tracks the mouse (the final review's re-check): letting go there, as a
+      // A drag whose start is on a button or another control that tracks the mouse (the re-check's review): letting go there, as a
       // take-back or a stop does, would press it.
       case 'control': return notDone('DRAG_FROM_CONTROL', DRAG_FROM_CONTROL);
       case 'covered':

@@ -1,4 +1,4 @@
-// What a drag never starts on (docs/ARCHITECTURE.md §5.21, Phase C; the final review's re-check): a control that tracks the mouse.
+// What a drag never starts on (docs/ARCHITECTURE.md §5.21, Phase C; the re-check's review): a control that tracks the mouse.
 // A drag taken back, or stopped (the owner's Stop, a take-back, the helper's exit), is let go where it started (InputRun.letGo), and a
 // control there — a button, a checkbox, a radio button, a pop-up or menu button, a disclosure triangle, a stepper, a menu item — takes
 // a press, a move out and back and a release inside it as a click: AppKit's cell tracking fires the action on a mouse-up inside the
@@ -9,7 +9,7 @@
 // or the web page, are read before the first event (AX.startControl) and a drag starting on one is refused (`control`, `e.data`
 // {role, at: 'start'}), nothing posted. A tab (subrole AXTabButton) is not refused: a tab is chosen on its press, and dragging one
 // reorders it (its close button is a button of its own, under the point first). What can't be read goes as before: an app that
-// answers nothing through Accessibility would otherwise take no drag at all, and nothing there was ever told. Pure: AX.swift reads.
+// answers nothing through Accessibility would otherwise take no drag at all. Pure: AX.swift reads.
 
 import Foundation
 

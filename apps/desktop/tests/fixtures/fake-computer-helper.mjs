@@ -41,7 +41,7 @@
 //   Phase C (click; the real helper's decisions are HelperCore Targeting.swift, mirrored here in order — a point within 8 pt of a
 //   display's corner is `corner`, as Targeting.isCorner has it, and so is a drag whose way there or back passes one, with
 //   e.data.path, as Targeting.pathRefusal has it; a point within 2 pt of a display's outer edge is `edge`, as Targeting.isEdge has it,
-//   a drag's way the same — the final review's re-check):
+//   a drag's way the same — the re-check's review):
 //   untrusted true (the helper lacks Accessibility, whatever tcc says; default: tcc.accessibility isn't 'granted') — elementAt,
 //   focused, click, drag and scroll then answer `no_accessibility` before anything else, and nothing is posted
 //   `windows` is front to back: the first on-screen window containing a point takes a click — an overlay main named is skipped only
@@ -58,7 +58,7 @@
 //   finderItemsAt {"x,y": 'app' | 'program' | 'never' | 'unreadable'} (in Finder — or another file manager, FILE_MANAGERS below; the
 //   final review's re-check —, the item a double click or a drag's drop at that exact
 //   global point would open: `opens_item` with e.data.item, nothing posted — HelperCore FinderRules, the review's finding 14; at a
-//   drag's start only 'unreadable' counts — an item or a control with no address among it, the final review's re-check —: `opens_item`
+//   drag's start only 'unreadable' counts — an item or a control with no address among it, the re-check's review —: `opens_item`
 //   with e.data {item: 'unreadable', at: 'start'} — FinderRules.startRefusal)
 //   finderChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other' | 'moving'} (in Finder, the item there changes once the
 //   action has begun — the first click opened a column, the drag scrolled the view — and the helper reads it again right before the
@@ -76,7 +76,7 @@
 //   FinderRules.lookAgainRefusal at letGo; the final review's re-check)
 //   controlsAt {"x,y": 'AXButton' | 'AXCheckBox' | …} (in any app, the control that tracks the mouse under that exact global point, as
 //   HelperCore ControlRules reads it: a drag starting there is `control` with e.data {role, at: 'start'}, nothing posted — a take-back
-//   or a stop, letting go there, would press it; the final review's re-check. A click there goes as ever)
+//   or a stop, letting go there, would press it; the re-check's review. A click there goes as ever)
 //   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)   patchChangesAt [{x, y}] (only a
 //   patch whose square holds one of these global points hashes differently each time: the content there changed, as a scrolled list)
 //   elementLabels {"x,y": "Continue"} (the label elementAt and click report at that exact global point)
@@ -326,7 +326,7 @@ const untrustedIn = (w) => w.untrusted === true || w.tcc?.accessibility !== 'gra
 const isCorner = (pt, f) => Math.min(pt.x - f.x, f.x + f.w - pt.x) < 8 && Math.min(pt.y - f.y, f.y + f.h - pt.y) < 8;
 /**
  * Targeting.isEdge: within 2 pt of an edge of display frame `f` past which lies no display of `w` (the Dock, a full-screen app's menu
- * bar; the final review's re-check); an edge another display continues past is no edge.
+ * bar; the re-check's review); an edge another display continues past is no edge.
  */
 const isEdge = (w, pt, f) => [
   [pt.x - f.x < 2, { x: f.x - 0.5, y: pt.y }], [f.x + f.w - pt.x < 2, { x: f.x + f.w + 0.5, y: pt.y }],
@@ -864,7 +864,7 @@ function answer(socket, state, frame) {
         const message = 'What is at that point in the file manager could not be read, so the helper won\'t open it.';
         return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item: 'unreadable', at: 'start' } } }));
       }
-      // HelperCore ControlRules (the final review's re-check): in any app, a drag whose start is on a control that tracks the mouse.
+      // HelperCore ControlRules (the re-check's review): in any app, a drag whose start is on a control that tracks the mouse.
       const control = m === 'drag' && w.controlsAt && typeof w.controlsAt === 'object' ? w.controlsAt[`${p.from.x},${p.from.y}`] : undefined;
       if (typeof control === 'string') {
         const message = `The drag starts on a control (${control}): let go there, as a take-back or a stop does, it would be pressed.`;

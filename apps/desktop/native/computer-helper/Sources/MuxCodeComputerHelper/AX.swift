@@ -23,7 +23,7 @@
 //              under the point is told from a settled one (the final review's re-check).
 //   the control a drag's start is on (Input.swift, before the first event): the element there and its parents' roles and subroles,
 //              a few steps up — ControlRules refuses a drag that starts on a button, a checkbox, a pop-up…, which a take-back or a stop,
-//              letting go there, would press (the final review's re-check).
+//              letting go there, would press (the re-check's review).
 // They need Accessibility; the gate answers `no_accessibility` without it, and each read checks the preflight again first. An
 // unresponsive app is given half a second (the messaging timeout), and the reads run on their own queue, never the server's.
 
@@ -206,7 +206,7 @@ enum AX {
     return FinderRules.lookAgain(first: first, now: now, after: after, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
   }
 
-  /// The control a drag's start is on, if any (Input.swift, before the first event; the final review's re-check): the element under the
+  /// The control a drag's start is on, if any (Input.swift, before the first event; the re-check's review): the element under the
   /// point, the expected app's only, and its parents a few steps up — their roles and subroles alone; HelperCore ControlRules walks and
   /// decides. Nothing read, another process's element, or a read that failed: nil (what can't be read goes as before: ControlRules).
   static func startControl(at point: CGPoint, pid: pid_t) -> String? {

@@ -383,7 +383,7 @@ describe('refused before anything is sent', () => {
     expect(posted()).toEqual([]);
   });
 
-  it('a display’s outer edge (the final review’s re-check): refused before anything moves there, the Dock or a full-screen app’s menu bar never brought up', async () => {
+  it('a display’s outer edge (the re-check’s review): refused before anything moves there, the Dock or a full-screen app’s menu bar never brought up', async () => {
     // Preview full screen: its window reaches every edge of the display, and so does the picture.
     const full = { x: 0, y: 0, w: 1512, h: 982 };
     h.setWorld({ ...WORLD, windows: [{ id: 201, bundleId: 'com.apple.Preview', frame: full, displayId: 1, title: 'Report.pdf' }] });
@@ -1014,7 +1014,7 @@ describe('the helper looks again before every press, a drop and each scroll even
     expect(posted().map((l) => [l.m, l.partial ?? false])).toEqual([['drag', true], ['drag', true], ['drag', true], ['drag', false]]);
   });
 
-  it('a drag never starts on a button or another control that tracks the mouse (the final review’s re-check): letting go there, as a take-back or a stop does, would press it', async () => {
+  it('a drag never starts on a button or another control that tracks the mouse (the re-check’s review): letting go there, as a take-back or a stop does, would press it', async () => {
     const s = await make();
     const { c } = ctx();
     await readyToClick(s, c);

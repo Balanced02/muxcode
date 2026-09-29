@@ -352,7 +352,7 @@ final class InputRunTests: XCTestCase {
     XCTAssertEqual(stoppedTrace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)])
   }
 
-  /// The final review's re-check, the whole way through with Finder's own rules: Claude drags A.txt to a drop point near a list's edge,
+  /// The re-check's review, the whole way through with Finder's own rules: Claude drags A.txt to a drop point near a list's edge,
   /// the list autoscrolls, the drop is taken back, and at the start the scrolled list shows folder G. The helper waits over G with the
   /// button down; G spring-loads, and the next look reads G's empty area — no item where the drag started on one. That look let the
   /// release go and answered `dragReturned` ("usually nothing is dropped then") while A.txt went into G. Now only the very item lets it

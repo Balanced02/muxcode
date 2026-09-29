@@ -173,7 +173,7 @@ export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, 
   if (hit.kind === 'offDisplay') return notDone('OFF_DISPLAY', OFF_DISPLAY);
   // A display's corner: the move there would set off the owner's hot corner (the re-review; the helper refuses it too, `corner`).
   if (hit.kind === 'corner') return notDone('DISPLAY_CORNER', DISPLAY_CORNER);
-  // A display's outer edge: the move there brings up the Dock or a full-screen app's menu bar (the final review's re-check; `edge`).
+  // A display's outer edge: the move there brings up the Dock or a full-screen app's menu bar (the re-check's review; `edge`).
   if (hit.kind === 'edge') return notDone('DISPLAY_EDGE', DISPLAY_EDGE);
   if (hit.kind === 'stopBar') return notDone('OVER_STOP_BAR', OVER_STOP_BAR);
   const w = hit.window;

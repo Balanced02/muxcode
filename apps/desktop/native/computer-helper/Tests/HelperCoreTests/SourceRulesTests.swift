@@ -339,7 +339,7 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertLessThan(finder.lowerBound, owner.lowerBound)
     XCTAssertLessThan(start.lowerBound, owner.lowerBound)
     XCTAssertLessThan(owner.lowerBound, post.lowerBound)
-    // The final review's re-check: in any app, a drag's start on a control that tracks the mouse is refused before the owner and any
+    // The re-check's review: in any app, a drag's start on a control that tracks the mouse is refused before the owner and any
     // event (HelperCore ControlRules walks and decides; the expected app's element only).
     let control = try XCTUnwrap(input.range(of: "if let at = startsAt, let control = AX.startControl(at: at, pid: expect.pid) {"))
     XCTAssertTrue(input.contains("return reply(.failure(ControlRules.failure(role: control)), [\"role\": control, \"at\": \"start\"])"))

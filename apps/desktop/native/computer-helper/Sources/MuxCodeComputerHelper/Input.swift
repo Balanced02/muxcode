@@ -20,7 +20,7 @@
 //      AX.finderRefusal, HelperCore FinderRules: never an app, a program — an internet location file among them —, a document a
 //      never-listed app opens, nor an item it can't read — `opens_item`, `e.data.item`; the review's finding 14), and the item a drag
 //      starts on, where a take-back or a stop lets it go (only one it can't read is refused — an item or a control with no address
-//      among it —: `opens_item`, `e.data` {item: 'unreadable', at: 'start'}; the final review's re-check); and, in any app, a drag
+//      among it —: `opens_item`, `e.data` {item: 'unreadable', at: 'start'}; the re-check's review); and, in any app, a drag
 //      that starts on a control that tracks the mouse — a button, a checkbox, a pop-up… — which a take-back or a stop, letting go
 //      there, would press (AX.startControl, HelperCore ControlRules: `control`, `e.data` {role, at: 'start'}; the re-check);
 //   4. the owner: a mouse button already down is the owner's (every action of the helper's releases what it pressed), and a mouse or
@@ -120,7 +120,7 @@ final class InputPoster: @unchecked Sendable {
         }
         start = first.map { (at, $0) }
       }
-      // 3d. A drag's start on a control that tracks the mouse, in any app (the final review's re-check): a take-back or a stop lets the
+      // 3d. A drag's start on a control that tracks the mouse, in any app (the re-check's review): a take-back or a stop lets the
       //     drag go there, and a release inside the button it pressed clicks it (HelperCore ControlRules).
       if let at = startsAt, let control = AX.startControl(at: at, pid: expect.pid) {
         return reply(.failure(ControlRules.failure(role: control)), ["role": control, "at": "start"])

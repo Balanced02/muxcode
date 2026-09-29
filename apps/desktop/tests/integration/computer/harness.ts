@@ -63,7 +63,7 @@ export interface FakeWorld {
   finderChangesAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable' | 'other' | 'moving'>;
   /** The final review's re-check: in Finder, another item under a drag's start when it is let go there (InputRun.letGo). */
   finderStartChangesAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable' | 'other'>;
-  /** The final review's re-check: in any app, the control that tracks the mouse at that point (ControlRules); a drag starting there is `control`. */
+  /** The re-check's review: in any app, the control that tracks the mouse at that point (ControlRules); a drag starting there is `control`. */
   controlsAt?: Record<string, string>;
   focused?: { pid?: number | null; bundleId?: string | null; role?: string; subrole?: string; secure?: boolean }; postEvents?: string;
   // Phase C, menus

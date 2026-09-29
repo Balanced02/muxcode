@@ -82,7 +82,7 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * 'other'}` when another item lay under the start (the drag scrolled the view or spring-loaded a folder; the final review's re-check).
  * A drag in Finder whose start can't be read — an item or a control with no address among it — is refused before anything moves:
  * `opens_item` with `{item: 'unreadable', at: 'start'}`; in any app, a drag whose start is on a control that tracks the mouse (a button,
- * a checkbox, a pop-up…: a take-back or a stop, letting go there, would press it; the final review's re-check) is `control` with
+ * a checkbox, a pop-up…: a take-back or a stop, letting go there, would press it; the re-check's review) is `control` with
  * `{role, at: 'start'}`.
  * The menu methods' refusals: `apple_menu` (the menu bar's first menu, whatever its title, or one called "Apple"), `services` (the
  * Services submenu or anything in it, or Quick Actions), `not_found` (no such item, an item that opens no submenu, a choice of one that
@@ -135,7 +135,7 @@ export interface HelperWindow {
 /**
  * What is at a point (Phase C, `hitTest`, and `e.data.hit` of an input refusal): off every display; a display's corner (`corner`:
  * within 8 pt of it along both edges, where a move sets off a hot corner); a display's outer edge (`edge`: within 2 pt of it, where a
- * move brings up the Dock or a full-screen space's menu bar; the final review's re-check); MuxCode's Stop pill (with a 4 pt margin); nothing but the
+ * move brings up the Dock or a full-screen space's menu bar; the re-check's review); MuxCode's Stop pill (with a 4 pt margin); nothing but the
  * desktop; or the frontmost window that would take a click — MuxCode's click-through overlays (while MuxCode's
  * own process owns them) and the pointer's own window (the Window Server's, pointer-sized) skipped, every other window counted, the
  * menu bar and another process's window at the cursor level included. `muxcode`: that window is MuxCode's or the helper's; `never`:

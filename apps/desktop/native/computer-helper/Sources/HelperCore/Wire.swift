@@ -61,10 +61,10 @@ public enum HelperErrorCode: String, Sendable, CaseIterable {
   // Phase C (the re-review of the review's fixes): a point in a display's corner, where the move there sets off the owner's hot corner
   // (Targeting.cornerMargin).
   case corner
-  // Phase C (the final review's re-check): a drag's start on a control that tracks the mouse (a button, a checkbox…), which a
+  // Phase C (the re-check's review): a drag's start on a control that tracks the mouse (a button, a checkbox…), which a
   // take-back or a stop, letting go there, would press (ControlRules.swift; `e.data.role`, `e.data.at: 'start'`).
   case control
-  // Phase C (the final review's re-check): a point within a point or two of a display's outer edge, where the move there brings up the
+  // Phase C (the re-check's review): a point within a point or two of a display's outer edge, where the move there brings up the
   // Dock or a full-screen space's menu bar (Targeting.edgeMargin); with `e.data.path`, a point on a drag's way.
   case edge
 }
