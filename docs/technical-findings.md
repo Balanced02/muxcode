@@ -2530,6 +2530,21 @@ against the fake helper — nothing posted, no file read):
   drag's straight line … passes through a corner…" [E: ClickMethodsTests, fake]; whether the region the Dock watches lies within 8 pt
   of the corner — a click 9 pt in from both edges sets off nothing — and whether a hot corner fires on a posted move at all (the
   pointer jumps there; nothing moves along the way) [I] (checklist C8.6);
+- **a display's outer edges are never reached** (the final review's re-check; `Targeting.edgeMargin`, 2 pt; an edge another display
+  continues past is no edge): the Dock — auto-hidden (as on this Mac), or over a full-screen space — comes up when the pointer reaches
+  the edge it sits on, and a full-screen space's menu bar at the top. A drag whose start lay in a zoomed window's last point row pressed
+  before the Dock came; taken back or stopped, the pointer went back to that edge, the Dock came up over the start, and the release —
+  after the half-second wait over a covered start — landed on a Dock tile (a file dropped there opens in that app; on the Trash it is
+  trashed) or a status item. Now a point within 2 pt of an outer edge is `edge` in the helper's hit test and `DISPLAY_EDGE` in main's
+  guard, and a drag's way along one (only a line between two displays can run along one) `edge` with `e.data.path` →
+  `DRAG_PATH_EDGE` [E: ClickMethodsTests, fake: click.test.ts]. A picture's first row and column map onto the edge itself, and its
+  last ones 1/scale pt in (half a point on a Retina display's full-scale picture, more when the picture was fitted smaller): within
+  2 pt they are refused, further in they go
+  [E: geometry.ts, click.test.ts]; the instructions name the screen's very edges. To
+  verify live (checklist C8.14): whether the Dock's and a full-screen space's menu bar's reveal zone lies within 2 pt — with the Dock
+  auto-hidden, a click 3 pt above the bottom edge of a zoomed scratch TextEdit window lands and the Dock stays hidden, and one in the
+  last row is refused and the pointer does not move [I]; whether the Dock also moves to another display whose bottom edge the pointer
+  reaches (then every display's bottom edge counts, as it does) [I];
 - **the lock follows what a session can do** (main only; covered against the fake helper by `click.test.ts` [E]): a session holding
   the Mac never reads idle or viewing between its calls, and its "Claude used your Mac" entry comes once it lets go (checklist C8.8);
   switched to plan mode, or left with only `see` grants, it lets go at once and another session clicks (C8.9) [I: the chip and the pill

@@ -51,7 +51,10 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * before anything is posted: `no_accessibility` (the helper doesn't hold Accessibility: main says the helper needs it), `off_display`,
  * `corner` (within 8 pt of a display's corner, along both edges: the move there would set off the owner's hot corner — the re-review;
  * also, with `e.data.path: true`, a point on a drag's straight way there or its take-back's way home, though neither end is in one;
- * `off_display` with `path` is such a point between two displays, on neither),
+ * `off_display` with `path` is such a point between two displays, on neither), `edge` (within 2 pt of a display's outer edge — one no
+ * other display continues past —, where the move there brings up the Dock or a full-screen space's menu bar over what was looked at,
+ * and a drag taken back or stopped would be let go onto it; with `e.data.path: true` a point on a drag's way; the final review's
+ * re-check),
  * `stop_bar` (on MuxCode's Stop pill or within 4 pt of it), `no_window` (only the desktop there), `muxcode` (MuxCode's or the helper's
  * own window, or MuxCode as the expected app), `menu_bar` (the menu bar strip: the menu bar, or anyone's status item on it — an app's
  * menus are chosen with `menuChoose`), `covered` (another app's window on top: `e.data.hit` names it), `never_app` (the expected app is
@@ -90,7 +93,8 @@ export type HelperErrorCode = 'bad_request' | 'unknown_method' | 'version' | 'bu
   | 'no_accessibility' | 'never_app' | 'not_found' | 'no_window' | 'covered' | 'secure_input' | 'password_field'
   | 'system_combo' | 'not_front' | 'stopped' | 'timeout' | 'internal'
   | 'stop_bar' | 'off_display' | 'stale' | 'muxcode' | 'owner_active'
-  | 'apple_menu' | 'services' | 'disabled' | 'menu_bar' | 'menu_unreadable' | 'password_manager' | 'opens_item' | 'corner' | 'control';
+  | 'apple_menu' | 'services' | 'disabled' | 'menu_bar' | 'menu_unreadable' | 'password_manager' | 'opens_item' | 'corner' | 'control'
+  | 'edge';
 
 export interface HelloResult {
   protocol: number;
@@ -130,7 +134,8 @@ export interface HelperWindow {
 
 /**
  * What is at a point (Phase C, `hitTest`, and `e.data.hit` of an input refusal): off every display; a display's corner (`corner`:
- * within 8 pt of it along both edges, where a move sets off a hot corner); MuxCode's Stop pill (with a 4 pt margin); nothing but the
+ * within 8 pt of it along both edges, where a move sets off a hot corner); a display's outer edge (`edge`: within 2 pt of it, where a
+ * move brings up the Dock or a full-screen space's menu bar; the final review's re-check); MuxCode's Stop pill (with a 4 pt margin); nothing but the
  * desktop; or the frontmost window that would take a click — MuxCode's click-through overlays (while MuxCode's
  * own process owns them) and the pointer's own window (the Window Server's, pointer-sized) skipped, every other window counted, the
  * menu bar and another process's window at the cursor level included. `muxcode`: that window is MuxCode's or the helper's; `never`:
@@ -138,7 +143,7 @@ export interface HelperWindow {
  * it cannot place, such as the menu bar's Window Server, which has no bundle id either).
  */
 export interface HelperHit {
-  kind: 'window' | 'none' | 'stopBar' | 'offDisplay' | 'corner';
+  kind: 'window' | 'none' | 'stopBar' | 'offDisplay' | 'corner' | 'edge';
   displayId: number | null;
   window: { id: number; pid: number; bundleId: string | null; name: string | null; frame: Rect; layer: number } | null;
   muxcode: boolean;

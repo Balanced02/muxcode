@@ -561,8 +561,11 @@ final class ClickMethodsTests: XCTestCase {
     for point in [CGPoint(x: 1512, y: 0), CGPoint(x: 3431, y: 1079), CGPoint(x: 1515, y: 1075)] {
       XCTAssertEqual(refusal(point, [wide], owner: owners, expect: expect)?.code, .corner, "\(point)")
     }
-    // Along an edge, or a little further in: the window.
-    for point in [CGPoint(x: 8, y: 0), CGPoint(x: 0, y: 8), CGPoint(x: 756, y: 0), CGPoint(x: 1503.9, y: 973.9), CGPoint(x: 20, y: 20)] {
+    // Along an edge but out of the corner: the edge's own rule (below); a little further in: the window.
+    for point in [CGPoint(x: 8, y: 0), CGPoint(x: 0, y: 8), CGPoint(x: 756, y: 0)] {
+      XCTAssertEqual(Targeting.hit(point, windows: [full], context: context).kind, .edge, "\(point)")
+    }
+    for point in [CGPoint(x: 8, y: 2), CGPoint(x: 2, y: 8), CGPoint(x: 1503.9, y: 973.9), CGPoint(x: 20, y: 20)] {
       XCTAssertEqual(Targeting.hit(point, windows: [full], context: context).kind, .window, "\(point)")
       XCTAssertNil(refusal(point, [full], owner: owners, expect: expect), "\(point)")
     }
@@ -570,12 +573,65 @@ final class ClickMethodsTests: XCTestCase {
     XCTAssertEqual(HelperErrorCode.corner.rawValue, "corner")
   }
 
+  /// The final review's re-check: the Dock — auto-hidden, or over a full-screen space — comes up when the pointer reaches the edge it
+  /// sits on, and a full-screen space's menu bar at the top. A drag whose start was in the last point row of a zoomed window pressed there
+  /// before the Dock came, and when it was taken back or stopped the pointer went back to that edge, the Dock came up over the start, and
+  /// the release there — after the half-second wait over a covered start — dropped the file on a Dock tile (opened with that app) or
+  /// the Trash. So a point within `edgeMargin` of a display's outer edge is refused before anything moves, as a corner is; an edge
+  /// another display continues past is no edge (the pointer goes on to that display), and a drag's way is held to the same.
+  func testADisplaysOuterEdgesAreRefused() throws {
+    let full = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 0, y: 0, width: 1512, height: 982))
+    let wide = WindowEntry(id: 220, pid: 4102, layer: 0, frame: CGRect(x: 1512, y: 0, width: 1920, height: 1080))
+    let expect = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview")
+    XCTAssertEqual(Targeting.edgeMargin, 2)
+    // Display 1's bottom, top and left edges; display 2's right, top and bottom (and its bottom where display 1 ends above it).
+    for (point, windows) in [(CGPoint(x: 756, y: 981.5), [full]), (CGPoint(x: 756, y: 980.1), [full]), (CGPoint(x: 400, y: 0.5), [full]),
+                             (CGPoint(x: 1.9, y: 500), [full]), (CGPoint(x: 3431, y: 500), [wide]), (CGPoint(x: 2000, y: 1079), [wide]),
+                             (CGPoint(x: 2000, y: 1), [wide])] {
+      let hit = Targeting.hit(point, windows: windows, context: context)
+      XCTAssertEqual(hit.kind, .edge, "\(point)")
+      XCTAssertEqual(refusal(point, windows, owner: owners, expect: expect)?.code, .edge, "\(point)")
+    }
+    // Where the two displays meet, the pointer goes on to the other one: no edge there, either side.
+    for (point, windows) in [(CGPoint(x: 1511, y: 500), [full]), (CGPoint(x: 1512.5, y: 500), [wide])] {
+      XCTAssertEqual(Targeting.hit(point, windows: windows, context: context).kind, .window, "\(point)")
+    }
+    // Two points in, it is the window's.
+    for point in [CGPoint(x: 756, y: 980), CGPoint(x: 2, y: 500), CGPoint(x: 400, y: 2)] {
+      XCTAssertNil(refusal(point, [full], owner: owners, expect: expect), "\(point)")
+    }
+    XCTAssertEqual(Targeting.json(Targeting.hit(CGPoint(x: 756, y: 981), windows: [full], context: context), owner: nil, name: nil,
+                                  context: context)["kind"] as? String, "edge")
+    XCTAssertEqual(HelperErrorCode.edge.rawValue, "edge")
+    // A drag along display 1's bottom, its ends two points in: the way stays two points in.
+    let along = [CGPoint(x: 100, y: 980), CGPoint(x: 700, y: 980)]
+    XCTAssertNil(Targeting.pathRefusal(InputPlan.pointerPath(InputPlan.drag(from: along[0], to: along[1]), points: along), context: context))
+    // Down to a display below display 1's right-hand part: the way runs along display 1's bottom edge within a point or two where
+    // nothing lies below it (x < 500) — no corner there, and on a display all the way — before it crosses where the two meet.
+    let below = DisplayFrame(id: 4, frame: CGRect(x: 500, y: 982, width: 1920, height: 1080))
+    let stacked = TargetContext(peerPid: 900, selfPid: 901, overlays: [], stopBar: nil, displays: [display, below])
+    let across = [CGPoint(x: 100, y: 979), CGPoint(x: 1200, y: 983)]
+    let lower = WindowEntry(id: 221, pid: 4102, layer: 0, frame: below.frame)
+    XCTAssertEqual(Targeting.hit(across[0], windows: [full], context: stacked).kind, .window)
+    XCTAssertEqual(Targeting.hit(across[1], windows: [lower], context: stacked).kind, .window)   // display 1 continues above it
+    let way = InputPlan.pointerPath(InputPlan.drag(from: across[0], to: across[1]), points: across)
+    XCTAssertTrue(way.allSatisfy { point in stacked.displays.contains { $0.frame.contains(point) } }, "on a display all the way")
+    XCTAssertFalse(way.contains { point in stacked.displays.contains { $0.frame.contains(point) && Targeting.isCorner(point, of: $0.frame) } })
+    let (failure, hit) = try XCTUnwrap(Targeting.pathRefusal(way, context: stacked))
+    XCTAssertEqual(failure.code, .edge)
+    XCTAssertTrue(failure.message.hasPrefix("The drag's path passes ("), failure.message)
+    XCTAssertEqual(hit, Hit(kind: .edge, displayId: 1, window: nil))
+    // Across where the two displays meet, level: the way crosses no outer edge.
+    let level = [CGPoint(x: 1400, y: 500), CGPoint(x: 1700, y: 500)]
+    XCTAssertNil(Targeting.pathRefusal(InputPlan.pointerPath(InputPlan.drag(from: level[0], to: level[1]), points: level), context: context))
+  }
+
   /// The re-review: a drag's straight line can cut through a display's corner though neither end is in one — the pointer is posted at
   /// every point on the way, and a take-back comes back along the same line —, so every point the pointer will be put on is looked at
   /// before anything is posted (Input.swift step 3a), and a line that leaves every display between two of them is refused too.
   func testADragWhoseWayCutsACornerIsRefusedBeforeAnythingIsPosted() throws {
     let full = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 0, y: 0, width: 1512, height: 982))
-    let from = CGPoint(x: 10, y: 980), to = CGPoint(x: 0.5, y: 970)
+    let from = CGPoint(x: 10, y: 980), to = CGPoint(x: 3, y: 970)   // two points or more off every edge (the final review's re-check)
     XCTAssertEqual(Targeting.hit(from, windows: [full], context: context).kind, .window)
     XCTAssertEqual(Targeting.hit(to, windows: [full], context: context).kind, .window)
     let steps = InputPlan.drag(from: from, to: to)

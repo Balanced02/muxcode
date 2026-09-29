@@ -41,7 +41,7 @@ import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, APPLE_MENU, CANCELLED, CHANGED_MIDWAY, DRAG_FROM_CONTROL, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, COMPUTER_UNKNOWN_TOOL_MESSAGE, DONE_BEFORE_CANCEL, FINANCE_WARNING, HELPER_BAD_REQUEST, HELPER_CANT_CLICK,
   itemUnreadable, HELPER_REFUSED_INPUT, HELPER_REFUSED_NEVER, HELPER_RESTARTED, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NEVER_REASON_TEXT, opensItem,
   PAGE_UNREADABLE, PASSWORD_MANAGER,
-  NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, DISPLAY_CORNER, DRAG_PATH_CORNER, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
+  NOTHING_ALLOWED, NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, NO_SCREEN_RECORDING, OFF_DISPLAY, DISPLAY_CORNER, DISPLAY_EDGE, DRAG_PATH_CORNER, DRAG_PATH_EDGE, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING,
   OWNER_STILL_ACTIVE, PLAN_MODE, RATE, SCREENSHOT_RATE, SERVICES_MENU, STALE_SHOT, SYSTEM_ON_TOP, accessTakenBack, alreadyAllowed, appAmbiguous, appNever, appNotRunning,
   appSignersDiffer, chose, clicked, covered, denied, dragged, granted, heldChanged, heldChangedMenu, heldChangedNoShot, heldUsedApp, menuAppGone,
   menuDisabled, menuIsSubmenu, menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, noAnswer, noWindow, noWindowOnDisplay, outOfShot,
@@ -1757,6 +1757,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'off_display': return notDone('OFF_DISPLAY', OFF_DISPLAY);
       // A display's corner (a hot corner; the re-review): the point itself, or a point on the drag's way there or back (`e.data.path`).
       case 'corner': return notDone('DISPLAY_CORNER', e.data?.path === true ? DRAG_PATH_CORNER : DISPLAY_CORNER);
+      // A display's outer edge, where the move brings up the Dock or a full-screen app's menu bar (the final review's re-check).
+      case 'edge': return notDone('DISPLAY_EDGE', e.data?.path === true ? DRAG_PATH_EDGE : DISPLAY_EDGE);
       case 'stop_bar': return notDone('OVER_STOP_BAR', OVER_STOP_BAR);
       case 'no_window': return notDone('NOTHING_THERE', NOTHING_THERE);
       case 'muxcode': return notDone('COVERED', covered('MuxCode', app.ref.name));

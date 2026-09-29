@@ -31,7 +31,7 @@ export const COMPUTER_INSTRUCTIONS = [
   'closed or is covered since. While the user uses the mouse or keyboard, an action waits (up to 30 s) and is checked again. To use an',
   "app's own menus, call menu (it needs click); items of a menu the app opened (a context menu) can be clicked after a new screenshot.",
   "The Apple menu, Services and Quick Actions, the menu bar itself and its status items, the Dock, the screen's corners (hot corners) and",
-  "MuxCode's Stop button are never used.",
+  "very edges, and MuxCode's Stop button are never used.",
   'Never open an app, a script, an installer or another program from Finder or another file manager — by double-clicking it, by dropping',
   'a file onto an app, or with File › Open or Open With —, and never open a file in an app you may not use: ask the user (double_click',
   'and drag say more).',

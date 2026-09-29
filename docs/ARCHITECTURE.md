@@ -5302,7 +5302,8 @@ and keeps a `null` result as `null`). The protocol stays 1: each addition is a m
 ignores. `ACCESSIBILITY_METHODS` (`elementAt`, `focused`, `click`, `drag`, `scroll`, `menuList`, `menuChoose`) are the ones a helper
 without Accessibility answers `no_accessibility`. The new error codes: `stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`, and
 `corner` (the re-review of the review's fixes: a point within 8 pt of a display's corner; with `e.data.path: true`, a point on a drag's
-way there or back), and `control` (the final review's re-check: a drag whose start is on a control that tracks the mouse).
+way there or back), and, since the final review's re-check, `control` (a drag whose start is on a control that tracks the mouse) and
+`edge` (a point within 2 pt of a display's outer edge; with `e.data.path: true`, a point on a drag's way).
 **The menus add `MENU_FEATURES`** (the owner's decision of 2026-09-28): `menuList {path, expect: {pid, bundleId}}` → `{path, items:
 [{title, enabled, hasSubmenu, checked}]}` and `menuChoose {path, expect}` → `{path, confirmed}` ("Menus", below), both at the input
 budget (5 s; the helper's own watchdog is 3 s), and the codes `apple_menu`, `services`, `disabled`, `menu_bar` (a pointer click on the
@@ -5360,7 +5361,11 @@ nothing here runs until main asks.
   helper or never-listed (`muxcode` / `never_app`); then each point — a click's or a scroll's one, both ends of a drag — must be on a
   display (`off_display`), not within `Targeting.cornerMargin` (8 pt, along both edges) of a display's corner (`corner`: every action
   begins with a move to its point, and a pointer at a corner sets off the owner's hot corner — Quick Note, Mission Control, the screen
-  saver, the lock screen — before any press is looked at again; the re-review of the review's fixes), not on the Stop pill main sent
+  saver, the lock screen — before any press is looked at again; the re-review of the review's fixes), not within `Targeting.edgeMargin`
+  (2 pt) of a display's outer edge, one no other display continues past (`edge`: the Dock — auto-hidden, or over a full-screen space —
+  comes up when the pointer reaches the edge it sits on, and a full-screen space's menu bar at the top, over what was looked at; a drag
+  started there and taken back or stopped was let go onto it, after the half-second wait over a covered start — a file onto a Dock
+  tile opens in that app, onto the Trash is trashed; the final review's re-check), not on the Stop pill main sent
   with `setOverlays` or within 4 pt of it (`stop_bar`), not on the bare desktop
   (`no_window`), not on a window of MuxCode's (its pid, or the `app.muxcode` family) or the helper's (`muxcode`), on a window of exactly
   `expect.pid` with `expect.bundleId` (`covered` otherwise — the refusal's `e.data.hit` names what is on top, and its never reason),
@@ -5389,9 +5394,10 @@ nothing here runs until main asks.
   its item or page was read, and whatever it uncovered, is `stale`: `Targeting.pointsRefusal`), and no check's verdict is older than 300 ms from
   the list it rests on (`maxCheckMs`, `stale`) —, and a window on another Space is not on screen at all; then **every other point the
   pointer will be put on** — a drag's moves and the way back of a take-back along the same line (`InputPlan.pointerPath`) — must be on a
-  display and out of its corners too (`Targeting.pathRefusal`: `corner` or `off_display` with `e.data.path: true`; the re-review: a
-  straight line between two ends clear of a corner can cut through it, from (10, 980) to (0, 970) on a 1512 × 982 display passes
-  (5, 975)); then, **in Finder, the item a
+  display, out of its corners and off its outer edges too (`Targeting.pathRefusal`: `corner`, `edge` or `off_display` with `e.data.path:
+  true` — an outer edge only a line between two displays can run along; the re-review: a
+  straight line between two ends clear of a corner can cut through it, from (10, 980) to (3, 970) on a 1512 × 982 display passes
+  (6.5, 975)); then, **in Finder, the item a
   double click or a drag's drop would open** (the review's finding 14; HelperCore `FinderRules`, `AX.finderRefusal`: every Finder window
   is Finder's, so the window checks can't tell a folder from an app's icon) — **and the same in another file manager**, which opens what
   it shows just as Finder does (`FinderRules.applies`: `fileManagers` and `fileManagerPrefixes`, pinned to `@shared/computer`'s
@@ -5507,7 +5513,7 @@ nothing here runs until main asks.
   process ends (HelperCore `ActionLane`, the review's finding 21); only a SIGKILL can still
   end it with a button down (a helper launched after one reads the button state before it acts: `owner_active` while one reads down,
   if a posted press shows there — TF 5.17 "to verify live").
-- **`hitTest {x, y}`** (no grant) answers `HelperHit` (`kind: 'window' | 'none' | 'stopBar' | 'offDisplay' | 'corner'`, the window's id, pid, bundle id,
+- **`hitTest {x, y}`** (no grant) answers `HelperHit` (`kind: 'window' | 'none' | 'stopBar' | 'offDisplay' | 'corner' | 'edge'`, the window's id, pid, bundle id,
   name, frame and layer, `muxcode`, `never`) by the same rules. **`elementAt {x, y, expect?}`** and **`focused`** read Accessibility
   (AX.swift, the only file that does; its own queue, a 0.5 s messaging timeout): role, subrole and a label — title, else description,
   whitespace folded, ≤ 60 characters — never an element's value, no label for a password field (AXRules.swift), and nothing (`null`) for
@@ -5592,7 +5598,7 @@ ask for (`see`, `click`; not typing), that x and y are pixels of its latest scre
 moved, closed or is covered, that its action waits while the owner uses the Mac, that an app's own menus are `menu`'s (whose description
 says how: list, then choose by the whole path) and that an open menu's items may be clicked after a new screenshot, that the Apple menu,
 Services and Quick Actions, the menu bar itself and its status items, the Dock, the screen's corners (hot corners; the re-review) and
-MuxCode's Stop button are never used, and that it never opens an app, a script, an installer or another program from Finder or another
+very edges (the final review's re-check), and MuxCode's Stop button are never used, and that it never opens an app, a script, an installer or another program from Finder or another
 file manager — by double-clicking it, by dropping a file onto an app, or with File › Open or Open With — nor a file in an app it may not
 use (the helper refuses the double-click and the drop; the menus it can't tell apart, so the model is told plainly: the review's finding
 14). What only a double-click or a drop in a file manager needs is in `double_click`'s and `drag`'s descriptions: which file managers
@@ -5652,7 +5658,8 @@ this order — the first failure is the answer, every outcome audited with the t
    fitted scales, crops and negative origins all read the same); then **the picture must still stand** — every window it showed on
    screen where it showed it, ±0.5 pt, read from the helper's `windows` for the shot's apps now (`shotStale`) — else `STALE_SHOT`.
 4. **The target** (`judgePoint`, over the helper's `hitTest` at each point): on no display → `OFF_DISPLAY`; within 8 pt of a display's
-   corner (`corner`: a hot corner) → `DISPLAY_CORNER`; on the Stop pill (+ 4 pt) →
+   corner (`corner`: a hot corner) → `DISPLAY_CORNER`; within 2 pt of its outer edge (`edge`: the Dock or a full-screen app's menu bar;
+   the final review's re-check) → `DISPLAY_EDGE`; on the Stop pill (+ 4 pt) →
    `OVER_STOP_BAR`; only the desktop → `STALE_SHOT` when the picture showed a window there, else `NOTHING_THERE`; MuxCode's window →
    `COVERED` naming MuxCode (whatever its process is called: the stock Electron in dev); **the menu bar strip** — the menu bar (layer 24)
    or any status item on it (layer 25), whoever draws it, the target's own too (`MENU_BAR_LAYERS`) — → `MENU_BAR`, which points the
@@ -5720,7 +5727,7 @@ this order — the first failure is the answer, every outcome audited with the t
    only the window on top at each point, which must be that point's `front`, so an app with more windows on screen still clicks. Its refusals map one to one (`inputError`): `no_accessibility` → `NO_ACCESSIBILITY`; `off_display`,
    `stop_bar`, `no_window`, `muxcode`, `covered` / `never_app` (named from `e.data.hit`; a window with no app → `SYSTEM_ON_TOP`), `stale`
    → the messages above; `corner` → `DISPLAY_CORNER`, and with `e.data.path` (a point on a drag's way there or back, neither end in a
-   corner) → `DRAG_PATH_CORNER`; `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
+   corner) → `DRAG_PATH_CORNER`; `edge` → `DISPLAY_EDGE`, and with `e.data.path` → `DRAG_PATH_EDGE` (the final review's re-check); `menu_bar` → `MENU_BAR`; inside an open menu `apple_menu` → `APPLE_MENU`, `services` → `SERVICES_MENU`,
    `menu_unreadable` → `MENU_UNREADABLE`; `password_manager` → `PASSWORD_MANAGER` (an error: never used), with `e.data.page:
    'unreadable'` → `PAGE_UNREADABLE` (not done); in Finder or another file manager `opens_item` → `OPENS_ITEM` (an error: never
    done; `opensItem(app)`, naming it), with `e.data.item: 'unreadable'` → `FINDER_UNREADABLE` (not done; `itemUnreadable(app)`), and with `e.data.at: 'start'` (the item a drag starts on can't be read; the final
@@ -5755,7 +5762,7 @@ this order — the first failure is the answer, every outcome audited with the t
    “Continue” in Figma"), the action count, the activity entry's "Figma (click)"; the audit `done` with `click (686, 491) · global (570,
    409.81) · “Continue”` (the element's label, ≤ 60 characters, never a value).
 
-The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `MENU_BAR`, `MENU_UNREADABLE`, `OVER_STOP_BAR`, `OFF_DISPLAY`, `DISPLAY_CORNER`, `DRAG_FROM_CONTROL`,
+The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `MENU_BAR`, `MENU_UNREADABLE`, `OVER_STOP_BAR`, `OFF_DISPLAY`, `DISPLAY_CORNER`, `DISPLAY_EDGE`, `DRAG_FROM_CONTROL`,
 `NOTHING_THERE`, `DRAG_ACROSS`, `HELD_CHANGED`, `OWNER_STILL_ACTIVE`, `OWNER_PRESSING`, `OWNER_ACTIVE`, `ACTION_CUT_SHORT`) are normal results, and so is
 `DONE_BEFORE_CANCEL`; the rest are errors (`APPLE_MENU` and `SERVICES_MENU` included: never available, whatever changes; and
 `ACCESS_TAKEN_BACK`, as a denial is). **Accessibility is

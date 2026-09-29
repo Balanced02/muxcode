@@ -3,7 +3,7 @@
 // the tools use the rest: looking (Phase B), clicking and an app's own menus (Phase C); the typing wording waits for Phase D.
 //
 // Errors are `isError: true`, except the "Not done:" family (HELD_CHANGED, STALE_SHOT, STALE_ORDER, COVERED, OVER_STOP_BAR, OWNER_STILL_ACTIVE,
-// NOT_FRONT, FOCUS_OTHER, and Phase C's OFF_DISPLAY, DISPLAY_CORNER, DRAG_PATH_CORNER, NOTHING_THERE, OWNER_PRESSING, OWNER_ACTIVE, DRAG_ACROSS, ACTION_CUT_SHORT, MENU_BAR, and the
+// NOT_FRONT, FOCUS_OTHER, and Phase C's OFF_DISPLAY, DISPLAY_CORNER, DRAG_PATH_CORNER, DISPLAY_EDGE, DRAG_PATH_EDGE, DRAG_FROM_CONTROL, NOTHING_THERE, OWNER_PRESSING, OWNER_ACTIVE, DRAG_ACROSS, ACTION_CUT_SHORT, MENU_BAR, and the
 // menu tool's missing, disabled and submenu answers), which are normal results, as with the agent browser: the model was right to try,
 // and the screen changed under it. The Apple menu and Services are errors: they are never available, whatever changes.
 //
@@ -46,6 +46,16 @@ export const DISPLAY_CORNER =
  */
 export const DRAG_PATH_CORNER =
   "Not done: the drag's straight line from start to end passes through a corner of the screen, where moving the pointer can set off a hot corner. Pick points that keep the line further from the corner.";
+/**
+ * Phase C (the final review's re-check): a point within 2 pt of a display's outer edge (`edge`): the move there brings up the Dock (hidden,
+ * or over a full-screen app) or a full-screen app's menu bar over what the helper looked at, and a drag taken back or stopped there
+ * would be let go onto it.
+ */
+export const DISPLAY_EDGE =
+  "Not done: that point is at the very edge of the screen, where moving the pointer can bring up the Dock or the menu bar over it. Pick a point a little further in.";
+/** Phase C (the final review's re-check): a drag whose straight line runs along a display's outer edge (`edge` with `e.data.path`). */
+export const DRAG_PATH_EDGE =
+  "Not done: the drag's straight line from start to end runs along the very edge of the screen, where moving the pointer can bring up the Dock or the menu bar. Pick points that keep the line further in.";
 /** Phase C: nothing but the desktop is at the point, and the screenshot showed nothing there either. */
 export const NOTHING_THERE = "Not done: there is no window at that point, only the desktop. Take a new screenshot and pick a point inside the app's window.";
 /** Phase C: a notification or another window of the system's is on top (the hit test fails closed on them; the menu bar is MENU_BAR). */

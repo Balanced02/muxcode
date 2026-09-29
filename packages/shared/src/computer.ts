@@ -782,6 +782,8 @@ export function computerNotice(resultText: string): string | undefined {
   if (m(/^Not done: that point is on no display now/)) return 'Not done: that point is on no display now';
   if (m(/^Not done: that point is in a corner of the screen/)) return 'Not done: that point is in a corner of the screen (a hot corner)';
   if (m(/^Not done: the drag's straight line from start to end passes through a corner of the screen/)) return 'Not done: the drag passed a corner of the screen (a hot corner)';
+  if (m(/^Not done: that point is at the very edge of the screen/)) return 'Not done: that point is at the very edge of the screen (the Dock or the menu bar)';
+  if (m(/^Not done: the drag's straight line from start to end runs along the very edge of the screen/)) return 'Not done: the drag ran along the very edge of the screen (the Dock or the menu bar)';
   if (m(/^Not done: there is no window at that point/)) return 'Not done: there was no window there, only the desktop';
   if (m(/^Not done: the user was pressing the mouse button/)) return 'Not done: you were pressing the mouse button';
   if (m(/^Not done: the user started using the Mac just before the action went/)) return 'Not done: you started using the Mac just before it went';

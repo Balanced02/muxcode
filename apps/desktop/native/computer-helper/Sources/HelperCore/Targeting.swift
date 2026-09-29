@@ -5,7 +5,10 @@
 // that moment (no grant needed, TF 5.17 P3d), and refuses — before a single event exists — when the point is:
 //   off every display (`off_display`), within a few points of a display's corner (`corner`: moving the pointer there sets off the owner's
 //   hot corner — Quick Note, Mission Control, the screen saver, locking the screen — before any press is looked at again; the
-//   re-review), inside MuxCode's Stop pill or a few points around it (`stop_bar`), on nothing but the desktop
+//   re-review), within a point or two of a display's outer edge (`edge`: the Dock, auto-hidden or over a full-screen space, comes up
+//   when the pointer reaches the edge it sits on, and a full-screen space's menu bar at the top, over what the helper looked at — and a
+//   drag taken back or stopped is let go where it started, onto what came up; the final review's re-check), inside MuxCode's Stop pill
+//   or a few points around it (`stop_bar`), on nothing but the desktop
 //   (`no_window`), on a window of MuxCode or of this helper (`muxcode`), on another app's window (`covered`: the owner pid or its
 //   bundle id is not the expected app's), on a never-listed app's window (`never_app`), or on a window of the expected app that is not
 //   one of the shot's windows, or has moved or been resized since the shot, or is not the window the shot showed in front at that point
@@ -59,6 +62,8 @@ public enum HitKind: String, Sendable {
   case offDisplay
   /// Within `Targeting.cornerMargin` of a display's corner.
   case corner
+  /// Within `Targeting.edgeMargin` of a display's outer edge (one no other display continues past).
+  case edge
 }
 
 /// What is at a point.
@@ -184,11 +189,31 @@ public enum Targeting {
     return dx < cornerMargin && dy < cornerMargin
   }
 
+  /// How close to a display's outer edge, in points, a point is refused (`edge`; the final review's re-check): the Dock — auto-hidden, or
+  /// over a full-screen space — comes up when the pointer reaches the edge it sits on, and a full-screen space's menu bar when it reaches
+  /// the top; a drag's start there, let go on a take-back or a stop, was let go onto the Dock (a file dropped on an app's tile opens in
+  /// it, on the Trash is trashed) or a status item. Wider than a model pixel's rounding at the edge (the last row of a shot lands 1/scale
+  /// pt in) and than the reveal's own few pixels (TF 5.17 "to verify live").
+  public static let edgeMargin: CGFloat = 2
+
+  /// Whether `point` is within `edgeMargin` of an edge of `frame` beyond which lies no display: the pointer stops there, and what the
+  /// edge reveals comes up. An edge another of `displays` continues past is no edge (the pointer goes on to that display).
+  public static func isEdge(_ point: CGPoint, of frame: CGRect, displays: [DisplayFrame]) -> Bool {
+    let beyond: [(near: Bool, past: CGPoint)] = [
+      (point.x - frame.minX < edgeMargin, CGPoint(x: frame.minX - 0.5, y: point.y)),
+      (frame.maxX - point.x < edgeMargin, CGPoint(x: frame.maxX + 0.5, y: point.y)),
+      (point.y - frame.minY < edgeMargin, CGPoint(x: point.x, y: frame.minY - 0.5)),
+      (frame.maxY - point.y < edgeMargin, CGPoint(x: point.x, y: frame.maxY + 0.5)),
+    ]
+    return beyond.contains { edge in edge.near && !displays.contains { $0.frame.contains(edge.past) } }
+  }
+
   /// Every point an action puts the pointer on (InputPlan.pointerPath: a drag's moves and the way back of a take-back, not only the
-  /// points `hit` looks at), each on a display and out of its corners, before anything is posted: the pointer only ever lands on the
-  /// points the helper posts, and a drag's straight line between two ends clear of a corner can still cut through it — from (10, 980)
-  /// to (0, 970) on a 1512 x 982 display passes (5, 975) — or, between two displays, leave them both (the re-review). The failure is
-  /// the point's (`corner`, `off_display`) with what is there; nil when the whole path is clear.
+  /// points `hit` looks at), each on a display and out of its corners and off its outer edges, before anything is posted: the pointer
+  /// only ever lands on the points the helper posts, and a drag's straight line between two ends clear of a corner can still cut through
+  /// it — from (10, 980) to (3, 970) on a 1512 x 982 display passes (6.5, 975) — or, between two displays, leave them both or run along
+  /// an outer edge (the re-review; the final review's re-check). The failure is the point's (`corner`, `edge`, `off_display`) with what
+  /// is there; nil when the whole path is clear.
   public static func pathRefusal(_ path: [CGPoint], context: TargetContext) -> (HelperFailure, Hit)? {
     for point in path {
       guard let display = context.displays.first(where: { $0.frame.contains(point) }) else {
@@ -197,6 +222,10 @@ public enum Targeting {
       if isCorner(point, of: display.frame) {
         return (HelperFailure(.corner, "The drag's path passes \(format(point)), in a corner of the display, where moving the pointer sets off a hot corner."),
                 Hit(kind: .corner, displayId: display.id, window: nil))
+      }
+      if isEdge(point, of: display.frame, displays: context.displays) {
+        return (HelperFailure(.edge, "The drag's path passes \(format(point)), at the edge of the display, where moving the pointer can bring up the Dock or the menu bar."),
+                Hit(kind: .edge, displayId: display.id, window: nil))
       }
     }
     return nil
@@ -244,9 +273,9 @@ public enum Targeting {
     return true
   }
 
-  /// What a click at `point` would reach: off every display; in a display's corner (`cornerMargin`); inside the Stop pill (with its
-  /// margin); else the frontmost on-screen window whose frame contains the point — skipping MuxCode's click-through overlays and the
-  /// pointer's own window —; else nothing.
+  /// What a click at `point` would reach: off every display; in a display's corner (`cornerMargin`); at its outer edge (`edgeMargin`);
+  /// inside the Stop pill (with its margin); else the frontmost on-screen window whose frame contains the point — skipping MuxCode's
+  /// click-through overlays and the pointer's own window —; else nothing.
   /// `dragImagesOf`: a drop's check (StepCheck.drop) — the drag's own image, a window at the dragging layer of that pid's (the drag's
   /// source, the target) or the Window Server's, is not what takes the drop, and is skipped too.
   public static func hit(_ point: CGPoint, windows: [WindowEntry], context: TargetContext, dragImagesOf: Int32? = nil) -> Hit {
@@ -254,6 +283,7 @@ public enum Targeting {
       return Hit(kind: .offDisplay, displayId: nil, window: nil)
     }
     if isCorner(point, of: display.frame) { return Hit(kind: .corner, displayId: display.id, window: nil) }
+    if isEdge(point, of: display.frame, displays: context.displays) { return Hit(kind: .edge, displayId: display.id, window: nil) }
     if let bar = context.stopBar, !bar.isNull, bar.insetBy(dx: -stopBarMargin, dy: -stopBarMargin).contains(point) {
       return Hit(kind: .stopBar, displayId: display.id, window: nil)
     }
@@ -376,6 +406,8 @@ public enum Targeting {
       return HelperFailure(.offDisplay, "\(at) is on no display.")
     case .corner:
       return HelperFailure(.corner, "\(at) is in a corner of the display, where moving the pointer sets off a hot corner.")
+    case .edge:
+      return HelperFailure(.edge, "\(at) is at the edge of the display, where moving the pointer can bring up the Dock or the menu bar.")
     case .stopBar:
       return HelperFailure(.stopBar, "\(at) is on MuxCode's Stop button.")
     case .none:
