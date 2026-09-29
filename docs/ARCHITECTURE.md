@@ -8209,7 +8209,9 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   Now `InputRun.letGo` moves straight back to `from` (one event, no pause), looks at it as a drop is looked at, waits out a window over
   it for at most 0.5 s with the button down, and releases there; still covered, it releases there all the same and says so
   (`dropCovered`, `droppedOn`), which main answers `dragLetGoCovered` and audits "· let go where it started, over <app>". The exit's
-  drain is 1.5 s. Left as it is (TF 5.17): a window that outlasts the wait gets the release.
+  drain is 1.5 s. Left as it is (TF 5.17): a window that outlasts the wait gets the release; another window of the target app itself
+  over the start or the drop takes it (both are looked at by owner only), in Finder the item at the drop is read only before the first
+  event.
 - **In Finder, a view's empty area takes a drop, and a control or an unknown element with no address doesn't** (the re-review's two
   Finder findings): every element with no address whose role was not an item's went, so a file dropped onto an app the owner put in
   Finder's toolbar (a button with no AXURL) opened in it; and a view itself (the list, the outline) counted as an item, so a file

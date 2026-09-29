@@ -2416,7 +2416,12 @@ against the fake helper — nothing posted, no file read):
   event]; and, with another app's window raised over both ends while Claude drags (C2b.4 with a window big enough to cover the start
   too), that the button stays down for at most half a second and the row reads "…what was dragged may have been dropped there" — and
   whether that window took the drop [I]. Left as it is: a window over the start that outlasts the half-second wait gets the release (the
-  helper never leaves a button down; a posted Esc to cancel the drag session would be a key event, Phase D's) [E: code];
+  helper never leaves a button down; a posted Esc to cancel the drag session would be a key event, Phase D's) [E: code]; the start and
+  the drop are looked at by owner only (the drag may move the target's own windows), so another window of the target app raised over
+  either mid-drag takes the release — in Finder, a window raised over the drop point with an app's icon there would open the file in
+  it, since the item is read only before the first event (Accessibility at the drop could answer through the drag's image) [E: code;
+  the re-review of the fixes, not measured]; and the half-second wait counts looks, not time, so a look that reads a menu the target
+  opened over the start could stretch it past the exit's 1.5 s drain [E: code];
 - **a display's corners are never reached** (`Targeting.cornerMargin`, 8 pt along both edges; `Targeting.pathRefusal`): every action
   begins with a move to its point, and the Dock sets off a hot corner (Quick Note, Mission Control, the screen saver, the lock screen)
   on the move alone, before any press is looked at again. With a harmless hot corner set (bottom-left → Mission Control) and a zoomed
