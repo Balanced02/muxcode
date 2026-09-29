@@ -2398,7 +2398,10 @@ against the fake helper — nothing posted, no file read):
   refused `OPENS_ITEM` with nothing launched; a scratch PDF opens in Preview [E: FinderRulesTests, fake; I: live];
 - no prompt: the helper decides from the address alone — the extension, `UTType(filenameExtension:)` and its supertypes, and
   `NSWorkspace.urlForApplication(toOpen:)` for that type (Opening.swift, which `SourceRulesTests` holds to touching no file) — so items
-  in ~/Desktop, ~/Documents or ~/Downloads raise no "access files" prompt for the helper [E: source scan; I: live];
+  in ~/Desktop, ~/Documents or ~/Downloads raise no "access files" prompt for the helper [E: source scan; I: live]; the default app's
+  bundle id comes from a running copy or its Info.plist in a standard place only (`Apps.bundleId`; the re-review: `Bundle(url:)` on an
+  opener kept in ~/Downloads or on an external volume would have read it there), and a document whose default app sits elsewhere and
+  isn't running is refused `FINDER_UNREADABLE` [E: source scan; I: live — checklist C8.5];
 - left as it is, and said to the model in the instructions ("never open an app, a script, an installer or another program from
   Finder…"): a single click on an app the owner put in Finder's sidebar or toolbar; File › Open and Open With, through the menu tool or
   a context menu; ⌘O and ⌘↓ once keys exist; a document whose type Launch Services would tell from its contents rather than its

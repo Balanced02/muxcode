@@ -304,6 +304,14 @@ final class SourceRulesTests: XCTestCase {
     }
     XCTAssertTrue(opening.contains("UTType(filenameExtension: address.ext"))
     XCTAssertTrue(opening.contains("NSWorkspace.shared.urlForApplication(toOpen: type)"))
+    // The re-review: the default app's own bundle is never opened here — its id comes from Apps.bundleId, which reads an Info.plist only
+    // where no folder prompt guards it (Apps.readable), and an opener it can't name refuses the item.
+    for token in ["Bundle(url:", "Bundle(path:", "Bundle.init", "bundleIdentifier", "infoDictionary"] {
+      XCTAssertFalse(code(opening).contains(token), "Opening.swift reads the opener's bundle itself: \(token)")
+    }
+    XCTAssertTrue(opening.contains("guard let opener = Apps.bundleId(ofAppAt: app.path) else { return nil }"))
+    let apps = try file("MuxCodeComputerHelper/Apps.swift")
+    XCTAssertTrue(apps.contains("guard readable(url), let info = NSDictionary(contentsOf: url.appendingPathComponent(\"Contents/Info.plist\")),"))
   }
 
   /// Every listing and every capture leaves out a process inside a never-listed app's bundle (security review CC-SEC-1), and `apps`

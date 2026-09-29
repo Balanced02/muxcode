@@ -5385,7 +5385,9 @@ nothing here runs until main asks.
   is Finder's, so the window checks can't tell a folder from an app's icon): the element under that point (a double click's, a drop's)
   and its parents up to its window, for the first address (AXURL), decided from the address ALONE — its extension, the type Launch
   Services gives that extension and every type it conforms to, and the app that opens it by default (`Opening.describe`: the file is
-  never opened, listed or even stat'ed, so no folder a privacy prompt guards is touched) — and refused `opens_item`, `e.data.item`:
+  never opened, listed or even stat'ed, and the default app's bundle id comes from a running copy or from its Info.plist only in the
+  standard places `Apps.readable` allows — an app kept in Downloads, on another volume… is never read, and the item is `unreadable`
+  (the re-review) —, so no folder a privacy prompt guards is touched) — and refused `opens_item`, `e.data.item`:
   `app` (an application, an applet, an Automator app), `program` (an executable, a script, an AppleScript, a workflow, a Terminal file,
   an installer package, a Java archive, a profile, a Shortcut, a file with no extension, a document a terminal or a script runner opens),
   `never` (a document a never-listed app opens by default), `unreadable` (a failed read, an address that isn't a file's, or — with no
@@ -8191,3 +8193,8 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   area (the view under the point, or above only layout and other views) and layout (a scroll area, a split group, a group outside any
   view) go; anything else is `unreadable`. Left as it is (TF 5.17): whether each of Finder's views answers its empty area with the view
   itself.
+- **Finder's check never reads the default app's bundle where a folder prompt guards it** (the re-review): `Opening.describe` read the
+  opener's Info.plist through `Bundle(url:)` wherever Launch Services said it was, so a document whose default app lives in Downloads or
+  on another volume could raise a files-and-folders prompt for the helper mid-click. Now its bundle id comes from `Apps.bundleId` (a
+  running copy, else an Info.plist only under /Applications, /System, /Library or ~/Applications), and an opener it can't name that way
+  refuses the item `unreadable`.
