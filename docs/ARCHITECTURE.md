@@ -5604,7 +5604,8 @@ The "Not done:" answers (`STALE_SHOT`, `COVERED`, `SYSTEM_ON_TOP`, `MENU_BAR`, `
 the helper's, asked for only on the owner's click**: `computer.requestPermission('accessibility')` (the same IPC channel as Screen
 Recording; setup, the card and Settings offer "Grant Accessibility to the helper") sends `requestPermission {kind: 'accessibility'}` to a
 helper that clicks (an older one: `HELPER_CANT_CLICK`), audited, and main follows its status every second for two minutes and its `tcc`
-events — a change of Accessibility re-reads `postEvents` and asks for the Esc watch again (the double Esc needs it). No model call ever
+events — a change of Accessibility, **whichever reading sees it first** (the `tcc` event, that status poll, or the check before a click;
+`setTcc`), re-reads `postEvents` (a status read already carries it) and asks for the Esc watch again (the double Esc needs it). No model call ever
 asks for a permission, and no phone reaches the channel. Setup never needs Accessibility; Settings keeps "MuxCode holds neither".
 
 **Clicking: the renderer's side (Phase C;** DESIGN §6.19). `lib/computer.ts` `AVAILABLE_LEVELS` is `['see', 'click']`, so a card offers
@@ -8035,3 +8036,10 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   let go of is idle whatever is in flight. Tests: `auditRulesLock.test.ts` (touch, busy), `click.test.ts` (a wait, list_windows and a
   screenshot keep it; a wait across the idle mark keeps another session out; then it lets go and the session is idle); each rule broken
   on purpose, a test failed.
+- **The double Esc is armed again whoever reads the new Accessibility grant first** (the review's finding 16): only the helper's `tcc`
+  event asked for the Esc watch again, and only when it found Accessibility changed — but main's status poll after "Grant Accessibility
+  to the helper" and the check before a click read the grant too, often first, so the event that followed found nothing changed and
+  the Esc watch (refused while the helper had no Accessibility) stayed off while Claude clicked, one of the owner's three Stops gone for
+  the rest of the turn. Now `setTcc`, which every reading goes through, does it on any change. Tests: `click.test.ts` (the click's own
+  status read first: the watch asked for again, the overlay's `esc` on, the event after it asks for nothing, two Esc stop); broken on
+  purpose, the test failed.

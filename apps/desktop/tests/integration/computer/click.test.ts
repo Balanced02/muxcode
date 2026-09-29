@@ -590,6 +590,29 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
     expect(posted()).toEqual([]);
   });
 
+  it('the grant read by the check before a click, ahead of the helper’s tcc event, arms the double Esc too (the review’s finding 16)', async () => {
+    const ui = fakeUi();
+    const denied: FakeWorld = { ...WORLD, tcc: { screenRecording: 'granted', accessibility: 'denied' } };
+    h.setWorld(denied);
+    const s = await make({ ui: ui.ui });
+    const { c } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'To press Continue.' }))).toContain(ACCESSIBILITY_PENDING_NOTE);
+    await s.call(c, 'screenshot', { app: 'Preview' });
+    await waitFor(() => h.requests('keyWatch').length === 1, 'the key watch asked for');
+    await new Promise((r) => setTimeout(r, 100));
+    expect(ui.last()).toMatchObject({ phase: 'viewing', esc: false });
+    // The owner grants it; the click's own status read sees it first, and the helper's tcc event comes after.
+    h.setWorld(WORLD);
+    expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+    await waitFor(() => ui.last()?.esc === true, 'the Esc watch armed again');
+    expect(h.requests('keyWatch').map((l) => l.p)).toEqual([{ escape: true }, { escape: true }]);
+    h.setWorld({ ...WORLD, emitNow: [{ id: 't1', ev: 'tcc', d: { screenRecording: 'granted', accessibility: 'granted' } }] });
+    await new Promise((r) => setTimeout(r, 250));
+    expect(h.requests('keyWatch')).toHaveLength(2);   // nothing changed for the event: asked for once
+    h.setWorld({ ...WORLD, emitNow: [{ id: 't1', ev: 'tcc' }, { id: 'e1', ev: 'escape' }, { id: 'e2', ev: 'escape' }] });
+    await waitFor(() => s.sessionState('c1').grants.length === 0, 'the double Esc to stop it');
+  });
+
   it('the helper crashed while the action waited: HELPER_RESTARTED, and nothing is replayed on the new helper', async () => {
     const s = await make();
     const { c } = ctx();

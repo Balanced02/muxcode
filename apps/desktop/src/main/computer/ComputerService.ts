@@ -634,7 +634,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (this.client?.state().phase === 'ready') {
       try {
         this.status = await this.client.request('status', {});
-        this.setTcc({ screenRecording: this.status.screenRecording, accessibility: this.status.accessibility });
+        this.setTcc({ screenRecording: this.status.screenRecording, accessibility: this.status.accessibility }, true);
       } catch (e) {
         this.o.log?.(`[computer] status failed: ${e instanceof Error ? e.message : String(e)}`);
       }
@@ -2230,9 +2230,22 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return e instanceof Error ? e.message : String(e);
   }
 
-  private setTcc(next: { screenRecording: TccState; accessibility: TccState }): void {
+  /**
+   * The helper's permission state, from a status read (`withStatus`: postEvents came with it) or a `tcc` event — whichever sees a change
+   * first. When Accessibility came or went: postEvents is read with it, and the Esc watch is asked for again (it needs Accessibility,
+   * owner decision 4). Here, not in the event's handler: pollTcc and the check before a click read the grant too, often first, and the
+   * event that followed found nothing changed — so the double Esc stayed off while Claude clicked (the review's finding 16).
+   */
+  private setTcc(next: { screenRecording: TccState; accessibility: TccState }, withStatus = false): void {
+    const before = this.tcc?.accessibility;
     this.tcc = next;
     this.setUpOnceGranted();
+    if (next.accessibility === before) return;
+    if (!withStatus) void this.refreshPostEvents();
+    if (this.escArmed) {
+      this.escArmed = false;
+      this.setEscArmed(true);
+    }
   }
 
   /**
@@ -2292,17 +2305,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     switch (e.ev) {
       case 'tcc': {
         const tcc = (v: unknown): TccState => (v === 'granted' || v === 'denied' ? v : 'unknown');
-        const before = this.tcc?.accessibility;
+        // Accessibility coming or going reads postEvents and asks for the Esc watch again (setTcc).
         this.setTcc({ screenRecording: tcc(e.d.screenRecording), accessibility: tcc(e.d.accessibility) });
         this.emitState();
-        if (this.tcc?.accessibility !== before) {
-          // Accessibility came or went: read postEvents with it, and ask for the Esc watch again (it needs Accessibility, owner decision 4).
-          void this.refreshPostEvents();
-          if (this.escArmed) {
-            this.escArmed = false;
-            this.setEscArmed(true);
-          }
-        }
         return;
       }
       case 'escape':
