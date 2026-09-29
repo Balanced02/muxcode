@@ -14,7 +14,9 @@
 // Window Server window at the cursor level, 28 x 40 pt, exactly where a click goes (TF 5.17 C-a) — only the Window Server's, and only
 // pointer-sized (another app's window at that level covers the point like any other: the review's finding 18). Every other window
 // counts, whatever its layer or transparency: a notification, an invisible window of another app cover the point (failing closed: a
-// click the helper can't place is not sent). A window on another Space is not on screen, so it is not in the list.
+// click the helper can't place is not sent) — except that the check of a drag's drop (HelperCore InputRun looks again right before each
+// press, the drop and each scroll event) also looks past the drag's own image, a window at the dragging layer of the target's or the
+// Window Server's. A window on another Space is not on screen, so it is not in the list.
 // Menus (the owner's decision of 2026-09-28): the menu bar strip itself — the menu bar and the status items on it, whoever draws them,
 // the target's own included — is `menu_bar`: an app's menus are chosen by name through Accessibility (Menu.swift), never clicked there.
 // A menu the target has open (a context menu, at the pop-up menu layer) is the target's own window like any other, and Input.swift asks

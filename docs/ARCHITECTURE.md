@@ -7891,7 +7891,8 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   the rest. Now `InputRun` (pure, driven by `InputRunTests` with fakes) looks again, through the same door as the first check, right
   before each press (every point: a drag's press commits it), each scroll event (its point) and a drag's drop (its point, owner only —
   a window dragged by its title bar has moved by then —, past the drag's own image). Refused partway, the action stops there with
-  `e.data.partial`; **a drop refused is taken back**: dragged back to where it started and released there (decided while fixing: the
+  `e.data.partial` (this also stops a double click on a context menu's item: its first click chooses the item and closes the menu,
+  and the second press finds the window that was under it); **a drop refused is taken back**: dragged back to where it started and released there (decided while fixing: the
   last point found to be the target's, and a drop where the drag began is no drop in the apps that matter — a file back on its own
   place, a window back where it was; releasing in place would drop onto whatever came over the point, the Dock's Trash included).
   Main answers such a refusal `ACTION_CUT_SHORT`, audited `stopped`, as `CHANGED_MIDWAY` or `DRAG_TAKEN_BACK` (the owner reads "the
