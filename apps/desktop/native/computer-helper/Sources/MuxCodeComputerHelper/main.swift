@@ -78,6 +78,8 @@ do {
   log.error("could not listen: \(String(describing: error), privacy: .public)")
   exit(1)
 }
+// The services' names, for a click inside a context menu and the menu methods (Menu.swift; the review's finding 13).
+Menus.services.start()
 
 let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
 signal(SIGTERM, SIG_IGN)

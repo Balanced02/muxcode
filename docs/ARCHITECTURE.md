@@ -5652,8 +5652,10 @@ pointer click (`MENU_BAR`, pointing to `menu`).
   that pid —, and the pid running with exactly that bundle id, else `not_found`); **only that pid's own menu bar**
   (`kAXMenuBarAttribute` of `AXUIElementCreateApplication(pid)`); `MenuRules.walk` level by level — the Apple menu by its place (index 0,
   whatever its title) and by the name "Apple"; Services and Quick Actions by title, the built-in lists plus whatever AppKit's own
-  Services.loctable holds on the running macOS (`Menus.refusedKeys`); an item named after a password manager (a browser's "Google
-  Password Manager": `password_manager`, the review's finding 15; main's belt refuses it by name too); separators skipped; refused items left out of a list; a missing
+  Services.loctable holds on the running macOS (`Menus.refusedKeys`); **inside a submenu of the app menu** (the menu bar's second, where
+  AppKit puts Services whatever the app calls it) a service by its own name too (`ServiceNames`, below; the review's finding 13); an
+  item named after a password manager (a browser's "Google Password Manager": `password_manager`, the review's finding 15; main's belt
+  refuses it by name too); separators skipped; refused items left out of a list; a missing
   item `not_found` with the titles there, a disabled one (or a disabled submenu on the way) `disabled`, a step into an item that opens no
   submenu or a choice of one that only opens a submenu `not_found` — each with `e.data {why, name, items, at}`; then **the press**:
   `AXPress` on the item. Nothing is opened to list a menu (a menu an app fills only when it opens lists empty); a choice whose path
@@ -5673,6 +5675,15 @@ pointer click (`MENU_BAR`, pointing to `menu`).
   the way — a timeout, an app that can't answer now, an element gone (`AXRead`: only kAXErrorNoValue and kAXErrorAttributeUnsupported
   are "nothing there") —, an element other than a menu with nothing above it, the menu bar reached without its item, or 24 steps run out
   end it short of the top, and the click is `menu_unreadable`: the item could be in the Apple menu or in Services above where it stopped.
+  **A service by its own name** (`services`, the review's finding 13): anywhere in a context menu (AppKit puts a few inline at its end
+  when few apply: "New Terminal at Folder", "Search With Google") and in a submenu of the app menu. The names (HelperCore
+  `ServiceNames`, `Menus.services`, loaded at the helper's launch and again when the cache changes): those pbs's services cache holds
+  (`~/Library/Caches/com.apple.nsservicescache.plist`, "ServicesCache": every provider's NSServices and their names in the owner's
+  languages — no other app's bundle is opened), the workflows in `~/Library/Services` and `/Library/Services` (their Info.plist), and
+  Script Editor's and Terminal's built in; the name after its last "/", any case, "..." for "…", a placeholder ("Search With
+  %WebSearchProvider@") matching any word in its place; an app's one-word name ("Open", "Summarize") is not refused by it, a
+  workflow's is. Nothing is read through a symbolic link, and nothing outside that file and those two folders. An app's own item that
+  bears a service's name ("Show in Finder") is refused too (failing closed: Accessibility doesn't tell them apart).
 - **Answers** (`messages.ts`): "Chose File › Export as PDF… in Preview. Take a screenshot to see the result." (unconfirmed: "…; it hasn't
   answered yet (it may be showing a dialog)."), the lists above, `menuNotFound` ("Not done: the File menu of Preview has no “Exportt”. Its
   items: …"), `menuDisabled`, `menuNoSubmenu`, `menuIsSubmenu`, `menuNoAnswer`, `menuAppGone` — normal results —, and `APPLE_MENU`,
@@ -7813,7 +7824,8 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   - **Main refuses a first menu called "Apple" by name too**, beside the helper's refusal of the first menu by its place.
   - **A menu choice takes the lock and counts against the 8 actions a second; a list takes the lock but not the rate.**
   - **Inline service items** outside a Services submenu (a context menu's top-level "Search With Google") are not identifiable through
-    Accessibility today and are not refused (TF 5.17 C-e, to verify live).
+    Accessibility today and are not refused (TF 5.17 C-e, to verify live). *Superseded by §9.35 (the review's finding 13): they are
+    refused by the services' own names.*
 - **Tests:** Swift `MenuRulesTests` and the extended source-rule scan (AXUIElementPerformAction only in Menu.swift, after the preflight,
   the target, the menu bar and the rules; its only actions AXPress and AXCancel; no status items); `tests/integration/computer/menu.test.ts`;
   guard rows (`checkCall` for `menu`, `judgePoint`'s menu bar strip and an open menu, `menuPathRefusal`); the wording and rows pinned;
@@ -7990,3 +8002,18 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   every look); `click.test.ts` (each kind refused, nothing posted, audited; a non-browser not read), `menu.test.ts` (the belt, a list, a
   context menu's item; the fake's copies pinned), `guard.test.ts`, `messages.test.ts`, `computer.test.ts`, `computerSettings.test.tsx`;
   each rule broken on purpose, a test failed.
+- **Services refused by their own names, not only by the Services submenu's title** (the review's finding 13): a service AppKit puts
+  inline at the end of a context menu, a Services submenu an app titles in its own language, and the owner's own workflows passed, since
+  only the titles "Services" and "Quick Actions" (AppKit's and Finder's, in every language they ship) were refused. Now the helper knows
+  the services this Mac registered by name (HelperCore `ServiceNames`: pbs's services cache, the workflows in the two Services folders,
+  Script Editor's and Terminal's built in; `Menus.services`, read at launch and again when the cache changes, never through a symbolic
+  link, nothing else read) and refuses one (`services`) anywhere in a context menu and inside a submenu of the app menu — a pointer
+  click (`MenuRules.pointRefusal(services:)`) and the menu tool's lists and paths (`MenuRules.walk(services:)`). An app's service with
+  a one-word name is left to the app ("Open" is every app's), a workflow's is not. Main is unchanged (`services` → `SERVICES_MENU`),
+  and the fake helper does not model the names (its titles only). **Left as it is** (decided while fixing, for the owner to confirm;
+  TF 5.17 "to verify live"): an app's own item that bears a service's name is refused too ("Show in Finder" in a context menu); a
+  service named by an app extension or a Shortcuts quick action that pbs's cache doesn't list; Finder's preview-pane Quick Action
+  buttons (ordinary buttons in Finder's window, not a menu: a Finder grant already lets Claude open any file); whether the cache's
+  format holds on the owner's macOS (without it: the workflows and the built-in names only). Tests: Swift `ServiceNamesTests` (the cache
+  and a workflow read, the placeholder, one word, a click in a context menu and in the app menu's own-language Services, the menu tool),
+  `SourceRulesTests` (what is read, and how); each rule broken on purpose, a test failed.

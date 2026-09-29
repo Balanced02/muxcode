@@ -90,7 +90,7 @@ enum AX {
         guard case .value(let bar) = readElement(item, kAXParentAttribute) else { return nil }
         return children(bar).firstIndex { CFEqual($0, item) }
       })
-    return MenuRules.pointRefusal(read, refused: Menus.refusedKeys)
+    return MenuRules.pointRefusal(read, refused: Menus.refusedKeys, services: Menus.services.current())
   }
 
   /// A point in a browser (Targeting.pointsRefusal asks only for one; the review's finding 15): the element under it, then its parents

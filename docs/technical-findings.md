@@ -2292,7 +2292,13 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
   would need the rule widened [I]; and that a read which times out partway up (an app busy while its menu is open) is refused, not taken
   for a context menu's item (checklist C4.8); who owns the window of a menu bar menu the owner opened (checklist C4.7);
 - inline service items at the top of a text context menu (e.g. "Search With Google") — not identifiable through Accessibility today, so
-  not refused: whether any attribute marks them [I];
+  refused by the services' own names (the review's finding 13: `ServiceNames` from pbs's services cache
+  `~/Library/Caches/com.apple.nsservicescache.plist`, whose "ServicesCache" holds each provider's NSServices and `loc_to_menu_strings`
+  in the owner's languages [E: read-only on this Mac, 35 providers, 2026-09-29], the workflows in the two Services folders, and Script
+  Editor's and Terminal's built in): that an inline item's AXTitle is the name the cache holds (the part after the last "/") [I]; that a
+  Services submenu an app titles in its own language sits in the app menu (the menu bar's second) [I]; which of the owner's apps have an
+  item of their own that bears a service's name and is now refused ("Show in Finder") [I] (checklist C4.4); Finder's preview-pane Quick
+  Action buttons are not refused (not a menu) [E: by construction];
 - a pointer click on the menu bar and on a status item: `menu_bar`, nothing posted.
 
 **Password managers inside a browser, to verify live** (the review's finding 15; the same grant; checklist C5; everything below is covered

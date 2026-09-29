@@ -38,6 +38,112 @@ enum Menus {
 
   /// How long a submenu opened to read it is given to fill (seconds).
   static let openSettle: useconds_t = 150_000
+
+  /// The services this Mac has registered, by name (HelperCore ServiceNames; the review's finding 13): loaded when the helper starts,
+  /// and again whenever the services cache changes.
+  static let services = ServiceNamesStore()
+}
+
+/// The services' names, read off the server's and the actions' queues: the system's services cache (one file of pbs's in
+/// ~/Library/Caches: every provider's NSServices and their names in the owner's languages, so no other app's bundle is opened), the
+/// workflows in ~/Library/Services and /Library/Services (their own Info.plist), and the built-in few. Only those two folders and that
+/// file are read — none a privacy prompt guards (HelperCoreTests' source scan). A read that fails leaves the built-in names and what was
+/// read before: the check refuses no less for it.
+final class ServiceNamesStore: @unchecked Sendable {
+  private let lock = NSLock()
+  private var names = ServiceNames.builtIn
+  private var cacheStamp: Date?
+  private var checkedAt = -Double.infinity
+  private var loading = false
+  private let firstLoad = DispatchGroup()
+  private var firstLoadDone = false
+
+  init() {
+    firstLoad.enter()
+  }
+  private let queue = DispatchQueue(label: "app.muxcode.computer.services", qos: .utility)
+  private let log = Logger(subsystem: "app.muxcode.computer", category: "services")
+
+  /// How often a check looks whether the cache changed (a stat, then a reload off the check's path).
+  static let recheckSeconds = 5.0
+  /// How long the first check waits for the first load (the helper starts it at launch, long before any click).
+  static let firstLoadWait = 0.25
+
+  static var home: String { NSHomeDirectory() }
+  static var cachePath: String { (home as NSString).appendingPathComponent("Library/Caches/com.apple.nsservicescache.plist") }
+  static var workflowFolders: [String] { [(home as NSString).appendingPathComponent("Library/Services"), "/Library/Services"] }
+
+  /// Starts the first load (main.swift, at launch).
+  func start() {
+    reloadInBackground(force: true)
+  }
+
+  /// The names now; a changed cache is read again in the background.
+  func current() -> ServiceNames {
+    lock.lock()
+    let waitForFirst = !firstLoadDone
+    lock.unlock()
+    if waitForFirst { _ = firstLoad.wait(timeout: .now() + Self.firstLoadWait) }
+    let now = ProcessInfo.processInfo.systemUptime
+    lock.lock()
+    let due = now - checkedAt > Self.recheckSeconds
+    if due { checkedAt = now }
+    let current = names
+    lock.unlock()
+    if due { reloadInBackground(force: false) }
+    return current
+  }
+
+  private func reloadInBackground(force: Bool) {
+    lock.lock()
+    if loading { lock.unlock(); return }
+    loading = true
+    lock.unlock()
+    queue.async { [self] in
+      let stamp = (try? FileManager.default.attributesOfItem(atPath: Self.cachePath))?[.modificationDate] as? Date
+      lock.lock()
+      let unchanged = !force && stamp == cacheStamp
+      lock.unlock()
+      var read = ServiceNames.builtIn
+      if !unchanged {
+        if let cache = Self.plist(at: Self.cachePath) {
+          read.formUnion(ServiceNames.fromCache(cache))
+        } else {
+          log.notice("the services cache could not be read: the workflows' and the built-in names only")
+        }
+      }
+      for folder in Self.workflowFolders where Self.plain(folder) {
+        for item in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] where item.hasSuffix(".workflow") {
+          let bundle = (folder as NSString).appendingPathComponent(item)
+          let contents = (bundle as NSString).appendingPathComponent("Contents")
+          guard Self.plain(bundle), Self.plain(contents),
+                let plist = Self.plist(at: (contents as NSString).appendingPathComponent("Info.plist")) else { continue }
+          read.formUnion(ServiceNames.fromInfo(plist, workflow: true))
+        }
+      }
+      lock.lock()
+      if unchanged { read.formUnion(names) } else { cacheStamp = stamp }
+      names = read
+      loading = false
+      let first = !firstLoadDone
+      firstLoadDone = true
+      lock.unlock()
+      if first { firstLoad.leave() }
+    }
+  }
+
+  /// A file or folder the store may read: there, and not a symbolic link (one could lead into a folder a privacy prompt guards, and
+  /// following it would raise that prompt for the helper). lstat reads the link itself, never what it points to.
+  static func plain(_ path: String) -> Bool {
+    var st = stat()
+    return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) != S_IFLNK
+  }
+
+  /// A plist the store may read, parsed; nil for anything else.
+  static func plist(at path: String) -> [String: Any]? {
+    guard plain(path), let data = FileManager.default.contents(atPath: path) else { return nil }
+    return (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+  }
 }
 
 /// One walk of one menu method: the elements read so far, the submenus opened, and the first thing that ended it early.
@@ -161,7 +267,8 @@ final class MenuActor: @unchecked Sendable {
       return (.failure(reader.failure ?? HelperFailure(.notFound, "\(name) has no menu bar the helper can read.")), nil)
     }
     // 4. The path, level by level, through MenuRules.
-    let walked = MenuRules.walk(path: p.path, action: p.action, refused: Menus.refusedKeys) { indices -> Result<[MenuEntry], MenuRefusal> in
+    let walked = MenuRules.walk(path: p.path, action: p.action, refused: Menus.refusedKeys,
+                                services: Menus.services.current()) { indices -> Result<[MenuEntry], MenuRefusal> in
       if indices.isEmpty {
         let items = reader.elements(bar, kAXChildrenAttribute)
         reader.levels[[]] = items

@@ -247,7 +247,7 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertFalse(text.contains("Action"), "AX.swift reads; only Menu.swift acts")
     // The menu item under a point is the expected app's, or nothing (failing closed), and MenuRules decides.
     XCTAssertTrue(text.contains("self.pid(of: start) == pid else { return .unreadable }"))
-    XCTAssertTrue(text.contains("return MenuRules.pointRefusal(read, refused: Menus.refusedKeys)"))
+    XCTAssertTrue(text.contains("return MenuRules.pointRefusal(read, refused: Menus.refusedKeys, services: Menus.services.current())"))
     // The walk up is HelperCore's (MenuRules.readPoint, which MenuRulesTests drive), fed reads that tell a failed read from nothing
     // there (AXRead: the review's finding 12) — never a read that turns every error into nil.
     XCTAssertTrue(text.contains("let read = MenuRules.readPoint("))
@@ -334,7 +334,7 @@ final class SourceRulesTests: XCTestCase {
     let target = try XCTUnwrap(text.range(of: "if let failure = Targets.menuTargetRefusal(expect: p.expect, context: context, policy: policy) { return (.failure(failure), nil) }"))
     let app = try XCTUnwrap(text.range(of: "let app = AXUIElementCreateApplication(p.expect.pid)"))
     let bar = try XCTUnwrap(text.range(of: "guard let bar = reader.child(app, kAXMenuBarAttribute) else {"))
-    let walk = try XCTUnwrap(text.range(of: "let walked = MenuRules.walk(path: p.path, action: p.action, refused: Menus.refusedKeys)"))
+    let walk = try XCTUnwrap(text.range(of: "let walked = MenuRules.walk(path: p.path, action: p.action, refused: Menus.refusedKeys,\n                                services: Menus.services.current())"))
     let refused = try XCTUnwrap(text.range(of: "case .failure(let stop):\n      reader.closeOpened()\n      return (.failure(stop.failure), stop.data)"))
     let press = try XCTUnwrap(text.range(of: "let pressed = AXUIElementPerformAction(item, kAXPressAction as CFString)"))
     for (a, b) in [(preflight, target), (target, app), (app, bar), (bar, walk), (walk, refused), (refused, press)] {
@@ -391,6 +391,23 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(try file("MuxCodeComputerHelper/Menu.swift").contains("let (result, data) = run(p, context: context, policy: policy, stopped: stopped)"))
     XCTAssertTrue(input.contains("send: { step, release in post(step, flags: release ? [] : flags, source: source) },"))
     XCTAssertTrue(try file("HelperCore/InputRun.swift").contains("if let held { send(.up(held.button, held.at, clickState: 1), true) }"))
+  }
+
+  /// The review's finding 13: the services' names come from pbs's services cache and the two Services folders — nothing else, and never
+  /// through a symbolic link (one could lead into a folder a privacy prompt guards) — and the helper starts reading them at launch.
+  func testTheServicesNamesAreReadOnlyWhereNoPromptGuards() throws {
+    let menu = try file("MuxCodeComputerHelper/Menu.swift")
+    XCTAssertTrue(menu.contains("appendingPathComponent(\"Library/Caches/com.apple.nsservicescache.plist\")"))
+    XCTAssertTrue(menu.contains("[(home as NSString).appendingPathComponent(\"Library/Services\"), \"/Library/Services\"]"))
+    XCTAssertTrue(menu.contains("return lstat(path, &st) == 0 && (st.st_mode & S_IFMT) != S_IFLNK"))
+    XCTAssertTrue(menu.contains("guard plain(path), let data = FileManager.default.contents(atPath: path) else { return nil }"))
+    XCTAssertTrue(menu.contains("for folder in Self.workflowFolders where Self.plain(folder) {"))
+    XCTAssertTrue(menu.contains("guard Self.plain(bundle), Self.plain(contents),"))
+    // Every file the store reads goes through `plist(at:)`; it opens no other app's bundle.
+    XCTAssertEqual(menu.components(separatedBy: "FileManager.default.contents(atPath:").count - 1, 1)
+    XCTAssertFalse(menu.contains("Bundle(path:"))
+    for folder in ["Downloads", "Documents", "Desktop", "Mobile Documents"] { XCTAssertFalse(menu.contains(folder), folder) }
+    XCTAssertTrue(try file("MuxCodeComputerHelper/main.swift").contains("Menus.services.start()"))
   }
 
   /// The review's finding 21: the helper's exit — `quit`, SIGTERM (through the server's queue), the idle exit — stops the input and a

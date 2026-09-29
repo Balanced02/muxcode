@@ -11,6 +11,9 @@
 //     AppleScript" runs it), matched by AppKit's own "Services" in every language it ships (Services.loctable, and whatever the running
 //     macOS adds: Menu.swift reads it again), and Finder's Quick Actions (services from Automator workflows and shortcuts, which are
 //     script hosts), matched the same way (FinderKit's own string). Such items are left out of a list too;
+//   - a service by its own name (ServiceNames: the services this Mac registered, the owner's workflows, Script Editor's and Terminal's;
+//     the review's finding 13) anywhere in a context menu — AppKit puts a few inline at its end — and in a submenu of the app menu (the
+//     menu bar's second: the Services submenu, whatever the app calls it), left out of a list too;
 //   - an item named after a password manager (PageRules.namesPasswordManager: a browser's "Google Password Manager", an extension's
 //     own submenu in a context menu — the review's finding 15), left out of a list too.
 // Status items and menu extras are not in an app's AXMenuBar at all (they are its extras menu bar, which Menu.swift never reads), and a
@@ -242,25 +245,37 @@ public enum MenuRules {
 
   /// The items a level shows Claude, with their index: no separator, no refused item, no password manager's (PageRules), and never
   /// the menu bar's first (the Apple menu).
-  public static func visible(_ level: [MenuEntry], menuBar: Bool, refused: Set<String> = refusedKeys) -> [(index: Int, entry: MenuEntry)] {
+  public static func visible(_ level: [MenuEntry], menuBar: Bool, refused: Set<String> = refusedKeys,
+                             services: ServiceNames = .none) -> [(index: Int, entry: MenuEntry)] {
     level.enumerated().compactMap { i, e in
       if menuBar && i == 0 { return nil }
       if label(e.title) == nil || isRefused(e.title, refused: refused) || PageRules.namesPasswordManager(e.title) { return nil }
+      if services.matches(e.title) { return nil }
       return (i, e)
     }
   }
 
-  private static func available(_ level: [MenuEntry], menuBar: Bool, refused: Set<String>) -> [String] {
-    visible(level, menuBar: menuBar, refused: refused).prefix(maxItems).compactMap { label($0.entry.title) }
+  private static func available(_ level: [MenuEntry], menuBar: Bool, refused: Set<String>, services: ServiceNames = .none) -> [String] {
+    visible(level, menuBar: menuBar, refused: refused, services: services).prefix(maxItems).compactMap { label($0.entry.title) }
+  }
+
+  /// The app menu's place in the menu bar (after the Apple menu): AppKit puts the Services submenu in it, whatever the app calls it.
+  public static let appMenuIndex = 1
+
+  /// Where the services' own names are refused (ServiceNames; the review's finding 13): a level inside a submenu of the app menu —
+  /// `indices` the path's places so far, the app menu's first.
+  static func inAppMenuSubmenu(_ indices: [Int]) -> Bool {
+    indices.count >= 2 && indices.first == appMenuIndex
   }
 
   /// Which item `name` names at this level: its index. The same title, "..." for "…" and any case; then without a trailing "…"; then,
   /// for a label that was cut to 60 characters, the one item it begins. The menu bar's first item (the Apple menu) is never named, nor
   /// is a refused one.
-  public static func resolve(_ name: String, in level: [MenuEntry], menuBar: Bool, refused: Set<String> = refusedKeys) -> Result<Int, MenuRefusal> {
+  public static func resolve(_ name: String, in level: [MenuEntry], menuBar: Bool, refused: Set<String> = refusedKeys,
+                             services: ServiceNames = .none) -> Result<Int, MenuRefusal> {
     let want = key(name)
     if menuBar && want == "apple" { return .failure(.appleMenu) }
-    if isRefused(name, refused: refused) { return .failure(.services(fold(name))) }
+    if isRefused(name, refused: refused) || services.matches(name) { return .failure(.services(fold(name))) }
     if PageRules.namesPasswordManager(name) { return .failure(.passwordManager(fold(name))) }
     let titled = level.enumerated().filter { label($0.element.title) != nil }
     let exact = titled.first { key($0.element.title) == want }
@@ -272,10 +287,10 @@ public enum MenuRules {
       if matches.count == 1 { found = matches[0] }
     }
     guard let (index, entry) = found else {
-      return .failure(.notFound(fold(name), available: available(level, menuBar: menuBar, refused: refused)))
+      return .failure(.notFound(fold(name), available: available(level, menuBar: menuBar, refused: refused, services: services)))
     }
     if menuBar && index == 0 { return .failure(.appleMenu) }
-    if isRefused(entry.title, refused: refused) { return .failure(.services(fold(entry.title))) }
+    if isRefused(entry.title, refused: refused) || services.matches(entry.title) { return .failure(.services(fold(entry.title))) }
     if PageRules.namesPasswordManager(entry.title) { return .failure(.passwordManager(fold(entry.title))) }
     return .success(index)
   }
@@ -283,7 +298,7 @@ public enum MenuRules {
   /// Walks `path` through the menus `level` reads — `level([])` is the menu bar, `level(indices)` the submenu of the item those indices
   /// reach — checking each step: the Apple menu and refused titles never; a step into an item that opens no submenu is refused; a choice
   /// must be enabled at every step and end on an item that opens no submenu. `list` of [] lists the menu bar (without the Apple menu).
-  public static func walk(path: [String], action: MenuAction, refused: Set<String> = refusedKeys,
+  public static func walk(path: [String], action: MenuAction, refused: Set<String> = refusedKeys, services: ServiceNames = .none,
                           level: ([Int]) -> Result<[MenuEntry], MenuRefusal>) -> Result<MenuWalk, MenuStop> {
     var indices: [Int] = []
     var titles: [String] = []
@@ -296,21 +311,25 @@ public enum MenuRules {
       let menuBar = depth == 0
       let last = depth == path.count - 1
       let stop = { (refusal: MenuRefusal) in Result<MenuWalk, MenuStop>.failure(MenuStop(refusal, at: titles)) }
+      // Inside a submenu of the app menu, the services' own names too (the Services submenu, whatever the app calls it).
+      let here = inAppMenuSubmenu(indices) ? services : .none
       let index: Int
-      switch resolve(name, in: entries, menuBar: menuBar, refused: refused) {
+      switch resolve(name, in: entries, menuBar: menuBar, refused: refused, services: here) {
       case .failure(let refusal): return stop(refusal)
       case .success(let i): index = i
       }
       let entry = entries[index]
       let title = fold(entry.title)
-      let others = available(entries, menuBar: menuBar, refused: refused)
+      let others = available(entries, menuBar: menuBar, refused: refused, services: here)
       if action == .choose && !entry.enabled { return stop(.disabled(title, available: others)) }
       let descends = action == .list || !last
       if descends && !entry.hasSubmenu && !menuBar { return stop(.noSubmenu(title, available: others)) }
       if action == .choose && last && (entry.hasSubmenu || menuBar) {
         switch level(indices + [index]) {
         case .failure(let refusal): return stop(refusal)
-        case .success(let items): return stop(.isSubmenu(title, available: available(items, menuBar: false, refused: refused)))
+        case .success(let items):
+          let inside = inAppMenuSubmenu(indices + [index]) ? services : .none
+          return stop(.isSubmenu(title, available: available(items, menuBar: false, refused: refused, services: inside)))
         }
       }
       indices.append(index)
@@ -322,7 +341,8 @@ public enum MenuRules {
       }
     }
     if action == .choose { return .success(MenuWalk(indices: indices, titles: titles, items: [])) }
-    let shown = visible(entries, menuBar: path.isEmpty, refused: refused).prefix(maxItems).map(\.entry)
+    let shown = visible(entries, menuBar: path.isEmpty, refused: refused, services: inAppMenuSubmenu(indices) ? services : .none)
+      .prefix(maxItems).map(\.entry)
     return .success(MenuWalk(indices: indices, titles: titles, items: Array(shown)))
   }
 
@@ -334,21 +354,25 @@ public enum MenuRules {
   /// review's finding 12), a menu bar menu whose place could not be read (it could be the Apple menu: failing closed), anything in
   /// Services or Quick Actions, and an item that could not be read (failing closed).
   public static func pointRefusal(chain: [String], menuBarIndex: Int?, underMenuBar: Bool, reachedTop: Bool,
-                                  refused: Set<String> = refusedKeys) -> MenuRefusal? {
+                                  refused: Set<String> = refusedKeys, services: ServiceNames = .none) -> MenuRefusal? {
     if menuBarIndex == 0 { return .appleMenu }
     if underMenuBar, let top = chain.last, key(top) == "apple" { return .appleMenu }
     if !reachedTop { return .unreadable }
     if underMenuBar && menuBarIndex == nil { return .unreadable }
     guard let item = chain.first, label(item) != nil else { return .unreadable }
     if let title = chain.first(where: { isRefused($0, refused: refused) }) { return .services(fold(title)) }
+    // A service by its own name (the review's finding 13): anywhere in a context menu (AppKit puts a few inline at its end), and in a
+    // submenu of the app menu (the Services submenu, whatever the app calls it) — never the menu bar item's own title.
+    let inServicesPlace = !underMenuBar || (menuBarIndex == appMenuIndex && chain.count >= 3)
+    if inServicesPlace, let title = chain.dropLast(underMenuBar ? 1 : 0).first(where: services.matches) { return .services(fold(title)) }
     if let title = chain.first(where: PageRules.namesPasswordManager) { return .passwordManager(fold(title)) }
     return nil
   }
 
   /// `pointRefusal` over what `readPoint` found.
-  public static func pointRefusal(_ read: MenuPointRead, refused: Set<String> = refusedKeys) -> MenuRefusal? {
+  public static func pointRefusal(_ read: MenuPointRead, refused: Set<String> = refusedKeys, services: ServiceNames = .none) -> MenuRefusal? {
     pointRefusal(chain: read.chain, menuBarIndex: read.menuBarIndex, underMenuBar: read.underMenuBar, reachedTop: read.reachedTop,
-                 refused: refused)
+                 refused: refused, services: services)
   }
 
   /// The Accessibility roles the walk up from a menu item knows (kAXMenuItemRole and its kin).
