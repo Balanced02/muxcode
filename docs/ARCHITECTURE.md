@@ -5294,8 +5294,9 @@ the exec screen passed (`CaptureTestOptIn`; CC-SEC-2); the everyday dev helper a
 (`owner` events), `requestPermission {kind: 'accessibility'}`, `status.postEvents` (CGPreflightPostEventAccess), and an optional
 `e.data` on an error (an input refusal's `{hit}`, what is at the point, with `partial: true` when a press or a scroll event had already
 gone and `dragReturned: true` for a drag taken back — or `dropCovered: true` and `droppedOn` (a HelperHit) when a window lay over the
-drag's start as well and it was let go there all the same —, a stopped drag's `{dragReturned}` or `{dropCovered, droppedOn}`, and
-`owner_active`'s `{owner}`; HelperClient keeps it as `HelperRequestError.data`,
+drag's start as well and it was let go there all the same, or `droppedOnItem` when in Finder or another file manager another item lay
+under it (the final review's re-check) —, a stopped drag's `{dragReturned}` or `{dropCovered, droppedOn | droppedOnItem}`, a drag
+whose start in a file manager can't be read `opens_item` with `{item: 'unreadable', at: 'start'}`, and `owner_active`'s `{owner}`; HelperClient keeps it as `HelperRequestError.data`,
 and keeps a `null` result as `null`). The protocol stays 1: each addition is a method a helper lists in `features`, or a field an older reader
 ignores. `ACCESSIBILITY_METHODS` (`elementAt`, `focused`, `click`, `drag`, `scroll`, `menuList`, `menuChoose`) are the ones a helper
 without Accessibility answers `no_accessibility`. The new error codes: `stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`, and
@@ -5479,8 +5480,8 @@ nothing here runs until main asks.
   right before it goes** (a look can take up to 300 ms — in Finder the item read again, then the window list —, and a stop that came
   meanwhile stops that step: a drop is let go where the drag started instead, a double click's second press never goes; the final
   review's re-check). What is held is let go: a click's press where it pressed; **a drag's where the drag started** — straight back to
-  `from` (one move, no pause), looked at again and released as above (`{dragReturned}` or `{dropCovered, droppedOn}` on the `stopped`
-  answer), never on the straight path between the two ends, which nothing checks and another app's window may lie across, nor one step
+  `from` (one move, no pause), looked at again and released as above (`{dragReturned}` or `{dropCovered, droppedOn | droppedOnItem}`
+  on the `stopped` answer), never on the straight path between the two ends, which nothing checks and another app's window may lie across, nor one step
   short of a drop point just refused (the re-review); the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main
   pings every 2 s). **The helper's exit** — `quit`, SIGTERM (main's restart of an unhealthy helper) and the idle exit — cancels the input
   and a menu choice the same way and waits for them to let go, at most 1.5 s (`Server.exitDrainSeconds`: a drag's button is released
@@ -8375,3 +8376,45 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `FinderRulesTests` (location files, the second read), `InputRunTests` (the drop's window, what opens, the clock) and
   `SourceRulesTests` (the wiring), the fake helper mirroring the second read (`finderChangesAt`); each fix broken on purpose, a test
   failed. `npm run test:helper`: 187 tests; the rebuilt dev helper answered the negative probe as before; journeys 20–27 pass.
+
+### 9.40 Computer control, Phase C: the final review's re-check
+
+- **A stop that comes during a look stops the step it was for** (the re-check): `InputRun` asked about a stop only before a step, then
+  looked and sent it, and 5890d30 made the look before a drop and a double click's second press longer (in Finder the item read again,
+  up to 300 ms): a Stop, plan mode or a take-back that reached the helper meanwhile still dropped the file at the drop point, or pressed
+  a second time and opened the item. Now a stop is asked about again once a look has passed: a drop is let go where the drag started,
+  a second press, a first press or a scroll event never goes.
+- **Finder's second read tells a view still moving from a settled one** (the re-check): it was one hit test compared by address, so a
+  scroll the first click set off (a column view scrolling left, a gallery's strip) read `same` while the item was still moving, and
+  its neighbour could come under the point before the press. Now it is two reads 20 ms apart (`FinderRules.settleMs`), each with the
+  frame of the element that names the address (AXPosition, AXSize); two that disagree by address or by more than a point are `moved`:
+  the second press is refused, a drop taken back. An item whose place can't be read is refused before the first event. The two reads
+  are compared with each other, not with the first read, so an item that grew when selected isn't taken for motion.
+- **In Finder a drag let go where it started is held to the item it started on** (the re-check): the release at the start was looked
+  at for its window only ("nothing opens there"), though the drag itself — a list autoscrolling under a drop point near its edge, a
+  folder spring-loading while it hovered — can bring another item under the start, and a release there moved the file into that
+  folder or opened it with an app no check had read, answered `DRAG_TAKEN_BACK`. Now `InputRun.startCheck` is `opens` and `start`:
+  the item a drag starts on is read before the first event (only one that can't be read is refused, `opens_item` with `at: 'start'`
+  → `dragStartUnreadable`), and read again where the drag lets go: the very item holding still, or no item, goes; anything else is
+  waited out like a window over the start and then released there all the same, answered `dropCovered` with `droppedOnItem` →
+  `dragLetGoOverItem` ("…another item had come under that point… may have been moved into it or opened with it"), audited "let go
+  where it started, over an app in Finder". Left as it is (TF 5.17, checklist C8.12): whether Accessibility at the start reads Finder's
+  item under the drag's own image (if it doesn't, every Finder take-back fails closed into that answer), and whether the half-second
+  wait spring-loads a folder there; the helper knows no other point of the window it has read, so it never looks for one to let go on.
+- **Another file manager is read like Finder** (the re-check): `FinderRules.applies` matched Finder alone, so ForkLift, Path Finder,
+  Commander One, QSpace, Marta and Nimble Commander, allowed by a card alone, launched an app, ran a `.command` or opened a `.webloc`
+  on a double-click with nothing read. Now `@shared/computer` `FILE_MANAGERS` and `FILE_MANAGER_PREFIXES` (the helper's copy pinned to
+  them) get every Finder check and the "Can read, write or open any file, apps included" warning; their layout is read more strictly
+  (a group is an item wherever it is); the answers name the app (`opensItem`, `itemUnreadable`), and the instructions name the other
+  file managers. Left as it is: launchers (Raycast, Alfred), whose purpose is opening apps, once the owner grants one.
+- **§9.38 points to what changed it** (the re-check): its "left as it is" sentence still said the start and the drop were looked at by
+  owner only and Finder's item read once; it now says §9.39 and §9.40 changed that.
+- **An item's place is read with two concrete reads** (AXPosition as a point, AXSize as a size), so the helper builds with no warning
+  from AX.swift.
+- Tests: Swift `InputRunTests` (a stop during a look, the start's item waited out and said), `FinderRulesTests` (the two reads, the
+  start's rule, the other file managers and their layout, the lists pinned to main's) and `SourceRulesTests` (the wiring); the fake
+  helper's `finderChangesAt` 'moving', `finderStartChangesAt` and file managers; `click.test.ts`, `menu.test.ts`, `messages.test.ts`
+  and `computer.test.ts`; each fix broken on purpose, a test failed. `npm run test:helper`: 193 tests; the rebuilt dev helper answered
+  the negative probe as before. Journeys 20–27: 49 passed; journey 20's 12c (the page laid out within 500 ms of each return) missed its
+  bound and its seven later steps did not run, alone too, with another project's build holding the Mac at a load average of 40 to 260
+  — and failed the same way at d602c4e, before these changes, built in a throwaway worktree.

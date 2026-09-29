@@ -2527,6 +2527,15 @@ HID state, a stranger refused, a helper started the wrong way not used, and `cli
 `menuList` and `menuChoose` all `no_accessibility` [E]: every one of those checks comes after the Accessibility preflight, so without
 the grant none runs.
 
+**The final review's re-check, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 193 tests; `npm run
+helper:dev`; `npm run helper:probe -- --negative`): the rebuilt, signed dev helper — asking about a stop again once a look has passed,
+reading Finder's item again as two reads a moment apart with the item's place (AXPosition, AXSize), reading a drag's start and holding
+the release there to that item, and reading the other file managers as Finder — answered the negative probe as before: hello with
+the same features, `status` Accessibility and posting `denied`, `hitTest` (a point on no display still `offDisplay`, the Stop pill still
+`stopBar`), `activity` from the HID state, a stranger refused, a helper started the wrong way not used, and `click`, `drag`, `scroll`,
+`elementAt`, `focused`, `menuList` and `menuChoose` all `no_accessibility` [E]: every one of those reads comes after the Accessibility
+preflight, so without the grant none runs.
+
 **The overlay's zoom** (the re-review of the review's fixes, 2026-09-29; the dev Electron 44.4.1, a throwaway script with hidden,
 unfocusable windows, the accessory activation policy and its own userData in /tmp, loading only a loopback page; nothing posted, no
 grant): Chromium keeps page zoom **per host within a session** (Electron's same-origin zoom policy). Two windows of the default session
