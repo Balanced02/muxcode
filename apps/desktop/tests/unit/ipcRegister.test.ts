@@ -6,7 +6,8 @@ import { EVENT_CHANNEL, IPC_CHANNELS, splitChannel } from '@shared/ipc';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
 import { dispatchChannel } from '../../src/main/ipc/dispatch';
 import { createEventSender, registerIpc } from '../../src/main/ipc/register';
-import type { EventTarget, IpcMainLike } from '../../src/main/ipc/register';
+import type { AudienceTarget, EventTarget, IpcMainLike } from '../../src/main/ipc/register';
+import type { Audience } from '../../src/main/windows/audience';
 
 type Listener = (event: IpcMainInvokeEvent, ...args: any[]) => unknown;
 
@@ -90,8 +91,29 @@ describe('createEventSender', () => {
     const live: EventTarget = { send: (...a) => void sent.push(a), isDestroyed: () => false };
     const dead: EventTarget = { send: () => { throw new Error('sent to destroyed target'); }, isDestroyed: () => true };
     const e: MuxEvent = { type: 'notice', level: 'info', message: 'hi' };
-    createEventSender(() => [live, dead])(e);
+    createEventSender(() => [{ owner: '1', contents: live }, { owner: '2', contents: dead }])(e);
     expect(sent).toEqual([[EVENT_CHANNEL, e]]);
+  });
+
+  it('sends each event only to the windows in its audience, asked once per event (§5.10 Who hears what)', () => {
+    const sent: Record<string, MuxEvent[]> = { 1: [], 7: [], 8: [] };
+    const target = (owner: string): AudienceTarget => ({ owner, contents: { send: (_ch, e) => void sent[owner]!.push(e as MuxEvent), isDestroyed: () => false } });
+    const asked: MuxEvent['type'][] = [];
+    const audience = (e: MuxEvent): Audience => {
+      asked.push(e.type);
+      if (e.type === 'terminal.data') return new Set(['7']);
+      if (e.type === 'notice') return new Set();
+      return 'all';
+    };
+    const send = createEventSender(() => [target('1'), target('7'), target('8')], audience);
+    const data: MuxEvent = { type: 'terminal.data', terminalId: 'term-7', data: 'x', offset: 1 };
+    const quiet: MuxEvent = { type: 'notice', level: 'info', message: 'nobody' };
+    const everyone: MuxEvent = { type: 'git.changed', cwd: '/Users/alex/Projects/harbor' };
+    send(data);
+    send(quiet);
+    send(everyone);
+    expect(sent).toEqual({ 1: [everyone], 7: [data, everyone], 8: [everyone] });
+    expect(asked).toEqual(['terminal.data', 'notice', 'git.changed']);
   });
 });
 

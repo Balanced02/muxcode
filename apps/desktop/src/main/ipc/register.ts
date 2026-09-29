@@ -7,6 +7,7 @@
 import type { IpcMainInvokeEvent } from 'electron';
 import { EVENT_CHANNEL, IPC_CHANNELS } from '@shared/ipc';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
+import { hears, type Audience } from '../windows/audience';
 import { dispatchChannel } from './dispatch';
 
 /** The subset of Electron's ipcMain used here (injectable for tests). */
@@ -19,6 +20,12 @@ export interface IpcMainLike {
 export interface EventTarget {
   send(channel: string, ...args: unknown[]): void;
   isDestroyed(): boolean;
+}
+
+/** A window events may go to: its owner key (String(webContents.id), HandlerScope's key) and its page. */
+export interface AudienceTarget {
+  owner: string;
+  contents: EventTarget;
 }
 
 export interface RegisterIpcOptions {
@@ -46,11 +53,16 @@ export function registerIpc(ipc: IpcMainLike, handlers: MuxHandlers | ((event: I
   };
 }
 
-/** Returns a function that sends a MuxEvent to every live target on EVENT_CHANNEL. */
-export function createEventSender(targets: () => EventTarget[]): (e: MuxEvent) => void {
+/**
+ * Returns a function that sends a MuxEvent on EVENT_CHANNEL to the live targets that hear it: `audience(e)` (windows/audience.ts, §5.10
+ * Who hears what), asked once per event; without one, or when it answers 'all', every live target.
+ */
+export function createEventSender(targets: () => readonly AudienceTarget[], audience?: (e: MuxEvent) => Audience): (e: MuxEvent) => void {
   return (e) => {
+    const to = audience ? audience(e) : 'all';
+    if (to !== 'all' && to.size === 0) return;
     for (const t of targets()) {
-      if (!t.isDestroyed()) t.send(EVENT_CHANNEL, e);
+      if (hears(to, t.owner) && !t.contents.isDestroyed()) t.contents.send(EVENT_CHANNEL, e);
     }
   };
 }

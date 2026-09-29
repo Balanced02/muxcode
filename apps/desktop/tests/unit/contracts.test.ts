@@ -95,6 +95,7 @@ import type * as Parking from '../../src/main/terminal/parking';
 import type * as Handlers from '../../src/main/ipc/handlers';
 import type * as ServicesMod from '../../src/main/services';
 import type * as Register from '../../src/main/ipc/register';
+import type * as AudienceMod from '../../src/main/windows/audience';
 import type * as Dispatch from '../../src/main/ipc/dispatch';
 import type * as Git from '../../src/main/git/GitService';
 import type * as Files from '../../src/main/files/FileService';
@@ -513,6 +514,9 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<ServicesMod.Services['parkTerminals']>().toEqualTypeOf<(conversationId: string) => string[]>();
     expectTypeOf<ServicesMod.Services['handover']>().toEqualTypeOf<() => string[]>();
     expectTypeOf<ServicesMod.Services['windowsList']>().toEqualTypeOf<() => SessionWindows.WindowsList>();
+    expectTypeOf<ServicesMod.Services['eventAudience']>().toEqualTypeOf<(e: MuxEvent, windows: ServicesMod.WindowsAudience) => AudienceMod.Audience>();
+    expectTypeOf<ServicesMod.WindowsAudience>().toEqualTypeOf<{
+      main: string | null; focused: string | null; sessionWindowOf: (conversationId: string) => string | undefined }>();
     expectTypeOf<ServicesMod.CreateServicesOptions['parkedSweep']>().toEqualTypeOf<{ everyMs?: number; idleMs?: number } | undefined>();
     expectTypeOf<Terminal.TerminalInfo['lastActivityAt']>().toEqualTypeOf<number>();
     expectTypeOf<Parking.TerminalParking>().toEqualTypeOf<{
@@ -957,7 +961,9 @@ describe('ARCHITECTURE §5.9 terminal / §5.10 IPC glue', () => {
     expectTypeOf<Register.RegisterIpcOptions>().toEqualTypeOf<{ isTrustedSender?: (event: IpcMainInvokeEvent) => boolean }>();
     expectTypeOf<typeof Register.registerIpc>().toEqualTypeOf<
       (ipc: Register.IpcMainLike, handlers: MuxHandlers | ((event: IpcMainInvokeEvent) => MuxHandlers), o?: Register.RegisterIpcOptions) => () => void>();
-    expectTypeOf<typeof Register.createEventSender>().toEqualTypeOf<(targets: () => Register.EventTarget[]) => (e: MuxEvent) => void>();
+    expectTypeOf<Register.AudienceTarget>().toEqualTypeOf<{ owner: string; contents: Register.EventTarget }>();
+    expectTypeOf<typeof Register.createEventSender>().toEqualTypeOf<
+      (targets: () => readonly Register.AudienceTarget[], audience?: (e: MuxEvent) => AudienceMod.Audience) => (e: MuxEvent) => void>();
     // ipc/dispatch.ts: the one router, called by registerIpc and by the remote bridge (REMOTE.md §7).
     expectTypeOf<typeof Dispatch.dispatchChannel>().toEqualTypeOf<(handlers: MuxHandlers, ch: IpcChannel, args: readonly unknown[]) => Promise<unknown>>();
   });

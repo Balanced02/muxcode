@@ -2384,6 +2384,8 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   live and reloaded; `limit:<segment id>` when synthesized for a segment that ended on a limit without a record) and `switch:<segment id>`.
   A tool the user denied with a custom message is shown `denied`. On exit, streaming items stop streaming and running tools of the segment
   become `error`. Items the reducer retracted (`takeRemovedIds` after each frame) leave the queue and are flushed at once as `removedIds`.
+  `session.items` and `session.background` go to the main window and the session's own window only (§5.10 **Who hears what**): a
+  streaming reply resends its whole text on every flush, and no other session window shows it.
 - **History** (`history.loadConversationItems`): reads each segment's whole transcript plus `<sid>/subagents/agent-*.jsonl` (records get
   `parentToolUseId` from `.meta.json` `toolUseId`, merged by timestamp). A divider is inserted when the account changes or the segment has a
   `handoffMode` (missing = `full_history` for v1 data). The previous segment's uuids are dropped only from fork segments (`full_history` or
@@ -2983,7 +2985,8 @@ activity comes from the agents' own transcripts as they are written.
   it does not recognise, for garbled output, and when two different runners appear — a view shows a number only when it is sure.
 - **Event:** `session.agentActivity { conversationId, agents }`, replace semantics, at most once per conversation per 250 ms and only on
   a change (or a time-based state flip on the 5 s tick, which also follows the conversation onto a new latest segment after a handoff or a
-  `/clear`). Agents are newest first, capped at 64. Broadcast to every window; the renderer's `lib/agentActivity.ts` keeps it out of the
+  `/clear`). Agents are newest first, capped at 64. Sent to the windows watching the session (every window while none does, §5.10 **Who
+  hears what**); the renderer's `lib/agentActivity.ts` keeps it out of the
   stores (like the in-app browser's frames) and hands it to the views that asked — one watch per Agents tab, held only while Graph or
   Office shows something (§6 Background work).
 - **Remote:** both channels are `allow`, the same class as `agentTranscript` (it is the same data). The event reaches a device only when
@@ -3414,10 +3417,12 @@ export function dispatchChannel(handlers: MuxHandlers, ch: IpcChannel, args: rea
 // ipc/register.ts
 export interface IpcMainLike { handle(channel: string, listener: (event: IpcMainInvokeEvent, ...args: any[]) => unknown): void; removeHandler(channel: string): void }
 export interface EventTarget { send(channel: string, ...args: unknown[]): void; isDestroyed(): boolean }   // WebContents subset
+export interface AudienceTarget { owner: string; contents: EventTarget }                 // a window: its owner key (String(webContents.id)) and its page
 export interface RegisterIpcOptions { isTrustedSender?: (event: IpcMainInvokeEvent) => boolean }
 export function registerIpc(ipc: IpcMainLike, handlers: MuxHandlers | ((event: IpcMainInvokeEvent) => MuxHandlers), o?: RegisterIpcOptions): () => void;
 // one handle per IPC_CHANNELS entry -> handlers[group][method](...args) (a resolver is called per invocation, after the trust check); returns unregister
-export function createEventSender(targets: () => EventTarget[]): (e: MuxEvent) => void;                   // send on EVENT_CHANNEL to every live target
+export function createEventSender(targets: () => readonly AudienceTarget[], audience?: (e: MuxEvent) => Audience): (e: MuxEvent) => void;
+// send on EVENT_CHANNEL to the live targets in audience(e) (windows/audience.ts, asked once per event); none given, or 'all': every live target
 
 // services.ts (no electron import: index.ts passes the Electron pieces; tests build the whole graph in node)
 export interface ElectronBindings { appVersion: string; platform: string; openExternal(url: string): Promise<void>;
@@ -3445,6 +3450,7 @@ export interface WindowsBinding {                                   // `owner`: 
   takeCarry(conversationId: string): SessionCarry | null;           // once
   setEdited(owner: string, edited: boolean): void;
   hostOwner(conversationId: string): string | null }                // the window that holds the session: its own, else main; null when neither exists
+export type WindowsAudience = Pick<AudienceContext, 'main' | 'focused' | 'sessionWindowOf'>;   // index.ts's part of an event's audience
 export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
   baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
@@ -3463,7 +3469,8 @@ export interface Services {
   browserProfiles; agentBrowser; terminals; routines; prompts; remote /* RemoteService, §5.20 */; notifications? /* NotificationService, §5.8b */; electron;
   pageSnapshots? /* PageSnapshots, §5.8f: only with a pageCapturer */;
   onEvent(cb: (e: MuxEvent) => void): () => void;            // every MuxEvent for the renderer
-  notice(level, message, o?: { persistent?: boolean }): void; startupNotices(): NoticeEvent[];   // persistent ones are re-sent to each window load
+  eventAudience(e: MuxEvent, windows: WindowsAudience): Audience;   // §5.10 Who hears what: windows/audience.ts with the scopes' part
+  notice(level, message, o?: { persistent?: boolean }): void; startupNotices(): NoticeEvent[];   // persistent ones are re-sent to the main window at each of its loads
   handlersFor(owner: string): MuxHandlers;                     // one handlers object per renderer webContents (owner = webContents id)
   releaseOwner(owner: string, o?: { parkTerminals?: boolean }): Promise<void>;   // unwatch its git refs and agent watches, drop its browser
                                                                //   surfaces and unwatch its browsers (unless another window still watches),
@@ -3551,15 +3558,18 @@ remote   = RemoteService{ userData, appVersion, settings, updateSettings, crypto
                           dispose() FIRST in dispose(), so every phone is told why before its socket goes
 ```
 
-**Events** (all into one stream; `index.ts` forwards it with `createEventSender(() => every window's webContents)`): AccountService
+**Events** (all into one stream; `index.ts` forwards it with `createEventSender(() => every app window, (e) => services.eventAudience(e,
+windowsAudience))`, so each goes only to the windows that hear it, §5.10 **Who hears what**): AccountService
 `'changed'` → `accounts.changed` (+ `usage.syncAccounts()`), `'login'` → `login.changed`; UsageMonitor `'changed'` → `usage.changed`;
 ConversationStore `'conversation'` → `conversation.updated`, `'projects'` → `projects.changed`; SessionManager and TerminalManager `'event'` as
 is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.refresh(accountId)`; GitService
 `'changed'` → `git.changed`; ActivityLog `'added'` → `activity.added`; startup conditions → `notice` (a missing claude binary: `error`; git
-missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent on every window load). RoutineService `'changed'` →
+missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent to the main window at every load of its page, never
+to a session window). RoutineService `'changed'` →
 `routines.changed`. BrowserProfiles `'changed'` → `browser.profiles`; AgentBrowser `'status'` → `browser.status`, and (§5.19a)
 `'view'` / `'frame'` / `'cursor'` / `'favicon'` → `browser.view` / `browser.frame` / `browser.cursor` / `browser.favicon` (only while a
-surface watches) and `'activity'` → `browser.activity` (B9, watched or not). RemoteService → `remote.state`
+surface watches; `browser.frame` only to the windows watching that session) and `'activity'` → `browser.activity` (B9, watched or not).
+RemoteService → `remote.state`
 on every change of the listener, the pairing window or a device (§4c). `powerMonitor 'resume'` → `usage.syncAccounts()` and `routines.check()` (a
 slot missed while asleep runs once); `powerMonitor 'suspend'`/`'resume'` also stop and restart the remote listener, each phone told which it was.
 Native menu → `menu` (§4).
@@ -3692,8 +3702,8 @@ walks `IPC_CHANNELS`):
 - `whenReady`: load `<userData>/window-state.json`, install the application menu, `registerIpc(ipcMain, resolver, { isTrustedSender })`,
   start `createServices` **and create the window at once** (a deviation from the checklist order, so the window is not blank for the
   shell-env capture and `--version` runs): until the services exist, every handler awaits them; a startup failure rejects every call with
-  its message, which the renderer's "couldn't reach its backend" screen shows. Then events are forwarded, startup notices are sent to
-  loaded windows and `usage.start()` runs.
+  its message, which the renderer's "couldn't reach its backend" screen shows. Then events are forwarded (to their audience), startup
+  notices are sent to the main window if its page has loaded (`startupAudience`) and `usage.start()` runs.
 - Window: 1360×860 default, `minWidth` 1002 / `minHeight` 640, `titleBarStyle: 'hiddenInset'`, `trafficLightPosition { x: 14, y: 13 }`,
   sandboxed preload. Bounds (normal bounds when maximized or full screen, plus the maximized flag) are saved on move/resize/close and
   restored only when the title bar is visible on a connected display (else just the size). `window-state.json` has two parts, and each
@@ -3814,7 +3824,9 @@ existing `app.updateSettings`, and main reacts to it like any other settings cha
 
 **Session windows: the pure core** (`windows/registry.ts`, `windows/geometry.ts`, `windows/audience.ts`, `windows/carry.ts`; DESIGN
 §6.20). A session can leave the main window for a macOS window of its own. These four modules are the parts of that with no Electron in
-them, unit-tested on their own; `index.ts` wires them to the BrowserWindows (`ElectronBindings.windows`, §4). None of them is wired yet.
+them, unit-tested on their own; `index.ts` wires them to the BrowserWindows (`ElectronBindings.windows`, §4). Wired so far: the registry
+names the main window (`setMain` at its creation, `remove` when it closes), and every event goes through `eventAudience`; the rest comes
+with the windows themselves.
 ```ts
 // windows/registry.ts: which window hosts which session. Owners are String(webContents.id), HandlerScope's key.
 export type WindowRole = { kind: 'main' } | { kind: 'session'; conversationId: string };
@@ -3877,7 +3889,14 @@ export interface CarryStore { set(conversationId: string, carry: unknown): boole
   `routines.open` to main, `menu` to the focused window else main, and `window.navigate` to nobody, since it is only ever sent to one
   window by name. Everything else (small, and the "2 need you" pill reads `session.state` and the summaries) goes to every window. The
   startup notices go to main only (`startupAudience`). The switch lists every event type, so a new one fails the typecheck until
-  someone decides who hears it.
+  someone decides who hears it. **Wired:** `index.ts` hands `createEventSender` its app windows as `{ owner, contents }` and
+  `services.eventAudience(e, windowsAudience)`. `WindowsAudience` is index.ts's part (`main`: the registry's main window; `focused`:
+  `focusedAppWindow()`; `sessionWindowOf`: `registry.hostOf`), as getters, so the focus is read only for the events that ask for it (a
+  notice, a menu action), never per terminal chunk or frame. Services adds the scopes' part: `terminalOwner` (the scope `terminalOwners`
+  names; null for the parked scope; undefined for an id nobody holds, which covers the first output of a `terminal.open` that has not
+  resolved yet), `browserWatchers` (`scope.browserWatches`) and `agentWatchers` (`scope.agentWatches`, a phone's included: a phone hears
+  its events through its own session, never as a window). A `terminal.exit` is sent before a terminal without a tombstone is forgotten,
+  so it reaches the window that held it. A phone is unaffected: RemoteSession reads the stream itself (REMOTE.md §2.4).
 - **The carry** (§2d) is held in main's memory only, never on disk (a unit test reads `carry.ts` to hold that it imports nothing but
   `@shared/sessionWindows`), goes through `parseSessionCarry` on the way in, is read once, and at most `CARRY_STORE_MAX` sessions' worth
   is held (setting one more drops the one that waited longest).

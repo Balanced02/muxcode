@@ -28,12 +28,14 @@ import { buildAppMenuTemplate } from './menu';
 import { trackPageLifecycle } from './pageLifecycle';
 import { homeDir, userDataDir } from './paths';
 import { createQuitSequence } from './quitSequence';
-import { createServices, type Services } from './services';
+import { createServices, type Services, type WindowsAudience } from './services';
 import { electronNotificationHost, launchNotificationTarget, type NotificationTarget } from './sessions/notifier';
 import { TOOL_IMAGE_SCHEME } from './sessions/toolImages';
 import { JsonStore } from './store/jsonStore';
 import { applyUiScale, holdUiScale, trafficLightPosition } from './uiScale';
 import { MIN_WINDOW_SIZE, migrateWindowState, restoreBounds, withMainFrame, type WindowStateFile } from './windowState';
+import { hears, startupAudience } from './windows/audience';
+import { createWindowRegistry } from './windows/registry';
 
 app.setName('MuxCode');
 
@@ -87,6 +89,11 @@ const QUIT_ANSWER_TIMEOUT_MS = 5_000;
 const EXIT_GRACE_MS = 5_000;
 
 let mainWindow: BrowserWindow | null = null;
+/**
+ * Which window hosts which session (windows/registry.ts, §5.10 session windows). The main window is named in it for as long as it is
+ * open; the events' audience asks it who is main and which window a session is out in.
+ */
+const windowRegistry = createWindowRegistry();
 /** The notification whose click launched the app, until the main window exists (app 'ready' launchInfo, §5.8b). */
 let launchTarget: NotificationTarget | undefined;
 let services: Services | undefined;
@@ -154,6 +161,26 @@ function focusedAppWindow(): BrowserWindow | null {
   const focused = BrowserWindow.getFocusedWindow();
   return focused && !focused.isDestroyed() && !pageCapturer?.owns(focused.webContents) && !isOverlayWindow(focused) ? focused : null;
 }
+
+/** A window's owner key: its webContents id, as HandlerScope and the window registry name it. */
+function ownerOf(win: BrowserWindow): string {
+  return String(win.webContents.id);
+}
+
+/**
+ * §5.10 Who hears what: what index.ts knows about its windows (who is main, who has the focus, which window a session is out in). The
+ * services add what the scopes know (Services.eventAudience). Getters: the focus is read only for an event that asks for it.
+ */
+const windowsAudience: WindowsAudience = {
+  get main() {
+    return windowRegistry.mainOwner();
+  },
+  get focused() {
+    const win = focusedAppWindow();
+    return win ? ownerOf(win) : null;
+  },
+  sessionWindowOf: (conversationId) => windowRegistry.hostOf(conversationId),
+};
 
 /**
  * The page's origin as a CORS request from the app sends it (§5.8f snapshot images): the dev server's origin, or for the built app's
@@ -361,9 +388,13 @@ async function startServices(): Promise<Services> {
   nativeTheme.themeSource = s.settings().theme;
   applyUiScaleEverywhere(s.settings().uiScale);
   services = s;
-  s.onEvent(createEventSender(() => appWindows().map((w) => w.webContents)));
+  // Each event to the windows that need it (§5.10 Who hears what): a terminal's bytes to the window holding it, a session's transcript to
+  // main and its own window, frames and agent activity to their watchers, a notice to the window it is about.
+  s.onEvent(createEventSender(() => appWindows().map((w) => ({ owner: ownerOf(w), contents: w.webContents })), (e) => s.eventAudience(e, windowsAudience)));
+  // The startup notices (the binary, git) go to the main window only, never again to each session window.
+  const startup = startupAudience({ main: windowRegistry.mainOwner() });
   for (const win of appWindows()) {
-    if (!win.isDestroyed() && loadedContents.has(win.webContents.id)) sendStartupNotices(win, s);
+    if (!win.isDestroyed() && loadedContents.has(win.webContents.id) && hears(startup, ownerOf(win))) sendStartupNotices(win, s);
   }
   // Notifications Notification Center still shows from before this launch open their sessions too. Only once onboarding is done:
   // reading them is what first asks macOS for notification permission, which must not interrupt setup (§5.8b).
@@ -442,6 +473,7 @@ function createMainWindow(): BrowserWindow {
   const contents = win.webContents;
   const contentsId = contents.id;
   const owner = String(contentsId);
+  windowRegistry.setMain(owner);
 
   // Links open in the default browser (http/https/mailto only); the window itself never navigates away from the app.
   contents.setWindowOpenHandler(({ url }) => {
@@ -468,7 +500,7 @@ function createMainWindow(): BrowserWindow {
     },
     onLoaded: () => {
       loadedContents.add(contentsId);
-      if (services) sendStartupNotices(win, services);
+      if (services && windowRegistry.roleOf(owner)?.kind === 'main') sendStartupNotices(win, services);
       const queued = pendingEvents.get(contentsId) ?? [];
       pendingEvents.delete(contentsId);
       for (const queuedEvent of queued) sendEvent(win, queuedEvent);
@@ -484,6 +516,7 @@ function createMainWindow(): BrowserWindow {
 
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null;
+    windowRegistry.remove(owner);   // a no-op once a newer main window has taken its place
   });
   return win;
 }

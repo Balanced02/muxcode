@@ -61,6 +61,7 @@ import { RemoteService } from './remote/RemoteService';
 import { TerminalManager, type PtySpawn } from './terminal/TerminalManager';
 import { createTerminalParking, isRemoteScope, PARKED_SWEEP_MS } from './terminal/parking';
 import { snapshotFromCachedUsage, UsageMonitor } from './usage/UsageMonitor';
+import { eventAudience, type Audience, type AudienceContext } from './windows/audience';
 
 type Env = Record<string, string | undefined>;
 type Notice = Extract<MuxEvent, { type: 'notice' }>;
@@ -102,6 +103,12 @@ export interface ElectronBindings {
    */
   windows?: WindowsBinding;
 }
+
+/**
+ * What index.ts knows about its windows for an event's audience (§5.10 Who hears what): the main window's owner, the focused app
+ * window's, and the window a session is out in. The scopes know the rest (who holds a terminal, who watches a session): Services.eventAudience.
+ */
+export type WindowsAudience = Pick<AudienceContext, 'main' | 'focused' | 'sessionWindowOf'>;
 
 /** ElectronBindings.windows. `owner` is the calling window's owner key (its webContents id, as HandlerScope.owner). */
 export interface WindowsBinding {
@@ -227,9 +234,15 @@ export interface Services {
   readonly electron: ElectronBindings;
   /** Every MuxEvent for the renderer (index.ts forwards them with createEventSender). Returns an unsubscribe function. */
   onEvent(cb: (e: MuxEvent) => void): () => void;
-  /** Emits a `notice` MuxEvent. `persistent` notices are also re-sent to every window that (re)loads (startup conditions). */
+  /**
+   * The windows that hear an event (§5.10 Who hears what, windows/audience.ts): the scopes answer who holds a terminal (none while it is
+   * parked) and who watches a session's browser or agents; `windows` (index.ts) who is main, focused, and which window a session is out
+   * in. Read at the moment of the call: `windows`' getters are asked only for the events that need them.
+   */
+  eventAudience(e: MuxEvent, windows: WindowsAudience): Audience;
+  /** Emits a `notice` MuxEvent. `persistent` notices are also re-sent to the main window whenever its page (re)loads (startup conditions). */
   notice(level: Notice['level'], message: string, o?: { persistent?: boolean }): void;
-  /** Persistent notices (missing claude binary, git stub without developer tools) for a freshly loaded window. */
+  /** Persistent notices (missing claude binary, git stub without developer tools) for the main window's freshly loaded page. */
   startupNotices(): Notice[];
   /** MuxHandlers for one sender (a webContents id): git.watch / watchAgents refs and terminal ids it opens are tracked per owner. */
   handlersFor(owner: string): MuxHandlers;
@@ -761,15 +774,25 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const parkedSweep = setInterval(() => void parking.sweep(Date.now()), o.parkedSweep?.everyMs ?? PARKED_SWEEP_MS);
   parkedSweep.unref?.();
   terminals.on('event', (e: MuxEvent) => {
-    // A terminal that ended by itself left a tombstone (§5.9): its window still holds it, as the exited tab it shows, until the tab
-    // is closed or the tombstone ages out ('dropped').
-    if (e.type === 'terminal.exit' && !terminals.tombstone(e.terminalId)) forgetTerminal(e.terminalId);
+    // Sent first, while the window holding the terminal is still known: its exit goes to that window (§5.10 Who hears what). A terminal
+    // that ended by itself left a tombstone (§5.9): its window still holds it, as the exited tab it shows, until the tab is closed or
+    // the tombstone ages out ('dropped'); any other is forgotten now.
     send(e);
+    if (e.type === 'terminal.exit' && !terminals.tombstone(e.terminalId)) forgetTerminal(e.terminalId);
   });
   terminals.on('dropped', (terminalId: string) => forgetTerminal(terminalId));
   /** §5.19a, §5.10: the windows whose browser.watch of a session still stands (a released window's scope is gone from `scopes`). */
   const browserWatchers = (conversationId: string): string[] =>
     [...scopes.values()].filter((scope) => scope.browserWatches.has(conversationId)).map((scope) => scope.owner);
+  /** §5.10 Who hears what: the owners with a conversations.watchAgents of the session standing (a phone's included). */
+  const agentWatchers = (conversationId: string): string[] =>
+    [...scopes.values()].filter((scope) => (scope.agentWatches.get(conversationId) ?? 0) > 0).map((scope) => scope.owner);
+  /** Who holds a terminal: the window (or phone) that opened it or took it over; null while it is parked; undefined for an unknown id. */
+  const terminalOwner = (terminalId: string): string | null | undefined => {
+    const entry = terminalOwners.get(terminalId);
+    if (!entry) return undefined;
+    return entry.scope === parking.scope ? null : entry.scope.owner;
+  };
   const handlerDeps: HandlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
     sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
@@ -838,6 +861,12 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       bus.on('event', listener);
       return () => bus.off('event', listener);
     },
+    eventAudience: (e, windows) => eventAudience(e, {
+      get main() { return windows.main; },
+      get focused() { return windows.focused; },
+      sessionWindowOf: (conversationId) => windows.sessionWindowOf(conversationId),
+      terminalOwner, browserWatchers, agentWatchers,
+    }),
     notice,
     startupNotices: () => persistentNotices.map((n) => ({ ...n })),
     handlersFor: (owner) => scopeFor(owner).handlers!,
