@@ -7577,8 +7577,10 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   (main's `page-title-updated` lets it through), so the Window menu, the Dock and macOS Mission Control name the window, and it follows a
   rename. `useSessionGone(id)`: the session was archived (its `Conversation.archived`) or deleted (summaries loaded without it) while out;
   the shell then shows the gone state ("This session was archived" · [Close window] `window.close()` · [Open Archived]
-  `showMain({ hash: '#/settings/storage' })`; "…deleted" · [Close window]). `#/settings/storage` is a Settings section route
-  (`SETTINGS_SECTIONS`), like `#/settings/computer-control`.
+  `showMain({ hash: '#/settings/storage' })`; "…deleted" · [Close window]), and its title bar keeps the name and `NeedYouPill` but no
+  `MoveBackButton`: nothing of a gone session goes back (§5.10), so [Close window] is the way out (sample b-7). Its palette has no Move
+  back either, since the session list no longer has the session (`buildCommands` gets no summary). `#/settings/storage` is a Settings
+  section route (`SETTINGS_SECTIONS`), like `#/settings/computer-control`.
 - **The desktop tip** (`components/windows/DesktopTip.tsx`, DESIGN §6.20). `SessionWindowShell` mounts `DesktopTip` on its session and
   handoff routes, never in the gone state; the main window never mounts it. It is portalled to the body at `z-[45]` (over the session's
   own layers, under dialogs, toasts and menus) and nothing focuses it. `useDesktopTip()` reads `localStorage[DESKTOP_TIP_SEEN_KEY]`

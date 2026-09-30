@@ -290,6 +290,10 @@ describe('the palette', () => {
     expect(dock).toHaveBeenCalledWith(HERE, { show: true });
     await find(commands, 'show-main-window')!.run();
     expect(showMain).toHaveBeenLastCalledWith({});
+    // Its session gone (archived or deleted while out, so no longer in the session list): no Move back, nothing of it goes back.
+    const gone = buildCommands({ ...context(), summary: undefined, sessionWindow: true }).map((c) => c.id);
+    expect(gone).not.toContain('move-back-to-main');
+    expect(gone).toContain('settings');
   });
 });
 

@@ -205,6 +205,8 @@ describe('SessionWindowShell', () => {
     });
     expect(screen.getByText('This session was archived')).toBeTruthy();
     expect(screen.getByTestId('session-window-gone').textContent).toContain('Settings › Storage › Archived');
+    // Nothing goes back from a gone session: no Move back in its title bar (Close window is the way out).
+    expect(screen.queryByTestId('session-window-move-back')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open Archived' }));
     expect(showMain).toHaveBeenCalledWith({ hash: '#/settings/storage' });
     // …a Settings section route of its own, like #/settings/computer-control, so the main window opens Settings at Storage.
@@ -219,6 +221,7 @@ describe('SessionWindowShell', () => {
     renderShell();
     expect(screen.getByText('This session was deleted')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Open Archived' })).toBeNull();
+    expect(screen.queryByTestId('session-window-move-back')).toBeNull();
   });
 });
 

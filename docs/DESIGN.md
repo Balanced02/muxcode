@@ -1860,7 +1860,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
 - **Gone.** A session archived or deleted while it is out, when its window stays open (it had unsaved edits), shows an empty state in
   place of the session: an archive glyph, "This session was archived", "“Fix flaky login test” was archived while it was out here. It’s
   in Settings › Storage › Archived, where you can restore it.", **[Close window]** (primary) and **[Open Archived]** (ghost, opens
-  Settings at Storage in the main window); for a deleted session "This session was deleted" and [Close window] only.
+  Settings at Storage in the main window); for a deleted session "This session was deleted" and [Close window] only. Its title bar
+  keeps the session's name and the "2 need you" pill but offers no **Move back** (nothing of it goes back), and neither does its palette.
 - **The window.** Its own macOS window, titled "<session> · <project>" (the Window menu, the Dock's window list and macOS Mission Control
   all name it so), at least **560 × 480** (the main column and its margins: two tile side by side on a 13-inch display). It opens where
   that session's window last was; a session that never had one opens 28 px right of and below the main window (a new session started

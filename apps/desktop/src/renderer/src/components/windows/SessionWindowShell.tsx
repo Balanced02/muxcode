@@ -70,8 +70,10 @@ export function SessionWindowShell({ conversationId }: { conversationId: string 
   );
 
   if (gone) {
+    // Nothing of a session that is gone goes back to the main window, so the title bar offers no Move back (sample b-7 "Gone"): Close
+    // window, in the empty state, is the only way out. The pill stays: other sessions may still need the owner.
     return (
-      <AppShell titleCenter={titleCenter} titleRight={titleRight}>
+      <AppShell titleCenter={titleCenter} titleRight={<NeedYouPill exclude={conversationId} />}>
         <SessionWindowGone conversationId={conversationId} reason={gone} title={summary?.conversation.title} />
       </AppShell>
     );
