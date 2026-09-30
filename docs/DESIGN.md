@@ -457,6 +457,10 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Browser chip** (MuxCode addition, left of the MCP indicator; §6.13, §6.14): an app-window icon, the label 11 (max 140, truncated), a 7 px status dot and a chevron, in the MCP indicator's 26 px outlined style. With an agent browser profile: the profile's 7 px colour dot and its name, the dot for its Chrome; otherwise "Chrome" while Claude in Chrome is on (the dot for its connection) or "Browser", dashed and muted, when both are off. **It makes it obvious the agent is using the browser** (whenever the session is on screen, not only while the browser is watched), and only while the profile's Chrome runs: a **tab badge** after the name whenever the session has a tab open — a panels icon 11 and the count in mono 10 tabular, `h-4 rounded-[4px] px-1 bg-surface-3 text-text-2` — counting the SESSION's own tabs (Claude's and the owner's), never other sessions' on the same profile; while Claude is using it, a `primary` border at 55% (light: `primary-text` at 50%) and the app-window icon in `primary` (light `primary-text`) with the live pulse — reduced motion keeps the colour and stops the pulse; while a page waits for the owner (a dialog or file chooser their own action opened), a 6 px `warning` dot at the badge's top-right. The `aria-label` says it: "Agent browser: Harbor tools, 2 tabs open, Claude is using it." (and ", a page is waiting for you").
 - **Agents pill** (MuxCode addition, left of the MCP indicator): shown whenever any non-ambient background task is running — a small `primary` spinner and mono "3 agents · 1 workflow" (TUI wording), even while the session's main phase is idle. Clicking it opens the Agents tab. Hidden when nothing runs. See §6.1.
 - **Header right:** a model select pill showing the resolved display name from the session account's CLI model list ("Opus (1M context) ⌄"; the .pen file's "Opus 4.5" is a placeholder, never hardcoded), then the Session account chip.
+- **A session window** (§6.20) is this frame without the sidebar: TitleBar 40 (traffic lights; the session's name, project and account
+  in the centre; Move back, the "need you" pill, the right-panel toggle and the ⌘K pill on the right) over [Main | Right panel]. It is
+  at least 560 × 480, and its right panel hides below 931 px (R2). **While a session is dragged out** of the main window, the tear-off's
+  drop zone covers [Main | Right panel], never the sidebar (§6.20).
 
 ## 6. Screen specs
 
@@ -1861,6 +1865,10 @@ carries a line of explanation. This section grows as each part is built; what is
   opens with its title bar centred under the pointer, on that display. It is an ordinary top-level window: never a child of the main
   window, never on every desktop, never merged into tabs by macOS "Prefer tabs", so it can go to any desktop, any display, or full screen.
 - **One window per session.** Asking again for a session that is already out raises its window instead of opening a second.
+- **A new session started in a session window** (⌘⇧N, File › New Session, the palette's New session in <project>) is this window's
+  project's: the New session popover floats under the title bar, and Create opens the new session in a window of its own **beside this
+  one**, 28 px right and down, on this desktop, never in the main window (you stay on the piece of work you are on). If that window cannot
+  open (MuxCode is quitting), the main window shows the new session instead.
 - **Closing it gives the session back, quietly.** The red button, ⌘W with no open file and ⌘⇧W close the window; its session is back in
   the main window with its terminals, and the main window does **not** come forward: you stay on the desktop you are on. If the main
   window had been closed, it opens again here, on this desktop, showing the session.
@@ -1922,7 +1930,7 @@ carries a line of explanation. This section grows as each part is built; what is
   |---|---|
   | ⌘K | Palette |
   | ⌘⇧A | Account switcher |
-  | ⌘⇧N | New session |
+  | ⌘⇧N | New session (in a session window: opened in a window of its own beside it, §6.20) |
   | ⌘N | New workspace |
   | ⌘F | Search sessions |
   | ⌘J | Toggle terminal |

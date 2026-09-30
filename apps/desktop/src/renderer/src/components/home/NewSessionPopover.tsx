@@ -2,7 +2,8 @@
 // account select (monogram, alias, "2 MCP servers · linear, github"), model select (the chosen account's CLI initialize models; other
 // accounts say when they lack the chosen model), info note, Cancel / Create session ⌘↵ → conversations.create
 // → #/s/<id>. App mounts it from uiStore.newSession (⌘⇧N, sidebar, palette); it anchors to the element that opened it
-// (projectActions.setNewSessionAnchor), else floats under the title bar.
+// (projectActions.setNewSessionAnchor), else floats under the title bar. In a session window (DESIGN §6.20) the new session opens in a
+// window of its own beside that one instead (lib/sessionWindows openNewSessionBeside).
 
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, GitBranch, Info, SquarePlus } from 'lucide-react';
@@ -17,7 +18,9 @@ import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { tildify } from '../../lib/format';
 import { DEFAULT_MODEL_VALUE, findModelOption, modelAvailableOn, modelOptionName } from '../../lib/models';
+import { openNewSessionBeside } from '../../lib/sessionWindows';
 import { shortcutGlyph } from '../../lib/shortcuts';
+import { isSessionWindow } from '../../lib/windowMode';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import { useProject, useProjectsStore } from '../../state/projectsStore';
@@ -222,6 +225,11 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
       }
       created.current = true;
       onOpenChange(false);
+      if (isSessionWindow()) {
+        // In a session window the new session opens in a window of its own beside this one, on this desktop (DESIGN §6.20).
+        void openNewSessionBeside(conversation.id);
+        return;
+      }
       navigate({ name: 'session', conversationId: conversation.id, tab: 'chat' });
       useUiStore.getState().focusComposer(conversation.id);
     } catch (err) {

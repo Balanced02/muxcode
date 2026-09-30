@@ -46,6 +46,22 @@ export async function moveBackHere(conversationId: string): Promise<void> {
 }
 
 /**
+ * A new session started in a session window (⌘⇧N, its palette, File › New Session) opens in a window of its own beside this one, on this
+ * desktop (DESIGN §6.20, owner question 6): working on one piece of work in a window never pulls the owner back to the main window's
+ * desktop. It has nothing to carry yet. If it cannot open (MuxCode is quitting, say), the main window shows it instead, brought forward,
+ * as any other session this window cannot show.
+ */
+export async function openNewSessionBeside(conversationId: string): Promise<void> {
+  try {
+    const result = await api.windows.popOut(conversationId, { near: 'self' });
+    if (result.opened || result.focused) return;
+  } catch (err) {
+    console.warn('[windows] new session beside failed', errorMessage(err));
+  }
+  await showMainWindow({ hash: `#/s/${encodeURIComponent(conversationId)}` });
+}
+
+/**
  * A session window hands the main window an app page (`hash`) or an app-level action (New project): the main window comes forward — an
  * act of the owner — and does it there (DESIGN §6.20).
  */

@@ -7618,6 +7618,11 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   - `lib/dropGuard.ts` takes a session drag everywhere, a text field included (`preventDefault`, `dropEffect 'move'` on dragover), so
     `dropEffect 'none'` at dragend means let go outside MuxCode or cancelled; the other drop zones (the sidebar's folders, the
     composer's files, Home's) take files only and let it through.
+  - **A new session started in a session window** (`NewSessionPopover`'s Create, `isSessionWindow()`): `openNewSessionBeside(id)`
+    (`lib/sessionWindows.ts`) calls `windows.popOut(id, { near: 'self' })` with no carry (a new session has nothing to carry, and this
+    window's open files and commit message are its own session's), so main cascades it from this window (§5.10); an answer that opened
+    nothing, or a refusal, falls back to `showMainWindow({ hash: '#/s/<id>' })`. This window stays on its session. ⌘⇧N in a session
+    window asks for its own session's project (`runDefaultShortcut('newSession')`), whatever the selection says.
   - The palette (`buildCommands`, `PaletteContext.sessionWindow` and `popOutBlocked`): main's Session section has `open-in-new-window`.
     A session window's palette is reduced: the session's account commands, its Session commands plus `move-back-to-main` and
     `show-main-window`, theme and text size, and the `goto` section (`PaletteSectionId`, titled "Go to"): Settings, MuxCode Mission

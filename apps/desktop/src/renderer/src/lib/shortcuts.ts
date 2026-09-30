@@ -173,9 +173,12 @@ export function runDefaultShortcut(id: ShortcutId): void {
     case 'palette': return ui.togglePalette();
     case 'switcher': return ui.switcher ? ui.closeSwitcher() : ui.openSwitcher();
     case 'newSession': {
-      // The route's project, else the selection, else the most recently used project (not simply the first one).
+      // The route's project, else the selection, else the most recently used project (not simply the first one). A session window's is
+      // its own session's project: the new session opens in a window of its own beside it (DESIGN §6.20).
       const p = useProjectsStore.getState();
-      const projectId = routeProjectId(ui.route) ?? p.selectedProjectId ?? mostRecentProjectId(p.projects, p.summaries);
+      const own = sessionWindowId();
+      const ownProject = own !== undefined ? p.summaries.find((s) => s.conversation.id === own)?.conversation.projectId : undefined;
+      const projectId = ownProject ?? routeProjectId(ui.route) ?? p.selectedProjectId ?? mostRecentProjectId(p.projects, p.summaries);
       return ui.openNewSession({ projectId });
     }
     case 'newWorkspace': return ui.setNewWorkspaceOpen(true);
