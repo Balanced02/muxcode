@@ -9618,3 +9618,30 @@ so 5 distinct fixes. Each is its own commit on `session-windows`, with its docs 
 - Results: typecheck at every commit; the desktop suite at every commit, 5,024 of 5,025 at the last fix (the installed-Chrome spec
   `interactive.test.ts` C2–C4, as on the branch point); protocol 283; mobile 417 (after the event was added); check:privacy clean. E2E
   journeys 22, 23 and 28: 11 of 11.
+
+### 9.46 Session windows: the final verification
+
+The whole `session-windows` branch (§9.42–§9.45) checked on one tree, from P1's contracts to the third review's fixes, against the plan's
+OWNER DECISIONS (Direction B · Explicit; a popped row's click shows the card; nothing reopens at launch; the plan's defaults otherwise).
+It changed one thing, found in the evidence: the tear-off hint at the bottom of the sidebar broke after "its" at the default 248 px,
+leaving "own" alone on a second line; it now balances its two lines (`text-wrap: balance`, DESIGN §6.20). A no-break space inside the
+desktop tip's “This Desktop” was tried and not kept: it pushed the footer to three lines with one word on the last.
+
+- Every owner decision was traced to code and to a test that fails without it: the row's "In its own window" badge and status, the
+  main window's card with the session's live status, [Show window] and [Move back here], the session window's labelled Move back and
+  "N need you" pill, the menu items with their line (Direction B); a click or ⌘-click on a popped row shows the card and raises nothing;
+  no "Reopen session windows at launch" setting and no restore path (a session window's record keeps its frame only, and journey 28
+  relaunches to find every session in the main window); a quiet close, main made at the session when it was closed, the per-host
+  notification rule, ⌘⇧N beside, ⌘⇧O with the Files editor keeping Go to Symbol, ⌘-click, the ghost card, 560 × 480, the pill, and the
+  Inbox's "Reply in its window".
+- Every screenshot in `designs/exports/popout/build/` (p5, p6, p7, shots) was looked at against samples png/b-*; the mock's were shot
+  again from this tree, journey 28's taken from this run, and the gone state's card added in both themes (shots/10-*).
+- Results of 2026-09-30: typecheck passed; the desktop suite 5,024 of 5,025 (4 workers; the installed-Chrome spec
+  `interactive.test.ts` C2–C4, which fails on the branch point and alone; the terminal mirror's pacing case and a remote stream teardown
+  failed once at a load average near 200 and passed alone); protocol 283; mobile 417; check:privacy clean. E2E 163 of 163 in one full
+  run, and journeys 22 and 28 never saw MuxCode frontmost (1 frontmost app in every sample set). `npm run dist` with the helper built
+  the DMG; on the built app, never launched: `codesign --verify --deep --strict` passed, the fuses read back as build/fuses.cjs expects
+  (the ninth, WasmTrapHandlers, left on), the helper payload unzipped to a temp folder verified with the hardened runtime, and
+  muxcode-peercheck verified. Nothing installed, nothing pushed; tests/live and the phase-0 spike not run.
+- Still waiting on the owner at the Mac: the phase-0 spike (S1–S14) and the live rows T, E, W, R, D, K, R-, R2- and R3- in
+  `designs/exports/popout/build/owner-checklist.md`, and the decisions gathered in its Handover section.
