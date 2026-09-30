@@ -3821,7 +3821,9 @@ walks `IPC_CHANNELS`):
   edits (Cancel) is still open 7 s later with no watchdog running, with a clean session window closed (its session back in the main
   window, whose page takes its shell over: the same pid answers) and the dirty main window open; SIGTERM and the quit Apple event (sent to
   that pid) are called off the same way; a turn that was streaming finishes, the session answers again and the same shell still echoes. Saved, the next quit exits 0 well inside its bound, a Dock click while it stops opens no window, and no
-  CLI or shell outlives it. A renderer hung in a busy loop (Playwright attached) holds a quit for the 5 s bound, then the app exits.
+  CLI or shell outlives it. The other way round, a clean main window with a shell agrees and closes while a session window's unsaved
+  edits call the quit off: the shell is still running (parked) while the question waits, and after Cancel the main window opens again,
+  shown and not focused, and its page takes the same shell over (the same pid answers). A renderer hung in a busy loop (Playwright attached) holds a quit for the 5 s bound, then the app exits.
 - `MUXCODE_PREVIEW_MOCK=<scenario>` (unpackaged only) loads the UI on the mock and builds no services and no IPC handlers; the menu still
   sends `menu` events (the renderer reads them from `window.mux.onEvent`).
 - Isolation / tests: `MUXCODE_HOME` set → no login-shell capture (the real user's rc files are not run for a temp HOME; `baseEnv` =
@@ -9431,3 +9433,42 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   point, §9.41); protocol 283; check:privacy clean; E2E, the whole suite: 161 of 162 on the first run (journey 22's overlay case clicked
   the Stop pill in the first overlay window attached, not the one drawing it, on a Mac with three displays; fixed, then 3 of 3 alone),
   162 of 162 on the second; journeys 22 and 28 never saw MuxCode as the frontmost app.
+
+### 9.43 Session windows: the review's findings
+
+The session-windows build (§9.42) was reviewed by three skeptics; 22 findings were upheld by at least two (some named the same defect
+twice, so 17 distinct fixes). Each fix is its own commit on `session-windows`, with its docs and a test broken on purpose until it failed:
+
+- **A quit called off by a session window kept nothing of the main window's terminals** (high). A clean main window agrees and closes
+  at once while a dirty session window still asks; its page going released main's owner without parking, and the renderer's `pagehide`
+  closed every pty too, so the Cancel that followed found a new main window and dead shells, a Claude TUI mid-turn included (§5.10 says
+  nothing stops until the quit can no longer be called off). Main's page going while a quit asks, or after the quit asked it
+  (`askedByQuit`, read in either order of Electron's `closed` and `destroyed`), now parks; the main window made again takes the same ptys
+  over, and `dispose` kills them if the quit goes on. The renderer closes nothing on `pagehide`. Journey 23 gains the case in the built
+  app: a clean main window's shell answers with the same pid after a session window's Cancel.
+- **The parked-shell sweep** counted idle time from before the park (`parkedAt` now, max with the last activity).
+- **The gone state** (archived or deleted while out): `restored` clears it on unarchive, so a restored session's window gives the session
+  back again; nothing of a gone window's carry comes back (the handler refuses a stash for an archived session, the manager ignores a
+  gone one and drops what is left, the page stops stashing); its title bar offers no Move back.
+- **Move back** waits for the unsaved-edits answer (Save All or Don't Save moves it back with main forward; Cancel sends the new
+  `windows.keepOpen`); **[Move back here]** hears a refusal (`dock` answers `{ refused: true }`) and says where the question is, with
+  Show window.
+- **The main window acting on a popped session:** the switcher hands a popped session's handoff to its window; the Inbox's Interrupt
+  leaves a popped session's queue to its window; its card's title bar names nothing; ⌘O from a session window shows Mission Control in
+  main instead of toggling it off.
+- **Main's bookkeeping across windows:** `windows.changed` waits for a page still loading (latest only); the "need you" pill hears a
+  dismissal made in another window (`storage`); a Test notification raises the main window (`focusApp`); the mock follows main's rules.
+- **Docs:** the menu contract (`AppMenuOptions`, `buildDockMenuTemplate`, now pinned by the contracts test), the §6 rows for the shortcut
+  registry and the menu actions, and `TerminalInfo.lastActivityAt`.
+- Contracts that changed: `windows.dock` answers `{ refused?: true }`; `windows.keepOpen` (`never` for a phone; 160 channels);
+  `WindowsBinding.restored` and `keepOpen`; `TerminalOwners.parkedAt`; `ElectronNotificationApi.focusApp`; `MISSION_CONTROL_HASH`;
+  `DOCK_ANSWER_TIMEOUT_MS`.
+- **Left for the owner at the Mac** (`designs/exports/popout/build/owner-checklist.md`, section "Review round"): the rows these fixes add
+  (a Save All after Move back, a refused [Move back here] on another desktop, ⌘O from a session window with main on Mission Control, a
+  ⌘Q called off by a session window with a dev server in main), and still the phase-0 spike.
+- Tests: every fix has a unit, integration or renderer test that failed with the fix taken out (each commit names it). Results: typecheck
+  passed at every commit; the desktop suite at the last fix, 5,000 of 5,001 (the installed-Chrome spec `interactive.test.ts` C2–C4 that
+  fails the same way on the branch point); protocol 283; check:privacy clean. E2E journeys 22, 23 and 28: 11 of 11, journey 23's new case
+  broken on purpose first (without main's park its shell was gone before the Cancel). One earlier run of journey 28 saw the app under
+  test frontmost in 7 samples of its out-and-back case while the frontmost app changed four times (someone at the Mac); that case alone
+  then passed 4 of 4 with none, and the three journeys together 11 of 11.
