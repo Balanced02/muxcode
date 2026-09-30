@@ -17,6 +17,7 @@ import { api } from '../../../../src/renderer/src/lib/api';
 import { goBack, routeUsable } from '../../../../src/renderer/src/lib/back';
 import { runMenuAction } from '../../../../src/renderer/src/lib/menuActions';
 import { readLocation, type Route } from '../../../../src/renderer/src/lib/router';
+import { moveBackHere } from '../../../../src/renderer/src/lib/sessionWindows';
 import { handleShortcutEvent } from '../../../../src/renderer/src/lib/shortcuts';
 import { setWindowModeForTests } from '../../../../src/renderer/src/lib/windowMode';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
@@ -157,6 +158,35 @@ describe('the main window shows a popped session as its card', () => {
     const before = useAppStore.getState().notices.length;
     await act(async () => void fireEvent.click(await screen.findByTestId('popped-move-back')));
     expect(useAppStore.getState().notices).toHaveLength(before);
+  });
+
+  it('a popped session archived or deleted while out (its window kept for unsaved edits): the card offers Show window only, and no return', async () => {
+    const dock = vi.spyOn(api.windows, 'dock').mockResolvedValue({ refused: true });
+    const focus = vi.spyOn(api.windows, 'focus').mockResolvedValue(true);
+    useAppStore.setState({ notices: [] });
+    const title = loaded.projects.summaries.find((x) => x.conversation.id === OUT)!.conversation.title;
+    render(<App />);
+    await screen.findByTestId('popped-placeholder');
+    expect(screen.getByTestId('popped-move-back')).toBeTruthy();
+    // Archived from a phone: main's list drops it, its window stays (popped) for its unsaved edits, and main's route is untouched.
+    act(() => useProjectsStore.setState({ summaries: useProjectsStore.getState().summaries.filter((s) => s.conversation.id !== OUT) }));
+    const card = screen.getByTestId('popped-placeholder');
+    expect(card.getAttribute('data-gone')).toBe('true');
+    expect(screen.getByText('This session is no longer open in MuxCode')).toBeTruthy();
+    expect(screen.getByTestId('popped-lede').textContent).toBe(
+      'It was archived or deleted while it was out. Its window stays open for its unsaved edits, and nothing of it comes back here. Archived sessions are in Settings › Storage.');
+    expect(screen.queryByText(/brings it back here/)).toBeNull();
+    expect(screen.queryByTestId('popped-move-back')).toBeNull();
+    expect(screen.queryByTestId('popped-status')).toBeNull();
+    fireEvent.click(screen.getByTestId('popped-show-window'));
+    expect(focus).toHaveBeenCalledWith(OUT, undefined);
+    // Its name, when this window had loaded the session.
+    act(() => useSessionStore.setState({ sessions: { [OUT]: { status: 'ready', conversation: { id: OUT, title, archived: true } } as never } }));
+    expect(screen.getByText(`“${title}” is no longer open in MuxCode`)).toBeTruthy();
+    // A Move back asked for anyway (a row's menu opened just before) promises nothing here.
+    await act(async () => moveBackHere(OUT));
+    expect(dock).toHaveBeenCalledWith(OUT);
+    expect(useAppStore.getState().notices).toEqual([]);
   });
 
   it('⌘1–7 do nothing on the card: the hash stays, and no window is raised', async () => {

@@ -5,6 +5,8 @@
 // working or idle, with its project, branch and account. Only the card's buttons act: [Show window] raises the window that holds it (an
 // act of the owner, so macOS may switch to that window's desktop) and [Move back here] closes that window the guarded way, which puts
 // the session back here. Nothing else on this card, and no key pressed in the main window, ever switches desktop.
+// A session archived or deleted while it is out, whose window stays open for its unsaved edits (DESIGN §6.20 "Gone"), gives nothing
+// back: its card says so, and offers only [Show window] — no [Move back here], and no "Closing that window brings it back here".
 
 import { AppWindow, GitBranch } from 'lucide-react';
 import { useMemo } from 'react';
@@ -21,6 +23,7 @@ import { requestTitle } from '../session/permissionDecisions';
 import { AccountMonogram } from '../ui/Account';
 import { Button } from '../ui/Button';
 import { ClaudeMark } from '../ui/Surfaces';
+import { useSessionGone, useWindowConversation } from './SessionWindowShell';
 import { AppWindowArrowIn } from './windowIcons';
 
 type Tone = 'warning' | 'error' | 'success' | 'purple' | 'muted';
@@ -101,15 +104,24 @@ export function PoppedPlaceholder({ conversationId }: { conversationId: string }
   const account = useAccount(item?.accountId);
   const now = Date.now();
   const status = item ? poppedStatus(item, now) : undefined;
-  const title = summary?.conversation.title.trim();
+  // Archived or deleted while out (no longer listed once the list has loaded, or archived as this window knows it): its window is open
+  // only for its unsaved edits, and it keeps the name this window last knew.
+  const gone = useSessionGone(conversationId) !== null;
+  const known = useWindowConversation(conversationId);
+  const title = (gone ? known : summary?.conversation)?.title.trim();
   const agents = summary?.backgroundTasks?.running ?? 0;
+  const heading = gone
+    ? (title ? `“${title}” is no longer open in MuxCode` : 'This session is no longer open in MuxCode')
+    : (title ? `“${title}” is in its own window` : 'This session is in its own window');
 
   return (
-    <main className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6" data-testid="popped-placeholder" data-conversation-id={conversationId}>
-      <section
-        aria-label={title ? `“${title}” is in its own window` : 'This session is in its own window'}
-        className="w-full max-w-[610px] overflow-hidden rounded-[14px] border border-border bg-surface shadow-float"
-      >
+    <main
+      className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6"
+      data-testid="popped-placeholder"
+      data-conversation-id={conversationId}
+      {...(gone ? { 'data-gone': 'true' } : {})}
+    >
+      <section aria-label={heading} className="w-full max-w-[610px] overflow-hidden rounded-[14px] border border-border bg-surface shadow-float">
         <div className="flex items-start gap-3.5 px-5 pt-[18px] pb-3.5">
           <span
             aria-hidden
@@ -118,11 +130,11 @@ export function PoppedPlaceholder({ conversationId }: { conversationId: string }
             <AppWindow size={20} strokeWidth={1.8} />
           </span>
           <div className="flex min-w-0 flex-1 flex-col">
-            <h2 className="text-[15px] leading-[1.35] font-semibold text-text">
-              {title ? `“${title}” is in its own window` : 'This session is in its own window'}
-            </h2>
-            <p className="mt-1 text-[12.5px] leading-[1.55] text-text-2">
-              Its chat, files, terminals and browser are there. Closing that window brings it back here.
+            <h2 className="text-[15px] leading-[1.35] font-semibold text-text">{heading}</h2>
+            <p className="mt-1 text-[12.5px] leading-[1.55] text-text-2" data-testid="popped-lede">
+              {gone
+                ? 'It was archived or deleted while it was out. Its window stays open for its unsaved edits, and nothing of it comes back here. Archived sessions are in Settings › Storage.'
+                : 'Its chat, files, terminals and browser are there. Closing that window brings it back here.'}
             </p>
           </div>
         </div>
@@ -182,9 +194,11 @@ export function PoppedPlaceholder({ conversationId }: { conversationId: string }
           <Button variant="primary" icon={AppWindow} onClick={() => void showSessionWindow(conversationId)} data-testid="popped-show-window">
             Show window
           </Button>
-          <Button variant="secondary" icon={AppWindowArrowIn} onClick={() => void moveBackHere(conversationId)} data-testid="popped-move-back">
-            Move back here
-          </Button>
+          {!gone && (
+            <Button variant="secondary" icon={AppWindowArrowIn} onClick={() => void moveBackHere(conversationId)} data-testid="popped-move-back">
+              Move back here
+            </Button>
+          )}
           <span className="flex-1" />
           {status?.needsYou && status.hint && <span className="text-[11.5px] text-text-3" data-testid="popped-hint">{status.hint}</span>}
         </div>

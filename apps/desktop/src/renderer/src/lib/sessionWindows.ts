@@ -8,6 +8,7 @@ import { useAppStore } from '../state/appStore';
 import { useProjectsStore } from '../state/projectsStore';
 import { useWindowsStore } from '../state/windowsStore';
 import { api, errorMessage } from './api';
+import { sessionGone } from './sessionGone';
 
 function failed(message: string, err: unknown): void {
   useAppStore.getState().pushNotice({ level: 'error', message, detail: errorMessage(err) });
@@ -50,12 +51,13 @@ const movesAsking = new Map<string, { noticeId: string; stop(o?: { dismiss?: boo
  * When that window keeps itself open to ask, the question is on its desktop, maybe not this one: this window says so, with Show window
  * (DESIGN §6.20), rather than seeming to do nothing. One notice per session: a click while it shows (each asks again there) replaces it
  * with a fresh one, never a second. It goes once the session is back; what watches for that ends with the notice, however it goes (back,
- * timed out, closed, pushed out by newer notices), so a Cancel there leaves nothing behind here.
+ * timed out, closed, pushed out by newer notices), so a Cancel there leaves nothing behind here. A session archived or deleted while
+ * out says nothing: nothing of it comes back here (main answers its dock without closing anything, and its card offers no Move back).
  */
 export async function moveBackHere(conversationId: string): Promise<void> {
   try {
     const answer = await api.windows.dock(conversationId);
-    if (!answer?.refused) return;
+    if (!answer?.refused || sessionGone(conversationId)) return;
     movesAsking.get(conversationId)?.stop({ dismiss: true });
     // Back already by the time the answer came (answered there at once): nothing to say.
     if (!useWindowsStore.getState().popped.includes(conversationId)) return;

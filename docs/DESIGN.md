@@ -1841,7 +1841,11 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   and Cancel moves nothing);
   when it waits on you the footer ends with where to act: "Answer it in its window" (a permission, a plan, a question), "Continue it in
   its window" (a usage limit), "Reply in its window" (an error). ⌘1–7 do nothing on the card, Back and ⌘[ skip the session, and
-  the palette's session commands, Interrupt, Rename and the account switcher's default never act on it.
+  the palette's session commands, Interrupt, Rename and the account switcher's default never act on it. A session **archived or deleted
+  while out** (from a phone, say) whose window stays open for its unsaved edits keeps its card, which then says **“Fix flaky login
+  test” is no longer open in MuxCode** (or "This session…" when the main window never knew its name), "It was archived or deleted while
+  it was out. Its window stays open for its unsaved edits, and nothing of it comes back here. Archived sessions are in Settings ›
+  Storage.", with no status box and only **[Show window]**: no [Move back here], and no toast promising it comes back.
 - **Terminals go with it.** Its shells and its Claude TUI keep running as it moves, in either direction: the window it lands in shows
   each one's screen as it was (a full-screen program such as vim or less included, with its keys and paste mode), then carries on from
   there. A moved terminal keeps its last 1500 lines of scrollback (a terminal that stays in one window keeps 5000). Exited and failed tabs
@@ -1876,7 +1880,7 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   Settings at Storage in the main window); for a deleted session "This session was deleted" and [Close window] only. Its title bar
   keeps the session's name and the "2 need you" pill but offers no **Move back** (nothing of it goes back), and neither does its palette:
   ⌘⇧O does nothing there, and the Session and Window menus' **Move Back to Main Window** are greyed. Close Window (the button, ⌘⇧W or the
-  red button) is the way out.
+  red button) is the way out. The main window's card for it offers [Show window] only (above).
 - **The window.** Its own macOS window, titled "<session> · <project>" (the Window menu, the Dock's window list and macOS Mission Control
   all name it so), at least **560 × 480** (the main column and its margins: two tile side by side on a 13-inch display). It opens where
   that session's window last was; a session that never had one opens 28 px right of and below the main window (a new session started

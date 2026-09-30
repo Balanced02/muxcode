@@ -1276,7 +1276,7 @@ export interface MuxApi {
 
   windows: {                                                           // §5.10, DESIGN §6.20 (windows 8): session windows — every channel is `never` remotely
     popOut(conversationId: string, opts?: PopOutOptions): Promise<{ opened: boolean; focused?: boolean }>;   // a window of its own at `hash` (a route of that session, else its chat); already out: raised, { opened: false, focused: true }. Refused before onboarding, for an unknown or archived session, and without the Electron half ("Not available")
-    dock(conversationId: string, opts?: { show?: boolean }): Promise<{ refused?: true }>;   // "Move back to main window": closes its window, which gives the session back; show: main comes forward at it. Answers once the window has gone, or { refused: true } when its page kept it open to ask about unsaved edits
+    dock(conversationId: string, opts?: { show?: boolean }): Promise<{ refused?: true }>;   // "Move back to main window": closes its window, which gives the session back; show: main comes forward at it. Answers once the window has gone, or { refused: true } when its page kept it open to ask about unsaved edits; {} at once, closing nothing, for a session archived or deleted while out (nothing of it goes back)
     focus(conversationId: string, opts?: { hash?: string }): Promise<boolean>;       // raises the window that holds the session, at `hash` when given (else it stays where it is); for an explicit act of the owner only (raising a window on another desktop switches to it)
     showMain(opts?: { hash?: string; action?: MenuAction }): Promise<void>;          // a session window hands an app route (a `#/…` hash, ≤ 2,048 characters, one line) or an app-level menu action to the main window
     list(): Promise<WindowsList>;                                                    // popped: out in windows of their own; handover: terminals or a carry waiting for a window
@@ -3469,7 +3469,7 @@ export interface ElectronBindings { appVersion: string; platform: string; openEx
   windows?: WindowsBinding }                                        // session windows (§4 `windows`): only index.ts has one; absent, the acts refuse "Not available"
 export interface WindowsBinding {                                   // `owner`: the calling window's owner key (HandlerScope.owner). The handlers check the session, the arguments and the caller first (§4)
   popOut(owner: string, conversationId: string, o: { hash: string; at?: 'cursor'; outside?: true; near?: 'self'; carry?: SessionCarry }): Promise<{ opened: boolean; focused?: boolean }>;   // outside: { opened: false } unless the pointer is outside owner's window
-  dock(conversationId: string, o: { show: boolean }): Promise<{ refused?: true }>;   // once the window went ({}; at once when not out; after DOCK_ANSWER_TIMEOUT_MS for a page that never answers), or its page refused
+  dock(conversationId: string, o: { show: boolean }): Promise<{ refused?: true }>;   // once the window went ({}; at once when not out, or gone — closeFor, nothing closed; after DOCK_ANSWER_TIMEOUT_MS for a page that never answers), or its page refused
   focus(conversationId: string, o: { hash?: string }): Promise<boolean>;   // hash only when the caller asked for a route
   showMain(o: { hash?: string; action?: MenuAction }): Promise<void>;
   list(): WindowsList;                                              // popped, and the sessions whose carry waits: services adds the parked terminals' (windowsList)
@@ -4138,7 +4138,9 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
     refuse (unsaved edits): the window then stays, and still gives nothing back when it finally closes: a carry it stashes meanwhile (its
     Save All changes the open files, and the beforeunload flush sends it) is refused by the handler for an archived session and ignored
     by `stash` for a gone one, and whatever carry is left when it goes is dropped before the registry's `windows.changed` is read, so
-    no window lists or takes it — unless the session is restored
+    no window lists or takes it. Nor does a Move back close it again: `moveBack` does nothing for a gone session, and `windows.dock`
+    answers `{}` at once without closing it (the main window's card for a gone session offers no [Move back here], §6; a dock that closed
+    it would have its page ask again, and a refusal would read as a promised return that never comes) — unless the session is restored
     meanwhile (`conversations.unarchive` calls `restored`, which clears the mark): the window, showing the live session again, is then an
     ordinary session window, whose close gives the session back (making main when it was closed) and whose Move back brings main
     forward.
@@ -7628,7 +7630,7 @@ function liveConversationId(route: Route): string | undefined;   // the route's 
 // lib/sessionWindows.ts: the owner's explicit acts (each may bring a window forward, and so switch desktop)
 function showSessionWindow(id, hash?): Promise<boolean>;         // windows.focus
 function moveBackToMain(id): Promise<void>;                      // windows.dock(id, { show: true }), from the session's own window
-function moveBackHere(id): Promise<void>;                        // windows.dock(id), from the main window's card or the row's menu; refused → an info notice
+function moveBackHere(id): Promise<void>;                        // windows.dock(id), from the main window's card or the row's menu; refused → an info notice (none for a gone session)
                                                                  // "“<title>” has unsaved edits in its window" with Show window, gone early once the session is back;
                                                                  // one per session (a click while it shows replaces it), none when the session is back by the answer;
                                                                  // its watch of windowsStore and appStore ends with the notice, however it goes (back, timed out,
@@ -7680,7 +7682,12 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   window, the row menu's Show Window and Open in terminal, a switcher pick for a popped session (`AccountSwitcher.pickAccount`, at the
   handoff), the Inbox's `o` / `r` / `1`, its Show window and Continue, the "need you" pill, and a notification click (§5.10). **[Move back
   here]** is `moveBackHere(id)` → `windows.dock(id)`: it raises nothing, unless its window asks about unsaved edits and the owner answers
-  Save All or Don't Save there (main then comes forward at the session, §5.10). The card's status is `poppedStatus(classify(summary, live))`, the Inbox's
+  Save All or Don't Save there (main then comes forward at the session, §5.10). A popped session that is **gone** (archived or deleted
+  while out — from a phone, say — its window kept open for unsaved edits: `useSessionGone`, lib/sessionGone, no longer listed once the
+  list has loaded, or archived as this window loaded it) keeps its card, since main's route is untouched: "“<title>” is no longer open in
+  MuxCode" (the name this window last knew, `useWindowConversation`), "It was archived or deleted while it was out. Its window stays open
+  for its unsaved edits, and nothing of it comes back here. Archived sessions are in Settings › Storage.", no status box, and only
+  [Show window]; `moveBackHere` says nothing for a gone session whatever `dock` answers. The card's status is `poppedStatus(classify(summary, live))`, the Inbox's
   classification, with a `hint` for the footer when it waits on the owner (answer / continue / reply in its window). `setSessionTab` (⌘1–7) returns on a route whose session this window does not hold. `liveConversationId(route)` is
   what the palette's context, `openSwitcher`'s default and the menu's Interrupt / Rename / Close Tab act on, and `lib/back.ts`
   `routeUsable` is false for a session another window holds (Back skips it). A unit test pins that nothing in the renderer but

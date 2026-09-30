@@ -610,6 +610,29 @@ describe('how the session comes back', () => {
     expect(w.state.menuChanges).toBe(2);
   });
 
+  it("windows.dock on a gone session (the main window's [Move back here]) closes nothing, asks nothing again and promises nothing", async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.refuse = true;
+    w.m.binding.closeFor('conv-1');        // archived from a phone; its page keeps it (unsaved edits)
+    win.calls.length = 0;
+    // Answered at once and plainly: no close, so no second unsaved-edits question, and no `refused` for the card to word as a return.
+    expect(await w.m.binding.dock('conv-1', { show: false })).toEqual({});
+    expect(await w.m.binding.dock('conv-1', { show: true })).toEqual({});
+    expect(win.calls).toEqual([]);
+    // Nothing was marked either: its later close (Save All there) gives nothing back and leaves main where it is.
+    win.refuse = false;
+    main.calls.length = 0;
+    main.sent.length = 0;
+    win.close();
+    expect(win.destroyed).toBe(true);
+    expect(main.calls).toEqual([]);
+    expect(main.sent.filter((e) => e.type !== 'windows.changed')).toEqual([]);
+  });
+
   it('an archived session restored while its window stayed open is out again: its close makes main, and Move back brings main forward', async () => {
     const w = world();
     const main = w.main();

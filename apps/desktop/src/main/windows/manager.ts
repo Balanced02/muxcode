@@ -18,7 +18,8 @@
 //                 showing the session;
 //   crashed       the window is destroyed, and main says so ("The window for “X” stopped…"), made (inactive) if it was closed;
 //   given up      its page never loaded: main says "Couldn’t open “X” in its own window.";
-//   gone          its session was archived or deleted (closeFor): nothing goes back and main is left alone.
+//   gone          its session was archived or deleted (closeFor): nothing goes back and main is left alone. A window that stays open
+//                 for its unsaved edits is never closed again by a Move back (moveBack, windows.dock): Close Window is the way out.
 // A crashed main window's page is reloaded after MAIN_RELOAD_DELAY_MS, at most MAIN_RELOADS_MAX times in MAIN_RELOAD_WINDOW_MS; one that
 // keeps crashing is closed (a Dock click makes a new one). Its fresh page takes over whatever waits for it, like any page at boot.
 //
@@ -698,6 +699,9 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const binding: WindowsBinding = {
     popOut,
     async dock(conversationId, o) {
+      // Nothing of a session that is gone goes back (closeFor; DESIGN §6.20 "Gone"), as moveBack says: its window is not closed again,
+      // its page does not ask again, and the answer promises nothing (the main window's card for it offers no Move back either).
+      if (gone.has(conversationId)) return {};
       const host = registry.hostOf(conversationId);
       const win = host !== undefined ? sessionWins.get(host) : undefined;
       if (!alive(win)) return {};
