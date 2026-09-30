@@ -9583,3 +9583,38 @@ so 7 distinct fixes. Each is its own commit on `session-windows`, with its docs 
 - Results: typecheck at every commit; the desktop suite at every commit, 5,018 of 5,019 at the last fix (the installed-Chrome spec
   `interactive.test.ts` C2–C4, as on the branch point; once a `remote/calls.test.ts` 501 under load, which passed alone); protocol 283;
   check:privacy clean. E2E journeys 22, 23 and 28: 11 of 11.
+
+### 9.45 Session windows: the third review's findings
+
+A third round of three skeptics reviewed the fixes of §9.44; 7 findings were upheld by at least two, two pairs naming the same defect,
+so 5 distinct fixes. Each is its own commit on `session-windows`, with its docs and a test broken on purpose until it failed:
+
+- **A session archived from a phone while out still offered [Move back here] in the main window** (low; two findings). The main
+  window's route stays on the card, and `windows.dock` never looked at `gone`: it closed the window again, its page asked again, and the
+  refusal became a "…and it comes back here" notice that nothing honoured. `dock` now answers `{}` for a gone session without closing
+  anything, and the card of a popped session that is gone says "“<title>” is no longer open in MuxCode" with [Show window] only (§6);
+  `moveBackHere` says nothing for it.
+- **A gone session's window still acted on the session** from Session › Switch Account… (⌘⇧A), Interrupt and Rename…, and ⌘W closed
+  (or asked about, out of sight) a file of the Files tab the gone card hides (low; two findings). The three items are greyed with the
+  Move Back items (`AppMenuOptions.sessionGone`), and the page acts on nothing of a gone session (`ownSessionGone`: no switcher, no
+  Interrupt or Rename, Close Tab closes the window, which still asks about its edits).
+- **⌘Q in the main window that a session window elsewhere called off did nothing visible** (medium). A session window the quit asked
+  that refuses while it is not the key window now has the main window told (`window.quitRefused`, a new desktop-only event, dropped
+  for phones): "“<title>” has unsaved edits in its window" · "Save or discard them there, then quit again." · Show window
+  (`sayWindowAsks`, shared with [Move back here]). Nothing is raised. Journey 23 sees it after its Cancel.
+- **Computer control's Stop sent what was queued** as the next turn, which could ask for the Mac again and be granted with no card in
+  bypass mode or by a rule (medium). Its interrupt is `holdQueue` now (services.ts), the phone's `computer.stop` included; the phone's
+  composer Stop stays a plain interrupt.
+- **DESIGN §6.20 Quitting and §5.10 described main-window re-makes the two-pass quit cannot produce** (low): a called-off quit makes the
+  main window again only when the owner closed it by hand while a session window asked, or when it was closed before the quit and
+  sessions came back.
+- Contracts that changed: `windows.dock` answers `{}` for a gone session; `AppMenuOptions.sessionGone` greys Switch Account…, Interrupt
+  and Rename… too; `ManagedWindow.isFocused`; the MuxEvent `window.quitRefused` (33 event types; the protocol's `MUX_EVENT_TYPES` and
+  `filterEvent`); ComputerService's `interrupt` holds the queue. No REMOTE policy changes.
+- **Left for the owner at the Mac** (`designs/exports/popout/build/owner-checklist.md`, section "Review round 3"): ⌘Q from the main
+  window with a dirty session window on another desktop (the toast, then Show window), a phone archiving a popped session whose window
+  has an unsaved edit (the main window's card), a gone window's Session menu and ⌘W, and a computer-control Stop with a message queued;
+  still the phase-0 spike.
+- Results: typecheck at every commit; the desktop suite at every commit, 5,024 of 5,025 at the last fix (the installed-Chrome spec
+  `interactive.test.ts` C2–C4, as on the branch point); protocol 283; mobile 417 (after the event was added); check:privacy clean. E2E
+  journeys 22, 23 and 28: 11 of 11.
