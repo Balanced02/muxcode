@@ -19,6 +19,7 @@ import { hasBridge } from './api';
 import { installDropGuard } from './dropGuard';
 import { connectMenuActions } from './menuActions';
 import { parseHash, routeConversationId, routeProjectId, subscribeLocation, type Route } from './router';
+import { startSessionHandover } from './sessionHandover';
 import { installGlobalShortcuts, setNativeMenuShortcuts } from './shortcuts';
 
 /** Apply one MuxEvent to the foundation stores. Session/git/terminal events are handled by their own views/stores. */
@@ -171,6 +172,8 @@ export function startApp(): () => void {
   const cleanups: (() => void)[] = [];
 
   cleanups.push(connectStoreEvents());
+  // Session windows (§5.10): forget what left this window, take over what waits for it (at boot and on every windows.changed).
+  cleanups.push(startSessionHandover());
 
   cleanups.push(subscribeLocation((loc) => {
     useUiStore.getState().setLocation(loc);

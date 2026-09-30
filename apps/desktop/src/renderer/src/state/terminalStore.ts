@@ -7,14 +7,23 @@
 // briefly and replayed once the id is known. ARCHITECTURE §5.9 (TerminalManager), §4 (terminal.* IPC).
 // Shells are not kept forever: a shell of a session that no view shows and nobody used (no input, no output) for
 // IDLE_TERMINAL_CLOSE_MS is closed by sweepIdleTerminals (every minute), so browsing sessions does not pile up login shells.
+//
+// Session windows (§5.10, §6.2): a session's terminals follow it between windows. The window it leaves forgets them (forget: nothing is
+// closed; main has parked them), and the window that holds it next takes them over (adopt, pulled and idempotent): each comes with its
+// screen as main's mirror serialised it and the offset of the output that screen holds, so a terminal.data at or below that offset is
+// already on screen and is dropped (or cut where it straddles it). While the snapshot is being parsed the new xterm's own replies (to a
+// DA, DSR or colour query the snapshot replays) are dropped, never written into the pty (`replaying`). Exited tabs come back as exited,
+// with their last screen and exit line; a TUI's usage-limit banner comes back unless the owner had dismissed it. A tab's pty is named by
+// `lastTerminalId` after it exits, so closing an exited tab drops main's tombstone of it (and it does not come back on the next move).
 
 import { create } from 'zustand';
 import type { MuxEvent } from '@shared/ipc';
 import type { LimitBlock, TerminalKind } from '@shared/models';
-import { IDLE_TERMINAL_CLOSE_MS } from '@shared/sessionWindows';
+import { IDLE_TERMINAL_CLOSE_MS, type AdoptedTerminal, type SessionCarry } from '@shared/sessionWindows';
 import { api, errorMessage } from '../lib/api';
 import { onMuxEvent } from '../lib/events';
 import { routeConversationId } from '../lib/router';
+import { isSessionWindow } from '../lib/windowMode';
 import { useUiStore } from './uiStore';
 
 export type TerminalStatus = 'opening' | 'running' | 'exited' | 'error';
@@ -29,12 +38,16 @@ export interface TerminalSession {
   label: string;
   /** The live pty; undefined while opening, after exit or after a failed open. */
   terminalId?: string;
+  /** The pty this tab last had, kept after it exits: the exited tab's tombstone in main (closing the tab drops it; the carry names it). */
+  lastTerminalId?: string;
   status: TerminalStatus;
   /** terminal.exit code; null when the process died from a signal. */
   exitCode?: number | null;
   error?: string;
   /** terminal.limit (claude kind): the account hit a usage limit inside the TUI. Cleared by dismissLimit / reopen. */
   limit?: LimitBlock;
+  /** The owner dismissed the limit banner: it stays dismissed when the tab moves to another window (the carry says so). */
+  limitDismissed?: boolean;
   openedAt: number;
 }
 
@@ -59,7 +72,8 @@ export interface TerminalHost {
 
 /** Output sink for one session: the xterm instance (or a test fake). */
 export interface TerminalScreen {
-  write(data: string): void;
+  /** `parsed` runs once the screen has parsed `data` (xterm's write callback), before anything written after it. */
+  write(data: string, parsed?: () => void): void;
   dispose(): void;
 }
 
@@ -98,12 +112,30 @@ export interface TerminalState {
   dismissLimit(key: string): void;
   /** terminal.data / terminal.exit / terminal.limit. Other events are ignored. */
   applyEvent(e: MuxEvent): void;
+  /**
+   * Takes over the session's terminals that wait for this window (terminal.adopt; §5.10 session windows): parked when the session left
+   * another window, or exited there (tombstones). Idempotent, and one call at a time per session (a second caller shares the first's):
+   * resolves the keys of the tabs it added, in the order main listed them. [] when nothing waits, or this window does not hold the
+   * session. `layout` (the carry's terminal part) puts the tabs back in the order they had, with their labels, the failed tabs no pty
+   * ever backed, the active and split tabs, and the banners the owner had dismissed.
+   */
+  adopt(conversationId: string, layout?: TerminalLayout): Promise<string[]>;
+  /**
+   * The session left this window (its terminals are parked in main for the window that holds it now): drops its tabs, screens and
+   * buffers without closing a single pty.
+   */
+  forget(conversationId: string): void;
+  /** The session's tabs as the carry names them (`CarriedTerminalTab`), with the active and split tab. */
+  layoutOf(conversationId: string): TerminalLayout | undefined;
 
   registerHost(conversationId: string, variant: TerminalVariant): string;
   unregisterHost(conversationId: string, hostId: string): void;
   /** "Show here": this view takes the terminals from another mounted view. */
   claimHost(conversationId: string, hostId: string): void;
 }
+
+/** A session's terminal tabs between windows: the carry's `terminal` part (@shared/sessionWindows), without the dock state. */
+export type TerminalLayout = Omit<NonNullable<SessionCarry['terminal']>, 'dockOpen'>;
 
 export const DEFAULT_TERMINAL_SIZE = { cols: 80, rows: 24 } as const;
 /** Output kept for a session whose screen is not attached yet (bytes, oldest chunks dropped first). */
@@ -156,6 +188,16 @@ const closedIds = new Set<string>();
 const lastActivity = new Map<string, number>();
 /** conversationId -> when a view last showed its terminals (set on mount and unmount of a TerminalView). */
 const lastSeen = new Map<string, number>();
+/** Session key -> the adopted screen, written first when its screen attaches. */
+const snapshots = new Map<string, string>();
+/** Session keys whose screen is still parsing an adopted snapshot: its own replies are dropped, never sent to the pty. */
+const replaying = new Set<string>();
+/** Adopted terminal id -> the offset its snapshot holds output up to: terminal.data at or below it is already on screen. */
+const replayedTo = new Map<string, number>();
+/** Session keys whose next resize is sent even when the size is unchanged: the new owner's first resize repaints the program (§5.9). */
+const forceResize = new Set<string>();
+/** Adoptions in flight, by conversation. */
+const adopting = new Map<string, Promise<string[]>>();
 let detachEvents: (() => void) | null = null;
 
 function touch(key: string, now = Date.now()): void {
@@ -176,9 +218,13 @@ function output(key: string, data: string): void {
   pending.set(key, buf);
 }
 
-/** Attach the output sink of a session; buffered output is written first. Returns a detach function. */
+/** Attach the output sink of a session; an adopted snapshot, then buffered output, are written first. Returns a detach function. */
 export function attachScreen(key: string, screen: TerminalScreen): () => void {
   screens.set(key, screen);
+  const snapshot = snapshots.get(key);
+  snapshots.delete(key);
+  // The snapshot replays the program's queries too: until the screen has parsed it, what the screen answers goes nowhere (`replaying`).
+  if (snapshot !== undefined) screen.write(snapshot, () => void replaying.delete(key));
   const buf = pending.get(key);
   pending.delete(key);
   if (buf) for (const chunk of buf.chunks) screen.write(chunk);
@@ -216,7 +262,10 @@ function ensureEvents(): void {
   const off = onMuxEvent((e) => useTerminalStore.getState().applyEvent(e));
   // A reload or a closed window drops this store, but the ptys live in main: close them, or a claude terminal would keep the
   // session's single-writer lock (ARCHITECTURE §0 rule 6) with no view left to close it. Best effort (the IPC is not awaited).
+  // Not in a session window: main parks its terminals when its page goes, for the window that holds the session next (§5.10), and a
+  // close sent now would kill the very shells the session takes back with it.
   const onPageHide = () => {
+    if (isSessionWindow()) return;
     for (const s of Object.values(useTerminalStore.getState().sessions)) {
       if (s.terminalId) api.terminal.close(s.terminalId).catch(() => undefined);
     }
@@ -250,6 +299,34 @@ export async function sweepIdleTerminals(now: number = Date.now()): Promise<stri
 
 const clampDim = (n: number) => Math.max(1, Math.min(2000, Math.round(Number.isFinite(n) ? n : 1)));
 
+/** The part of a terminal.data chunk that is not on screen yet, after an adopted snapshot (undefined: all of it is). */
+function afterSnapshot(e: Extract<MuxEvent, { type: 'terminal.data' }>): string | undefined {
+  const to = replayedTo.get(e.terminalId);
+  if (to === undefined || e.offset === undefined) return e.data;
+  if (e.offset <= to) return undefined;
+  replayedTo.delete(e.terminalId);   // output arrives in order: everything from here on is new
+  const start = e.offset - e.data.length;
+  return start >= to ? e.data : e.data.slice(to - start);
+}
+
+/** Drops everything this store keeps for one session key, without touching its pty. */
+function dropLocal(key: string): void {
+  const screen = screens.get(key);
+  screens.delete(key);
+  pending.delete(key);
+  sizes.delete(key);
+  startSeq.delete(key);
+  lastActivity.delete(key);
+  snapshots.delete(key);
+  replaying.delete(key);
+  forceResize.delete(key);
+  try {
+    screen?.dispose();
+  } catch (err) {
+    console.warn('[terminal] screen dispose failed', err);
+  }
+}
+
 export const useTerminalStore = create<TerminalState>()((set, get) => {
   const patchSession = (key: string, p: Partial<TerminalSession>) => {
     const s = get().sessions[key];
@@ -262,6 +339,117 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     set({ groups });
   };
 
+  /** Takes a tab out of its group (the next one becomes active) and drops the session and its screen; never closes its pty. */
+  const removeTab = (key: string) => {
+    const s = get().sessions[key];
+    if (!s) return;
+    const sessions = { ...get().sessions };
+    delete sessions[key];
+    set({ sessions });
+    const g = get().groups[s.conversationId];
+    if (g) {
+      const i = g.tabs.indexOf(key);
+      const tabs = g.tabs.filter((k) => k !== key);
+      let { active, split } = g;
+      if (split === key) split = undefined;
+      if (active === key) {
+        active = split ?? tabs[Math.min(Math.max(i, 0), tabs.length - 1)];
+        if (split === active) split = undefined;
+      }
+      patchGroup(s.conversationId, tabs.length ? { ...g, tabs, active, split } : undefined);
+    }
+    if (s.terminalId && byTerminalId.get(s.terminalId) === key) byTerminalId.delete(s.terminalId);
+    dropLocal(key);
+  };
+
+  /** One terminal taken over (adopt): a new tab with its screen, running or exited. undefined when this window already shows it. */
+  const adoptOne = (conversationId: string, t: AdoptedTerminal): string | undefined => {
+    if (!t || typeof t.terminalId !== 'string' || typeof t.snapshot !== 'string') return undefined;
+    const id = t.terminalId;
+    const here = Object.values(get().sessions).some((x) => x.terminalId === id || x.lastTerminalId === id);
+    if (here) return undefined;
+    const key = `term-${++keySeq}`;
+    const group = get().groups[conversationId];
+    const kind = t.kind === 'claude' ? 'claude' : 'shell';
+    const sameKind = (group?.tabs ?? []).filter((k) => get().sessions[k]?.kind === kind).length;
+    const exited = t.exited !== undefined;
+    const session: TerminalSession = {
+      key, conversationId, kind, label: t.label ?? (sameKind ? `${terminalKindLabel(kind)} ${sameKind + 1}` : terminalKindLabel(kind)),
+      lastTerminalId: id, status: exited ? 'exited' : 'running', openedAt: Date.now(),
+      ...(exited ? { exitCode: t.exited!.exitCode } : { terminalId: id }),
+      ...(t.limit ? { limit: t.limit } : {}),
+    };
+    sizes.set(key, { cols: clampDim(t.cols), rows: clampDim(t.rows) });
+    closedIds.delete(id);
+    const held = orphans.get(id);
+    orphans.delete(id);
+    if (exited) {
+      snapshots.set(key, t.snapshot + exitLine(t.exited!.exitCode));
+      rememberClosed(id);   // it has ended: a stray event for it is nothing to show
+    } else {
+      snapshots.set(key, t.snapshot);
+      replaying.add(key);
+      replayedTo.set(id, Number.isFinite(t.offset) ? t.offset : 0);
+      forceResize.add(key);
+      byTerminalId.set(id, key);
+    }
+    touch(key);
+    set({ sessions: { ...get().sessions, [key]: session } });
+    const g = get().groups[conversationId] ?? { conversationId, tabs: [] };
+    patchGroup(conversationId, { ...g, tabs: [...g.tabs, key], active: g.active ?? key });
+    // Output and an exit main sent after the handover but before this reply: at or below the snapshot's offset it is already on screen.
+    if (!exited) for (const e of held ?? []) get().applyEvent(e);
+    return key;
+  };
+
+  /**
+   * Puts a session's tabs back as the carry names them: the order, the labels, the dismissed banners, the failed tabs no pty backed, the
+   * active and split tab. A tab the carry names that did not come back is skipped; a tab it does not name stays, after the named ones.
+   */
+  const applyLayout = (conversationId: string, layout: TerminalLayout) => {
+    if (!layout || !Array.isArray(layout.tabs)) return;
+    const g = get().groups[conversationId] ?? { conversationId, tabs: [] };
+    const here = g.tabs.map((k) => get().sessions[k]).filter((x): x is TerminalSession => !!x);
+    const byId = new Map<string, TerminalSession>();
+    for (const x of here) for (const id of [x.terminalId, x.lastTerminalId]) if (id) byId.set(id, x);
+    const sessions = { ...get().sessions };
+    const order: string[] = [];
+    const at: (string | undefined)[] = [];
+    for (const tab of layout.tabs) {
+      if ('terminalId' in tab.ref) {
+        const x = byId.get(tab.ref.terminalId);
+        if (!x || order.includes(x.key)) {
+          at.push(undefined);
+          continue;
+        }
+        order.push(x.key);
+        at.push(x.key);
+        sessions[x.key] = {
+          ...sessions[x.key]!,
+          ...(tab.label ? { label: tab.label } : {}),
+          ...(tab.limitDismissed ? { limit: undefined, limitDismissed: true } : {}),
+        };
+      } else {
+        // A tab whose open failed in the other window: no pty ever backed it, so it comes back as it was, with its error and Reopen.
+        const key = `term-${++keySeq}`;
+        const label = tab.label ?? tab.ref.local.label;
+        sessions[key] = {
+          key, conversationId, kind: /^claude(\s|$)/.test(label) ? 'claude' : 'shell', label, status: 'error', openedAt: Date.now(),
+          ...(tab.ref.local.error ? { error: tab.ref.local.error } : {}),
+        };
+        order.push(key);
+        at.push(key);
+      }
+    }
+    const tabs = [...order, ...g.tabs.filter((k) => !order.includes(k))];
+    if (tabs.length === 0) return;
+    const pick = (i: number | undefined) => (i !== undefined ? at[i] : undefined);
+    const active = pick(layout.active) ?? (g.active && tabs.includes(g.active) ? g.active : tabs[0]);
+    const split = pick(layout.split);
+    set({ sessions });
+    patchGroup(conversationId, { conversationId, tabs, active, ...(split && split !== active ? { split } : {}) });
+  };
+
   const start = async (key: string) => {
     const s = get().sessions[key];
     if (!s) return;
@@ -271,7 +459,13 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     const size = terminalSize(key);
     patchSession(key, { status: 'opening', terminalId: undefined, exitCode: undefined, error: undefined, limit: undefined });
     try {
-      const { terminalId } = await api.terminal.open(s.conversationId, { cols: size.cols, rows: size.rows, kind: s.kind });
+      const { terminalId, moved } = await api.terminal.open(s.conversationId, { cols: size.cols, rows: size.rows, kind: s.kind });
+      if (moved) {
+        // The session left this window while the pty (or the TUI) started: main parked it for the window that holds the session now,
+        // which takes it over. This tab goes, and nothing is closed (§5.10 session windows).
+        if (get().sessions[key] && startSeq.get(key) === seq) removeTab(key);
+        return;
+      }
       if (!get().sessions[key] || startSeq.get(key) !== seq) {
         // Closed (or restarted) while the open was in flight: the new pty has no view.
         rememberClosed(terminalId);
@@ -279,7 +473,7 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
         return;
       }
       byTerminalId.set(terminalId, key);
-      patchSession(key, { terminalId, status: 'running' });
+      patchSession(key, { terminalId, lastTerminalId: terminalId, status: 'running' });
       const now = terminalSize(key);
       if (now.cols !== size.cols || now.rows !== size.rows) api.terminal.resize(terminalId, now.cols, now.rows).catch(() => undefined);
       const held = orphans.get(terminalId);
@@ -323,6 +517,8 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     async reopen(key) {
       const s = get().sessions[key];
       if (!s || s.status === 'running' || s.status === 'opening') return;
+      // The exited pty's tombstone in main goes: this tab has a new pty now, and the old one must not come back as a tab of its own.
+      if (s.status === 'exited' && s.lastTerminalId) api.terminal.close(s.lastTerminalId).catch(() => undefined);
       output(key, '\x1b[?25h\r\n');
       await start(key);
     },
@@ -331,36 +527,17 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
       const s = get().sessions[key];
       if (!s) return;
       startSeq.set(key, (startSeq.get(key) ?? 0) + 1);   // an open still in flight closes its pty when it lands
-      const sessions = { ...get().sessions };
-      delete sessions[key];
-      set({ sessions });
-      const g = get().groups[s.conversationId];
-      if (g) {
-        const i = g.tabs.indexOf(key);
-        const tabs = g.tabs.filter((k) => k !== key);
-        let { active, split } = g;
-        if (split === key) split = undefined;
-        if (active === key) {
-          active = split ?? tabs[Math.min(Math.max(i, 0), tabs.length - 1)];
-          if (split === active) split = undefined;
-        }
-        patchGroup(s.conversationId, tabs.length ? { ...g, tabs, active, split } : undefined);
-      }
-      const screen = screens.get(key);
-      screens.delete(key);
-      pending.delete(key);
-      sizes.delete(key);
-      startSeq.delete(key);
-      lastActivity.delete(key);
-      try {
-        screen?.dispose();
-      } catch (err) {
-        console.warn('[terminal] screen dispose failed', err);
-      }
-      if (s.terminalId) {
-        byTerminalId.delete(s.terminalId);
-        rememberClosed(s.terminalId);
-        await api.terminal.close(s.terminalId).catch((err) => console.warn('[terminal] close failed', errorMessage(err)));
+      const terminalId = s.terminalId;
+      if (terminalId) byTerminalId.delete(terminalId);
+      removeTab(key);   // the session is gone, so an open still in flight closes its pty when it lands
+      if (terminalId) {
+        rememberClosed(terminalId);
+        await api.terminal.close(terminalId).catch((err) => console.warn('[terminal] close failed', errorMessage(err)));
+      } else if (s.status === 'exited' && s.lastTerminalId) {
+        // An exited tab: main keeps its last screen as a tombstone until the tab is closed (§5.9). Closing it drops it, so it never comes
+        // back as a tab when the session moves to another window.
+        rememberClosed(s.lastTerminalId);
+        await api.terminal.close(s.lastTerminalId).catch(() => undefined);
       }
     },
 
@@ -372,6 +549,7 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     write(key, data) {
       const s = get().sessions[key];
       if (!s || s.status !== 'running' || !s.terminalId || !data) return;
+      if (replaying.has(key)) return;   // the screen answering a query in an adopted snapshot: the program asked that long ago
       touch(key);
       api.terminal.write(s.terminalId, data).catch(() => undefined);
     },
@@ -379,9 +557,10 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     resize(key, cols, rows) {
       const next = { cols: clampDim(cols), rows: clampDim(rows) };
       const prev = sizes.get(key);
-      if (prev && prev.cols === next.cols && prev.rows === next.rows) return;
+      if (prev && prev.cols === next.cols && prev.rows === next.rows && !forceResize.has(key)) return;
       if (!get().sessions[key]) return;
       sizes.set(key, next);
+      forceResize.delete(key);
       const s = get().sessions[key]!;
       if (s.status === 'running' && s.terminalId) api.terminal.resize(s.terminalId, next.cols, next.rows).catch(() => undefined);
     },
@@ -414,7 +593,7 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     },
 
     dismissLimit(key) {
-      if (get().sessions[key]?.limit) patchSession(key, { limit: undefined });
+      if (get().sessions[key]?.limit) patchSession(key, { limit: undefined, limitDismissed: true });
     },
 
     applyEvent(e) {
@@ -425,19 +604,93 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
         return;
       }
       switch (e.type) {
-        case 'terminal.data':
-          output(key, e.data);
+        case 'terminal.data': {
+          const data = afterSnapshot(e);
+          if (data) output(key, data);
           return;
+        }
         case 'terminal.exit':
           byTerminalId.delete(e.terminalId);
           rememberClosed(e.terminalId);
+          replayedTo.delete(e.terminalId);
           patchSession(key, { status: 'exited', exitCode: e.exitCode, terminalId: undefined });
           output(key, exitLine(e.exitCode));
           return;
         case 'terminal.limit':
-          patchSession(key, { limit: e.block });
+          patchSession(key, { limit: e.block, limitDismissed: undefined });
           return;
       }
+    },
+
+    adopt(conversationId, layout) {
+      const inFlight = adopting.get(conversationId);
+      if (inFlight) return inFlight.then(async (keys) => {
+        if (layout) applyLayout(conversationId, layout);
+        return keys;
+      });
+      const run = (async () => {
+        ensureEvents();
+        let adopted: AdoptedTerminal[];
+        try {
+          adopted = await api.terminal.adopt(conversationId);
+        } catch {
+          adopted = [];   // another window holds the session, or an older main: nothing to take over
+        }
+        const keys: string[] = [];
+        for (const t of Array.isArray(adopted) ? adopted : []) {
+          const key = adoptOne(conversationId, t);
+          if (key) keys.push(key);
+        }
+        if (layout) applyLayout(conversationId, layout);
+        return keys;
+      })();
+      adopting.set(conversationId, run);
+      return run.finally(() => {
+        if (adopting.get(conversationId) === run) adopting.delete(conversationId);
+      });
+    },
+
+    forget(conversationId) {
+      const keys = Object.values(get().sessions).filter((s) => s.conversationId === conversationId).map((s) => s.key);
+      if (keys.length === 0 && !get().groups[conversationId]) return;
+      const sessions = { ...get().sessions };
+      for (const key of keys) {
+        const s = sessions[key]!;
+        delete sessions[key];
+        for (const id of [s.terminalId, s.lastTerminalId]) {
+          if (id && byTerminalId.get(id) === key) byTerminalId.delete(id);
+          if (id) {
+            orphans.delete(id);
+            replayedTo.delete(id);
+          }
+        }
+        dropLocal(key);
+      }
+      const groups = { ...get().groups };
+      delete groups[conversationId];
+      set({ sessions, groups });
+    },
+
+    layoutOf(conversationId) {
+      const g = get().groups[conversationId];
+      if (!g) return undefined;
+      const tabs: TerminalLayout['tabs'] = [];
+      const index = new Map<string, number>();
+      for (const key of g.tabs) {
+        const s = get().sessions[key];
+        if (!s) continue;
+        const id = s.terminalId ?? s.lastTerminalId;
+        const ref: TerminalLayout['tabs'][number]['ref'] | undefined = id
+          ? { terminalId: id }
+          : s.status === 'error' ? { local: { label: s.label, ...(s.error ? { error: s.error } : {}) } } : undefined;
+        if (!ref) continue;   // still opening: its pty is not known yet (main parks it when it lands, and the host takes it over)
+        index.set(key, tabs.length);
+        tabs.push({ ref, label: s.label, ...(s.limitDismissed ? { limitDismissed: true } : {}) });
+      }
+      if (tabs.length === 0) return undefined;
+      const active = g.active !== undefined ? index.get(g.active) : undefined;
+      const split = g.split !== undefined ? index.get(g.split) : undefined;
+      return { tabs, ...(active !== undefined ? { active } : {}), ...(split !== undefined ? { split } : {}) };
     },
 
     registerHost(conversationId, variant) {
@@ -482,6 +735,11 @@ export function resetTerminalStoreForTests(): void {
   closedIds.clear();
   lastActivity.clear();
   lastSeen.clear();
+  snapshots.clear();
+  replaying.clear();
+  replayedTo.clear();
+  forceResize.clear();
+  adopting.clear();
   detachEvents?.();
   detachEvents = null;
   useTerminalStore.setState({ sessions: {}, groups: {}, hosts: {} });

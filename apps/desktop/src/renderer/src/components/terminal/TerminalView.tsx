@@ -83,40 +83,57 @@ export function TerminalView({ conversationId, kind, variant }: TerminalViewProp
   // Once this view renders the terminals: make sure there is something to show. The dock's automatic shell stays unfocused
   // (keys typed for the composer must never reach a shell) and starts lazily (DOCK_SHELL_START_DELAY_MS, window visible); the
   // Terminal tab and the Claude TUI were asked for, so they start at once and take focus.
+  // Before anything opens, the terminals waiting for this window are taken over (terminal.adopt, §5.10 session windows): a session that
+  // came here from another window brings its shells and its Claude TUI with it, and the dock must not start a second shell beside them,
+  // nor the Claude view a second TUI (main would refuse it).
   const autoOpened = useRef<string | null>(null);
   const [autoStarting, setAutoStarting] = useState(false);
   useEffect(() => {
     if (!isOwner || autoOpened.current === conversationId) return;
-    const focus = variant === 'tab' || kind === 'claude';
-    const existing = selectGroupSessions(useTerminalStore.getState(), conversationId);
-    if (variant === 'dock' && kind === 'shell' && existing.length === 0) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const doc = typeof document === 'undefined' ? undefined : document;
-      const arm = () => {
-        if (timer !== undefined || doc?.visibilityState === 'hidden') return;
-        timer = setTimeout(() => {
+    let cancelled = false;
+    let stopTimer: (() => void) | undefined;
+    const autoOpen = (): (() => void) | undefined => {
+      const focus = variant === 'tab' || kind === 'claude';
+      const existing = selectGroupSessions(useTerminalStore.getState(), conversationId);
+      if (variant === 'dock' && kind === 'shell' && existing.length === 0) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const doc = typeof document === 'undefined' ? undefined : document;
+        const arm = () => {
+          if (timer !== undefined || doc?.visibilityState === 'hidden') return;
+          timer = setTimeout(() => {
+            doc?.removeEventListener('visibilitychange', arm);
+            autoOpened.current = conversationId;
+            setAutoStarting(false);
+            if (selectGroupSessions(useTerminalStore.getState(), conversationId).length === 0) void openTerminal('shell', false);
+          }, DOCK_SHELL_START_DELAY_MS);
+        };
+        setAutoStarting(true);
+        doc?.addEventListener('visibilitychange', arm);
+        arm();
+        return () => {
+          clearTimeout(timer);
           doc?.removeEventListener('visibilitychange', arm);
-          autoOpened.current = conversationId;
-          setAutoStarting(false);
-          if (selectGroupSessions(useTerminalStore.getState(), conversationId).length === 0) void openTerminal('shell', false);
-        }, DOCK_SHELL_START_DELAY_MS);
-      };
-      setAutoStarting(true);
-      doc?.addEventListener('visibilitychange', arm);
-      arm();
-      return () => {
-        clearTimeout(timer);
-        doc?.removeEventListener('visibilitychange', arm);
-        setAutoStarting(false);
-      };
-    }
-    autoOpened.current = conversationId;
-    if (kind === 'claude') void openTerminal('claude', focus);
-    else if (existing.length === 0) void openTerminal('shell', focus);
-    else if (focus) {
-      const g = useTerminalStore.getState().groups[conversationId];
-      focusTerminal(g?.active ?? existing[0]!.key);
-    }
+        };
+      }
+      autoOpened.current = conversationId;
+      setAutoStarting(false);
+      if (kind === 'claude') void openTerminal('claude', focus);
+      else if (existing.length === 0) void openTerminal('shell', focus);
+      else if (focus) {
+        const g = useTerminalStore.getState().groups[conversationId];
+        focusTerminal(g?.active ?? existing[0]!.key);
+      }
+      return undefined;
+    };
+    setAutoStarting(true);
+    void useTerminalStore.getState().adopt(conversationId).then(() => {
+      if (!cancelled) stopTimer = autoOpen();
+    });
+    return () => {
+      cancelled = true;
+      stopTimer?.();
+      setAutoStarting(false);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOwner, conversationId, kind, variant]);
 

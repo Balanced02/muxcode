@@ -6815,7 +6815,23 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     - Only one mounted `TerminalView` renders a conversation's terminals. The Terminal tab wins over the dock, and "Show here" claims them.
     - The xterm instances live in `components/terminal/xtermScreens.ts`, and their DOM moves between views. `close` disposes one; an unmounted view only detaches it.
     - The dock's automatic shell never takes keyboard focus (typing meant for the composer must not reach a shell); the Terminal tab and explicit actions do.
-    - On `pagehide` the store closes every live pty, so a reload never leaves a `claude` terminal holding the session's writer lock.
+    - On `pagehide` the main window's store closes every live pty, so a reload never leaves a `claude` terminal holding the session's
+      writer lock. A session window's closes nothing: main parks its terminals when its page goes (§5.10), for the window that holds the
+      session next.
+    - Session windows (§5.10, §6.2): `adopt(conversationId, layout?)` takes over what waits for this window (`terminal.adopt`; one call at
+      a time per session, idempotent, [] when another window holds it). Each `AdoptedTerminal` becomes a tab: running, or exited with its
+      last screen and `exitLine`; its `limit` restores the banner. Its snapshot is written first when its screen attaches
+      (`TerminalScreen.write(data, parsed?)`: xterm's write callback), and while the screen parses it the store drops what the screen
+      answers (`replaying`: a DA, DSR or colour query in the snapshot must not reach the pty). `terminal.data` at or below the snapshot's
+      `offset` is dropped, one that straddles it is cut (`offset - data.length` is its start), and events that arrived before the reply
+      (orphans) go through the same filter. Its first `resize` is sent even when the size is unchanged, so main's repaint nudge runs
+      (§5.9); the xterm is created at the adopted size. `layout` (the carry's `terminal`) restores the tab order, labels, dismissed banners,
+      the failed tabs no pty backed (`{ local }`) and the active and split tab; `layoutOf(conversationId)` builds it. `forget(conversationId)`
+      drops a session's tabs, screens and buffers and closes nothing. `terminal.open` answering `moved: true` drops the opening tab.
+      `lastTerminalId` names a tab's pty after it exits: `close` on an exited tab and `reopen` send `terminal.close(lastTerminalId)`, which
+      drops main's tombstone of it, so a closed exited tab never comes back when the session moves. `dismissLimit` sets `limitDismissed`.
+    - `TerminalView` takes over (`adopt`) before its automatic open: the dock's lazy shell, the Terminal tab's shell and the Claude view's
+      TUI open only if nothing came back (a quiet placeholder meanwhile).
     - Login shells are started and kept only for sessions someone uses: the dock (`TerminalView` variant `dock`, kind `shell`) starts its
       automatic shell after `DOCK_SHELL_START_DELAY_MS` (400 ms) on screen with the window visible (a quiet placeholder meanwhile; clicking
       through sessions starts none); the Terminal tab and the Claude TUI start at once. `sweepIdleTerminals(now?)` (every
@@ -7519,6 +7535,11 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   what the palette's context, `openSwitcher`'s default and the menu's Interrupt / Rename / Close Tab act on, and `lib/back.ts`
   `routeUsable` is false for a session another window holds (Back skips it). A unit test pins that nothing in the renderer but
   `lib/router.ts` writes `location.hash` (or pushes history), so the gate has one door.
+- **Terminals follow the session** (`lib/sessionHandover.ts`, started by bootstrap). On every `windowsStore` change (so at boot and on
+  each `windows.changed`) it forgets the terminals of every session this window no longer holds (`terminalStore.forget`: nothing is
+  closed, main parked them) and takes over every `handover` id this window holds (`takeOver(id)` → `terminalStore.adopt`, one at a time
+  per session). A session window also takes its own session over once at boot whether or not main lists it (its page may be a reload of
+  the window that held it). The terminalStore rules are in §6.1 (terminalStore).
 - **`NeedYouPill`** (`useNeedsYou(exclude)`): `buildInbox`'s Needs you section over the summaries and this window's live states, less the
   window's own session, re-read every 15 s. "N need you" (compact: N) opens a list: status mark, title, project, `needLine` ("Wants to
   run npm test", "Asked a question · 11m", "Has a plan ready", "Hit a usage limit", "Stopped with an error"), account monogram, and where

@@ -1762,6 +1762,12 @@ carries a line of explanation. This section grows as each part is built; what is
   that may switch your desktop — and **[Move back here]** (secondary) closes that window the guarded way, putting the session back here;
   when it waits on you the footer ends with "Answer it in its window". ⌘1–7 do nothing on the card, Back and ⌘[ skip the session, and
   the palette's session commands, Interrupt, Rename and the account switcher's default never act on it.
+- **Terminals go with it.** Its shells and its Claude TUI keep running as it moves, in either direction: the window it lands in shows
+  each one's screen as it was (a full-screen program such as vim or less included, with its keys and paste mode), then carries on from
+  there. A moved terminal keeps its last 1500 lines of scrollback (a terminal that stays in one window keeps 5000). Exited and failed tabs
+  come back as they were, with their output and "Process exited with code 1", and a Claude TUI's usage-limit banner comes back unless you
+  had dismissed it; the tab order, the split and the active tab stay. Closing an exited tab lets it go for good (it does not return on
+  the next move).
 - **Gone.** A session archived or deleted while it is out, when its window stays open (it had unsaved edits), shows an empty state in
   place of the session: an archive glyph, "This session was archived", "“Fix flaky login test” was archived while it was out here. It’s
   in Settings › Storage › Archived, where you can restore it.", **[Close window]** (primary) and **[Open Archived]** (ghost, opens

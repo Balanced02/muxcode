@@ -6,7 +6,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
 import { useAppStore, type ResolvedTheme } from '../../state/appStore';
-import { attachScreen, useTerminalStore } from '../../state/terminalStore';
+import { attachScreen, terminalSize, useTerminalStore } from '../../state/terminalStore';
 
 export const TERMINAL_FONT_FAMILY = '"Geist Mono Variable", ui-monospace, "SF Mono", Menlo, Monaco, monospace';
 export const TERMINAL_FONT_SIZE = 11.5;
@@ -121,7 +121,11 @@ export function whenTerminalFontReady(): Promise<void> {
 
 function createEntry(key: string): Entry {
   const theme = themeNow();
+  // The size the session last had (an adopted terminal's, whose snapshot was laid out at it), until the first fit.
+  const { cols, rows } = terminalSize(key);
   const term = new Terminal({
+    cols,
+    rows,
     fontFamily: TERMINAL_FONT_FAMILY,
     fontSize: TERMINAL_FONT_SIZE,
     lineHeight: TERMINAL_LINE_HEIGHT,
@@ -146,7 +150,7 @@ function createEntry(key: string): Entry {
   const entry: Entry = { term, fit, wrapper, opened: false };
   entries.set(key, entry);
   const detach = attachScreen(key, {
-    write: (data) => term.write(data),
+    write: (data, parsed) => term.write(data, parsed),
     dispose: () => {
       detach();
       entries.delete(key);
