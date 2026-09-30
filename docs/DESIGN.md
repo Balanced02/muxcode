@@ -1851,7 +1851,9 @@ carries a line of explanation. This section grows as each part is built; what is
   changes in this project. They’re saved first, then the session opens in its own window." · the files in mono, bulleted · **[Cancel]**
   **[Save and open in new window]** (primary, the window-with-an-arrow glyph). A save that fails (the file changed on disk, or could
   not be written) keeps the question open and the session where it is; Cancel or Esc moves nothing. The files, saved, go with it.
-- **The edited dot.** The red close button of any MuxCode window shows the edited dot while its Files editor has unsaved edits.
+- **The edited dot.** The red close button of any MuxCode window shows the edited dot while its Files editor has unsaved edits. Each
+  window's dot is its own: edits in a session window mark that window only, and the main window's mark the main window. A window whose
+  page reloads (or crashes and reloads) has lost those edits, and loses the dot with them.
 - **One answer per request.** With a session in its own window, its permission, plan and question cards can be answered there, in the
   main window's Inbox or from a phone; the first answer wins, and the card goes from every window. A window whose answer lost the race
   never shows the card again (only an answer that failed while the request is still waiting brings its card back, to be answered again).

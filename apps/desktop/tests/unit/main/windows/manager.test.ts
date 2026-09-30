@@ -951,6 +951,50 @@ describe('everything else', () => {
     expect(main.calls).not.toContain('edited:true');
   });
 
+  it('the edited dot goes with the page that set it: a reload, a crash or a navigation clears it, in either kind of window', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    const dots = (x: FakeWin) => x.calls.filter((c) => c.startsWith('edited:'));
+
+    // A session window's page reloads (dev ⌘R, a failed load after the first): the page that comes next has nothing unsaved.
+    w.m.binding.setEdited(win.owner, true);
+    win.page('navigate');
+    expect(dots(win)).toEqual(['edited:true', 'edited:false']);
+    win.load();
+    win.page('navigate');   // cleared once: a page that never marked it leaves it alone
+    expect(dots(win)).toEqual(['edited:true', 'edited:false']);
+    w.m.binding.setEdited(win.owner, true);
+    win.page('failLoad');
+    expect(dots(win)).toEqual(['edited:true', 'edited:false', 'edited:true', 'edited:false']);
+
+    // The main window's page crashes with unsaved edits: they are lost, and so is the dot, before its page is reloaded. The session
+    // window's own dot is its own.
+    w.m.binding.setEdited(win.owner, true);
+    w.m.binding.setEdited(main.owner, true);
+    main.page('crash');
+    expect(dots(main)).toEqual(['edited:true', 'edited:false']);
+    expect(dots(win)).toEqual(['edited:true', 'edited:false', 'edited:true', 'edited:false', 'edited:true']);
+    w.advance(500);
+    main.load();
+    main.page('navigate');
+    expect(dots(main)).toEqual(['edited:true', 'edited:false']);
+
+    // The page said so itself: nothing left to clear.
+    w.m.binding.setEdited(main.owner, true);
+    w.m.binding.setEdited(main.owner, false);
+    main.page('navigate');
+    expect(dots(main)).toEqual(['edited:true', 'edited:false', 'edited:true', 'edited:false']);
+
+    // A window that goes is never touched again.
+    const before = dots(win).length;
+    win.close();
+    expect(win.destroyed).toBe(true);
+    expect(dots(win)).toHaveLength(before);
+  });
+
   it('saves each kind of window into its own part before a quit asks', async () => {
     const w = world();
     const main = w.main();

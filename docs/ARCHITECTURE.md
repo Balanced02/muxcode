@@ -4071,7 +4071,11 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   `windows.showMain({ hash, action })` brings main forward and hands it `window.navigate` and a `menu` action. Under NEVER_ACTIVATE a
   window is only shown inactive, never focused. The renderer follows `window.navigate` like any hash (lib/bootstrap.ts: the router parses
   it, and a route it does not know, or onboarding, is not followed); main has already checked it (`sessionRouteHash`, `assertAppRoute`).
-- **`setEdited`** marks the calling window's close button (`setDocumentEdited`); **`hostOwner`** is the registry's.
+- **`setEdited`** marks the calling window's close button (`setDocumentEdited`). The mark is its page's: when that page goes without the
+  window (`pageGone` `navigate`, `failLoad` or `crash` — a reload, an error page, a crashed main window about to reload), its unsaved
+  edits went with it, and the page that comes next starts with none and sends nothing until it has some, so the manager clears the dot
+  of a window it had marked (`edited`, by owner), for either kind of window; one never marked is left alone. **`hostOwner`** is the
+  registry's.
 - **The native menu knows which window it is in** (`menuRoute`, plan §4.7). `index.ts` passes the focused app window's owner
   (`focusedOwner()`: never a snapshot or overlay window; always null under NEVER_ACTIVATE, so a test run's menu actions land on main as
   before) and the manager routes each action:
@@ -7583,7 +7587,8 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   SaveFirstDialog.tsx`, mounted in the main window's overlays) when `editorStore.dirtyTabs()` has any tab of the session's folder: it
   resolves true once `saveAll(cwd)` saved them all (a failed save keeps asking) and false on Cancel, and only then is the carry built
   (the saved files are clean, so they go in `editor.openPaths`). `followEditedDot()` (bootstrap, every window) calls
-  `windows.setEdited(dirty)` when this window's unsaved edits start or stop. `SessionHeader` measures itself: below
+  `windows.setEdited(dirty)` when this window's unsaved edits start or stop; each window's dot is its own editor's, and a page that
+  reloads starts clean (main cleared the dot its last page left, §5.10). `SessionHeader` measures itself: below
   `SESSION_HEADER_NARROW_WIDTH` (640) the agents pill steps aside, and its meta line clips.
 - **`NeedYouPill`** (`useNeedsYou(exclude)`): `buildInbox`'s Needs you section over the summaries and this window's live states, less the
   window's own session, re-read every 15 s. "N need you" (compact: N) opens a list: status mark, title, project, `needLine` ("Wants to

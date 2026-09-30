@@ -248,6 +248,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const gone = new Set<string>();
   /** When the main window's page was last reloaded after a crash (the newest last). */
   const mainReloads: number[] = [];
+  /** Windows whose close button shows the edited dot (setEdited), by owner. */
+  const edited = new Set<string>();
   /** keepDesktopOnClose: the windows kept from taking the focus while a session window closes, by the closing window. */
   const heldFocus = new Map<string, ManagedWindow[]>();
   /** Windows a quit asked to close (their `close` came while it was asking): whenever they go, it was the quit that closed them. */
@@ -258,6 +260,16 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   let mainClosedInAsk = false;
 
   const alive = (w: ManagedWindow | null | undefined): w is ManagedWindow => !!w && !w.isDestroyed();
+
+  /**
+   * The edited dot is its page's (setEdited). A page that goes — reloaded, crashed, navigated, an error page — takes its unsaved edits
+   * with it, and the page that comes next starts with none and says nothing until it has some (the renderer's followEditedDot), so the
+   * dot it left would stay on a window with nothing unsaved: it is cleared here, for either kind of window.
+   */
+  const pageLeft = (win: ManagedWindow, reason: PageGoneReason): void => {
+    if (!edited.delete(win.owner) || reason === 'destroyed' || !alive(win)) return;
+    win.setDocumentEdited(false);
+  };
 
   // ---- events to one window, and windows.changed to all of them ----
 
@@ -334,6 +346,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       },
       pageGone: (reason: PageGoneReason) => {
         loaded.delete(owner());
+        pageLeft(win, reason);
         // Main's own terminals close with its page, as they always have; a session's parked terminals are not main's.
         void deps.services()?.releaseOwner(owner());
         if (reason === 'crash') mainCrashed(win);
@@ -512,6 +525,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       },
       pageGone: (reason: PageGoneReason) => {
         loaded.delete(owner());
+        pageLeft(win, reason);
         if (reason === 'destroyed') {
           if (!returned) {
             returned = true;
@@ -660,8 +674,12 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       if (before) announce();
       return carry;
     },
-    setEdited(owner, edited) {
-      windowOf(owner)?.setDocumentEdited(edited);
+    setEdited(owner, on) {
+      const win = windowOf(owner);
+      if (!win) return;
+      win.setDocumentEdited(on);
+      if (on) edited.add(owner);
+      else edited.delete(owner);
     },
     hostOwner: (conversationId) => registry.hostOwner(conversationId),
   };
