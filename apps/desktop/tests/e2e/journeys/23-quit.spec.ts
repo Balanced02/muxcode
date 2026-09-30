@@ -9,8 +9,9 @@
 // after the watchdog's time would have run out, a turn that was streaming finishes, the session answers again and the same shell still
 // echoes. A session window (§5.10) with nothing unsaved agrees to close as it is asked: when the quit is called off, its session is back
 // in the main window with its shell, and nothing else opens. Then the next quit ends in time, opens no window for a Dock click while it stops, and leaves no CLI or shell behind.
-// The other way round — a clean main window agrees and closes, a session window's unsaved edits call the quit off — keeps main's shell:
-// it was parked, not closed, and the main window made again takes the same shell over. And a
+// The other way round — a clean main window with a composer draft, a session window's unsaved edits calling the quit off — never closes
+// the main window at all: the session windows are asked first, and main only once none is left, so after Cancel main's page is the same,
+// with its draft, its route and its shell (the same pid). And a
 // window whose renderer never answers (Playwright is attached as a debugger, so Chromium waits for it forever, as it would with DevTools
 // open) cannot hold a quit either.
 // Placeholder data only (Harbor).
@@ -19,7 +20,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  accountsByAlias, addProjectViaApi, allowUnload, assistantReply, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mainPage, mux,
+  accountsByAlias, addProjectViaApi, allowUnload, assistantReply, composer, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mux,
   readJsonMaybe, sendMessage, sessionWindow, setupAccountsViaApi, waitIdle, windowsOpen, type Launched, type World,
 } from '../support/harness';
 
@@ -178,7 +179,7 @@ test('a quit called off by unsaved edits stops nothing and arms nothing; the nex
   await sendMessage(page, 'Walk me through the berth schedule');
   await expect(page.getByTestId('composer').getByRole('button', { name: 'Stop' })).toBeVisible();
 
-  // Two windows: Electron asks every window at once, and the clean session window closes as it agrees.
+  // Two windows: the session window is asked first and closes as it agrees; then the main window is asked, and refuses.
   const shown = (key: string) => ({ key, visible: true, focused: false, edited: false });
   expect(await windowsOpen(app)).toEqual([{ ...shown('main'), edited: true }, shown(tides.id)]);
 
@@ -252,17 +253,16 @@ test('a quit called off by unsaved edits stops nothing and arms nothing; the nex
   await expect.poll(() => groupOf(proc.pid!), { timeout: 2_000 }).toEqual([]);
 });
 
-test("a quit a session window calls off keeps the clean main window's shell: main opens again, inactive, and takes the same shell over", async () => {
+test('a quit a session window calls off never closes the main window: its draft, its route and its shell are all still there', async () => {
   test.setTimeout(120_000);
   s ??= await launch(w);
-  const { app } = s;
-  let page = s.page;
+  const { app, page } = s;
   page.on('dialog', () => undefined);
   const project = await addProjectViaApi(page, w.repo);
   const accounts = await accountsByAlias(page);
   // Session A stays in the main window, with nothing unsaved there: its dock's shell is what must survive.
   const kept = await createSessionViaApi(page, project.id, { accountId: accounts.claude!.id, title: 'Quay notes' });
-  let dock = page.getByTestId('terminal-dock');
+  const dock = page.getByTestId('terminal-dock');
   await expect.poll(() => screenText(dock), { timeout: 20_000 }).toContain('harbor%');
   await typeInto(page, dock, 'echo keep=$$');
   await expect.poll(async () => /keep=(\d+)/.exec(await screenText(dock))?.[1] ?? '').toMatch(/^\d+$/);
@@ -283,34 +283,57 @@ test("a quit a session window calls off keeps the clean main window's shell: mai
   await out.keyboard.type('crane ');
   await expect(out.locator('[data-testid="editor-tab"][data-path="README.md"]')).toHaveAttribute('data-dirty', 'true');
 
-  // ⌘Q: Electron asks every window at once. The clean main window agrees and closes; the session window asks, and the owner cancels.
+  // A draft in the main window's composer for A, which only the main window's page holds, and main left on A's chat.
+  await gotoHash(page, `#/s/${kept.id}/chat`);
+  const draft = 'Then walk the quay berths again';
+  await composer(page).fill(draft);
+  const mainId = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+    .find((x) => !x.isDestroyed() && /\/index\.html(?:[?#]|$)/.test(x.webContents.getURL()) && !/[?&]popout=/.test(x.webContents.getURL()))!.webContents.id);
+
+  // ⌘Q: the session window is asked first, and asks; the main window is never asked, so it never closes. The owner cancels.
   const proc = app.process();
   await app.evaluate(({ app: electronApp }) => electronApp.quit());
   const ask = out.getByRole('dialog', { name: 'Save your changes before closing?' });
   await expect(ask).toBeVisible({ timeout: 15_000 });
-  await expect.poll(async () => (await windowsOpen(app)).map((x) => x.key), { timeout: 15_000 }).toEqual([dirty.id]);
-  // Main's shell was parked, not closed, while the quit could still be called off.
-  expect(stillRunning([keptPid])).toHaveLength(1);
+  for (let i = 0; i < 5; i++) {
+    expect((await windowsOpen(app)).map((x) => x.key)).toEqual(['main', dirty.id]);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  expect(page.isClosed()).toBe(false);
+  await expect(page.getByRole('dialog', { name: 'Save your changes before closing?' })).toHaveCount(0);
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(ask).toHaveCount(0);
 
-  // Called off: the main window opens again without the focus, and its fresh page takes the same shell over.
-  await expect.poll(async () => (await windowsOpen(app)).map((x) => x.key), { timeout: 15_000 }).toEqual(['main', dirty.id]);
-  expect((await windowsOpen(app)).find((x) => x.key === 'main')).toMatchObject({ visible: true, focused: false });
-  page = await mainPage(app);
-  page.on('dialog', () => undefined);
-  await gotoHash(page, `#/s/${kept.id}/chat`);
-  dock = page.getByTestId('terminal-dock');
+  // Called off: the same main window and page (never made again), still on A with its draft, and the same shell.
+  expect((await windowsOpen(app)).map((x) => x.key)).toEqual(['main', dirty.id]);
+  expect(await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.getAllWindows().some((x) => !x.isDestroyed() && x.webContents.id === id), mainId)).toBe(true);
+  expect(new URL(page.url()).hash).toBe(`#/s/${kept.id}/chat`);
+  await expect(composer(page)).toHaveValue(draft);
   await expect.poll(() => screenText(dock), { timeout: 20_000 }).toContain(`keep=${keptPid}`);
   await typeInto(page, dock, 'echo again-$((6*7)) keep=$$');
   await expect.poll(() => screenText(dock)).toContain(`again-42keep=${keptPid}`);
   expect(proc.exitCode).toBeNull();
 
-  // Done: let every page go, then quit for good; nothing outlives it.
+  // The other ways in ask the session window first too (a prevented before-quit, then the sequence's own close): launchd's SIGTERM and
+  // the quit Apple event of the Dock and a logout. Each is called off there, and the main window is never asked.
+  for (const [how, send] of [['SIGTERM', () => process.kill(proc.pid!, 'SIGTERM')], ['the quit Apple event', () => sendQuitAppleEvent(proc.pid!)]] as const) {
+    send();
+    await expect(ask, how).toBeVisible({ timeout: 15_000 });
+    expect((await windowsOpen(app)).map((x) => x.key), how).toEqual(['main', dirty.id]);
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    await expect(ask, how).toHaveCount(0);
+    await expect(composer(page), how).toHaveValue(draft);
+    expect(proc.exitCode, how).toBeNull();
+  }
+
+  // Done: every page lets go, and the quit Apple event (a logout's) runs both passes to the end: the session window, then the main
+  // window, then everything stops; nothing outlives it.
   await allowUnload(app);
-  await app.close();
+  sendQuitAppleEvent(proc.pid!);
+  await expect.poll(() => proc.exitCode, { timeout: 20_000 }).toBe(0);
   s = undefined;
   await expect.poll(() => stillRunning([keptPid]), { timeout: 5_000 }).toEqual([]);
+  await expect.poll(() => watchdogsOf(proc.pid!), { timeout: 2_000 }).toEqual([]);
 });
 
 test('a window whose renderer never answers cannot hold a quit: it is closed after the answer time and the app exits', async () => {

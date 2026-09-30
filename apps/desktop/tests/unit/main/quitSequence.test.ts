@@ -37,6 +37,10 @@ class FakeWindow extends EventEmitter {
     this.electron.log.push(`${this.name} closed`);
     this.electron.windowGone(this);
   }
+  /** win.close() outside Electron's own quit (the first pass): the same guarded close. */
+  close(): void {
+    this.requestClose();
+  }
   /** Electron's close: the page's beforeunload runs in the renderer, which answers later (or never). */
   requestClose(): void {
     this.electron.log.push(`${this.name} asked`);
@@ -76,6 +80,7 @@ class FakeElectron extends EventEmitter {
   }
   windowGone(w: FakeWindow): void {
     this.windows = this.windows.filter((x) => x !== w);
+    this.emit('closed', w);
     if (this.windows.length > 0) return;
     if (this.quitting) this.notifyAndShutdown();
     else this.log.push('window-all-closed');
@@ -104,7 +109,7 @@ interface Rig {
   window(name: string, answer: Answer): FakeWindow;
 }
 
-function rig(o: { stop?: () => Promise<unknown>; onCalledOff?: () => void } = {}): Rig {
+function rig(o: { stop?: () => Promise<unknown>; onCalledOff?: () => void; firstPass?: boolean; quit?: (electron: FakeElectron) => void } = {}): Rig {
   const electron = new FakeElectron();
   const stop = vi.fn(async () => {
     electron.log.push('stop');
@@ -113,8 +118,10 @@ function rig(o: { stop?: () => Promise<unknown>; onCalledOff?: () => void } = {}
   });
   const onExit = vi.fn(() => electron.log.push('watchdog armed'));
   const seq = createQuitSequence({
-    quit: () => electron.quit(),
+    quit: () => (o.quit ? o.quit(electron) : electron.quit()),
     windows: () => electron.windows,
+    // index.ts: the session windows, while the main window is open.
+    ...(o.firstPass ? { firstPass: () => (electron.windows.some((w) => w.name === 'main') ? electron.windows.filter((w) => w.name.startsWith('session')) : []) } : {}),
     onAsk: () => electron.log.push('window state saved'),
     ...(o.onCalledOff ? { onCalledOff: o.onCalledOff } : {}),
     stop,
@@ -125,6 +132,7 @@ function rig(o: { stop?: () => Promise<unknown>; onCalledOff?: () => void } = {}
   });
   electron.on('before-quit', (e: FakeEvent) => seq.beforeQuit(e));
   electron.on('will-quit', (e: FakeEvent) => seq.willQuit(e));
+  electron.on('closed', (w: FakeWindow) => seq.windowClosed(w));
   const window = (name: string, answer: Answer): FakeWindow => {
     const w = electron.addWindow(name, answer);
     w.on('will-prevent-unload', (e: FakeEvent) => seq.pageRefused(e));
@@ -381,6 +389,114 @@ describe('createQuitSequence', () => {
     expect(r.seq.phase()).toBe('idle');
     expect(r.electron.log.at(-1)).toBe('stop failed');           // the rig's log()
     expect(r.stop).not.toHaveBeenCalled();
+  });
+
+  describe('the session windows first (firstPass, while the main window is open)', () => {
+    it('a session window that refuses calls the quit off before the main window is ever asked: main keeps its page and its desktop', async () => {
+      const calledOff: string[] = [];
+      const r = rig({ firstPass: true, onCalledOff: () => calledOff.push(r.seq.phase()) });
+      const main = r.window('main', 'agree');
+      r.window('session-clean', 'agree');
+      const dirty = r.window('session-dirty', 'refuse');
+      r.electron.quit();
+      expect(r.seq.phase()).toBe('asking');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(r.electron.log).toEqual([
+        'before-quit', 'window state saved', 'session-clean asked', 'session-dirty asked', 'session-clean closed', 'session-dirty refused',
+      ]);
+      expect(main.isDestroyed()).toBe(false);                   // never asked, never closed: nothing of it to make again
+      expect(r.electron.windows).toEqual([main, dirty]);
+      expect(r.seq.phase()).toBe('idle');
+      expect(calledOff).toEqual(['idle']);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(r.stop).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      // The next quit, the edits saved: the session window first, then the main window, one ask.
+      dirty.answer = 'agree';
+      r.electron.log.length = 0;
+      r.electron.quit();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(r.electron.log).toEqual([
+        'before-quit', 'window state saved', 'session-dirty asked', 'session-dirty closed',
+        'before-quit', 'main asked', 'main closed', 'will-quit', 'stop', 'stopped', 'before-quit', 'will-quit', 'watchdog armed', 'quit',
+      ]);
+      expect(r.stop).toHaveBeenCalledTimes(1);
+      expect(r.onExit).toHaveBeenCalledTimes(1);
+    });
+
+    it('the main window refusing once the session windows have closed calls it off too (their sessions are in main already)', async () => {
+      const calledOff: string[] = [];
+      const r = rig({ firstPass: true, onCalledOff: () => calledOff.push('off') });
+      const main = r.window('main', 'refuse');
+      r.window('session-a', 'agree');
+      r.electron.quit();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(r.electron.log).toEqual(['before-quit', 'window state saved', 'session-a asked', 'session-a closed', 'before-quit', 'main asked', 'main refused']);
+      expect(r.electron.windows).toEqual([main]);
+      expect(r.seq.phase()).toBe('idle');
+      expect(calledOff).toEqual(['off']);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a second ⌘Q while the session windows answer asks nobody again; one that never answers is destroyed after the answer time', async () => {
+      const r = rig({ firstPass: true });
+      r.window('main', 'agree');
+      r.window('session-hung', 'hang');
+      r.electron.quit();
+      r.electron.quit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(r.electron.log).toEqual(['before-quit', 'window state saved', 'before-quit', 'session-hung asked']);
+      await vi.advanceTimersByTimeAsync(ANSWER_MS - 2);
+      expect(r.electron.log.includes('main asked')).toBe(false);
+      await vi.advanceTimersByTimeAsync(5);
+      expect(r.electron.log.slice(4)).toEqual([
+        'session-hung closed', 'before-quit', 'main asked', 'main closed', 'will-quit', 'stop', 'stopped', 'before-quit', 'will-quit', 'watchdog armed', 'quit',
+      ]);
+      expect(r.electron.exited).toBe(true);
+    });
+
+    it('closes no window inside before-quit: a close there can run a nested run loop in which the pass ends and quits again', async () => {
+      const r = rig({ firstPass: true });
+      r.window('main', 'agree');
+      r.window('session-a', 'agree');
+      r.electron.quit();
+      expect(r.electron.log).toEqual(['before-quit', 'window state saved']);   // nothing asked yet: Electron is still in before-quit
+      await vi.advanceTimersByTimeAsync(10);
+      expect(r.electron.log.slice(2, 5)).toEqual(['session-a asked', 'session-a closed', 'before-quit']);
+      expect(r.electron.exited).toBe(true);
+    });
+
+    it('without a main window, or without session windows, every window is asked at once as before', async () => {
+      const r = rig({ firstPass: true });
+      r.window('session-a', 'agree');
+      r.window('session-b', 'refuse');
+      r.electron.quit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(r.electron.log).toEqual(['before-quit', 'window state saved', 'session-b asked', 'session-a asked', 'session-b refused', 'session-a closed']);
+      const alone = rig({ firstPass: true });
+      alone.window('main', 'agree');
+      alone.electron.quit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(alone.electron.log).toEqual(FULL_QUIT);
+    });
+
+    it("a first pass whose app.quit() starts nothing (no before-quit) ends the ask: nothing stopped, and the next quit asks afresh", async () => {
+      let swallow = true;
+      const calledOff: string[] = [];
+      const r = rig({ firstPass: true, onCalledOff: () => calledOff.push('off'), quit: (electron) => (swallow ? undefined : electron.quit()) });
+      r.window('main', 'agree');
+      r.window('session-a', 'agree');
+      r.electron.quit();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(r.seq.phase()).toBe('idle');
+      expect(calledOff).toEqual(['off']);
+      expect(r.electron.log).toContain('stop failed');            // logged (the rig's log)
+      expect(r.stop).not.toHaveBeenCalled();
+      swallow = false;
+      r.electron.quit();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(r.electron.exited).toBe(true);
+    });
   });
 
   it('outside a quit, a refusal (a window closed by hand, a reload) is none of its business', async () => {

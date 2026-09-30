@@ -88,6 +88,12 @@ describe('index.ts wires the session windows (§5.10)', () => {
     expect(quit).toMatch(/onCalledOff: \(\) => windows\.quitCalledOff\(\),/);
   });
 
+  it('a quit asks the session windows first while the main window is open, and hears every window close', () => {
+    const quit = block('const quitSequence = createQuitSequence({');
+    expect(quit).toMatch(/firstPass: \(\) => \(windows\.main\(\) \? BrowserWindow\.getAllWindows\(\)\.filter\(\(w\) => !w\.isDestroyed\(\) && windowRegistry\.roleOf\(ownerOf\(w\)\)\?\.kind === 'session'\) : \[\]\),/);
+    expect(block("app.on('browser-window-created', (_event, win) => {")).toMatch(/win\.once\('closed', \(\) => quitSequence\.windowClosed\(win\)\);/);
+  });
+
   it('sends every event to its audience, and the startup notices to the main window only', () => {
     const senders = [...source.matchAll(/createEventSender\(([^\n]*)/g)].map((m) => m[1]!);
     expect(senders).toHaveLength(1);

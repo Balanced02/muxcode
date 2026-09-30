@@ -11,9 +11,15 @@
 // agreed has closed by then, and one that agrees later still closes: every window was asked at once. An app.quit() made while a quit is
 // under way does nothing at all, not even before-quit. With no window open, before-quit is followed at once by will-quit.
 //
-// MuxCode has more than one window (the main window and a window per session taken out of it, §5.10), so a quit called off can leave some
-// of them closed: the main window, or session windows whose sessions went back to it. onCalledOff lets the window manager put that back
-// (windows/manager.ts quitCalledOff); a window the quit asked that closes after it was called off is the manager's to handle too.
+// MuxCode has more than one window (the main window and a window per session taken out of it, §5.10). Asked all at once, a session window
+// whose page refuses would find the main window already closed if its page agreed: made again, it would be an empty page — its drafts,
+// its commit messages, its open files and its route gone — and on the desktop the owner is on, not its own. So the session windows are
+// asked first (`firstPass`, while the main window is open): before-quit is prevented (Electron asks nobody), the sequence closes them
+// itself, and only once every one has closed (none can call the quit off any more) does it run Electron's own quit, app.quit(), which
+// asks what is left: the main window. A session window that refuses calls the quit off with the main window never asked. A quit can
+// still leave session windows closed (those that agreed before one refused, their sessions back in the main window, or a main window
+// closed while there was nothing to ask first): onCalledOff lets the window manager put that back (windows/manager.ts quitCalledOff); a
+// window the quit asked that closes after it was called off is the manager's to handle too.
 //
 // So the veto lands after before-quit and before will-quit, and before-quit is the wrong place to stop anything: stopped there, a refused
 // quit left the app open with its sessions, terminals, agent browser and remote listener gone. The services stop on the first will-quit,
@@ -37,6 +43,8 @@ export interface QuitEvent {
 export interface QuitWindow {
   isDestroyed(): boolean;
   destroy(): void;
+  /** The guarded close (its `close`, then its page's beforeunload): how the first pass asks its windows. */
+  close(): void;
 }
 
 export interface QuitSequenceOptions {
@@ -44,7 +52,12 @@ export interface QuitSequenceOptions {
   quit(): void;
   /** Every open window (BrowserWindow.getAllWindows()). */
   windows(): readonly QuitWindow[];
-  /** A quit was asked for, before any window is: save the window state. Runs again for each new ask. */
+  /**
+   * The windows asked one pass ahead of the rest (index.ts: the session windows, while the main window is open; none otherwise). While any
+   * is open, before-quit is prevented and only they are closed; once every one has (windowClosed), app.quit() asks the rest.
+   */
+  firstPass?(): readonly QuitWindow[];
+  /** A quit was asked for, before any window is: save the window state. Runs again for each new ask (not for a first pass's second). */
   onAsk?(): void;
   /**
    * A page's refusal stood: the quit is called off (the phase is `idle` again) and nothing was stopped. Windows that agreed have closed,
@@ -74,6 +87,8 @@ export interface QuitSequence {
    * Outside a quit (a window closed by hand, a reload) it is none of the sequence's business.
    */
   pageRefused(e: QuitEvent): void;
+  /** A window closed (BrowserWindow 'closed'), whatever closed it: the first pass goes on once none of its windows is left. */
+  windowClosed(w: QuitWindow): void;
   phase(): QuitPhase;
   /** True once the services are stopping: no window may open any more (the Dock icon, a notification, a menu action, a second launch). */
   committed(): boolean;
@@ -83,22 +98,56 @@ export function createQuitSequence(o: QuitSequenceOptions): QuitSequence {
   let phase: QuitPhase = 'idle';
   let answerTimer: ReturnType<typeof setTimeout> | undefined;
   let exited = false;
+  /** The first pass's windows still open, while it asks them (undefined otherwise). */
+  let firstPass: Set<QuitWindow> | undefined;
+  /** The first pass is over and its app.quit() is on its way: that before-quit asks the rest, as part of the same ask. */
+  let continuing = false;
 
   const clearAnswerTimer = (): void => {
     if (answerTimer !== undefined) clearTimeout(answerTimer);
     answerTimer = undefined;
   };
 
-  const ask = (): void => {
+  /** `targets`: what the answer timer destroys if still open (every window was asked, and any refusal would have ended the ask). */
+  const ask = (targets: () => Iterable<QuitWindow>, fresh: boolean): void => {
     clearAnswerTimer();
     phase = 'asking';
-    o.onAsk?.();
+    if (fresh) o.onAsk?.();
     answerTimer = setTimeout(() => {
       answerTimer = undefined;
       if (phase !== 'asking') return;
-      // Every window was asked at before-quit, and any refusal would have ended the ask: these never answered.
-      for (const w of o.windows()) if (!w.isDestroyed()) w.destroy();
+      for (const w of [...targets()]) if (!w.isDestroyed()) w.destroy();
     }, o.answerTimeoutMs);
+  };
+
+  const calledOff = (): void => {
+    clearAnswerTimer();
+    phase = 'idle';
+    firstPass = undefined;
+    continuing = false;
+    try {
+      o.onCalledOff?.();
+    } catch (err) {
+      o.log?.('[muxcode] putting the windows back after a quit was called off failed', err);
+    }
+  };
+
+  /** Every window of the first pass has closed: nothing it asked can call the quit off now, so Electron's own quit asks the rest. */
+  const firstPassDone = (): void => {
+    if (!firstPass || phase !== 'asking' || [...firstPass].some((w) => !w.isDestroyed())) return;
+    firstPass = undefined;
+    clearAnswerTimer();
+    continuing = true;
+    // Out of the 'closed' listener that got here first.
+    setTimeout(() => {
+      if (!continuing || phase !== 'asking') return;
+      o.quit();
+      // app.quit() emits before-quit at once; one that never came means Electron started nothing: the quit is over, and nothing stopped.
+      if (continuing) {
+        o.log?.('[muxcode] the quit did not go on after the session windows closed', new Error('no before-quit'));
+        calledOff();
+      }
+    }, 0);
   };
 
   const stop = (): void => {
@@ -128,8 +177,36 @@ export function createQuitSequence(o: QuitSequenceOptions): QuitSequence {
         e.preventDefault();              // a second ⌘Q or the Dock's Quit while stopping: already on its way out
         return;
       }
-      // idle, or asking (a new before-quit means the last ask ended, whether or not its refusal was seen): ask now.
-      ask();
+      if (firstPass) {
+        e.preventDefault();              // a second ⌘Q while the session windows answer: they are being asked already
+        return;
+      }
+      if (continuing) {
+        // The first pass is over: Electron asks the rest (the main window), and the ask goes on.
+        continuing = false;
+        ask(() => o.windows(), false);
+        return;
+      }
+      // idle, or asking (a new before-quit means the last ask ended, whether or not its refusal was seen): ask now — the first pass's
+      // windows alone when there are any, else every window at once (Electron's own quit).
+      const first = (o.firstPass?.() ?? []).filter((w) => !w.isDestroyed());
+      if (first.length === 0) {
+        ask(() => o.windows(), true);
+        return;
+      }
+      e.preventDefault();                // Electron asks nobody yet
+      const pass = new Set(first);
+      firstPass = pass;
+      ask(() => firstPass ?? [], true);
+      // A turn later, never inside this before-quit: on macOS a window's close can run a nested run loop, in which the pass could end
+      // and its app.quit() start Electron's quit while Electron is still reading this prevented before-quit — which then clears the
+      // quit Electron just began (the quit Apple event of the Dock and a logout, seen in journey 23: no will-quit, and the app stays
+      // with no window).
+      setTimeout(() => {
+        if (firstPass !== pass || phase !== 'asking') return;
+        for (const w of first) if (!w.isDestroyed()) w.close();
+        firstPassDone();                 // none left to wait for (each closed at once)
+      }, 0);
     },
 
     willQuit(e) {
@@ -155,14 +232,13 @@ export function createQuitSequence(o: QuitSequenceOptions): QuitSequence {
       // Electron reads the answer after every listener has run: a later listener may still override the refusal (and the quit goes on).
       queueMicrotask(() => {
         if (e.defaultPrevented || phase !== 'asking') return;
-        clearAnswerTimer();
-        phase = 'idle';
-        try {
-          o.onCalledOff?.();
-        } catch (err) {
-          o.log?.('[muxcode] putting the windows back after a quit was called off failed', err);
-        }
+        calledOff();
       });
+    },
+
+    windowClosed(w) {
+      if (!firstPass?.delete(w)) return;
+      firstPassDone();
     },
   };
 }

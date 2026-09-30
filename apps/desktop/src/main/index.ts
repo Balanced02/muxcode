@@ -101,11 +101,15 @@ let windowState: JsonStore<WindowStateFile> | undefined;
 /**
  * Quit sequence (§5.10, quitSequence.ts): the windows are asked first — each page's beforeunload, where unsaved edits call the quit off —
  * and only once every window has closed does anything stop: the services (bounded by QUIT_TIMEOUT_MS), then the final will-quit flushes
- * the DOM storage and arms the exit watchdog. A quit called off stops nothing and arms nothing.
+ * the DOM storage and arms the exit watchdog. A quit called off stops nothing and arms nothing. The session windows are asked one pass
+ * ahead of the main window, so one that calls the quit off never finds the main window closed.
  */
 const quitSequence = createQuitSequence({
   quit: () => app.quit(),
   windows: () => BrowserWindow.getAllWindows(),   // all of them, snapshot windows too: a window that never answers is destroyed
+  // While the main window is open, the session windows answer first: the main window keeps its page (drafts, route, terminals) and its
+  // desktop unless none of them can call the quit off any more. With no main window there is nothing to keep: all at once.
+  firstPass: () => (windows.main() ? BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && windowRegistry.roleOf(ownerOf(w))?.kind === 'session') : []),
   // Every app window's frame, each kind into its own part of the file (never the off-screen page-snapshot windows, §5.8f), and from now
   // on what the quit closes is noted.
   onAsk: () => windows.quitAsked(),
@@ -676,6 +680,10 @@ if (!app.requestSingleInstanceLock()) {
   // stop, and app.quit() runs the final pass, whose will-quit flushes the DOM storage and arms the exit watchdog.
   app.on('before-quit', (event) => quitSequence.beforeQuit(event));
   app.on('will-quit', (event) => quitSequence.willQuit(event));
+  // The session windows' pass goes on as each closes (whatever closed it).
+  app.on('browser-window-created', (_event, win) => {
+    win.once('closed', () => quitSequence.windowClosed(win));
+  });
 }
 
 function delay(ms: number): Promise<undefined> {

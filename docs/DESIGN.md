@@ -1918,10 +1918,12 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   the files it saved on the way out either. Restored from Settings › Storage ›
   Archived while that window is still open, the session is back in it, and the window is an ordinary session window again.
 - **Quitting.** A quit closes every session window with the rest, and **nothing reopens at the next launch**: every session is in the
-  main window then (the owner's decision). Each session's window opens next time where it last was. **A quit you call off** (a window
-  asks to save unsaved edits, and you Cancel) puts back what it had closed: the sessions whose windows closed are in the main window with
-  their terminals, and if the main window had closed too it opens again, without taking the focus, showing the last of them. The window
-  that asked stays open.
+  main window then (the owner's decision). Each session's window opens next time where it last was. The session windows are asked
+  first, and the main window only once they have all closed, so a session window that asks to save unsaved edits never finds the main
+  window gone: **a quit you call off** there (Cancel) leaves the main window as it was — its drafts, its commit messages, its open files,
+  where it was and on its own desktop — and puts back what the quit had closed: the sessions whose windows closed are in the main window
+  with their terminals. If the main window had closed anyway (it was the one that closed last, or you closed it) it opens again, without
+  taking the focus, showing the last of them. The window that asked stays open.
 - **Nothing switches your desktop for nothing.** Only an act of yours raises a window on another desktop: a notification you click (it
   raises the window that holds that session — its own, or the main window — and never opens the session a second time in the main
   window; the Settings "Test" sample brings the main window forward, where you pressed Test), the menu-bar item's "Show session…", "Show

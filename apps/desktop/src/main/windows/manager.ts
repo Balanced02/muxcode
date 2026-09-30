@@ -22,9 +22,11 @@
 // A crashed main window's page is reloaded after MAIN_RELOAD_DELAY_MS, at most MAIN_RELOADS_MAX times in MAIN_RELOAD_WINDOW_MS; one that
 // keeps crashing is closed (a Dock click makes a new one). Its fresh page takes over whatever waits for it, like any page at boot.
 //
-// A quit asks every window at once (quitSequence.ts). A session window it closes gives its session back without a word and makes no main
-// window: if the quit goes on, its parked terminals are killed with the rest. The main window it closes parks its terminals too (not
-// closed: another window's page may still call the quit off, and nothing stops until it no longer can). If a page refuses and the quit
+// A quit asks the session windows first, and the main window only once none of them is left (quitSequence.ts, its first pass): a session
+// window whose page calls the quit off never finds the main window closed, so main keeps its page — drafts, route, open files — and its
+// desktop. A session window it closes gives its session back without a word and makes no main window: if the quit goes on, its parked
+// terminals are killed with the rest. The main window it closes parks its terminals too (not closed: another window's page may still
+// call the quit off, and nothing stops until it no longer can). If a page refuses and the quit
 // is called off (quitCalledOff), what the quit closed is put back: the sessions it took out of their windows are in the main window, and
 // a main window it closed opens again without the focus (showing the last of those sessions), taking its own terminals back at boot.
 // Nothing reopens at the next launch (the owner's decision):

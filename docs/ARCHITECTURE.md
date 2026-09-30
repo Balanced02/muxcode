@@ -3777,6 +3777,21 @@ walks `IPC_CHANNELS`):
   refuses (UnsavedChangesGuard with unsaved edits: "Save your changes before closing?") makes its webContents emit `will-prevent-unload`,
   and Electron calls the whole quit off there: no `will-quit`, and the next `app.quit()` starts again at `before-quit`. An `app.quit()`
   while a quit is under way does nothing at all, not even `before-quit`; with no window open, `will-quit` follows `before-quit` at once. The off-screen page-snapshot windows (§5.8f) close with the rest (and are destroyed with any window that never answers) but are never saved as window state: `onAsk` goes through `appWindows()`, which leaves them out.
+  **The session windows are asked first** (`firstPass`, index.ts: the windows the registry names `session`, while the main window is
+  open). Asked all at once, a session window whose page refuses would find a clean main window already closed, made again as an empty
+  page: its composer drafts, commit messages, open files and route gone (only its terminals were parked), and on the desktop the owner
+  is on rather than its own. So while any session window is open, `before-quit` is `preventDefault`ed (Electron asks nobody), the phase
+  is `asking` (`onAsk` runs), and the sequence closes the session windows itself (`close()`, the same guarded path) a turn later — never
+  inside `before-quit`: on macOS a window's close can run a nested run loop, in which the pass could end and its `app.quit()` begin
+  Electron's quit while Electron is still reading the prevented `before-quit`, which then clears the quit it had just begun (seen with
+  the quit Apple event: the windows closed, `window-all-closed` instead of `will-quit`, and the app left running with none).
+  `windowClosed(win)` (index.ts: every window's `closed`, through `browser-window-created`) counts them out. A refusal among them calls the quit off with
+  the main window never asked. Once every one has closed — each gives its session back to the main window as a quit's close does,
+  below — nothing they held can call the quit off, and the sequence calls `app.quit()` (a turn later, out of the `closed` listener):
+  Electron's own quit, whose `before-quit` continues the same ask (no second `onAsk`, a fresh answer bound) and asks what is left, the
+  main window, as below. A second ⌘Q meanwhile is prevented; a first-pass window that never answers is destroyed at the bound, which
+  ends the pass; an `app.quit()` that emits no `before-quit` ends the ask as a call-off (logged). With no main window open, or no session
+  window, there is no first pass: every window is asked at once.
   So the veto lands after `before-quit` and before `will-quit`. (Stopping the services at `before-quit`, as the app once did, left a
   called-off quit with a window open on sessions, terminals, the agent browser and the remote listener that were all gone. For the same
   reason a window that agrees parks its terminals rather than closing them, the main window's included, below.) Phases:
@@ -3784,12 +3799,13 @@ walks `IPC_CHANNELS`):
     asking calls the quit off: back to `idle`, the bound cleared. Nothing was stopped, nothing armed, no timer is left, and the next quit
     asks again. It is read in a microtask, after every listener: a later listener that overrides the refusal (`preventDefault`, as
     journey 11's `afterAll` does) lets the quit go on. A window whose page agreed has closed by then (its watches released), and one that
-    agrees later still closes (every window was asked at once); its terminals are **parked**, not closed, whichever kind of window it
-    is (a session window's as always; the main window's because the quit asked it, `askedByQuit`), so none stops before the quit can no
-    longer be called off. A standing refusal
+    agrees later still closes (every window of that pass was asked at once); its terminals are **parked**, not closed, whichever kind of
+    window it is (a session window's as always; the main window's because the quit asked it, `askedByQuit`), so none stops before the
+    quit can no longer be called off. A standing refusal
     then runs `onCalledOff` (once per ask, after the phase is `idle`; a throw is logged): `windows.quitCalledOff()` puts back what the
     quit closed — the sessions of session windows it closed are in the main window with their terminals, and a main window it closed
-    opens again without the focus and takes its own terminals back at boot, the same ptys (§5.10 session windows, A quit). **A renderer
+    (now only when no session window was open to ask first, or the owner closed it meanwhile) opens again without the focus and takes
+    its own terminals back at boot, the same ptys (§5.10 session windows, A quit). **A renderer
     that never answers:** Chromium goes on
     with the close after about a second by itself, but waits forever while a debugger is attached (DevTools, Playwright), and Electron
     only emits `unresponsive` 5 s in. When the bound runs out, the windows still open are destroyed (no `beforeunload`), which lets the
@@ -3828,9 +3844,10 @@ walks `IPC_CHANNELS`):
   edits (Cancel) is still open 7 s later with no watchdog running, with a clean session window closed (its session back in the main
   window, whose page takes its shell over: the same pid answers) and the dirty main window open; SIGTERM and the quit Apple event (sent to
   that pid) are called off the same way; a turn that was streaming finishes, the session answers again and the same shell still echoes. Saved, the next quit exits 0 well inside its bound, a Dock click while it stops opens no window, and no
-  CLI or shell outlives it. The other way round, a clean main window with a shell agrees and closes while a session window's unsaved
-  edits call the quit off: the shell is still running (parked) while the question waits, and after Cancel the main window opens again,
-  shown and not focused, and its page takes the same shell over (the same pid answers). A renderer hung in a busy loop (Playwright attached) holds a quit for the 5 s bound, then the app exits.
+  CLI or shell outlives it. The other way round, a clean main window with a shell and a composer draft while a session window's unsaved
+  edits call the quit off: the session window asks first, the main window is never asked or closed, and after Cancel the same page is
+  there with the same draft and the same shell (the same pid answers); SIGTERM and the quit Apple event are called off there the same
+  way, and a quit Apple event once every page lets go runs both passes to exit 0. A renderer hung in a busy loop (Playwright attached) holds a quit for the 5 s bound, then the app exits.
 - `MUXCODE_PREVIEW_MOCK=<scenario>` (unpackaged only) loads the UI on the mock and builds no services and no IPC handlers; the menu still
   sends `menu` events (the renderer reads them from `window.mux.onEvent`).
 - Isolation / tests: `MUXCODE_HOME` set → no login-shell capture (the real user's rc files are not run for a temp HOME; `baseEnv` =
@@ -4125,20 +4142,22 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
     meanwhile (`conversations.unarchive` calls `restored`, which clears the mark): the window, showing the live session again, is then an
     ordinary session window, whose close gives the session back (making main when it was closed) and whose Move back brings main
     forward.
-- **A quit** (`quitAsked` at `onAsk`, `quitCalledOff` at `onCalledOff`, §5.10 the quit sequence). Every window is asked at once; a
-  window whose `close` comes while the quit asks is the quit's (`closedByQuit`), whenever it goes. A session window the quit closes gives
+- **A quit** (`quitAsked` at `onAsk`, `quitCalledOff` at `onCalledOff`, §5.10 the quit sequence). The session windows are asked first,
+  and the main window only once none of them is left to call the quit off (the quit sequence's first pass); a window whose `close`
+  comes while the quit asks is the quit's (`closedByQuit`), whenever it goes. A session window the quit closes gives
   its session back like any close (its terminals parked first, its frame saved) but without a word and without making a main window:
   if the quit goes on, `dispose` kills its parked terminals with the rest. **Nothing reopens at the next launch** (owner decision 4): a
   quit only saves each window's frame, where that session's window opens next time. **The main window the quit closes parks its
   terminals too** (its page going while the quit asks, or later once the quit asked it: `askedByQuit`, cleared if its page refuses,
   read whatever order Electron's `closed` and `destroyed` come in): with more than one window, the window that refuses need not be
   main, so a clean main window that agreed must not take its shells and a Claude TUI mid-turn down with it; `dispose` kills them if
-  the quit goes on. The renderer closes nothing on `pagehide` (§6). **If a page refuses and the quit is called off**,
+  the quit goes on. (With the first pass the main window is asked only once no session window is left, so that is for a main window
+  closed while a session window still asks — by the owner's own hand — and for belt and braces.) The renderer closes nothing on `pagehide` (§6). **If a page refuses and the quit is called off**,
   what it closed is put back: the sessions it took out of their windows are in the main window already (the registry's `windows.changed`:
   main takes over their terminals and carries), and a main window it closed, or none when a session came back and main had been closed
   before the quit, is made again **inactive** (`showInactive`: the owner is looking at the window whose page said no), showing the last of
   those sessions (`session.open`), and takes over at boot every terminal the closed main window parked, since it hosts every session
-  that is not out (`tests/integration/main/sessionWindows.test.ts`: the same shell and TUI, and a shell main had just taken back). A window the quit asked that goes after the call-off (Electron asks every window at once, so one may
+  that is not out (`tests/integration/main/sessionWindows.test.ts`: the same shell and TUI, and a shell main had just taken back). A window the quit asked that goes after the call-off (a pass asks its windows at once, so one may
   agree after another refused) is put back the same way, never with the focus. The window whose page said no is the owner's again: its
   later close is an ordinary one.
 - **A crashed main window reloads.** A dead page would stay on screen and never flush an event queued for it, so main's renderer, gone
