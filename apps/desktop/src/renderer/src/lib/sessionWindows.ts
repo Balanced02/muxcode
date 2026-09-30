@@ -5,6 +5,8 @@
 
 import type { MenuAction } from '@shared/ipc';
 import { useAppStore } from '../state/appStore';
+import { useProjectsStore } from '../state/projectsStore';
+import { useWindowsStore } from '../state/windowsStore';
 import { api, errorMessage } from './api';
 
 function failed(message: string, err: unknown): void {
@@ -33,13 +35,34 @@ export async function moveBackToMain(conversationId: string): Promise<void> {
   }
 }
 
+/** How long the main window says a Move back here waits on the session window's unsaved-edits question (unless it is back first). */
+export const MOVE_BACK_ASKS_NOTICE_MS = 15_000;
+
 /**
- * Move back here, from the main window's card for a session that is out: its window closes (asking first about unsaved edits, in that
- * window), and the session is back in the main window, which is already where the owner is.
+ * Move back here, from the main window's card for a session that is out (or its row's Move Back to Main Window): its window closes
+ * (asking first about unsaved edits, in that window), and the session is back in the main window, which is already where the owner is.
+ * When that window keeps itself open to ask, the question is on its desktop, maybe not this one: this window says so, with Show window
+ * (DESIGN §6.20), rather than seeming to do nothing.
  */
 export async function moveBackHere(conversationId: string): Promise<void> {
   try {
-    await api.windows.dock(conversationId);
+    const answer = await api.windows.dock(conversationId);
+    if (answer?.refused) {
+      const title = useProjectsStore.getState().summaries.find((s) => s.conversation.id === conversationId)?.conversation.title.trim();
+      const id = useAppStore.getState().pushNotice({
+        level: 'info',
+        message: `${title ? `“${title}”` : 'That session'} has unsaved edits in its window`,
+        detail: 'Save or discard them there, and it comes back here.',
+        action: { label: 'Show window', run: () => void showSessionWindow(conversationId) },
+        timeoutMs: MOVE_BACK_ASKS_NOTICE_MS,
+      });
+      // It goes early once the session is back (answered there, or its window closed another way).
+      const off = useWindowsStore.subscribe((s) => {
+        if (s.popped.includes(conversationId)) return;
+        off();
+        useAppStore.getState().dismissNotice(id);
+      });
+    }
   } catch (err) {
     failed("Couldn't move the session back", err);
   }

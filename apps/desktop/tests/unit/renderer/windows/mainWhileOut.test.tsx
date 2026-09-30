@@ -124,6 +124,31 @@ describe('the main window shows a popped session as its card', () => {
     expect(dock).toHaveBeenCalledWith(OUT);
   });
 
+  it('[Move back here] that its window refuses (unsaved edits there) says so here, with Show window, until the session is back', async () => {
+    const dock = vi.spyOn(api.windows, 'dock').mockResolvedValue({ refused: true });
+    const focus = vi.spyOn(api.windows, 'focus').mockResolvedValue(true);
+    useAppStore.setState({ notices: [] });
+    render(<App />);
+    await screen.findByTestId('popped-placeholder');
+    await act(async () => void fireEvent.click(screen.getByTestId('popped-move-back')));
+    expect(dock).toHaveBeenCalledWith(OUT);
+    const title = loaded.projects.summaries.find((x) => x.conversation.id === OUT)!.conversation.title;
+    const notice = useAppStore.getState().notices.at(-1)!;
+    expect(notice).toMatchObject({ level: 'info', message: `“${title}” has unsaved edits in its window` });
+    expect(notice.action?.label).toBe('Show window');
+    notice.action!.run();                   // an act of the owner: raising that window may switch desktop
+    expect(focus).toHaveBeenCalledWith(OUT, undefined);
+    // Answered there (Save All): the session is back, and the notice goes.
+    act(() => useWindowsStore.getState().apply({ popped: [], handover: [] }));
+    expect(useAppStore.getState().notices.find((n) => n.id === notice.id)).toBeUndefined();
+    // A window that closes says nothing.
+    act(() => useWindowsStore.getState().apply({ popped: [OUT], handover: [] }));
+    dock.mockResolvedValue({});
+    const before = useAppStore.getState().notices.length;
+    await act(async () => void fireEvent.click(await screen.findByTestId('popped-move-back')));
+    expect(useAppStore.getState().notices).toHaveLength(before);
+  });
+
   it('⌘1–7 do nothing on the card: the hash stays, and no window is raised', async () => {
     const focus = vi.spyOn(api.windows, 'focus');
     render(<App />);

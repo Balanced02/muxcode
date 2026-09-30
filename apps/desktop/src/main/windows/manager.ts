@@ -61,6 +61,11 @@ export const MAIN_RELOADS_MAX = 3;
 export const MAIN_RELOAD_WINDOW_MS = 60_000;
 /** keepDesktopOnClose: the other windows may take the focus again this long after a session window has closed. */
 export const CLOSE_REFOCUS_DELAY_MS = 150;
+/**
+ * windows.dock answers once the window has gone or its page refused; a page that does neither this long after (a hung renderer, which
+ * Chromium closes by itself about a second in) is answered as closing.
+ */
+export const DOCK_ANSWER_TIMEOUT_MS = 10_000;
 
 /** What a clicked notification opens (sessions/notifier.ts NotificationTarget). */
 export type OpenTarget = { kind: 'session'; conversationId: string } | { kind: 'routines'; routineId?: string };
@@ -252,6 +257,13 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const mainReloads: number[] = [];
   /** Windows whose close button shows the edited dot (setEdited), by owner. */
   const edited = new Set<string>();
+  /** What each windows.dock waiting on a session window will hear: it went ({}), or its page refused ({ refused: true }). By owner. */
+  const dockAnswers = new Map<string, ((answer: { refused?: true }) => void)[]>();
+  const answerDocks = (owner: string, answer: { refused?: true }): void => {
+    const waiting = dockAnswers.get(owner) ?? [];
+    dockAnswers.delete(owner);
+    for (const resolve of waiting) resolve(answer);
+  };
   /** keepDesktopOnClose: the windows kept from taking the focus while a session window closes, by the closing window. */
   const heldFocus = new Map<string, ManagedWindow[]>();
   /** Windows a quit asked to close (their `close` came while it was asking): whenever they go, it was the quit that closed them. */
@@ -464,6 +476,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     const ending = endings.get(owner);
     endings.delete(owner);
     const byQuit = closedByQuit.delete(owner);
+    answerDocks(owner, {});
     if (heldFocus.has(owner)) timers.set(() => giveBackFocus(owner), CLOSE_REFOCUS_DELAY_MS);
     registry.remove(owner);   // windows.changed: the main window takes over what waits
     if (role?.kind !== 'session') return;
@@ -582,6 +595,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
         // window and main comes forward at the session; Cancel calls it off (keepOpen). An archived session's window stays gone.
         closedByQuit.delete(owner());   // it stays: a later close is the owner's own
         giveBackFocus(owner());
+        answerDocks(owner(), { refused: true });   // the window that asked says where the question is (the main window's card)
       },
       focused: () => registry.noteFocus(owner()),
       frameChanged: () => {
@@ -654,9 +668,18 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     async dock(conversationId, o) {
       const host = registry.hostOf(conversationId);
       const win = host !== undefined ? sessionWins.get(host) : undefined;
-      if (!alive(win)) return;
+      if (!alive(win)) return {};
       if (o.show) showOnClose.add(conversationId);
+      const owner = win.owner;
+      const answer = new Promise<{ refused?: true }>((resolve) => {
+        const timer = timers.set(() => answerDocks(owner, {}), DOCK_ANSWER_TIMEOUT_MS);
+        dockAnswers.set(owner, [...(dockAnswers.get(owner) ?? []), (a) => {
+          timers.clear(timer);
+          resolve(a);
+        }]);
+      });
       win.close();   // the same guarded path as the red button: the page may still refuse (unsaved edits)
+      return answer;
     },
     closeFor(conversationId) {
       // Archived or deleted (from any window or a phone): its carry goes, and its window closes without giving anything back. Its page

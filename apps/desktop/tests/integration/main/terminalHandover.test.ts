@@ -24,7 +24,7 @@ function fakeWindows() {
   let main: string | null = MAIN;
   const binding: WindowsBinding = {
     popOut: async () => ({ opened: true }),
-    dock: async () => {},
+    dock: async () => ({}),
     focus: async () => true,
     showMain: async () => {},
     list: () => ({ popped: [...hosts.keys()], handover: [...carries.keys()] }),

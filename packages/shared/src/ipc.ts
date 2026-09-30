@@ -267,7 +267,7 @@ export interface MuxApi {
    */
   windows: {
     popOut(conversationId: string, opts?: PopOutOptions): Promise<{ opened: boolean; focused?: boolean }>;   // already in a window: raises it ({ opened: false, focused: true })
-    dock(conversationId: string, opts?: { show?: boolean }): Promise<void>;          // "Move back to main window": closes its window; show: the main window comes forward at the session
+    dock(conversationId: string, opts?: { show?: boolean }): Promise<{ refused?: true }>;   // "Move back to main window": closes its window; show: the main window comes forward at the session. Answers once the window has gone, or with refused when its page kept it open (unsaved edits: the question is asked in that window)
     focus(conversationId: string, opts?: { hash?: string }): Promise<boolean>;       // raises the window that holds the session (its own, else main) at `hash`
     showMain(opts?: { hash?: string; action?: MenuAction }): Promise<void>;          // a session window hands an app page or an app-level menu action to the main window
     list(): Promise<WindowsList>;                                                    // popped: in windows of their own; handover: terminals or a carry waiting for a window

@@ -779,7 +779,8 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       },
       async dock(conversationId, opts) {
         const w = windowsOrThrow();
-        await w.dock(conversationOrThrow(conversationId).id, { show: isPlainPatch(opts) && opts.show === true });
+        const answer = await w.dock(conversationOrThrow(conversationId).id, { show: isPlainPatch(opts) && opts.show === true });
+        return answer.refused ? { refused: true as const } : {};
       },
       async focus(conversationId, opts) {
         const w = windowsOrThrow();

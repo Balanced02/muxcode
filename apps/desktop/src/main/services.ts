@@ -124,8 +124,12 @@ export interface WindowsBinding {
    * `outside`: a drag let go where nothing took it; open only when the pointer is outside `owner`'s window (else { opened: false }).
    */
   popOut(owner: string, conversationId: string, o: { hash: string; at?: 'cursor'; outside?: true; near?: 'self'; carry?: SessionCarry }): Promise<{ opened: boolean; focused?: boolean }>;
-  /** Closes the session's window, which gives the session back to the main window; `show` then brings main forward at it. */
-  dock(conversationId: string, o: { show: boolean }): Promise<void>;
+  /**
+   * Closes the session's window, which gives the session back to the main window; `show` then brings main forward at it. Resolves once
+   * the window has gone (or at once when the session is not out), or with `refused` when its page kept it open (unsaved edits: it asks in
+   * that window), so the window that asked can say where the question is.
+   */
+  dock(conversationId: string, o: { show: boolean }): Promise<{ refused?: true }>;
   /**
    * Raises the window that holds the session (an explicit act of the owner only), at `hash` when one is given (else it stays where it
    * is). False when no window could show it.

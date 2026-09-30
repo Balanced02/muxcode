@@ -33,7 +33,7 @@ export function createWindowsMock(ctx: MockContext): MuxApi['windows'] {
     dock: (conversationId) => {
       const c = ctx.findConversation(conversationId);
       if (popped.delete(c.id)) changed();
-      return ctx.reply(undefined);
+      return ctx.reply({});
     },
     focus: (conversationId) => {
       ctx.findConversation(conversationId);

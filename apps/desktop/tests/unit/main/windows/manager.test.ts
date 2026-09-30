@@ -9,7 +9,7 @@ import type { QuitPhase } from '../../../../src/main/quitSequence';
 import type { MainWindowFrame, Rect, SessionWindowRecord } from '../../../../src/main/windowState';
 import type { AppWindowHooks } from '../../../../src/main/windows/appWindow';
 import {
-  CLOSE_REFOCUS_DELAY_MS, createWindowManager, dockClickShowsMain, LOAD_WATCHDOG_MS, MAIN_WINDOW_ACTIONS, menuRoute, RECORD_SAVE_DEBOUNCE_MS,
+  CLOSE_REFOCUS_DELAY_MS, createWindowManager, DOCK_ANSWER_TIMEOUT_MS, dockClickShowsMain, LOAD_WATCHDOG_MS, MAIN_WINDOW_ACTIONS, menuRoute, RECORD_SAVE_DEBOUNCE_MS,
   type ManagedWindow, type WindowManager, type WindowSpec,
 } from '../../../../src/main/windows/manager';
 
@@ -357,6 +357,34 @@ describe('how the session comes back', () => {
     expect(win.destroyed).toBe(true);
     expect(main.calls).toEqual(['focus']);
     expect(main.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-1' });
+  });
+
+  it('dock answers once the window has gone, or with refused when its page kept it open (the window that asked says where to answer)', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.refuse = true;
+    expect(await w.m.binding.dock('conv-1', { show: false })).toEqual({ refused: true });   // [Move back here] on main's card
+    expect(win.destroyed).toBe(false);
+    win.refuse = false;
+    expect(await w.m.binding.dock('conv-1', { show: false })).toEqual({});
+    expect(win.destroyed).toBe(true);
+    expect(await w.m.binding.dock('conv-1', { show: false })).toEqual({});                   // not out: nothing to close
+
+    // A page that neither closes nor refuses (hung) is answered as closing after DOCK_ANSWER_TIMEOUT_MS.
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    const hung = w.session('conv-2');
+    hung.close = () => void hung.hooks.closing();
+    let answer: unknown;
+    void w.m.binding.dock('conv-2', { show: false }).then((a) => (answer = a));
+    w.advance(DOCK_ANSWER_TIMEOUT_MS - 1);
+    await tick();
+    expect(answer).toBeUndefined();
+    w.advance(1);
+    await tick();
+    expect(answer).toEqual({});
   });
 
   it('a move back the page refuses and the owner cancels moves nothing, and a later plain close stays quiet', async () => {

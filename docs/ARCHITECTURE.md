@@ -1276,7 +1276,7 @@ export interface MuxApi {
 
   windows: {                                                           // §5.10, DESIGN §6.20 (windows 8): session windows — every channel is `never` remotely
     popOut(conversationId: string, opts?: PopOutOptions): Promise<{ opened: boolean; focused?: boolean }>;   // a window of its own at `hash` (a route of that session, else its chat); already out: raised, { opened: false, focused: true }. Refused before onboarding, for an unknown or archived session, and without the Electron half ("Not available")
-    dock(conversationId: string, opts?: { show?: boolean }): Promise<void>;          // "Move back to main window": closes its window, which gives the session back; show: main comes forward at it
+    dock(conversationId: string, opts?: { show?: boolean }): Promise<{ refused?: true }>;   // "Move back to main window": closes its window, which gives the session back; show: main comes forward at it. Answers once the window has gone, or { refused: true } when its page kept it open to ask about unsaved edits
     focus(conversationId: string, opts?: { hash?: string }): Promise<boolean>;       // raises the window that holds the session, at `hash` when given (else it stays where it is); for an explicit act of the owner only (raising a window on another desktop switches to it)
     showMain(opts?: { hash?: string; action?: MenuAction }): Promise<void>;          // a session window hands an app route (a `#/…` hash, ≤ 2,048 characters, one line) or an app-level menu action to the main window
     list(): Promise<WindowsList>;                                                    // popped: out in windows of their own; handover: terminals or a carry waiting for a window
@@ -3459,7 +3459,7 @@ export interface ElectronBindings { appVersion: string; platform: string; openEx
   windows?: WindowsBinding }                                        // session windows (§4 `windows`): only index.ts has one; absent, the acts refuse "Not available"
 export interface WindowsBinding {                                   // `owner`: the calling window's owner key (HandlerScope.owner). The handlers check the session, the arguments and the caller first (§4)
   popOut(owner: string, conversationId: string, o: { hash: string; at?: 'cursor'; outside?: true; near?: 'self'; carry?: SessionCarry }): Promise<{ opened: boolean; focused?: boolean }>;   // outside: { opened: false } unless the pointer is outside owner's window
-  dock(conversationId: string, o: { show: boolean }): Promise<void>;
+  dock(conversationId: string, o: { show: boolean }): Promise<{ refused?: true }>;   // once the window went ({}; at once when not out; after DOCK_ANSWER_TIMEOUT_MS for a page that never answers), or its page refused
   focus(conversationId: string, o: { hash?: string }): Promise<boolean>;   // hash only when the caller asked for a route
   showMain(o: { hash?: string; action?: MenuAction }): Promise<void>;
   list(): WindowsList;                                              // popped, and the sessions whose carry waits: services adds the parked terminals' (windowsList)
@@ -4017,6 +4017,7 @@ export interface WindowManagerDeps { createWindow(spec: WindowSpec, hooks: AppWi
   records: { session(id); lastSize(); saveSession(record); saveMain(frame) };   // window-state.json, each kind its own part
   mainLoaded?(win): void /* the startup notices */; keepDesktopOnClose?: boolean; now?; timers?; log? }
 export const CLOSE_REFOCUS_DELAY_MS = 150;
+export const DOCK_ANSWER_TIMEOUT_MS = 10_000;                   // binding.dock answers {} for a page that neither closes nor refuses by then
 export type OpenTarget = { kind: 'session'; conversationId: string } | { kind: 'routines'; routineId?: string };
 export function dockClickShowsMain(mainOpen: boolean, windows: { isVisible(); isMinimized() }[]): boolean;   // no main, or nothing on screen
 export const MAIN_WINDOW_ACTIONS: ReadonlySet<MenuAction>;       // settings, newProject, addProject, missionControl: a session window hands them to main
@@ -4076,7 +4077,9 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
     forward at the session (`focusHost`). A move back its page refuses (unsaved edits: `refused`) waits for the owner's answer to the
     question the page asks: Save All or Don't Save closes the window (`window.close()`, a plain close that finds the move back still
     standing) and main comes forward at the session; Cancel, or the dialog dismissed, sends `windows.keepOpen()`, which calls it off,
-    and a later close is quiet. (The refusal cannot decide it: it comes before the owner answers.) With **no main window open**, one is made here (`show: 'active'`) and shown at the session (`session.open`,
+    and a later close is quiet. (The refusal cannot decide it: it comes before the owner answers.) `dock` answers the window that asked
+    once the window has gone, or `{ refused: true }` as soon as its page refuses: the main window's **[Move back here]** (and the row's
+    Move Back to Main Window) then says where the question is, since that window may be on another desktop (§6 `moveBackHere`). With **no main window open**, one is made here (`show: 'active'`) and shown at the session (`session.open`,
     held until it loads): the session is never left with no window (owner decision 3).
   - **crashed** (`render-process-gone`): the session goes back at once and the dead window is destroyed; main says so, "The window for
     “<title>” stopped. The session is back in the main window." (warn), and is made **inactive** at the session if it was closed.
@@ -7562,7 +7565,8 @@ function liveConversationId(route: Route): string | undefined;   // the route's 
 // lib/sessionWindows.ts: the owner's explicit acts (each may bring a window forward, and so switch desktop)
 function showSessionWindow(id, hash?): Promise<boolean>;         // windows.focus
 function moveBackToMain(id): Promise<void>;                      // windows.dock(id, { show: true }), from the session's own window
-function moveBackHere(id): Promise<void>;                        // windows.dock(id), from the main window's card
+function moveBackHere(id): Promise<void>;                        // windows.dock(id), from the main window's card or the row's menu; refused → an info notice
+                                                                 // "“<title>” has unsaved edits in its window" with Show window, gone early once the session is back
 function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.showMain
 ```
 

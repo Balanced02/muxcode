@@ -1825,7 +1825,10 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   usage limit", "Stopped with an error" (red), "Working" (green), "Ready to review" (purple), "Idle" — then, with the Claude mark, what it
   waits for ("Allow Claude to use Bash?" and the command in mono), and a meta line: project · branch · the account's monogram and alias
   · running agents. Under it **[Show window]** (primary, the window glyph) raises the window that holds it — the one thing on the card
-  that may switch your desktop — and **[Move back here]** (secondary) closes that window the guarded way, putting the session back here;
+  that may switch your desktop — and **[Move back here]** (secondary) closes that window the guarded way, putting the session back here
+  (when that window has unsaved Files edits it asks there first, and this window says so in an info toast: "“Fix flaky login test” has
+  unsaved edits in its window" · "Save or discard them there, and it comes back here." · **Show window**; it goes once the session is
+  back, and the row's Move Back to Main Window does the same);
   when it waits on you the footer ends with where to act: "Answer it in its window" (a permission, a plan, a question), "Continue it in
   its window" (a usage limit), "Reply in its window" (an error). ⌘1–7 do nothing on the card, Back and ⌘[ skip the session, and
   the palette's session commands, Interrupt, Rename and the account switcher's default never act on it.

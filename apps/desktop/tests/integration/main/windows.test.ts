@@ -21,10 +21,11 @@ function recordingWindows() {
   const calls: { method: string; args: unknown[] }[] = [];
   const hosts = new Map<string, string>();
   const carries = new Map<string, SessionCarry>();
+  const answers: { dock: { refused?: true } } = { dock: {} };
   const record = (method: string, ...args: unknown[]) => void calls.push({ method, args });
   const binding: WindowsBinding = {
     popOut: async (...a) => (record('popOut', ...a), { opened: true }),
-    dock: async (...a) => record('dock', ...a),
+    dock: async (...a) => (record('dock', ...a), answers.dock),
     focus: async (...a) => (record('focus', ...a), true),
     showMain: async (...a) => record('showMain', ...a),
     list: () => ({ popped: [...hosts.keys()], handover: [...carries.keys()] }),
@@ -40,7 +41,7 @@ function recordingWindows() {
     closeFor: (...a) => record('closeFor', ...a),
     restored: (...a) => record('restored', ...a),
   };
-  return { binding, calls, hosts, carries };
+  return { binding, calls, hosts, carries, answers };
 }
 
 let h: TempHome;
@@ -203,6 +204,10 @@ describe('with a windows binding', () => {
     await api.windows.dock(id);
     expect(w.calls.map((c) => c.args)).toEqual([[id, { show: false }], [id, { show: true }], [id, { show: false }]]);
     await expect(api.windows.dock('conv-nope')).rejects.toThrow('Unknown session');
+    // Its answer goes back to the window that asked: closed, or refused by the window's page (unsaved edits).
+    expect(await api.windows.dock(id)).toEqual({});
+    w.answers.dock = { refused: true };
+    expect(await api.windows.dock(id)).toEqual({ refused: true });
 
     w.calls.length = 0;
     expect(await api.windows.focus(id, { hash: `#/s/${id}/terminal` })).toBe(true);

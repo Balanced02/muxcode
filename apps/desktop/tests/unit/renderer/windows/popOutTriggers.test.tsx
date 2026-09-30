@@ -116,7 +116,7 @@ describe('the row’s menu opens with the session’s window, each item with a l
 
   it('a session out: Show Window ("Switches to the desktop it’s on") and Move Back to Main Window ("Closes its window. Nothing is lost.")', async () => {
     const focus = vi.spyOn(api.windows, 'focus').mockResolvedValue(true);
-    const dock = vi.spyOn(api.windows, 'dock').mockResolvedValue();
+    const dock = vi.spyOn(api.windows, 'dock').mockResolvedValue({});
     const popOut = vi.spyOn(api.windows, 'popOut');
     render(<Sidebar />);
     let items = within(await openRowMenu(OUT)).getAllByRole('menuitem');
@@ -271,7 +271,7 @@ describe('the palette', () => {
 
   it('a session window: its session, Move back and Show main window, theme and size, and a Go to group that opens pages in main; no projects', async () => {
     const showMain = vi.spyOn(api.windows, 'showMain').mockResolvedValue();
-    const dock = vi.spyOn(api.windows, 'dock').mockResolvedValue();
+    const dock = vi.spyOn(api.windows, 'dock').mockResolvedValue({});
     const commands = buildCommands({ ...context(), sessionWindow: true });
     const ids = commands.map((c) => c.id);
     expect(ids).not.toContain('open-in-new-window');

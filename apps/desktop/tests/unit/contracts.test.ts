@@ -483,7 +483,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     type W = MuxApi['windows'];
     expectTypeOf<W['popOut']>().toEqualTypeOf<(conversationId: string, opts?: SessionWindows.PopOutOptions) => Promise<{ opened: boolean; focused?: boolean }>>();
     expectTypeOf<SessionWindows.PopOutOptions>().toEqualTypeOf<{ hash?: string; at?: 'cursor'; outside?: true; near?: 'self'; carry?: SessionWindows.SessionCarry }>();
-    expectTypeOf<W['dock']>().toEqualTypeOf<(conversationId: string, opts?: { show?: boolean }) => Promise<void>>();
+    expectTypeOf<W['dock']>().toEqualTypeOf<(conversationId: string, opts?: { show?: boolean }) => Promise<{ refused?: true }>>();
     expectTypeOf<W['focus']>().toEqualTypeOf<(conversationId: string, opts?: { hash?: string }) => Promise<boolean>>();
     expectTypeOf<W['showMain']>().toEqualTypeOf<(opts?: { hash?: string; action?: MenuAction }) => Promise<void>>();
     expectTypeOf<W['list']>().toEqualTypeOf<() => Promise<{ popped: string[]; handover: string[] }>>();
