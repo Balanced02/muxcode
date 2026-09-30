@@ -28,6 +28,7 @@ Machine: Apple M4 Max, macOS 27, Node 26.5.0, npm 11.17.0, Xcode 27 beta CLT, Py
 | clsx | 2.1.1 | | |
 | node-pty | 1.1.0 | ^1.1.0 | works with Electron 44 as-is (§3) |
 | @xterm/xterm / @xterm/addon-fit | 6.0.0 / 0.11.0 | | |
+| @xterm/headless / @xterm/addon-serialize | 6.0.0 / 0.14.0 | ^6.0.0 / ^0.14.0 | dependencies of main (session windows): the terminal mirror a window takes a terminal over from (ARCHITECTURE §1, §5.9) |
 | @anthropic-ai/claude-agent-sdk | 0.3.284 | **0.3.284 (exact)** | types + pinned CLI, the first with Sonnet 5.5 (was 0.3.280 / CLI 2.1.280, before that 0.3.273 / CLI 2.1.273) |
 | @anthropic-ai/claude-agent-sdk-darwin-arm64 | 0.3.284 | (optionalDependency of the SDK) | the CLI binary, 2.1.284 |
 | vitest | 5.0.1 | ^5.0.1 | peers on vite 6.4–8, fine with 7.3.6 |

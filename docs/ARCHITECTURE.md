@@ -10902,3 +10902,41 @@ desktop tip's “This Desktop” was tried and not kept: it pushed the footer to
   muxcode-peercheck verified. Nothing installed, nothing pushed; tests/live and the phase-0 spike not run.
 - Still waiting on the owner at the Mac: the phase-0 spike (S1–S14) and the live rows T, E, W, R, D, K, R-, R2- and R3- in
   `designs/exports/popout/build/owner-checklist.md`, and the decisions gathered in its Handover section.
+
+### 9.63 Session windows after the merge of `main`: computer control after phase C and the SDK bump
+
+`git merge --no-ff main` (760aada) brought `main` at b2a1fac into `session-windows`: computer control's fourth to sixth reviews, the
+grant relaunch, a STALE_SHOT that names its window, the overlay's layout sent again to every new helper process, the in-app browser on
+Chrome 154, and the pin at SDK 0.3.284 / CLI 2.1.284 for Sonnet 5.5 (§9.42–§9.57). Both branches had numbered their entries from
+§9.42: `main`'s keep their numbers (code comments, TF and the fake helper cite them), and session windows' five follow as §9.58–§9.62,
+their references to one another, DESIGN §6.20's pointer to the changelog and the gitignored owner checklist's six renumbered with them.
+No code comment cited session windows' numbers.
+
+- **The conflicts, each kept from both sides.** §1 names both the SDK pin (0.3.284) and the main process's terminal mirror
+  (`@xterm/headless`, `@xterm/addon-serialize`); `package.json` and the lockfile carry all three, every lockfile entry one side's, and
+  BUILD-NOTES' table now lists the mirror's two packages. §5.21's overlay paragraph is `main`'s, with the menu-bar item's "Show session…"
+  still raising the window that holds the session (`windows.focusHost`). The renderer table keeps session windows' `lib/menuActions.ts`
+  row and `main`'s `lib/models.ts` row; DESIGN §5's header pill reads "Opus ⌄" above the session-window frame. `main` moved the
+  unavailable-ultracode branch of `SessionManager.syncUltracode` into `ultracodeUnavailable()`; its notice now names the session, as every
+  SessionManager notice must since a notice goes to the window that holds its session (§5.10 Who hears what). Journey 22's Stop-pill case
+  measures and clicks the pill `main`'s way (`overlayPageWith`: the one window that draws it, where main last told the helper) and keeps
+  session windows' third case. `main` adds no IPC channel and no MuxEvent: the 160 channels, their REMOTE policy and the audience table
+  stand.
+- **Computer control with session windows.** The overlays are made by `electronOverlay.ts`, never by `createAppWindow`; one per display,
+  they are left out of `appWindows()` / `focusedAppWindow()`, so no event audience, menu, UI scale, Dock click or window-state counts one,
+  and a session window never draws any of their UI. A session window is a MuxCode window, so it is never Claude's to use (MuxCode is
+  never-listed, reason `muxcode`) and the helper never acts on it or looks through it: its owner is the peer's pid, and in the built app
+  its bundle id is `app.muxcode`. `setOverlays` names the overlays' window numbers only. `computer.stop` is not tied to the window that
+  holds the session, so the chip's Stop works from a session window, and it holds the queue there too (services' `interrupt` with
+  `holdQueue`, §5.8). Journey 28's fifth case holds all of it in the built app (§5.10; 3b3fa2f): the card and the chip in the session
+  window, the overlays their own windows, no app window's number in any `setOverlays`, and the chip's Stop there ending the turn, the
+  overlays, the grant, audited as the chip's. Broken on purpose: with the built main adding every app window's number to `setOverlays`,
+  the case failed.
+- **Verified (2026-09-30) on 3b3fa2f and this entry:** `npm install` for the merged lockfile changed two packages (the SDK and its
+  darwin-arm64 binary, 0.3.284), left the lockfile as it was and `node_modules/electron/dist` in place; `npm run check:native` loads
+  node-pty under Electron 44.4.1 and runs a pty. `npm run typecheck` passed; the desktop unit and integration tests 5,150 of 5,150 (363
+  files); `packages/protocol` 283 of 283; `apps/mobile` 431 of 431; `npm run check:privacy` clean; `npm run test:helper` 215 tests; on a
+  fresh build, E2E journeys 01, 02, 17 and 22–28 (27b included) 56 of 56, and journeys 22 and 28 never saw MuxCode frontmost. Not run:
+  `tests/live` (nothing here needs a real account), `npm run helper:probe` (no helper code changed on this branch; the dev helper holds
+  Accessibility, so its `--negative` run would skip its input half) and `npm run dist` (§9.57 and §9.62 checked each side's built app;
+  nothing here changes the packaging). Nothing installed, nothing pushed.
