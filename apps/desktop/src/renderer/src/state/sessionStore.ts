@@ -38,6 +38,11 @@ export interface SessionEntry {
    * ↵ auto-repeat), and a `session.state` main emitted before it processed the answer cannot bring the prompt back.
    */
   answeredPermissions?: string[];
+  /**
+   * The request ids main's latest `session.state` (or open) listed, before this window hid the ones it answered: what main still waits
+   * on. A failed answer brings its card back only while this lists it — never after another window, the Inbox or a phone won the race.
+   */
+  livePending?: string[];
 }
 
 export interface SessionStoreState {
@@ -98,6 +103,10 @@ const openSeq = new Map<string, number>();
 /** Answered request ids kept per session (request ids are unique per CLI process). */
 const ANSWERED_CAP = 50;
 
+const pendingIds = (state: LiveSessionState | undefined): string[] | undefined => state?.pendingPermissions.map((p) => p.requestId);
+/** Main's own words when a request was answered first somewhere else (SessionManager.respondPermission). */
+const NO_PENDING_REQUEST = /^No pending permission request/;
+
 /** `state` without the requests this window already answered (or is answering). */
 function withoutAnswered(state: LiveSessionState, answered: string[] | undefined): LiveSessionState {
   if (!answered?.length || !state.pendingPermissions.some((p) => answered.includes(p.requestId))) return state;
@@ -139,7 +148,8 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
         const live = buffer?.live ?? result.live;
         patch(conversationId, (e) => ({
           status: 'ready', error: undefined, items: state.items, index: state.index, earlier, loadingEarlier: false,
-          live: live && withoutAnswered(live, e.answeredPermissions), conversation: buffer?.conversation ?? result.conversation,
+          live: live && withoutAnswered(live, e.answeredPermissions), livePending: pendingIds(live),
+          conversation: buffer?.conversation ?? result.conversation,
         }));
       } catch (err) {
         if (openSeq.get(conversationId) !== seq) return;
@@ -188,7 +198,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       const buffer = loadBuffers.get(state.conversationId);
       if (buffer) buffer.live = state;
       if (!get().sessions[state.conversationId]) return;
-      patch(state.conversationId, (e) => ({ live: withoutAnswered(state, e.answeredPermissions) }));
+      patch(state.conversationId, (e) => ({ live: withoutAnswered(state, e.answeredPermissions), livePending: pendingIds(state) }));
     },
 
     applyConversation(conversation) {
@@ -264,6 +274,8 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       if (get().sessions[conversationId]) {
         patch(conversationId, (e) => ({
           answeredPermissions: [...(e.answeredPermissions ?? []), requestId].slice(-ANSWERED_CAP),
+          // What main waits on, as this window last heard it (the live state it answered from, when no session.state said otherwise).
+          livePending: e.livePending ?? pendingIds(e.live),
           live: e.live && { ...e.live, pendingPermissions: e.live.pendingPermissions.filter((p) => p.requestId !== requestId) },
         }));
       }
@@ -272,13 +284,20 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
         return true;
       } catch (err) {
         if (get().sessions[conversationId]) {
-          // Not answered after all: it may be answered again, and the request comes back unless the CLI withdrew it meanwhile.
-          patch(conversationId, (e) => ({
-            answeredPermissions: e.answeredPermissions?.filter((x) => x !== requestId),
-            ...(request && e.live && !e.live.pendingPermissions.some((p) => p.requestId === requestId)
-              ? { live: { ...e.live, pendingPermissions: [request, ...e.live.pendingPermissions] } }
-              : {}),
-          }));
+          // Not answered here after all: it may be answered again, and its card comes back only while main still waits on it — never
+          // when another window, the Inbox or a phone answered first (main said so, or its latest session.state no longer lists it).
+          const gone = NO_PENDING_REQUEST.test(errorMessage(err));
+          patch(conversationId, (e) => {
+            const livePending = gone ? e.livePending?.filter((x) => x !== requestId) : e.livePending;
+            const stillWaiting = !!livePending?.includes(requestId);
+            return {
+              answeredPermissions: e.answeredPermissions?.filter((x) => x !== requestId),
+              livePending,
+              ...(request && stillWaiting && e.live && !e.live.pendingPermissions.some((p) => p.requestId === requestId)
+                ? { live: { ...e.live, pendingPermissions: [request, ...e.live.pendingPermissions] } }
+                : {}),
+            };
+          });
         }
         notifyError("Couldn't answer the permission request", err);
         return false;

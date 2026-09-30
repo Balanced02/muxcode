@@ -6848,7 +6848,10 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     - Events are subscribed once, by the first `open` (`ensureSessionEvents`). Updates for sessions that were never opened are dropped.
     - `upsertItems(items, index, updates, reset?)` and `applyItemsEvent(entry, update)` (pure, `@shared/transcript/items`) replace an existing id in place and append new ids; a batch never duplicates an id.
     - Actions: `send` (trimmed, one at a time; the user item arrives through `session.items`, never optimistically), `interrupt`, `stop`, `setModel`, `setPermissionMode`.
-    - `respondPermission` removes the request optimistically and restores it on failure; `rename` is optimistic and also patches `projectsStore`.
+    - `respondPermission` removes the request optimistically and restores it on failure only while main still waits on it: `livePending`
+      (the ids main's latest `session.state`, or the open, listed before this window hid its own answers) must list it, and main must not
+      have said "No pending permission request" (answered first elsewhere — another window, the Inbox, a phone). So a lost race never
+      brings a stale card back (§6.2). `rename` is optimistic and also patches `projectsStore`.
       A request id is answered at most once (`answeredPermissions`, the last 50 per session; resolves `false` for a repeat), and a later
       `session.state` that still lists an answered id (emitted before main processed the answer) has it filtered out. The card also ignores auto-repeated keys.
     - Hooks: `useSessionEntry(id)`, `useSessionItems(id)`, `useSessionTasks(id)` (`sessionTasks`, memoised), plus `countMessages(items, earlier?)`.

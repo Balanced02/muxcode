@@ -1802,6 +1802,9 @@ carries a line of explanation. This section grows as each part is built; what is
   **[Save and open in new window]** (primary, the window-with-an-arrow glyph). A save that fails (the file changed on disk, or could
   not be written) keeps the question open and the session where it is; Cancel or Esc moves nothing. The files, saved, go with it.
 - **The edited dot.** The red close button of any MuxCode window shows the edited dot while its Files editor has unsaved edits.
+- **One answer per request.** With a session in its own window, its permission, plan and question cards can be answered there, in the
+  main window's Inbox or from a phone; the first answer wins, and the card goes from every window. A window whose answer lost the race
+  never shows the card again (only an answer that failed while the request is still waiting brings its card back, to be answered again).
 - **Gone.** A session archived or deleted while it is out, when its window stays open (it had unsaved edits), shows an empty state in
   place of the session: an archive glyph, "This session was archived", "“Fix flaky login test” was archived while it was out here. It’s
   in Settings › Storage › Archived, where you can restore it.", **[Close window]** (primary) and **[Open Archived]** (ghost, opens
