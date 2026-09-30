@@ -4009,12 +4009,14 @@ walks `IPC_CHANNELS`):
   unsaved edits keep a closing session window (Cancel), a crash gives the session back with its shell, the Dock menu's Main Window and a
   close with the main window closed each make one (the latter at the session, taking the shell over), and an archive from the main window
   closes the window with nothing coming back. Computer control from a session window (§5.21): Claude's card and the chip are that
-  window's, and while the card waits the main window's popped card says "Awaiting you · permission" / "Answer it in its window" and the
-  main window draws no card of its own (looked at before the answer: an answered request has no card anywhere); the overlays stay windows
-  of their own, one per display, drawing the pill where no app window draws any of it, and every `setOverlays` names their window numbers
-  only, never a session window's (a MuxCode window, which the helper never looks through and never acts on: its owner is the peer's pid,
-  and in the built app its bundle id is `app.muxcode`); the chip's Stop in the session window interrupts Claude, takes the grant back and
-  is audited as the chip's. The Stop aborts the wait in flight whatever else happens and nothing refuses a later `wait`, so the case
+  window's, and while the card waits the main window's popped card (at the session's route there) says "Awaiting you · permission" /
+  "Answer it in its window" and draws no Allow of its own, while Mission Control's Inbox in the main window draws that same card (its app
+  and its reason) and can answer it, as DESIGN §6.20 has it (the first answer wins): the session window's Allow takes it from the Inbox
+  too (all looked at before the answer, since an answered request has no card anywhere); the overlays stay windows of their own, one per
+  display, drawing the pill where no app window draws any of it, and every `setOverlays` names their window numbers only, never a session
+  window's (a MuxCode window, which the helper never looks through and never acts on: its owner is the peer's pid, and in the built app
+  its bundle id is `app.muxcode`); the chip's Stop in the session window interrupts Claude, takes the grant back and is audited as the
+  chip's. The Stop aborts the wait in flight whatever else happens and nothing refuses a later `wait`, so the case
   scripts three 10 s waits and holds the interrupt by the turn itself: idle within 8 s of the Stop, its `turn_result` an error, and no
   closing reply ("Done on the Mac.", which only a turn that ran every wait gives). The harness has the seams
   (`tests/e2e/support/harness.ts`): `mainPage` and `sessionWindow` (the live window's page, matched by its load's
@@ -10960,7 +10962,8 @@ passed the case as first written.
 - **The main window's "no card of its own" was looked at after the card was answered** (low), when no window draws one. It is looked at
   now while Claude waits: the session window's card is up, the main window's popped card reads "Awaiting you · permission" and "Answer
   it in its window" (so the pending request has reached the main window), the main window has no `computer-card-allow`, and only then is
-  Allow clicked in the session window.
+  Allow clicked in the session window. (That is the popped card at the session's route: Mission Control's Inbox in the main window does
+  draw the card, and §9.65 narrows the words to what is true.)
 - Broken on purpose, in the built app: with services' `interrupt` a no-op and the popped card drawing an Allow button of its own while
   a computer request waits, the case as first written passed (15 s). The new case failed on each alone: the interrupt at `waitIdle`'s
   8 s (and, given 40 s instead, at "the turn ended interrupted"); the card at the main window's `computer-card-allow` count (1, not 0).
@@ -10973,3 +10976,34 @@ passed the case as first written.
   Only the journey and the docs changed. Not run: `tests/live`, `npm run test:helper` and `npm run helper:probe` (no helper code changed;
   the dev helper holds Accessibility, so a `--negative` probe would skip its input half), `npm run dist`. Nothing installed, nothing
   pushed.
+
+### 9.65 Session windows after the merge: the main window's computer card, said as it is
+
+A review of §9.64 upheld one finding (low), in words only: §5.10's journey-28 paragraph, the journey's header and its fifth case's
+comment each said that while Claude waits on a session window's computer card "the main window draws no card of its own". The case
+looked only at the main window's route for the session, where the popped card shows. The rest of the main window does draw that card:
+`classify()` makes a waiting computer request an Inbox `permission` (`@shared/inbox/model`), and the Inbox's `PermissionAction` renders it
+through `PermissionCard`, which hands any `request.computer` to `ComputerAccessCard` (its `computer-card-allow` included), with nothing
+filtered for a popped session. That is what DESIGN §6.20 asks: for a session in its own window, Allow, Deny and Always allow answer from
+the Inbox as ever, and the first answer wins. The contract had come to contradict DESIGN, and read as it stood it invited taking the
+Inbox's card away from popped sessions.
+
+- **The words** now say what the case sees and what DESIGN wants, in all three places: the popped card (at the session's route) reads
+  "Awaiting you · permission" / "Answer it in its window" and draws no Allow of its own, while Mission Control's Inbox in the main window
+  draws that same card and can answer it (the first answer wins), so the session window's Allow takes it from the Inbox too.
+- **The case checks it**, still before the answer: after the popped card, View › Mission Control in the main window; the session's
+  queue row is a selected `permission`; the detail's card is the computer card's inbox variant (`inbox-action-card`, `data-kind`
+  `computer`) for the same request as the session window's (`data-app` `com.apple.Preview`, the reason "To read the chart."), its Allow
+  enabled, with "Allow and Deny above still work here." below it. Then Allow in the session window, and the Inbox's card goes (no
+  `computer-card-allow` anywhere in the main window, no `permission` row for the session).
+- Broken on purpose, in the built app, one at a time: the Inbox drawing no action card for a popped session's computer request failed
+  the case at the Inbox card's `data-app` (element not found); the Inbox keeping the computer card it last drew after the request was
+  answered failed it at the card's count after the session window's Allow (1, not 0). Restored, it passes, and three of three again in a
+  row (under 3 s each).
+- Results (2026-09-30): `npm run typecheck` passed (it covers the E2E specs); protocol 283 of 283, mobile 431 of 431; desktop 5,149 of
+  5,150 (363 files, 4 workers), twice, at a load average near 40: the one failure is `tests/integration/computer/click.test.ts`'s "gone
+  away from the point while it waited" (a 150 ms sleep races the hold's loop, and the click comes back "Not done: … the screen changed
+  meanwhile"), which passes 124 of 124 with its file alone and is byte for byte `main`'s, untouched here. `npm run check:privacy`
+  clean; on a fresh build, journey 28 5 of 5, never seeing MuxCode frontmost. Only the journey and the docs changed. Not run:
+  `tests/live`, `npm run test:helper` and `npm run helper:probe` (no helper code changed; the dev helper holds Accessibility, so a
+  `--negative` probe would skip its input half), `npm run dist`. Nothing installed, nothing pushed.

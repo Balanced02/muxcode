@@ -17,10 +17,12 @@
 //      closed, the Dock menu's Main Window makes one, and closing the session window makes one at the session with its shell; archiving
 //      the session from the main window closes its window and nothing comes back.
 //   5. Computer control from a session window (§5.21): Claude's card and the chip are that window's; while Claude waits on the card,
-//      the main window's popped card says so and the main window draws no card of its own. The overlays stay windows of their own, one
-//      per display, and main tells the helper only their window numbers, never a session window's (a MuxCode window, which the helper
-//      never looks through and never acts on). The chip's Stop in the session window interrupts Claude — the turn ends as an error well
-//      before its next scripted wait could, with no closing reply — takes the grant back and is audited as the chip's.
+//      the main window's popped card says so and draws no Allow of its own, and Mission Control's Inbox there draws that same card and
+//      can answer it (DESIGN §6.20: the first answer wins), so the session window's Allow takes it from the Inbox too. The overlays stay
+//      windows of their own, one per display, and main tells the helper only their window numbers, never a session window's (a MuxCode
+//      window, which the helper never looks through and never acts on). The chip's Stop in the session window interrupts Claude — the
+//      turn ends as an error well before its next scripted wait could, with no closing reply — takes the grant back and is audited as
+//      the chip's.
 //
 // The drag itself is an OS drag Playwright cannot make: the tear-off here is the page's own drag events (dragstart on the row, a drop on
 // the zone), which is what the renderer sees of a real one; the drag let go outside the window is the owner's to check (owner checklist
@@ -599,8 +601,10 @@ test('computer control from a session window: the card and the chip are its own,
   const grants = async (p: Page) => (await mux<{ live: { computer?: { grants: unknown[] } } }>(p, 'conversations.open', report.id, { limit: 1 }))
     .live.computer?.grants.length;
 
-  // Out in its own window, Claude asks there: the card and the chip are the session window's. While the card waits, the main window
-  // knows (its popped card says Claude waits on the owner, there) and draws no card of its own: looked at before the answer, since an
+  // Out in its own window, Claude asks there: the card and the chip are the session window's. While the card waits, the main window's
+  // popped card (at the session's route there) says Claude waits on the owner, in its window, and draws no Allow of its own. Mission
+  // Control's Inbox in the main window still draws that same card and can answer it (DESIGN §6.20: Allow and Deny answer from there as
+  // ever, the first answer wins), so the session window's Allow takes it from the Inbox too. All looked at before the answer, since an
   // answered request has no card anywhere.
   await page.getByTestId('titlebar-pop-out').click();
   const out = await sessionWindow(app, report.id);
@@ -609,12 +613,28 @@ test('computer control from a session window: the card and the chip are its own,
   await expect(page.getByTestId('popped-placeholder')).toBeVisible();
   await sendMessage(out, 'Look at the report');
   await expect(out.getByTestId('computer-card-allow')).toBeVisible({ timeout: 30_000 });
+  await expect(out.getByTestId('computer-card-reason')).toHaveText('To read the chart.');
   await expect(page.getByTestId('popped-status')).toContainText('Awaiting you · permission', { timeout: 15_000 });
   await expect(page.getByTestId('popped-hint')).toHaveText('Answer it in its window');
   await expect(page.getByTestId('computer-card-allow')).toHaveCount(0);
+  await clickMenu(app, 'View', 'Mission Control');
+  await expect(page.getByTestId('mission-inbox')).toBeVisible({ timeout: 10_000 });
+  const item = page.getByTestId('inbox-queue').locator(`[data-testid="inbox-item"][data-conversation-id="${report.id}"]`);
+  await expect(item).toHaveAttribute('data-kind', 'permission');
+  await expect(item).toHaveAttribute('aria-selected', 'true');
+  const detail = page.getByTestId('inbox-detail');
+  const inboxCard = detail.locator('[data-testid="inbox-action-card"][data-kind="computer"]');   // the computer card, inbox variant
+  await expect(inboxCard).toHaveAttribute('data-app', 'com.apple.Preview');
+  await expect(inboxCard.getByTestId('computer-card-reason')).toHaveText('To read the chart.');
+  await expect(inboxCard.getByTestId('computer-card-allow')).toBeEnabled();
+  await expect(detail.getByTestId('inbox-popped-reply')).toContainText('Allow and Deny above still work here.');
   await expect(out.getByTestId('computer-card-allow')).toBeVisible();   // still waiting: nothing above answered it
   await out.getByTestId('computer-card-allow').click();
   await expect(out.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'viewing', { timeout: 15_000 });
+  await expect(inboxCard).toHaveCount(0);   // the first answer won: the Inbox's card went with it
+  await expect(page.getByTestId('computer-card-allow')).toHaveCount(0);
+  await expect(page.getByTestId('inbox-queue').locator(`[data-testid="inbox-item"][data-conversation-id="${report.id}"][data-kind="permission"]`))
+    .toHaveCount(0);
 
   // The overlays are windows of their own, one per display, and draw the pill; no app window draws any of it. Main tells the helper
   // their window numbers only: a session window is MuxCode's, which the helper never looks through (a point under it is refused as
