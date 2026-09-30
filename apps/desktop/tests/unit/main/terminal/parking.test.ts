@@ -57,7 +57,8 @@ function setup() {
   const terminals = fakeTerminals();
   const owners: TerminalOwners = new Map();
   let changes = 0;
-  const parking = createTerminalParking({ terminals, owners, changed: () => void changes++ });
+  const clock = { now: 0 };
+  const parking = createTerminalParking({ terminals, owners, changed: () => void changes++, now: () => clock.now });
   const main = scopeOf('1');
   const popped = scopeOf('7');
   const phone = scopeOf('remote:device-1');
@@ -74,7 +75,7 @@ function setup() {
     owners.set(id, { scope, conversationId });
     scope.terminals.add(id);
   };
-  return { terminals, owners, parking, main, popped, phone, hold, grave, changes: () => changes };
+  return { terminals, owners, parking, main, popped, phone, hold, grave, clock, changes: () => changes };
 }
 const graves = (t: ReturnType<typeof fakeTerminals>) => t.graves;
 
@@ -90,7 +91,7 @@ describe('parking', () => {
     expect(x.parking.scope.owner).toBe(PARKED_OWNER);
     expect([...x.parking.scope.terminals]).toEqual(['term-a', 'term-b']);
     expect([...x.main.terminals]).toEqual(['term-c', 'term-d']);
-    expect(x.owners.get('term-a')).toEqual({ scope: x.parking.scope, conversationId: 'conv-1', parkedFrom: x.main });
+    expect(x.owners.get('term-a')).toEqual({ scope: x.parking.scope, conversationId: 'conv-1', parkedFrom: x.main, parkedAt: 0 });
     expect(x.owners.get('term-p')!.scope).toBe(x.phone);
     expect(x.parking.isParked('term-a') && x.parking.isParked('term-b')).toBe(true);
     expect(x.parking.handover()).toEqual(['conv-1']);
@@ -115,7 +116,7 @@ describe('parking', () => {
     const x = setup();
     x.terminals.live.set('term-new', { kind: 'claude', conversationId: 'conv-1', lastActivityAt: 0, screen: '', offset: 0 });
     expect(x.parking.park('term-new', 'conv-1', x.main)).toBe(true);
-    expect(x.owners.get('term-new')).toEqual({ scope: x.parking.scope, conversationId: 'conv-1', parkedFrom: x.main });
+    expect(x.owners.get('term-new')).toEqual({ scope: x.parking.scope, conversationId: 'conv-1', parkedFrom: x.main, parkedAt: 0 });
     expect(x.parking.park('term-unknown', 'conv-1', x.main)).toBe(false);   // nothing by that id: nothing to wait for
   });
 
@@ -174,5 +175,24 @@ describe('parking', () => {
     x.parking.parkSession('conv-1');
     expect(await x.parking.sweep(now)).toEqual(['term-idle']);
     expect(x.terminals.closed).toEqual(['term-idle']);
+  });
+
+  it('counts a parked shell idle from when it was parked, not from before: one that sat at a prompt in its window survives the move', async () => {
+    const x = setup();
+    const parkedAt = 10 * IDLE_TERMINAL_CLOSE_MS;
+    // Twenty minutes at a prompt in the window that showed it (the renderer's sweep never touches the session on screen).
+    x.hold(x.main, 'term-old', 'conv-1', { lastActivityAt: parkedAt - 20 * 60_000 });
+    x.clock.now = parkedAt;
+    x.parking.parkSession('conv-1');
+    expect(x.owners.get('term-old')!.parkedAt).toBe(parkedAt);
+    // A sweep tick a moment later, while the new window is still loading: it is still there to take over.
+    expect(await x.parking.sweep(parkedAt + 60_000)).toEqual([]);
+    expect(await x.parking.take(x.popped, 'conv-1')).toMatchObject([{ terminalId: 'term-old' }]);
+    // Parked again (its window closed): the clock starts again then.
+    x.clock.now = parkedAt + 2 * IDLE_TERMINAL_CLOSE_MS;
+    x.parking.parkScope(x.popped);
+    expect(await x.parking.sweep(x.clock.now + IDLE_TERMINAL_CLOSE_MS - 1)).toEqual([]);
+    // Idle as long while parked: swept.
+    expect(await x.parking.sweep(x.clock.now + IDLE_TERMINAL_CLOSE_MS)).toEqual(['term-old']);
   });
 });

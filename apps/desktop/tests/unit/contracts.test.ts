@@ -526,7 +526,7 @@ describe('ARCHITECTURE §4 IPC', () => {
       take(scope: Handlers.HandlerScope, conversationId: string): Promise<SessionWindows.AdoptedTerminal[]>;
       handover(): string[]; sweep(now: number): Promise<string[]> }>();
     expectTypeOf<Handlers.TerminalOwners>().toEqualTypeOf<
-      Map<string, { scope: Handlers.HandlerScope; conversationId: string; parkedFrom?: Handlers.HandlerScope; repaint?: boolean }>>();
+      Map<string, { scope: Handlers.HandlerScope; conversationId: string; parkedFrom?: Handlers.HandlerScope; parkedAt?: number; repaint?: boolean }>>();
     const parking = await import('../../src/main/terminal/parking');
     expect([typeof parking.createTerminalParking, typeof parking.isRemoteScope]).toEqual(['function', 'function']);
     expect([parking.PARKED_OWNER, parking.PARKED_SWEEP_MS]).toEqual(['parked', 60_000]);

@@ -99,9 +99,10 @@ export interface HandlerScope {
 /**
  * terminalId -> the scope that holds it (the window or phone that opened it or took it over, or the parked scope) and its conversation
  * (shared by every owner). `parkedFrom`: the window a parked terminal was parked from, which may still close it while it waits (a close
- * that crossed the move). `repaint`: taken over by this window and not yet sized by it (its first resize nudges a repaint, §5.9).
+ * that crossed the move). `parkedAt`: when it was parked (epoch ms; the parked-shell sweep counts idle time from no earlier). `repaint`:
+ * taken over by this window and not yet sized by it (its first resize nudges a repaint, §5.9).
  */
-export type TerminalOwners = Map<string, { scope: HandlerScope; conversationId: string; parkedFrom?: HandlerScope; repaint?: boolean }>;
+export type TerminalOwners = Map<string, { scope: HandlerScope; conversationId: string; parkedFrom?: HandlerScope; parkedAt?: number; repaint?: boolean }>;
 
 /** URL schemes app.openExternal may open (§5.10 guard): web pages (claude.ai / claude.com sign-in and docs) and mail links. */
 export const EXTERNAL_URL_PROTOCOLS: readonly string[] = ['https:', 'http:', 'mailto:'];

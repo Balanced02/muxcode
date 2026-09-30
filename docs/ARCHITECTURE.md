@@ -3283,7 +3283,8 @@ export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent:
   dropTombstones(conversationId: string): void; pruneTombstones(): void;                                          // prune: past TERMINAL_TOMBSTONE_MS (also every minute while any exist)
   switchAccount(terminalId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }): Promise<{ terminalId: string }>;  // kind 'claude': kill pty -> new pty with --resume <abs> --fork-session --session-id
   dispose(): Promise<void>;                                                                  // kill every pty
-  // additive: info(terminalId): TerminalInfo | undefined (TerminalInfo.limit: the last terminal.limit, until a switch succeeds);
+  // additive: info(terminalId): TerminalInfo | undefined (TerminalInfo.limit: the last terminal.limit, until a switch succeeds;
+  // TerminalInfo.lastActivityAt: epoch ms of its last output or input, its start before either — read by the parked-shell sweep, §5.10);
   // claudeTerminalFor(conversationId): string | undefined; isClosing(terminalId): boolean (its close has started)
 }
 // terminal/ptyFactory.ts: nodePtySpawn (node-pty required on first spawn only, wrapped by withGroupKill(pty): kill('SIGKILL') kills the
@@ -3303,9 +3304,9 @@ export interface TerminalParking { readonly scope: HandlerScope; isParked(termin
   park(terminalId: string, conversationId: string, from?: HandlerScope): boolean;   // false: its close started, a phone's, or unknown
   parkSession(conversationId: string): string[]; parkScope(scope: HandlerScope): string[];
   take(scope: HandlerScope, conversationId: string): Promise<AdoptedTerminal[]>;    // all at once, synchronously; then their screens
-  handover(): string[]; sweep(now: number): Promise<string[]> }                     // sweep: idle parked shells closed, never a TUI
+  handover(): string[]; sweep(now: number): Promise<string[]> }                     // sweep: shells idle while parked closed, never a TUI
 export function createTerminalParking(o: { terminals: Pick<TerminalManager, 'isClosing' | 'info' | 'tombstone' | 'snapshot' | 'close'>;
-  owners: TerminalOwners; changed(): void; idleMs?: number }): TerminalParking;
+  owners: TerminalOwners; changed(): void; idleMs?: number; now?(): number /* parkedAt's clock, default Date.now */ }): TerminalParking;
 ```
 - `kind: 'shell'` (default for the Terminal tab and dock) runs the user's login shell (`$SHELL -l` from baseEnv, else `/bin/zsh`) in the
   conversation cwd. Env = `buildChildEnv(base, account)` minus `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_AGENT_SDK_CLIENT_APP` (an interactive
@@ -3510,6 +3511,7 @@ export function createHandlers(deps: HandlerDeps, scope: HandlerScope, terminalO
 // its terminals were parked: an open of its that resolves later parks too).
 export type TerminalOwners = Map<string, { scope: HandlerScope; conversationId: string;
   parkedFrom?: HandlerScope;   // parked from this window, which may still close it while it waits
+  parkedAt?: number;           // when it was parked (epoch ms): the parked-shell sweep counts idle time from no earlier
   repaint?: boolean }>;        // taken over and not yet sized by its new window: its first resize nudges a repaint
 export const EXTERNAL_URL_PROTOCOLS: readonly string[];      // ['https:', 'http:', 'mailto:']
 export function assertExternalUrl(url: unknown): string; export function assertAbsolutePath(p: unknown, what?: string): string;
@@ -3644,7 +3646,9 @@ noticing: a terminal is never moved straight from one window to another, it is *
 - **The window it came from** may still close a parked terminal while it waits (`parkedFrom`: a close sent just before the move lands);
   anyone else's `write`, `resize` and `close` stay no-ops, and once a window takes it over, the old window's close is a no-op again.
 - **The parked-shell sweep:** every `PARKED_SWEEP_MS` (1 min), a parked shell with no input or output for `IDLE_TERMINAL_CLOSE_MS`
-  (15 min, @shared, the renderer's own sweep uses the same) is closed. A parked Claude TUI never is: it keeps the session's lock until a
+  (15 min, @shared, the renderer's own sweep uses the same) **while parked** is closed: idle time counts from max(`TerminalInfo.lastActivityAt`,
+  `parkedAt`). A shell that sat at a prompt in the window showing it (which the renderer's sweep never touches) is not killed by a tick
+  that lands while its new window loads. A parked Claude TUI never is: it keeps the session's lock until a
   window takes it over (at worst the main window's next page) or the app quits.
 - **The lock never moves.** Parking and taking over change only the scope bookkeeping (`scope.terminals`, `terminalOwners`), never the
   pty, the terminal id, the Claude slot or `LiveLock`, whose owners are `chat:<id>` and `terminal:<terminalId>` and name no window. So

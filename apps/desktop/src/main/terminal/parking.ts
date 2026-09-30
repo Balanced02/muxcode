@@ -12,7 +12,9 @@
 //   - Nothing about the process changes: the pty, the terminal id, the Claude slot and the session's lock (LiveLock) stay as they are,
 //     so the one-live-writer rule holds while a terminal is parked, however long.
 //   - While parked, a shell nobody types into and that prints nothing for IDLE_TERMINAL_CLOSE_MS is closed (sweep); a Claude TUI never
-//     is: it keeps its session until a window takes it over, at worst the main window's next page.
+//     is: it keeps its session until a window takes it over, at worst the main window's next page. The time counts from its last input
+//     or output or from when it was parked (`parkedAt`), whichever is later: a shell that sat idle at a prompt in the window showing it
+//     was never the renderer's to sweep, and moving it must not make it one a sweep tick kills before its new window takes it.
 
 import type { AdoptedTerminal } from '@shared/sessionWindows';
 import { IDLE_TERMINAL_CLOSE_MS } from '@shared/sessionWindows';
@@ -44,7 +46,7 @@ export interface TerminalParking {
   take(scope: HandlerScope, conversationId: string): Promise<AdoptedTerminal[]>;
   /** The sessions with terminals or tombstones parked, in the order they were parked. */
   handover(): string[];
-  /** Closes the parked shells idle for `idleMs` at `now` (never a Claude TUI). Returns their ids. */
+  /** Closes the parked shells idle for `idleMs` at `now`, counted from max(last activity, parked at) (never a Claude TUI). Returns their ids. */
   sweep(now: number): Promise<string[]>;
 }
 
@@ -55,10 +57,13 @@ export interface TerminalParkingOptions {
   changed(): void;
   /** Default IDLE_TERMINAL_CLOSE_MS. */
   idleMs?: number;
+  /** The clock `parkedAt` is read from (epoch ms; default Date.now). */
+  now?(): number;
 }
 
 export function createTerminalParking(o: TerminalParkingOptions): TerminalParking {
   const idleMs = o.idleMs ?? IDLE_TERMINAL_CLOSE_MS;
+  const now = o.now ?? (() => Date.now());
   const scope: HandlerScope = {
     owner: PARKED_OWNER, released: false, watches: new Map(), agentWatches: new Map(), browserWatches: new Set(), browserSurfaces: new Map(),
     terminals: new Set(), handlers: undefined,
@@ -72,7 +77,7 @@ export function createTerminalParking(o: TerminalParkingOptions): TerminalParkin
     const holder = entry?.scope ?? from;
     if (holder && isRemoteScope(holder)) return false;
     entry?.scope.terminals.delete(terminalId);
-    o.owners.set(terminalId, { scope, conversationId: entry?.conversationId ?? conversationId, ...(holder ? { parkedFrom: holder } : {}) });
+    o.owners.set(terminalId, { scope, conversationId: entry?.conversationId ?? conversationId, ...(holder ? { parkedFrom: holder } : {}), parkedAt: now() });
     scope.terminals.add(terminalId);
     o.changed();
     return true;
@@ -134,10 +139,12 @@ export function createTerminalParking(o: TerminalParkingOptions): TerminalParkin
       }
       return sessions;
     },
-    async sweep(now) {
+    async sweep(at) {
       const idle = [...scope.terminals].filter((terminalId) => {
         const info = o.terminals.info(terminalId);
-        return info?.kind === 'shell' && now - info.lastActivityAt >= idleMs && !o.terminals.isClosing(terminalId);
+        if (info?.kind !== 'shell' || o.terminals.isClosing(terminalId)) return false;
+        const since = Math.max(info.lastActivityAt, o.owners.get(terminalId)?.parkedAt ?? 0);
+        return at - since >= idleMs;
       });
       await Promise.allSettled(idle.map((terminalId) => o.terminals.close(terminalId)));
       return idle;
