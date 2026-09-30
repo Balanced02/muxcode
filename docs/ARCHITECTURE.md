@@ -3803,9 +3803,12 @@ walks `IPC_CHANNELS`):
     window it is (a session window's as always; the main window's because the quit asked it, `askedByQuit`), so none stops before the
     quit can no longer be called off. A standing refusal
     then runs `onCalledOff` (once per ask, after the phase is `idle`; a throw is logged): `windows.quitCalledOff()` puts back what the
-    quit closed — the sessions of session windows it closed are in the main window with their terminals, and a main window it closed
-    (now only when no session window was open to ask first, or the owner closed it meanwhile) opens again without the focus and takes
-    its own terminals back at boot, the same ptys (§5.10 session windows, A quit). **A renderer
+    quit closed — the sessions of session windows it closed are in the main window with their terminals, and a main window closed while
+    the quit asked opens again without the focus and takes its own terminals back at boot, the same ptys (§5.10 session windows, A
+    quit). With the first pass that is only ever **the owner's own close** of the main window while a session window still asks: the
+    quit never closes a main window that a call-off could then find gone, since whenever the main window is asked (the second pass, or
+    every window at once with no session window open) it is the only window left that can refuse — agreeing, nothing is left to call the
+    quit off; refusing, it stays. (A main window already closed before the quit is made for the sessions the quit took back, below.) **A renderer
     that never answers:** Chromium goes on
     with the close after about a second by itself, but waits forever while a debugger is attached (DevTools, Playwright), and Electron
     only emits `unresponsive` 5 s in. When the bound runs out, the windows still open are destroyed (no `beforeunload`), which lets the
@@ -4157,7 +4160,8 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   the quit goes on. (With the first pass the main window is asked only once no session window is left, so that is for a main window
   closed while a session window still asks — by the owner's own hand — and for belt and braces.) The renderer closes nothing on `pagehide` (§6). **If a page refuses and the quit is called off**,
   what it closed is put back: the sessions it took out of their windows are in the main window already (the registry's `windows.changed`:
-  main takes over their terminals and carries), and a main window it closed, or none when a session came back and main had been closed
+  main takes over their terminals and carries), and a main window closed while it asked (only by the owner's own hand, while a session
+  window of the first pass still asked: the quit sequence), or none when a session came back and main had been closed
   before the quit, is made again **inactive** (`showInactive`: the owner is looking at the window whose page said no), showing the last of
   those sessions (`session.open`), and takes over at boot every terminal the closed main window parked, since it hosts every session
   that is not out (`tests/integration/main/sessionWindows.test.ts`: the same shell and TUI, and a shell main had just taken back). A window the quit asked that goes after the call-off (a pass asks its windows at once, so one may

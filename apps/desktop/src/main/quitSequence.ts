@@ -16,10 +16,12 @@
 // its commit messages, its open files and its route gone — and on the desktop the owner is on, not its own. So the session windows are
 // asked first (`firstPass`, while the main window is open): before-quit is prevented (Electron asks nobody), the sequence closes them
 // itself, and only once every one has closed (none can call the quit off any more) does it run Electron's own quit, app.quit(), which
-// asks what is left: the main window. A session window that refuses calls the quit off with the main window never asked. A quit can
-// still leave session windows closed (those that agreed before one refused, their sessions back in the main window, or a main window
-// closed while there was nothing to ask first): onCalledOff lets the window manager put that back (windows/manager.ts quitCalledOff); a
-// window the quit asked that closes after it was called off is the manager's to handle too.
+// asks what is left: the main window. A session window that refuses calls the quit off with the main window never asked. A call-off can
+// still leave session windows closed (those that agreed before one refused: their sessions are back in the main window, which, when it
+// was closed before the quit, is needed again for them), and a main window the owner closed by hand while the first pass asked — never
+// one the quit closed: whenever the main window is asked it is the only window left that can refuse, so if it agrees nothing can call
+// the quit off. onCalledOff lets the window manager put that back (windows/manager.ts quitCalledOff); a window the quit asked that
+// closes after it was called off is the manager's to handle too.
 //
 // So the veto lands after before-quit and before will-quit, and before-quit is the wrong place to stop anything: stopped there, a refused
 // quit left the app open with its sessions, terminals, agent browser and remote listener gone. The services stop on the first will-quit,

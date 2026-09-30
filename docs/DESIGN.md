@@ -1928,8 +1928,10 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   first, and the main window only once they have all closed, so a session window that asks to save unsaved edits never finds the main
   window gone: **a quit you call off** there (Cancel) leaves the main window as it was — its drafts, its commit messages, its open files,
   where it was and on its own desktop — and puts back what the quit had closed: the sessions whose windows closed are in the main window
-  with their terminals. If the main window had closed anyway (it was the one that closed last, or you closed it) it opens again, without
-  taking the focus, showing the last of them. The window that asked stays open.
+  with their terminals. The quit itself never closes the main window before a Cancel (it asks the main window last, when nothing else
+  is left to say no), so it opens again only when **you closed it** while a session window was still asking, or when it was already
+  closed before you quit and sessions came back: then it opens without taking the focus, showing the last of them. The window that
+  asked stays open.
 - **Nothing switches your desktop for nothing.** Only an act of yours raises a window on another desktop: a notification you click (it
   raises the window that holds that session — its own, or the main window — and never opens the session a second time in the main
   window; the Settings "Test" sample brings the main window forward, where you pressed Test), the menu-bar item's "Show session…", "Show

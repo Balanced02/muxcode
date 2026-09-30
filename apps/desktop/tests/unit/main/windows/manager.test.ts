@@ -971,7 +971,9 @@ describe('a quit (§5.10: nothing reopens at launch; a quit called off puts back
     expect(w.log).toContain(`release ${main.owner} (registry: main)`);   // the owner's own close: main's terminals close with it
   });
 
-  it('called off after it closed main too: main opens again without the focus, showing the last session it closed', async () => {
+  // Main closed while the quit asks: with the quit's two passes (quitSequence firstPass) only the owner's own close does that, while a
+  // session window of the first pass still asks; the manager puts it back whoever closed it.
+  it('called off with main closed while it asked: main opens again without the focus, showing the last session it closed', async () => {
     const w = world();
     const main = w.main();
     await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
@@ -1051,7 +1053,7 @@ describe('a quit (§5.10: nothing reopens at launch; a quit called off puts back
     expect(opened(made)).toEqual([{ type: 'session.open', conversationId: 'conv-1' }]);
   });
 
-  it('called off after it closed only main (a session window said no): main opens again without the focus, at no session', async () => {
+  it('called off with only main closed while it asked (a session window said no): main opens again without the focus, at no session', async () => {
     const w = world();
     const main = w.main();
     await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });

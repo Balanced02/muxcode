@@ -29,7 +29,9 @@
 // terminals are killed with the rest. The main window it closes parks its terminals too (not closed: another window's page may still
 // call the quit off, and nothing stops until it no longer can). If a page refuses and the quit
 // is called off (quitCalledOff), what the quit closed is put back: the sessions it took out of their windows are in the main window, and
-// a main window it closed opens again without the focus (showing the last of those sessions), taking its own terminals back at boot.
+// a main window closed while it asked opens again without the focus (showing the last of those sessions), taking its own terminals back
+// at boot — which only the owner's own close can cause now (the quit asks main last, when no other window is left to refuse), as can a
+// main window closed before the quit, made for the sessions that came back.
 // Nothing reopens at the next launch (the owner's decision):
 // a quit only saves each window's frame, where that session's window opens next time. A window the quit asked may still close after the
 // quit was called off (it agreed later than the refusal): it is put back the same way, never with the focus.
@@ -219,7 +221,8 @@ export interface WindowManager {
   quitAsked(): void;
   /**
    * The quit was called off (quitSequence onCalledOff): the sessions whose windows it closed are in the main window already, and a main
-   * window it closed opens again without the focus, showing the last of them. Nothing else moves, and nothing takes the focus.
+   * window closed while it asked (by the owner's hand, during the first pass) or before it (with sessions come back) opens again without
+   * the focus, showing the last of them. Nothing else moves, and nothing takes the focus.
    */
   quitCalledOff(): void;
   /** A clicked notification (or the tray's "Show session…"): its session's window, raised; a routine's: Routines › Runs in main. */
@@ -870,8 +873,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       const mainClosed = mainClosedInAsk;
       returnedInAsk = [];
       mainClosedInAsk = false;
-      // The sessions that came back went to the registry's main already (windows.changed); only a main window the quit closed, or one
-      // they need, is missing. Made inactive: the owner is looking at the window whose page said no.
+      // The sessions that came back went to the registry's main already (windows.changed); only a main window closed while the quit asked
+      // (the owner's own close, during the first pass), or one they need, is missing. Made inactive: never raised for a call-off.
       if (alive(mainWin) || (!mainClosed && returned.length === 0)) return;
       const main = makeMain('inactive');
       const last = [...returned].reverse().find((id) => registry.hostOf(id) === undefined);
