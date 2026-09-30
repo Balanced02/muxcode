@@ -39,30 +39,52 @@ export async function moveBackToMain(conversationId: string): Promise<void> {
 export const MOVE_BACK_ASKS_NOTICE_MS = 15_000;
 
 /**
+ * The "has unsaved edits in its window" notice of each session, while it shows: at most one per session, whatever the number of clicks
+ * that asked again, with what watches it (`stop`: the watch ends, and the notice goes too when `dismiss`).
+ */
+const movesAsking = new Map<string, { noticeId: string; stop(o?: { dismiss?: boolean }): void }>();
+
+/**
  * Move back here, from the main window's card for a session that is out (or its row's Move Back to Main Window): its window closes
  * (asking first about unsaved edits, in that window), and the session is back in the main window, which is already where the owner is.
  * When that window keeps itself open to ask, the question is on its desktop, maybe not this one: this window says so, with Show window
- * (DESIGN §6.20), rather than seeming to do nothing.
+ * (DESIGN §6.20), rather than seeming to do nothing. One notice per session: a click while it shows (each asks again there) replaces it
+ * with a fresh one, never a second. It goes once the session is back; what watches for that ends with the notice, however it goes (back,
+ * timed out, closed, pushed out by newer notices), so a Cancel there leaves nothing behind here.
  */
 export async function moveBackHere(conversationId: string): Promise<void> {
   try {
     const answer = await api.windows.dock(conversationId);
-    if (answer?.refused) {
-      const title = useProjectsStore.getState().summaries.find((s) => s.conversation.id === conversationId)?.conversation.title.trim();
-      const id = useAppStore.getState().pushNotice({
-        level: 'info',
-        message: `${title ? `“${title}”` : 'That session'} has unsaved edits in its window`,
-        detail: 'Save or discard them there, and it comes back here.',
-        action: { label: 'Show window', run: () => void showSessionWindow(conversationId) },
-        timeoutMs: MOVE_BACK_ASKS_NOTICE_MS,
-      });
-      // It goes early once the session is back (answered there, or its window closed another way).
-      const off = useWindowsStore.subscribe((s) => {
-        if (s.popped.includes(conversationId)) return;
-        off();
-        useAppStore.getState().dismissNotice(id);
-      });
-    }
+    if (!answer?.refused) return;
+    movesAsking.get(conversationId)?.stop({ dismiss: true });
+    // Back already by the time the answer came (answered there at once): nothing to say.
+    if (!useWindowsStore.getState().popped.includes(conversationId)) return;
+    const title = useProjectsStore.getState().summaries.find((s) => s.conversation.id === conversationId)?.conversation.title.trim();
+    const noticeId = useAppStore.getState().pushNotice({
+      level: 'info',
+      message: `${title ? `“${title}”` : 'That session'} has unsaved edits in its window`,
+      detail: 'Save or discard them there, and it comes back here.',
+      action: { label: 'Show window', run: () => void showSessionWindow(conversationId) },
+      timeoutMs: MOVE_BACK_ASKS_NOTICE_MS,
+    });
+    const offs: (() => void)[] = [];
+    const entry = {
+      noticeId,
+      stop(o: { dismiss?: boolean } = {}) {
+        for (const off of offs.splice(0)) off();
+        if (movesAsking.get(conversationId) === entry) movesAsking.delete(conversationId);
+        if (o.dismiss) useAppStore.getState().dismissNotice(noticeId);
+      },
+    };
+    movesAsking.set(conversationId, entry);
+    offs.push(
+      useWindowsStore.subscribe((s) => {
+        if (!s.popped.includes(conversationId)) entry.stop({ dismiss: true });   // back (answered there, or closed another way)
+      }),
+      useAppStore.subscribe((s) => {
+        if (!s.notices.some((n) => n.id === noticeId)) entry.stop();   // timed out, closed, or pushed out by newer notices
+      }),
+    );
   } catch (err) {
     failed("Couldn't move the session back", err);
   }

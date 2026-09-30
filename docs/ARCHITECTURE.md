@@ -7606,7 +7606,10 @@ function liveConversationId(route: Route): string | undefined;   // the route's 
 function showSessionWindow(id, hash?): Promise<boolean>;         // windows.focus
 function moveBackToMain(id): Promise<void>;                      // windows.dock(id, { show: true }), from the session's own window
 function moveBackHere(id): Promise<void>;                        // windows.dock(id), from the main window's card or the row's menu; refused → an info notice
-                                                                 // "“<title>” has unsaved edits in its window" with Show window, gone early once the session is back
+                                                                 // "“<title>” has unsaved edits in its window" with Show window, gone early once the session is back;
+                                                                 // one per session (a click while it shows replaces it), none when the session is back by the answer;
+                                                                 // its watch of windowsStore and appStore ends with the notice, however it goes (back, timed out,
+                                                                 // closed, pushed out), so a Cancel in the other window leaves no listener behind
 function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.showMain
 ```
 
