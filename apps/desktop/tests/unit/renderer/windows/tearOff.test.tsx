@@ -143,8 +143,9 @@ describe('dragging a row out', () => {
     expect(zone.parentElement!.dataset.pane).toBe('fill');
     const hint = screen.getByTestId('tearoff-hint');
     expect(hint.textContent).toBe('Drop outside the window to open it on its own');
-    // At the default 248 px sidebar the words wrap onto a second line rather than being cut.
+    // At the default 248 px sidebar the words wrap onto a second line rather than being cut, balanced so "own" never stands alone.
     expect(hint.outerHTML).not.toMatch(/truncate|whitespace-nowrap|text-ellipsis/);
+    expect(hint.className.split(' ')).toContain('text-balance');
     expect(row(ID).className).toContain('opacity-55');
 
     dt.dropEffect = 'move';   // taken somewhere in MuxCode

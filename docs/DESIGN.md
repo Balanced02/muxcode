@@ -1792,8 +1792,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   150: a mini title bar with three window dots, the session's mark, its title and its account's monogram; quiet lines and a narrow right
   panel; when the session waits on you, its status on an amber chip ("Awaiting you"). While it is dragged the row dims, the sidebar keeps
   its order and its rows (nothing moves or goes under the drag), a chip at the bottom of the sidebar (at least 28 px, primary-soft, a
-  primary hairline, 11 px; its words wrap in a narrow sidebar rather than being cut) says "Drop outside the window to open it on its
-  own", and the content area — everything right of the sidebar — shows the
+  primary hairline, 11 px; its words wrap in a narrow sidebar rather than being cut, balanced over the two lines so no word stands
+  alone) says "Drop outside the window to open it on its own", and the content area — everything right of the sidebar — shows the
   **drop zone**: a dashed primary outline inset 8 px (solid tint while the drag is over it) around a centred card (surface, radius 14,
   600 px wide) with the window glyph on a 40 px primary-soft tile, **Drop here to open in a new window**, "“Fix flaky login test” moves
   with its chat, files, terminals and browser" and "esc cancels". **Let go on the zone, or outside the window** (the desktop, another

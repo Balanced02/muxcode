@@ -409,10 +409,11 @@ export function Sidebar() {
       {sessionDrag && (
         <div
           role="status"
-          className="mx-2 mb-2 flex min-h-7 shrink-0 items-center justify-center rounded-control border border-[color-mix(in_srgb,var(--mux-primary)_55%,transparent)] bg-primary-soft px-2 py-[5px] text-center text-[11px] leading-[14px] font-medium text-primary-text"
+          className="mx-2 mb-2 flex min-h-7 shrink-0 items-center justify-center rounded-control border border-[color-mix(in_srgb,var(--mux-primary)_55%,transparent)] bg-primary-soft px-2 py-[5px] text-center text-balance text-[11px] leading-[14px] font-medium text-primary-text"
           data-testid="tearoff-hint"
         >
-          {/* One line in a wide sidebar; the words wrap rather than being cut in a narrow one. */}
+          {/* One line in a wide sidebar; the words wrap rather than being cut in a narrow one, balanced over the two lines so the last
+              word never stands alone (at the default 248 px, "own" did). */}
           Drop outside the window to open it on its own
         </div>
       )}
