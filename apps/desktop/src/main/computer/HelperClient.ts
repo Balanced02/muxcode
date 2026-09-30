@@ -13,9 +13,12 @@
 //            (the helper was started the wrong way) → quit that helper and launch again. `standalone: false` (the helper sits inside
 //            another app's bundle, so macOS would name that app in its prompts, TF 5.17) → quit it, and stop: that is final.
 //   run      per-method timeouts (wire.ts); two timeouts in a row → the helper is unhealthy → kill it and relaunch. A ping every 2 s;
-//            three missed → SIGTERM, SIGKILL 2 s later, relaunch.
+//            three missed → SIGTERM, SIGKILL 2 s later, relaunch. A request may still take its own answer for `lateMs` after its
+//            timeout, as the error's `late` (an action main timed out on: what the helper did once told to stop; the sixth review).
 //   crash    in-flight requests reject with HELPER_RESTARTED (a held action is never replayed); relaunch after 0.5, 1, 2, 4 s; five
 //            failures within 60 s → phase `error` with a sentence.
+//   relaunch the one the helper asks for (`status.relaunch`: a grant that came while it ran, TF 5.17): quit, the old process gone, then
+//            the start loop — `starting` → `ready`, never `off`, and no failure.
 //
 // Written without TypeScript-only runtime syntax (no parameter properties, no enums) so `tools/computer-probe.ts` can run it from
 // source under Node's type stripping.
@@ -84,19 +87,26 @@ export const NESTED_HELPER_MESSAGE =
 export const REFUSED_BY_DEV_HELPER_MESSAGE = "The dev computer helper didn't accept this MuxCode: rebuild it with `npm run helper:dev` (it is pinned to this checkout's Electron).";
 export const versionMessage = (helper: string, app: string): string => `The computer helper is version ${helper} and MuxCode is ${app}.`;
 
+/** The helper's own answer to a request main had already stopped waiting for (`HelperRequestError.late`). */
+export type LateAnswer = { ok: true; result: unknown } | { ok: false; error: HelperRequestError };
+
 /**
  * Why a request failed: a helper error code (`not_authorized`, `busy`, Phase C's `covered`, `stale`…), or `timeout`, `restarted`,
  * `stopped`, `unavailable`. `data` is what the helper found, when it says (Phase C's input refusals: `{hit: HelperHit, partial?, dragReturned?,
- * dropCovered?, droppedOn?, droppedOnItem?}`; a stopped drag's `{dragReturned}` or `{dropCovered, droppedOn | droppedOnItem}`).
+ * dropCovered?, droppedOn?, droppedOnItem?}`; a stopped drag's `{dragReturned}`, `{dropCovered, droppedOn | droppedOnItem}` or
+ * `{letGoAtDrop}`). `late`: on main's own `timeout` of a request sent with `lateMs`, the helper's own answer to it should it come within
+ * `lateMs` after (undefined when none came, or the helper went away): what an action did once main stopped waiting (the sixth review).
  */
 export class HelperRequestError extends Error {
   readonly code: string;
   readonly data: Record<string, unknown> | undefined;
-  constructor(code: string, message: string, data?: Record<string, unknown>) {
+  readonly late: Promise<LateAnswer | undefined> | undefined;
+  constructor(code: string, message: string, data?: Record<string, unknown>, late?: Promise<LateAnswer | undefined>) {
     super(message);
     this.name = 'HelperRequestError';
     this.code = code;
     this.data = data;
+    this.late = late;
   }
 }
 
@@ -124,6 +134,13 @@ interface Pending {
   method: string;
   resolve: (r: unknown) => void;
   reject: (e: Error) => void;
+  timer: NodeJS.Timeout;
+  /** How long an answer is still taken after main's own timeout (`request`'s `lateMs`); 0: none. */
+  lateMs: number;
+}
+/** A request main timed out on, whose own answer it still takes for a while (`HelperRequestError.late`). */
+interface Late {
+  settle: (answer: LateAnswer | undefined) => void;
   timer: NodeJS.Timeout;
 }
 
@@ -176,14 +193,18 @@ export class HelperClient extends EventEmitter {
   private socket: net.Socket | undefined;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
+  private readonly late = new Map<number, Late>();
   private failureTimes: number[] = [];
   private consecutiveTimeouts = 0;
   private pingMissed = 0;
   private pingTimer: NodeJS.Timeout | undefined;
   private pingInFlight = false;
-  private running: Promise<HelperClientState> | undefined;
+  /** The start loop (a start, a relaunch, the crash path) under way, and the generation it runs for. */
+  private running: { promise: Promise<HelperClientState>; generation: number } | undefined;
   /** Bumped by stop(): a start loop from an older generation gives up. */
   private generation = 0;
+  /** stop()s under way: they wait for `quit` with the phase still `ready`, and nothing may bring the helper back meanwhile. */
+  private stops = 0;
 
   constructor(o: HelperClientOptions) {
     super();
@@ -205,31 +226,53 @@ export class HelperClient extends EventEmitter {
   /** Launches, connects, verifies and says hello; resolves once `ready` or `error` (it never rejects). */
   start(): Promise<HelperClientState> {
     if (this.phase === 'ready') return Promise.resolve(this.state());
-    if (this.running) return this.running;
+    // Only a loop of this generation: one a stop() has since ended (a relaunch, the crash path) resolves `off` (the re-review of the
+    // grant relaunch: "Reopen the helper" pressed during it took the relaunch's promise, and the helper stayed off).
+    if (this.running?.generation === this.generation) return this.running.promise;
     this.failureTimes = [];
-    this.running = this.loop(this.generation).finally(() => {
-      this.running = undefined;
-    });
-    return this.running;
+    return this.track(this.loop(this.generation));
   }
 
   /** Quits the helper (best effort), closes the channel and stays off until start(). */
   async stop(): Promise<void> {
     this.generation += 1;
-    this.stopPing();
-    const socket = this.socket;
-    if (socket && this.phase === 'ready') {
-      await this.request('quit', {}, { timeoutMs: this.timing.quitWaitMs }).catch(() => undefined);
+    this.stops += 1;
+    try {
+      this.stopPing();
+      const socket = this.socket;
+      if (socket && this.phase === 'ready') {
+        await this.request('quit', {}, { timeoutMs: this.timing.quitWaitMs }).catch(() => undefined);
+      }
+      this.dropConnection(new HelperRequestError('stopped', HELPER_UNAVAILABLE));
+      const child = this.child;
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise<void>((r) => child.once('exit', () => r()));
+        await Promise.race([exited, sleep(this.timing.quitWaitMs)]);
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      }
+      this.child = undefined;
+      this.setPhase('off', undefined);
+    } finally {
+      this.stops -= 1;
     }
-    this.dropConnection(new HelperRequestError('stopped', HELPER_UNAVAILABLE));
-    const child = this.child;
-    if (child && child.exitCode === null && child.signalCode === null) {
-      const exited = new Promise<void>((r) => child.once('exit', () => r()));
-      await Promise.race([exited, sleep(this.timing.quitWaitMs)]);
-      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-    }
-    this.child = undefined;
-    this.setPhase('off', undefined);
+  }
+
+  /**
+   * A stop() is under way: it waits for `quit` with the phase still `ready`, and `relaunch` does nothing meanwhile — so a caller that
+   * would audit a relaunch ("Reopen the helper" or Remove pressed as a grant lands) knows none will run (the review of §9.47).
+   */
+  stopping(): boolean {
+    return this.stops > 0;
+  }
+
+  /** Records a start loop as the one running, until it ends — unless a newer one has taken its place by then. */
+  private track(run: Promise<HelperClientState>): Promise<HelperClientState> {
+    const generation = this.generation;
+    const promise: Promise<HelperClientState> = run.finally(() => {
+      if (this.running?.promise === promise) this.running = undefined;
+    });
+    this.running = { promise, generation };
+    return promise;
   }
 
   /** Quits the running helper and launches it again (Screen Recording can need a relaunch, Phase B). */
@@ -238,7 +281,45 @@ export class HelperClient extends EventEmitter {
     return this.start();
   }
 
-  request<M extends HelperMethod>(method: M, params: ParamsOf<M>, opts?: { timeoutMs?: number }): Promise<ResultOf<M>> {
+  /**
+   * A planned relaunch, which the helper asked for (`status.relaunch`: Accessibility came after it started, and only a new process reads
+   * posting and listening as granted; TF 5.17, 2026-09-29): `quit`, wait for that process to be gone (SIGTERM, then SIGKILL, after the
+   * grace period), then the start loop as ever — the installed copy verified again, launched through LaunchServices, peercheck, hello.
+   * The phase goes to `starting` and back to `ready`, never `off`, and it is no failure. What was in flight fails with HELPER_RESTARTED.
+   * Only a ready helper is relaunched: one that is off, failed or being stopped — a stop() waiting for `quit` still reads ready — is
+   * left as it is (the re-review: a relaunch asked for during a stop brought the helper back after it).
+   */
+  async relaunch(): Promise<HelperClientState> {
+    if (this.stops > 0) return this.state();
+    if (this.running?.generation === this.generation) return this.running.promise;
+    if (this.phase !== 'ready') return this.state();
+    const generation = this.generation;
+    const pid = this.pid;
+    this.stopPing();
+    // Before `quit`: a close seen from here on is this relaunch's own, not a crash (`closed` runs the crash path only while ready).
+    this.setPhase('starting', undefined);
+    const run = (async () => {
+      await this.quitAndDrop();
+      // The real helper is LaunchServices' child: `open` would find a copy still exiting and start none.
+      if (this.o.target.kind === 'app' && pid) await this.waitGone(pid);
+      if (generation !== this.generation) return this.state();
+      return this.loop(generation);
+    })();
+    return this.track(run);
+  }
+
+  /** Waits up to the grace period for a process to exit, and kills it if it hasn't. */
+  private async waitGone(pid: number): Promise<void> {
+    const deadline = Date.now() + this.timing.killGraceMs;
+    while (Date.now() < deadline && alive(pid)) await sleep(50);
+    if (alive(pid)) await this.kill(pid);
+  }
+
+  /**
+   * One request, rejected with `timeout` after `timeoutMs` (the method's budget, wire.ts). `lateMs`: the helper's own answer is still
+   * taken for this long after that timeout, as the error's `late` (an action main timed out on is still the helper's until it answers).
+   */
+  request<M extends HelperMethod>(method: M, params: ParamsOf<M>, opts?: { timeoutMs?: number; lateMs?: number }): Promise<ResultOf<M>> {
     const socket = this.socket;
     const usable = method === 'hello' || method === 'quit' || this.phase === 'ready';
     if (!socket || socket.destroyed || !usable) return Promise.reject(new HelperRequestError('unavailable', HELPER_UNAVAILABLE));
@@ -246,7 +327,7 @@ export class HelperClient extends EventEmitter {
     const timeoutMs = opts?.timeoutMs ?? timeoutFor(method);
     return new Promise<ResultOf<M>>((resolve, reject) => {
       const timer = setTimeout(() => this.timedOut(id), timeoutMs);
-      this.pending.set(id, { method, resolve: resolve as (r: unknown) => void, reject, timer });
+      this.pending.set(id, { method, resolve: resolve as (r: unknown) => void, reject, timer, lateMs: Math.max(0, opts?.lateMs ?? 0) });
       try {
         socket.write(encodeFrame({ id, m: method, p: params as Record<string, unknown> }));
       } catch (e) {
@@ -414,7 +495,17 @@ export class HelperClient extends EventEmitter {
     const message = classifyInbound(frame);
     if (message.kind === 'response') {
       const pending = this.pending.get(message.frame.id);
-      if (!pending) return;
+      if (!pending) {
+        // The answer to a request main had timed out on, still taken (`lateMs`): what the action did after all.
+        const late = this.late.get(message.frame.id);
+        if (!late) return;
+        this.late.delete(message.frame.id);
+        clearTimeout(late.timer);
+        this.consecutiveTimeouts = 0;
+        late.settle(message.frame.ok ? { ok: true, result: message.frame.r === undefined ? {} : message.frame.r }
+          : { ok: false, error: new HelperRequestError(message.frame.e.code, message.frame.e.message, message.frame.e.data) });
+        return;
+      }
       this.pending.delete(message.frame.id);
       clearTimeout(pending.timer);
       if (pending.method !== 'ping') this.consecutiveTimeouts = 0;
@@ -430,7 +521,16 @@ export class HelperClient extends EventEmitter {
     const pending = this.pending.get(id);
     if (!pending) return;
     this.pending.delete(id);
-    pending.reject(new HelperRequestError('timeout', `The computer helper didn't answer ${pending.method} in time.`));
+    const late = pending.lateMs > 0
+      ? new Promise<LateAnswer | undefined>((settle) => {
+        const timer = setTimeout(() => {
+          this.late.delete(id);
+          settle(undefined);
+        }, pending.lateMs);
+        this.late.set(id, { settle, timer });
+      })
+      : undefined;
+    pending.reject(new HelperRequestError('timeout', `The computer helper didn't answer ${pending.method} in time.`, undefined, late));
     if (pending.method === 'ping' || pending.method === 'hello' || pending.method === 'quit') return;
     this.consecutiveTimeouts += 1;
     if (this.consecutiveTimeouts >= this.timing.timeoutsBeforeRestart && this.phase === 'ready') {
@@ -444,13 +544,14 @@ export class HelperClient extends EventEmitter {
     if (this.socket !== socket) return;
     this.socket = undefined;
     this.rejectAll(new HelperRequestError('restarted', HELPER_RESTARTED));
-    if (this.phase !== 'ready') return;
+    // A stop() waiting for `quit` still reads ready: the helper going away then is the stop's, not a crash to relaunch after it.
+    if (this.phase !== 'ready' || this.stops > 0) return;
     this.stopPing();
     this.log('the helper connection closed; relaunching');
     this.recordFailure();
     const generation = this.generation;
     this.setPhase('starting', undefined);
-    this.running = (async () => {
+    void this.track((async () => {
       const backoff = this.timing.backoffMs[0] ?? 0;
       await sleep(backoff);
       if (generation !== this.generation) return this.state();
@@ -459,9 +560,7 @@ export class HelperClient extends EventEmitter {
         return this.state();
       }
       return this.loop(generation);
-    })().finally(() => {
-      this.running = undefined;
-    });
+    })());
   }
 
   private rejectAll(error: HelperRequestError): void {
@@ -469,6 +568,12 @@ export class HelperClient extends EventEmitter {
       clearTimeout(pending.timer);
       this.pending.delete(id);
       pending.reject(error);
+    }
+    // No answer comes from a helper that has gone.
+    for (const [id, late] of this.late) {
+      clearTimeout(late.timer);
+      this.late.delete(id);
+      late.settle(undefined);
     }
   }
 

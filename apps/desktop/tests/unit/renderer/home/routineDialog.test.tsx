@@ -322,6 +322,64 @@ describe('RoutineDialog › Project', () => {
   });
 });
 
+describe('RoutineDialog › Model', () => {
+  beforeAll(stubDom);
+  beforeEach(() => {
+    window.location.hash = '#/routines';
+    seedStores();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const modelPicker = () => screen.getByRole('combobox', { name: 'Model' });
+  async function openModels(): Promise<string[]> {
+    await act(async () => {
+      fireEvent.pointerDown(modelPicker(), { button: 0, ctrlKey: false });
+      fireEvent.click(modelPicker());
+    });
+    return screen.getAllByRole('option').map((o) => o.textContent ?? '');
+  }
+  async function editRoutine(model: string) {
+    const routine = routineView({
+      name: 'Nightly dependency check', prompt: 'List outdated dependencies.', projectId: MOCK_PROJECT_IDS.harbor, accountId: MOCK_ACCOUNT_IDS.claude,
+      permissionMode: 'default', schedule: { kind: 'manual' }, enabled: true, model,
+    }, { id: 'routine-deps' });
+    const update = vi.spyOn(api.routines, 'update').mockImplementation(async (_id, patch) => ({ ...routine, ...patch }));
+    render(<RoutineDialog open routine={routine} onClose={() => {}} />);
+    await act(tick);
+    return update;
+  }
+
+  it('a routine saved as opus[1m] shows as the Opus row of the 2.1.284 lineup, and saving keeps the stored string (--model gets it)', async () => {
+    const update = await editRoutine('opus[1m]');
+    // CLI 2.1.283 renamed `opus[1m]` "Opus (1M context)" to `opus` "Opus" (TF 5.6): the row is named, never a raw "opus[1m]" beside it.
+    expect(modelPicker().textContent).toBe('Opus');
+    expect(await openModels()).toEqual(['Account default', 'Opus', 'Fable', 'Sonnet', 'Haiku']);
+    expect(screen.getByRole('option', { name: 'Opus' }).getAttribute('aria-selected')).toBe('true');
+    // Picking the row it already shows changes nothing.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: 'Opus' }));
+    });
+    fireEvent.click(saveButton());
+    await act(tick);
+    expect(update).toHaveBeenCalledWith('routine-deps', expect.objectContaining({ model: 'opus[1m]' }));
+  });
+
+  it('a model the list lacks stays its own option, as typed; another row replaces the stored model', async () => {
+    const update = await editRoutine('claude-opus-4-8');
+    expect(modelPicker().textContent).toBe('claude-opus-4-8');
+    expect(await openModels()).toEqual(['Account default', 'Opus', 'Fable', 'Sonnet', 'Haiku', 'claude-opus-4-8']);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: 'Sonnet' }));
+    });
+    fireEvent.click(saveButton());
+    await act(tick);
+    expect(update).toHaveBeenCalledWith('routine-deps', expect.objectContaining({ model: 'sonnet' }));
+  });
+});
+
 describe('RoutineDialog › saving', () => {
   beforeAll(stubDom);
   beforeEach(() => {

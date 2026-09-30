@@ -43,10 +43,11 @@ export function EffortSheet({
   const options = effortOptions({ models, model, effort, applied, ultracode, appliedUltracode, effortControl, ultracodeControl });
   const noLevels = supportedLevelsFor(models, model).length === 0;
 
-  // The sheet closes on the press, so the calls run behind it — and a refusal from the Mac ("ultracode is not available") comes
+  // The sheet closes on the press, so the calls run behind it — and a refusal from the Mac (a channel it made unreachable, a call it failed) comes
   // back as a notice on the session screen rather than as a row that quietly stayed where it was.
   const pick = (choice: EffortChoice) => {
-    const steps = effortPickSteps(choice, { ultracode });
+    // Planned against the ultracode the rows show (the CLI's, when the Mac reports it), not the stored request alone.
+    const steps = effortPickSteps(choice, { ultracode, appliedUltracode });
     const apply = async () => {
       for (const step of steps) {
         if (step.kind === 'effort') await onPickEffort(step.level);

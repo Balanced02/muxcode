@@ -56,6 +56,8 @@ final class InputRunTests: XCTestCase {
 
   /// A drag's drop as InputChecks names it: the window in front there, whatever its frame, past the drag's image, and what opens.
   let dropCheck = StepCheck(points: [1], anyFrame: true, drop: true, opens: true)
+  /// A drag's press as InputChecks names it: both ends, and the control at its start read again (the fourth review).
+  let pressCheck = StepCheck(points: [0, 1], startsDrag: true)
 
   func presses(_ steps: [InputStep]) -> [InputStep] { steps.filter { if case .pause = $0 { return false } else { return true } } }
 
@@ -72,7 +74,11 @@ final class InputRunTests: XCTestCase {
     let drag = InputPlan.drag(from: from, to: to)
     let dragChecks = InputChecks.checks(drag, points: [from, to])
     XCTAssertEqual(dragChecks.keys.sorted().map { drag[$0] }, [.down(.left, from, clickState: 1), .up(.left, to, clickState: 1)])
-    XCTAssertEqual(dragChecks[drag.firstIndex(of: .down(.left, from, clickState: 1))!], StepCheck(points: [0, 1]))   // both ends, before committing
+    XCTAssertEqual(dragChecks[drag.firstIndex(of: .down(.left, from, clickState: 1))!], pressCheck)   // both ends, before committing
+    // The fourth review: a drag's press, and only a drag's, reads the control at its start again.
+    XCTAssertEqual(pressCheck, StepCheck(points: [0, 1], startsDrag: true))
+    XCTAssertEqual(checks.values.filter(\.startsDrag).count, 0)
+    XCTAssertEqual(InputChecks.checks(InputPlan.click(at: p, button: .left, count: 1), points: [p]).values.filter(\.startsDrag).count, 0)
     XCTAssertEqual(dragChecks[drag.count - 1], dropCheck)
 
     let scroll = InputPlan.scroll(at: p, dx: 0, dy: 12)
@@ -140,7 +146,7 @@ final class InputRunTests: XCTestCase {
     let (result, trace) = run(InputPlan.drag(from: from, to: to), points: [from, to])
     XCTAssertEqual(result.kind, .done)
     XCTAssertEqual(trace.sent.last, .up(.left, to, clickState: 1))
-    XCTAssertEqual(trace.checks, [StepCheck(points: [0, 1]), dropCheck])
+    XCTAssertEqual(trace.checks, [pressCheck, dropCheck])
   }
 
   func testADragWhoseDropPointChangedIsTakenBackAndReleasedWhereItStarted() {
@@ -157,7 +163,7 @@ final class InputRunTests: XCTestCase {
     XCTAssertEqual(trace.released, [.up(.left, from, clickState: 1)], "the helper's own release: no modifiers")
     // The way back is not looked at again, but where it lets go is: the press, the drop, then the start (as a drop is: the window in
     // front there, whatever its frame, past the drag's image — and in Finder the item there, which must be the one it started on).
-    XCTAssertEqual(trace.checks, [StepCheck(points: [0, 1]), dropCheck, InputRun.startCheck])
+    XCTAssertEqual(trace.checks, [pressCheck, dropCheck, InputRun.startCheck])
     XCTAssertEqual(InputRun.startCheck, StepCheck(points: [0], anyFrame: true, drop: true, opens: true, start: true))
     XCTAssertFalse(InputPlan.dragBack(from: to, to: from).contains { if case .up = $0 { return true } else { return false } })
   }
@@ -195,6 +201,48 @@ final class InputRunTests: XCTestCase {
     XCTAssertEqual(result.kind, .refused(covered))
     XCTAssertEqual(trace.sent, [.move(from)])
     XCTAssertNil(result.data?["partial"])
+  }
+
+  /// The fourth review: the control at a drag's start was read once, before any event, the pointer elsewhere; the move there can
+  /// reveal one — a tab's close button where its icon was, a row's Archive and Delete icons, a card's edit pencil —, which then took
+  /// the press, and a take-back's or a stop's release there after it clicked it (the tab closed, the mail archived), answered "taken
+  /// back". The press's own look reads it again (`startsDrag`, Input.swift's AX.startControl): found there only now, the drag is
+  /// refused before its press, nothing but the move posted, nothing to let go.
+  func testAControlTheMoveRevealsAtADragsStartRefusesItsPress() {
+    let control = ControlRules.failure(role: "AXButton")
+    let (result, trace) = InputRunTests.runWith(InputPlan.drag(from: from, to: to), points: [from, to]) { check in
+      check.startsDrag ? (control, ["role": "AXButton", "at": "start"]) : nil
+    }
+    XCTAssertEqual(result.kind, .refused(control))
+    XCTAssertEqual(result.data?["role"] as? String, "AXButton")
+    XCTAssertEqual(result.data?["at"] as? String, "start")
+    XCTAssertNil(result.data?["partial"], "nothing pressed")
+    XCTAssertNil(result.data?["dragReturned"])
+    XCTAssertEqual(trace.sent, [.move(from)])
+    XCTAssertTrue(trace.released.isEmpty, "nothing held, nothing let go")
+    XCTAssertEqual(trace.checks, [pressCheck])
+    // A click's press never reads it: a click on a control is what a click is for.
+    let (click, _) = InputRunTests.runWith(InputPlan.click(at: p, button: .left, count: 1), points: [p]) { check in
+      check.startsDrag ? (control, nil) : nil
+    }
+    XCTAssertEqual(click.kind, .done)
+  }
+
+  /// One run with a check of the test's own: what was sent (and released), and the checks asked.
+  static func runWith(_ steps: [InputStep], points: [CGPoint], check: @escaping (StepCheck) -> (HelperFailure, [String: Any]?)?) -> (InputRunResult, Trace) {
+    var trace = Trace()
+    let result = InputRun.run(
+      steps: steps, points: points, stopped: { false },
+      check: { c in
+        trace.checks.append(c)
+        return check(c)
+      },
+      send: { step, release in
+        trace.sent.append(step)
+        if release { trace.released.append(step) }
+      },
+      pause: { trace.paused += $0 }, clock: { 0 })
+    return (result, trace)
   }
 
   // MARK: a stop
@@ -254,7 +302,7 @@ final class InputRunTests: XCTestCase {
     XCTAssertFalse(dropTrace.sent.contains(.up(.left, to, clickState: 1)), "the drop never goes")
     XCTAssertEqual(dropTrace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)])
     XCTAssertEqual(drop.data?["dragReturned"] as? Bool, true)
-    XCTAssertEqual(dropTrace.checks, [StepCheck(points: [0, 1]), dropCheck, InputRun.startCheck])
+    XCTAssertEqual(dropTrace.checks, [pressCheck, dropCheck, InputRun.startCheck])
     // During a double click's second press's look: the second press never goes; the first click had let go already.
     let (double, doubleTrace) = run(InputPlan.click(at: p, button: .left, count: 2), points: [p], stopDuring: \.opens)
     XCTAssertEqual(double.kind, .stopped)
@@ -392,6 +440,132 @@ final class InputRunTests: XCTestCase {
     let settled = takeBack([folder, file])
     XCTAssertEqual(settled.data?["dragReturned"] as? Bool, true)
     XCTAssertNil(settled.data?["droppedOnItem"])
+  }
+
+  /// The fourth review, the whole way through with Finder's rules: Claude drags A.txt onto folder G in the same window; the approach
+  /// autoscrolls the view and leaves a gap under the drop point, and the same scroll brings another icon under the start. The drop was
+  /// taken back (no item where G was), and the take-back waited over that other icon and let go on it: the file moved into it. Now a
+  /// gap of the view the drag started in lets the drop go — the file stays in its folder —, and another view's gap still takes it back.
+  func testADropOntoAGapOfItsOwnViewGoesAndAnotherViewsIsTakenBack() {
+    let place = CGRect(x: 20, y: 60, width: 700, height: 480), column = CGRect(x: 240, y: 60, width: 220, height: 480)
+    let file = FinderRead(url: "file:///Users/alex/Harbor/A.txt", frame: CGRect(x: 40, y: 90, width: 64, height: 80), complete: true, area: place)
+    let folder = FinderRead(url: "file:///Users/alex/Harbor/G/", frame: CGRect(x: 40, y: 500, width: 64, height: 80), complete: true)
+    let describe = { (_: FinderAddress) in FinderOpening(types: ["public.plain-text", "public.data"], opener: "com.apple.TextEdit") }
+    /// A drag whose drop point, read again, shows a gap of the view at `gapIn`; the start, read again, is the very item still.
+    func drag(gapIn: CGRect) -> (InputRunResult, [InputStep]) {
+      var sent: [InputStep] = []
+      let result = InputRun.run(
+        steps: InputPlan.drag(from: from, to: to), points: [from, to], stopped: { false },
+        check: { check in
+          guard check.opens else { return nil }
+          let look: FinderLookAgain
+          if check.start {
+            look = FinderRules.lookAgain(first: file, now: file, after: file, describe: describe, never: { _ in nil })
+          } else {
+            let gap = FinderRead(complete: true, area: gapIn)
+            look = FinderRules.lookAgain(first: folder, now: gap, after: gap, startArea: file.area, describe: describe, never: { _ in nil })
+          }
+          guard let (failure, item) = FinderRules.lookAgainRefusal(look, at: check.finderMoment) else { return nil }
+          return (failure, item.map { ["item": $0] })
+        },
+        send: { step, _ in sent.append(step) }, pause: { _ in }, clock: { 0 })
+      return (result, sent)
+    }
+    let (own, ownSent) = drag(gapIn: place)
+    XCTAssertEqual(own.kind, .done)
+    XCTAssertEqual(ownSent.last, .up(.left, to, clickState: 1), "dropped where it was aimed: the file stays in its folder")
+    let (other, otherSent) = drag(gapIn: column)
+    XCTAssertEqual(other.data?["dragReturned"] as? Bool, true, "another view's gap: taken back")
+    XCTAssertFalse(otherSent.contains(.up(.left, to, clickState: 1)))
+    XCTAssertEqual(otherSent.last, .up(.left, from, clickState: 1))
+  }
+
+  /// The fifth review: the fourth review let a drop onto a gap of the drag's own view go, but a stop that came during that very look
+  /// (the owner's Stop, plan mode, main's timeout, the dead-man switch) still went back to the start — where the same autoscroll had
+  /// brought another icon: held there half a second (a folder spring-loads) and released onto it all the same, the file moved into an
+  /// unrelated folder or opened with an app, answered `stopped` {dropCovered, droppedOnItem}. Now such a stop lets go at the drop
+  /// point at once, the helper's own release (no modifiers: never an option-drag's copy): the file stays in its folder. A stop during
+  /// any other drop's look — the aimed item still there, another app's drop — still lets go at the start, and the drop never goes.
+  /// The sixth review: a drop aimed at a gap of the drag's own view (no item there before the move) was `same`, never `ownView`, and
+  /// such a stop went back to the start all the same; now it lets go at the drop too.
+  func testAStopDuringADropsLookThatFoundItsOwnViewLetsGoThere() {
+    let place = CGRect(x: 20, y: 60, width: 700, height: 480)
+    let file = FinderRead(url: "file:///Users/alex/Harbor/A.txt", frame: CGRect(x: 40, y: 90, width: 64, height: 80), complete: true, area: place)
+    let folder = FinderRead(url: "file:///Users/alex/Harbor/G/", frame: CGRect(x: 40, y: 500, width: 64, height: 80), complete: true)
+    let app = FinderRead(url: "file:///Users/alex/Harbor/Tempo.app/", frame: CGRect(x: 40, y: 90, width: 64, height: 80), complete: true)
+    let describe = { (address: FinderAddress) in
+      address.ext == "txt" ? FinderOpening(types: ["public.plain-text", "public.data"], opener: "com.apple.TextEdit") : nil
+    }
+    /// A drag whose drop point, read again, shows `atDrop`, and whose start shows the app's icon the autoscroll brought there; a stop
+    /// comes during the drop's look. What was sent (and released), the answer, and whether the start was looked at.
+    func stoppedDrag(aimed: FinderRead? = nil, atDrop: FinderRead) -> (InputRunResult, sent: [InputStep], released: [InputStep], startLooked: Bool) {
+      var sent: [InputStep] = [], released: [InputStep] = []
+      var stopCame = false, ownView = false, startLooked = false, elapsed = 0.0
+      let result = InputRun.run(
+        steps: InputPlan.drag(from: from, to: to), points: [from, to], stopped: { stopCame },
+        check: { check in
+          ownView = false
+          guard check.opens else { return nil }
+          if check.start {
+            startLooked = true
+            let look = FinderRules.lookAgain(first: file, now: app, after: app, describe: describe, never: { _ in nil })
+            guard let (failure, item) = FinderRules.lookAgainRefusal(look, at: .letGo) else { return nil }
+            return (failure, item.map { ["item": $0] })
+          }
+          stopCame = true   // the Stop reaches the helper while the drop is looked at
+          let look = FinderRules.lookAgain(first: aimed ?? folder, now: atDrop, after: atDrop, startArea: file.area, describe: describe,
+                                           never: { _ in nil })
+          ownView = look == .ownView
+          guard let (failure, item) = FinderRules.lookAgainRefusal(look, at: .drop) else { return nil }
+          return (failure, item.map { ["item": $0] })
+        },
+        send: { step, release in
+          sent.append(step)
+          if release { released.append(step) }
+        },
+        pause: { elapsed += Double($0) }, clock: { elapsed }, dropInOwnView: { ownView })
+      return (result, sent, released, startLooked)
+    }
+    // A gap of the view the drag started in: let go right there, never back over the app's icon.
+    let (own, ownSent, ownReleased, ownStartLooked) = stoppedDrag(atDrop: FinderRead(complete: true, area: place))
+    XCTAssertEqual(own.kind, .stopped)
+    XCTAssertEqual(own.data?["letGoAtDrop"] as? Bool, true)
+    XCTAssertEqual(own.data?["dragReturned"] as? Bool, false)
+    XCTAssertNil(own.data?["dropCovered"])
+    XCTAssertNil(own.data?["droppedOnItem"])
+    XCTAssertEqual(ownReleased, [.up(.left, to, clickState: 1)], "the helper's own release, at the drop point")
+    XCTAssertEqual(ownSent.last, .up(.left, to, clickState: 1))
+    XCTAssertFalse(ownSent.contains(.dragged(.left, from)), "never back to the start")
+    XCTAssertFalse(ownStartLooked)
+    // The aimed folder still there: no drop; let go at the start, as any stop mid-drag (here over the app's icon, waited out and said).
+    let (aimed, aimedSent, _, aimedStartLooked) = stoppedDrag(atDrop: folder)
+    XCTAssertEqual(aimed.kind, .stopped)
+    XCTAssertNil(aimed.data?["letGoAtDrop"])
+    XCTAssertEqual(aimed.data?["droppedOnItem"] as? String, "app")
+    XCTAssertFalse(aimedSent.contains(.up(.left, to, clickState: 1)), "the drop never goes")
+    XCTAssertEqual(aimedSent.last, .up(.left, from, clickState: 1))
+    XCTAssertTrue(aimedStartLooked)
+    // Outside Finder (no look says so): a stop during the drop's look lets go at the start, as before.
+    let (_, plainTrace) = run(InputPlan.drag(from: from, to: to), points: [from, to], stopDuring: { $0 == self.dropCheck })
+    XCTAssertEqual(plainTrace.released, [.dragged(.left, from), .up(.left, from, clickState: 1)])
+    // The sixth review: a drop aimed at a gap of the drag's own view (no item there before the move), still a gap of it at the look —
+    // the same autoscroll having brought the app's icon under the start: let go right there too, never back over the app's icon.
+    let gap = FinderRead(complete: true)
+    let (gapRun, gapSent, gapReleased, gapStartLooked) = stoppedDrag(aimed: gap, atDrop: FinderRead(complete: true, area: place))
+    XCTAssertEqual(gapRun.kind, .stopped)
+    XCTAssertEqual(gapRun.data?["letGoAtDrop"] as? Bool, true)
+    XCTAssertEqual(gapRun.data?["dragReturned"] as? Bool, false)
+    XCTAssertNil(gapRun.data?["droppedOnItem"])
+    XCTAssertEqual(gapReleased, [.up(.left, to, clickState: 1)], "the helper's own release, at the drop point")
+    XCTAssertFalse(gapSent.contains(.dragged(.left, from)), "never back to the start")
+    XCTAssertFalse(gapSent.contains(.up(.left, from, clickState: 1)))
+    XCTAssertFalse(gapStartLooked)
+    // Aimed at a gap of another view (another window, another column), a gap of it still: let go at the start, as before.
+    let column = CGRect(x: 740, y: 60, width: 220, height: 480)
+    let (elsewhere, elsewhereSent, _, _) = stoppedDrag(aimed: gap, atDrop: FinderRead(complete: true, area: column))
+    XCTAssertNil(elsewhere.data?["letGoAtDrop"])
+    XCTAssertEqual(elsewhere.data?["droppedOnItem"] as? String, "app")
+    XCTAssertFalse(elsewhereSent.contains(.up(.left, to, clickState: 1)), "the drop never goes")
   }
 
   /// The re-review's wait over a covered start counted its looks, not time: six looks, each of which may read the window list — and a

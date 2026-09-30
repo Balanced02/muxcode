@@ -135,7 +135,7 @@ describe('the Ultracode choice', () => {
     const group = await openEffortControl(XHIGH, 'opus', conversation);
 
     await dragTo(group, 'ultracode');
-    // The CLI runs ultracode at xhigh (TF 5.10): the stored level agrees with it, so turning ultracode off later leaves a sensible one.
+    // MuxCode runs ultracode at xhigh (§5.8, TF 5.10): the stored level agrees with it, so turning ultracode off later leaves a sensible one.
     expect(setEffort).toHaveBeenCalledWith(CONV, 'xhigh');
     expect(setUltracode).toHaveBeenCalledWith(CONV, true);
 

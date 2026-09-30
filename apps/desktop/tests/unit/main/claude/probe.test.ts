@@ -1,6 +1,8 @@
 // probe mapping helpers (ARCHITECTURE §5.5). The end-to-end probe runs in tests/integration/claude/fakeCli.test.ts.
 import { describe, expect, it } from 'vitest';
-import { accountFromInitialize, commandsFromList, DEFAULT_PROBE_TIMEOUT_MS, modelsFromInitialize, probeAccount, PROBE_EXIT_GRACE_MS } from '../../../../src/main/claude/probe';
+import {
+  accountFromInitialize, commandsFromList, DEFAULT_PROBE_TIMEOUT_MS, modelsForInitialize, modelsFromInitialize, probeAccount, PROBE_EXIT_GRACE_MS,
+} from '../../../../src/main/claude/probe';
 
 describe('probe helpers', () => {
   it('accountFromInitialize keeps the four documented string fields only', () => {
@@ -44,6 +46,39 @@ describe('probe helpers', () => {
       { value: 'haiku', displayName: 'Haiku', supportsEffort: false },
     ]);
     expect(modelsFromInitialize({})).toBeUndefined();
+  });
+
+  it('keeps each row\'s resolvedModel: on CLI 2.1.284 Sonnet 5.5 is the `sonnet` row\'s resolved id, not a value of its own (TF 5.6)', () => {
+    // The 2.1.284 initialize rows as the lab captured them (signed out; the price suffix is dropped here).
+    const effort = { supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], supportsAdaptiveThinking: true };
+    expect(modelsFromInitialize({ models: [
+      { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Use the default model (currently Opus 5.5)', ...effort, supportsFastMode: true, supportsAutoMode: true },
+      { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks', ...effort, supportsAutoMode: true },
+      { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+      { value: 'opus', resolvedModel: '  ', displayName: 'Opus' },
+      { value: 'fable', resolvedModel: 42 as never },
+    ] })).toEqual([
+      { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Use the default model (currently Opus 5.5)', ...effort },
+      { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks', ...effort },
+      { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers', supportsEffort: false },
+      { value: 'opus', displayName: 'Opus', supportsEffort: false },   // a blank or non-string id is no id
+      { value: 'fable', supportsEffort: false },
+    ]);
+  });
+
+  it("modelsForInitialize merges a known catalog only when the same CLI version listed it (a live session's initialize, §5.5)", () => {
+    const init = { models: [{ value: 'default' }, { value: 'opus', displayName: 'Opus' }, { value: 'sonnet' }] };
+    const known = { models: [{ value: 'default' }, { value: 'opus[1m]', displayName: 'Opus (1M context)' }, { value: 'claude-opus-4-8' }] };
+    // Same version: list_models-only rows survive the session start (initialize wins for the rows both have).
+    expect(modelsForInitialize(init, { ...known, modelsCliVersion: '2.1.284' }, '2.1.284')?.map((m) => m.value))
+      .toEqual(['default', 'opus', 'sonnet', 'opus[1m]', 'claude-opus-4-8']);
+    // Another version (2.1.280's catalog after the update), none recorded (persisted before the stamp), or a binary whose version is not
+    // known: the initialize list alone, so a renamed row does not stay beside its new name.
+    for (const [stamp, version] of [['2.1.280', '2.1.284'], [undefined, '2.1.284'], ['2.1.284', null]] as const) {
+      expect(modelsForInitialize(init, { ...known, ...(stamp ? { modelsCliVersion: stamp } : {}) }, version)?.map((m) => m.value))
+        .toEqual(['default', 'opus', 'sonnet']);
+    }
+    expect(modelsForInitialize(init, undefined, '2.1.284')?.map((m) => m.value)).toEqual(['default', 'opus', 'sonnet']);
   });
 
   it('defaults', () => {

@@ -1,7 +1,7 @@
 // buildChildEnv / sanitizePath (ARCHITECTURE §0 rules 2-3, §5.2, TF 1.3, TF 1.5, TF 1.8).
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  assertValidConfigDir, buildChildEnv, CLIENT_APP, LOGIN_DROPPED_KEYS, sanitizePath, sanitizePathFor,
+  assertValidConfigDir, buildChildEnv, CLI_ONLY_KEYS, CLIENT_APP, LOGIN_DROPPED_KEYS, sanitizePath, sanitizePathFor, STARTUP_FAILURE_RESULTS_ENV,
 } from '../../../../src/main/env/childEnv';
 import pkg from '../../../../package.json';
 
@@ -102,6 +102,16 @@ describe('buildChildEnv: set keys', () => {
     expect(Object.prototype.hasOwnProperty.call(env, 'CLAUDE_CONFIG_DIR')).toBe(false);
     expect(env.CLAUDE_CODE_ENTRYPOINT).toBe('sdk-ts');
     expect(env.CLAUDE_AGENT_SDK_CLIENT_APP).toBe(`muxcode/${pkg.version}`);
+  });
+
+  it('asks the CLI to report a start-up failure as a result frame (TF 5.15), whatever the shell had, and names it a CLI-only key', () => {
+    for (const inherited of [{}, { CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '0' }, { CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '' }]) {
+      for (const configDir of [null, '/Users/alex/.claude-work']) {
+        expect(buildChildEnv(base(inherited), { configDir })[STARTUP_FAILURE_RESULTS_ENV]).toBe('1');
+      }
+    }
+    expect(STARTUP_FAILURE_RESULTS_ENV).toBe('CLAUDE_CODE_STARTUP_FAILURE_RESULTS');
+    expect(CLI_ONLY_KEYS).toEqual(['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP', 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS']);
   });
 
   it('custom account: exact string, byte for byte', () => {

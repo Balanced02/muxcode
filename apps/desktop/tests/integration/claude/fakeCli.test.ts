@@ -145,6 +145,15 @@ describe('probeAccount', () => {
     expect(crash.error).toMatch(/exited \(code 2\)/);
     expect(crash.error).toMatch(/fake startup failure/);
 
+    // A start-up failure the CLI names (TF 5.15; buildChildEnv asks for it) is the probe's error in plain words, not the stderr tail.
+    const tooOld = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: null, cwd: probeCwd, usage: true,
+      baseEnv: baseEnv({ FAKE_CLAUDE_STARTUP_FAILURE: 'cli_version_too_old' }) });
+    expect(tooOld).toMatchObject({ ok: false, error: "MuxCode's built-in Claude Code (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update MuxCode to start sessions again." });
+    // A custom claude is updated where it lives: the probe says which one, not "Update MuxCode".
+    const customTooOld = await probeAccount({ binary: FAKE_CLAUDE_BIN, binarySource: 'custom', configDir: null, cwd: probeCwd, usage: true,
+      baseEnv: baseEnv({ FAKE_CLAUDE_STARTUP_FAILURE: 'cli_version_too_old' }) });
+    expect(customTooOld.error).toBe(`The Claude Code at ${FAKE_CLAUDE_BIN} (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`);
+
     const missing = await probeAccount({ binary: h.path('no-such-claude'), configDir: null, cwd: probeCwd, usage: true, baseEnv: baseEnv() });
     expect(missing.ok).toBe(false);
     expect(missing.error).toMatch(/could not be started|ENOENT/);
@@ -291,6 +300,29 @@ describe('ClaudeProcess session against the fake CLI', () => {
       proc.kill('SIGKILL');
       await proc.waitForExit(1000);
     }
+  });
+
+  it('get_settings has an `errors` key only when a settings file was skipped, as CLI 2.1.280 and 2.1.284 answer (TF 5.6)', async () => {
+    const dir = addProfile(h.home, 'settings-lab', { account: { email: 'lab@example.com', orgType: 'claude_max' } }).dir;
+    const settingsFile = `${dir}/settings.json`;
+    const getSettings = async (): Promise<Record<string, unknown>> => {
+      const proc = ClaudeProcess.spawn({
+        binary: FAKE_CLAUDE_BIN, cwd: projectCwd, env: buildChildEnv(baseEnv(), { configDir: dir }),
+        args: sessionArgs({ permissionMode: 'default', sessionId: randomUUID() }), onFrame: () => {},
+      });
+      try {
+        await proc.request('initialize');
+        return await proc.request('get_settings');
+      } finally {
+        proc.closeInput();
+        await proc.waitForExit(5000);
+      }
+    };
+    expect(Object.keys(await getSettings())).not.toContain('errors');   // no settings.json
+    writeFileSync(settingsFile, JSON.stringify({ cleanupPeriodDays: 30 }));
+    expect(Object.keys(await getSettings())).not.toContain('errors');   // it loaded: no key, not `null`
+    writeFileSync(settingsFile, JSON.stringify({ cleanupPeriodDays: 'soon' }));
+    expect((await getSettings()).errors).toEqual([{ file: settingsFile, path: 'cleanupPeriodDays', message: 'Expected number, but received undefined' }]);
   });
 
   it('permission round trip: can_use_tool arrives via onFrame and respond() continues the turn; keep_alive is dropped', async () => {

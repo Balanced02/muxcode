@@ -434,7 +434,12 @@ A **typed `/effort`** is the same two channels in the same order: the phone's co
 `session/controls.effortPickSteps`, the very planner the Thinking sheet uses, so `/effort ultracode` is the Ultracode row and `/effort low`
 turns ultracode off exactly as tapping Low does. A device without the ultracode capability is refused by the Mac and the refusal is shown as
 a notice — the typed form cannot grey a row in advance the way the sheet does. The sheet is also told what the CLI *applied*:
-`live.ultracode.applied` goes to `EffortSheet` beside `live.effort.applied`.
+`live.ultracode.applied` goes to `EffortSheet` beside `live.effort.applied`, and to the thinking chip. A pick, typed or tapped, is
+planned against that value (`controls.ultracodeNow`: the applied flag when the Mac reports one, else `Conversation.ultracode`), the one
+the chip and the checked row show, as the Mac plans its pick against what the CLI applied. The two differ after a model change: the
+owner's settings file can run ultracode the conversation never stored, and a model that cannot run it takes the owner's own off while
+the preference stays stored (ARCHITECTURE §5.8). Planned against the stored flag alone, Extra high under the file's ultracode and
+Ultracode after the owner's was taken off each sent one `setEffort('xhigh')`, which changed nothing the owner could see.
 
 ### 3.3 Guards
 
@@ -816,11 +821,17 @@ packages/shared/          extractions from the renderer, so the clients cannot d
                           rather than regrouping, so a turn reads the same on both
   src/format.ts           timeAgo, formatClock, formatElapsed, formatTokens, formatLineStats, plural — relative and clock
                           times, beside a session and under a turn
+  src/modelNames.ts       modelLabel, selectedModelValue, listedModelValue, modelOptionName — what a model is called and which
+                          row of an account's list is checked. The Mac's header pill and picker and the phone's model chip and
+                          Model sheet run the same rules, so the chip names a live Sonnet 5.5 session "Sonnet" (not the system/init
+                          id `claude-sonnet-5-5`), the sheet checks the chosen row (a stored `opus[1m]` checks `opus`, the row CLI
+                          2.1.283 renamed it to), and the sheet's meta line is the id each row runs (`AccountModel.resolvedModel`)
   src/mentions.ts         composePrompt, parsePrompt, findMentions, formatMention, activeMention, basename — the `@path`
                           tokens a composer writes and a transcript reads back, including the half-typed mention a file
                           picker opens on
-  src/slashCommands.ts    activeSlash, rankSlashCommands, startsCommand, namesCommand, nativeSlashAction — the "/" menu's
-                          matching, and the commands MuxCode runs itself or refuses. Only the *route out* of a refusal
+  src/slashCommands.ts    activeSlash, rankSlashCommands, startsCommand, namesCommand, nativeSlashAction, FOCUS_REFUSAL — the "/"
+                          menu's matching, and the commands MuxCode runs itself or refuses (/exit, and CLI 2.1.284's /focus,
+                          never offered on either client). Only the *route out* of a refusal
                           differs per client (a Mac names ⌘⇧N, a phone names its + button), so that is a
                           `NativeSlashHints` parameter defaulting to the desktop's wording, not a second function.
                           `/effort` yields an `EffortChoice` (a level, `ultracode`, or the model's default), which each
@@ -857,7 +868,9 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           screen's wording and grouping; `blobs.ts` turns a muxblob:// ref into a data URI; `markdown.ts` is
                           the small block splitter an assistant turn is rendered through; `live.tsx` is the one file that
                           imports both halves. From phase 5: `controls.ts` decides which controls a capability set enables
-                          and what the rest say instead (`welcome.policy` first, this build's table as the fallback), and
+                          and what the rest say instead (`welcome.policy` first, this build's table as the fallback) and
+                          names the model chip and the Model sheet's rows (`modelChipLabel`, `modelSheetRows`; `modelSheetPick`: a
+                          press on the checked row picks nothing, as on the Mac, so a stored `opus[1m]` is not rewritten `opus`), and
                           `switching.ts` turns a `SwitchPreview` / `HandoffPreview` into the account-switch sheet's states
   src/approvals/          the answers: `decisions.ts` builds each of the three cards' answers by running the Mac's own
                           validators (`matchingPermissionSuggestions`, `matchingExitPlanModeSuggestions`, `sanitizeAnswers`),
@@ -872,7 +885,8 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           is the slide or, under Reduce motion, the cut. Beside them the RN deck card, the limit, error and
                           review actions, the header and the queue sheet
   src/agents/             the Agents wall (§7.1): `decode.ts` reads `session.background` and `session.agentActivity` leniently,
-                          `wall.ts` lays `@shared/agents/viewModel` out as a phase strip and tiles of mini monitors, and
+                          `wall.ts` lays `@shared/agents/viewModel` out as a phase strip and tiles of mini monitors (the lead's
+                          model named as the chip names it, `leadModelName`, on its tile and its page), and
                           `monitor.ts` is one agent full screen and the pager's caption; the RN tiles and monitor render them
   src/session/agentWatches.ts  following a session's agents: `sub.agents` before `conversations.watchAgents`, reference-counted
                           per session, serialised so no ref is left behind, re-watched on every `welcome`, and a seed never

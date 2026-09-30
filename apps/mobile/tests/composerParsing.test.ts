@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { SlashCommandInfo } from '@shared/models';
-import { rankSlashCommands } from '@shared/slashCommands';
+import { FOCUS_REFUSAL, rankSlashCommands } from '@shared/slashCommands';
 
 import {
   activeMention, activeSlash, addAttachment, completeCommand, insertMentionPath, insertMentionTrigger,
@@ -64,6 +64,13 @@ describe('phoneSlashAction', () => {
     const exited = phoneSlashAction('/exit');
     expect(exited && 'message' in exited ? exited.message : '').toContain(PHONE_SLASH_HINTS.stopTurn);
     expect(exited && 'message' in exited ? exited.message : '').not.toContain('esc');
+  });
+
+  it('neither offers nor sends /focus (CLI 2.1.284), exactly as the Mac', () => {
+    // A phone reading a MuxCode transcript sees the whole turn, like the Mac: the model must not be told otherwise (TF 5.6).
+    const listed: SlashCommandInfo[] = [...COMMANDS, { name: 'focus', description: 'Toggle focus view: just your prompt, summary, and response' }];
+    expect(rankSlashCommands(listed, 'f').map((c) => c.name)).toEqual([]);
+    expect(phoneSlashAction('/focus on')).toEqual({ kind: 'refuse', message: FOCUS_REFUSAL });
   });
 });
 

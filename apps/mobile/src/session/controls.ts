@@ -12,7 +12,8 @@
 // rather than its own guess.
 //
 // The second half of the file is the one control whose choices are not simply a channel: the Thinking list, where a level and
-// ultracode are the same question and a row can be refused by either of two channels.
+// ultracode are the same question and a row can be refused by either of two channels. The model chip and sheet close it, named and
+// checked by the Mac's own rules (@shared/modelNames).
 //
 // Pure TypeScript: no React, no React Native.
 
@@ -27,6 +28,7 @@ import {
   ULTRACODE_CHOICE, type EffortChoice,
 } from '@shared/effort';
 import { formatClock } from '@shared/format';
+import { DEFAULT_MODEL_VALUE, modelLabel, selectedModelValue } from '@shared/modelNames';
 import type { AccountModel, EffortLevel, PermissionMode } from '@shared/models';
 
 /** One control's answer: usable, or not usable and why. */
@@ -237,6 +239,16 @@ const NOT_AVAILABLE = 'Not available from this phone.';
 const NO_XHIGH = "This session's model cannot do extra-high effort, so ultracode is not available for it.";
 
 /**
+ * Whether ultracode is on now: what the CLI reports when the Mac says (`appliedUltracode`), else the stored request. One value for the
+ * chip, the checked row and the calls a pick makes, as the Mac plans its own pick against what the CLI applied. The two differ after a
+ * model change: the owner's settings file can have ultracode running that the conversation never stored, and a model that cannot run it
+ * takes the owner's own off while the preference stays stored (ARCHITECTURE §5.8).
+ */
+export function ultracodeNow(o: { ultracode?: boolean; appliedUltracode?: boolean }): boolean {
+  return o.appliedUltracode !== undefined ? o.appliedUltracode : o.ultracode === true;
+}
+
+/**
  * What the control shows as chosen. Reality beats the request: the CLI's applied state when the Mac reports one (a level the org
  * caps or the model lowered, an ultracode the account could not run), else what was asked for. A stored ultracode preference on a
  * model that cannot do xhigh is not the answer either — `effortChoiceOf` renders it as the plain level it really is.
@@ -245,9 +257,18 @@ export function currentEffortChoice(o: EffortChoiceState): EffortChoice {
   const levels = supportedLevelsFor(o.models, o.model);
   return effortChoiceOf({
     effort: o.applied !== undefined ? o.applied : o.effort ?? null,
-    ultracode: o.appliedUltracode !== undefined ? o.appliedUltracode : o.ultracode === true,
+    ultracode: ultracodeNow(o),
     supported: levels,
   });
+}
+
+/**
+ * The thinking chip's text: what the sheet behind it shows as chosen (`currentEffortChoice`), with "Default thinking" rather than the
+ * sheet's bare "Default", since a chip is read on its own without the sheet's title beside it.
+ */
+export function effortChipLabel(o: EffortChoiceState): string {
+  const choice = currentEffortChoice(o);
+  return choice === null ? 'Default thinking' : effortChoiceLabel(choice);
 }
 
 /** The Thinking sheet's rows: the model's default, the levels that model accepts, then ultracode. */
@@ -260,8 +281,8 @@ export function effortOptions(ctx: EffortChoiceContext): EffortOption[] {
   const current = currentEffortChoice(ctx);
   // A pick that *changes* ultracode needs both channels: picking Ultracode turns it on, and picking a level while it is on turns
   // it off. A level picked with ultracode already off is the single call it has always been, so it is judged on effort alone.
-  // "Already on" is the stored request, because that is what the calls below are planned against.
-  const on = ctx.ultracode === true;
+  // "Already on" is `ultracodeNow`, because that is what the calls below are planned against.
+  const on = ultracodeNow(ctx);
   const blocked = (touchesUltracode: boolean): string | undefined => {
     if (!ctx.effortControl.enabled) return ctx.effortControl.reason ?? NOT_AVAILABLE;
     if (touchesUltracode && !ctx.ultracodeControl.enabled) return ctx.ultracodeControl.reason ?? NOT_AVAILABLE;
@@ -291,10 +312,56 @@ export type EffortPickStep = { kind: 'effort'; level: EffortLevel | null } | { k
  * goes **off before** a lower level lands, and the level goes to xhigh **before** ultracode goes on. A pick interrupted between
  * the two therefore leaves the weaker setting, never a session claiming ultracode while it thinks at low.
  */
-export function effortPickSteps(choice: EffortChoice, current: { ultracode?: boolean }): EffortPickStep[] {
+export function effortPickSteps(choice: EffortChoice, current: { ultracode?: boolean; appliedUltracode?: boolean }): EffortPickStep[] {
   const next = effortChoiceState(choice);
-  const on = current.ultracode === true;
+  const on = ultracodeNow(current);
   const effort: EffortPickStep = { kind: 'effort', level: next.effort };
   if (next.ultracode === on) return [effort];
   return next.ultracode ? [effort, { kind: 'ultracode', on: true }] : [{ kind: 'ultracode', on: false }, effort];
+}
+
+// ---- the model chip and sheet ------------------------------------------------------------------------------------------------------
+// The chip used to name `live.model ?? conversation.model` by exact value, so a running Sonnet 5.5 session read "claude-sonnet-5-5", and
+// the sheet checked the row whose value equalled that system/init id, which none does. Both now follow the Mac's header pill.
+
+/** The model chip's text: the Mac's pill (`modelLabel`) — the chosen model's row, else the plan default's, else the running id. */
+export function modelChipLabel(o: { models?: readonly AccountModel[]; chosen?: string; running?: string }): string {
+  return modelLabel(o.chosen, o.running, o.models);
+}
+
+export interface ModelRow {
+  value: string;
+  title: string;
+  description?: string;
+  /** The id the row runs today (`resolvedModel`: `sonnet` → claude-sonnet-5-5), which neither its value nor its name says. */
+  meta?: string;
+  selected: boolean;
+}
+
+/**
+ * The Model sheet's rows, one per model the account lists. `meta` is the id the row runs (`resolvedModel`), else the value when that is
+ * not the plan default's alias. The checked row is the Mac's (`selectedModelValue`): the chosen model's row — a stored `opus[1m]` checks
+ * the `opus` row 2.1.283 renamed it to — else the plan default's; never the one whose value equals the running id.
+ */
+export function modelSheetRows(models: readonly AccountModel[], chosen?: string): ModelRow[] {
+  const selected = selectedModelValue(chosen, models);
+  return models.map((m) => {
+    const meta = m.resolvedModel ?? (m.value !== DEFAULT_MODEL_VALUE ? m.value : undefined);
+    return {
+      value: m.value,
+      title: m.displayName ?? m.value,
+      ...(m.description ? { description: m.description } : {}),
+      ...(meta ? { meta } : {}),
+      selected: m.value === selected,
+    };
+  });
+}
+
+/**
+ * The model a press on a Model sheet row picks, or null for the checked row: picking the row the session already shows changes nothing,
+ * as on the Mac's picker. A stored `opus[1m]` checks the `opus` row (above), and re-sending `opus` for it would replace the stored
+ * string `--model` gets byte for byte, restart the model on a live process and re-clamp its effort.
+ */
+export function modelSheetPick(row: Pick<ModelRow, 'value' | 'selected'>): string | null {
+  return row.selected ? null : row.value;
 }

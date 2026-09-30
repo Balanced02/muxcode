@@ -133,6 +133,17 @@ describe('model families', () => {
     expect(r('claude-sonnet-4-6')).toMatchObject({ eligible: true, headroomPct: 80 });
     expect(r('claude-opus-4-5')).toMatchObject({ eligible: false, headroomPct: 0, reason: 'Opus limited until Thu 6:00 PM' });
   });
+
+  it('Sonnet 5.5 counts against the Sonnet weekly window, as the CLI maps the whole family to it (CLI 2.1.284, TF 4.2)', () => {
+    const a = account('acc-claude-work', 'claude-work');
+    const windows = [win('five_hour', 10, NOW + HOUR), win('seven_day', 20, NOW + 50 * HOUR), win('seven_day_sonnet', 100, NOW + 30 * HOUR)];
+    const r = (sessionModel: string) => rankAccountsWith({ accounts: [a], states: [state(a.id, windows)], currentAccountId: 'x', now: NOW, sessionModel }, UTC)[0]!;
+    // system/init names the id (`claude-sonnet-5-5`); a stored conversation names the alias (`sonnet`, `sonnet[1m]`)
+    for (const model of ['claude-sonnet-5-5', 'claude-sonnet-5-5[1m]', 'sonnet', 'sonnet[1m]']) {
+      expect(r(model)).toMatchObject({ eligible: false, headroomPct: 0, reason: 'Sonnet limited until Thu 6:00 PM' });
+    }
+    expect(r('claude-opus-5-5')).toMatchObject({ eligible: true });
+  });
 });
 
 describe('malformed input never throws', () => {

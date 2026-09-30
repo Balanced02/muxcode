@@ -21,8 +21,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import {
   accountsByAlias, addProjectViaApi, assistantReply, clickDockMenu, clickMenu, closeWindow, composer, computerRequests, crashWindow, createSessionViaApi,
-  createWorld, disposeWorld, launch, mainPage, mux, overlayPage, relaunch, sendMessage, sessionWindow, setComputerWorld, setupAccountsViaApi,
-  sidebarRow, waitIdle, watchFront, windowsOpen, type Launched, type World,
+  createWorld, disposeWorld, launch, mainPage, mux, overlayPage, overlayPageWith, relaunch, sendMessage, sessionWindow, setComputerWorld,
+  setupAccountsViaApi, sidebarRow, waitIdle, watchFront, windowsOpen, type Launched, type World,
 } from '../support/harness';
 
 let w: World | undefined;
@@ -107,38 +107,55 @@ test('computer control\'s overlays, really shown, never bring MuxCode forward: v
   for (const win of shown) expect(win).toEqual({ visible: true, focused: false, focusable: false });
 
   // The Stop pill, really placed (the owner: "so much smaller"): small, in the bottom-right corner of its display's WORK AREA, 16 pt in
-  // from its right and bottom edges (never over the Dock or the menu bar), and exactly inside the rect main gave the helper.
+  // from its right and bottom edges (never over the Dock or the menu bar), and exactly inside the rect main gave the helper. It is drawn
+  // by one overlay window, its display's: the latest picture's display, else the main display (§5.21 `stopPillRect`). The fake's
+  // pictures are of its display 1. Where display 1 is the main display the pill never moves, and the window overlayPage took need not
+  // draw it all the same: with several displays Playwright lists the overlay windows in the order their pages attached, not the main
+  // display's first (most likely §9.48's 30 s wait, on a Mac whose main display is display 1). Where display 1 is another display, the
+  // pill moves there at the first picture. So it is measured once the screenshot was taken, in whichever window draws it, when that
+  // window draws it where main last told the helper it is.
+  await expect.poll(() => computerRequests(w!, 'screenshot').length, { timeout: 15_000 }).toBeGreaterThan(0);
+  type Rect = { x: number; y: number; w: number; h: number };
   const works = await app.evaluate(({ screen }) => screen.getAllDisplays().map((d) => d.workArea));
-  let pill: { x: number; y: number; w: number; h: number } | undefined;
-  let pillPage: Page | undefined;   // one overlay window per display: only the pill's display draws it (not always the first one attached)
-  for (const p of app.windows().filter((x) => x.url().endsWith('/overlay.html'))) {
-    const r = await p.evaluate(() => {
-      const g = globalThis as any;
-      const el = g.document.querySelector('[data-testid="overlay-stop"]');
-      if (!el) return undefined;
-      const b = el.getBoundingClientRect();
-      return { x: g.screenX + b.x, y: g.screenY + b.y, w: b.width, h: b.height } as { x: number; y: number; w: number; h: number };
-    });
-    if (r) {
-      pill = r;
-      pillPage = p;
+  const lastSent = (): Rect | undefined => computerRequests(w!, 'setOverlays').map((r) => r.p.stopBar as Rect | null).filter((r): r is Rect => !!r).at(-1);
+  let pillPage: Page | undefined;
+  let pill: Rect | undefined;
+  await expect.poll(async () => {
+    const drawn: { page: Page; rect: Rect }[] = [];
+    for (const p of app.windows().filter((x) => x.url().endsWith('/overlay.html'))) {
+      const rect = await p.evaluate(() => {
+        const g = globalThis as any;
+        const el = g.document.querySelector('[data-testid="overlay-stop"]');
+        if (!el) return undefined;
+        const b = el.getBoundingClientRect();
+        return { x: g.screenX + b.x, y: g.screenY + b.y, w: b.width, h: b.height } as { x: number; y: number; w: number; h: number };
+      }).catch(() => undefined);
+      if (rect) drawn.push({ page: p, rect });
     }
-  }
-  expect(pill, 'one overlay window draws the pill').toBeDefined();
+    if (drawn.length !== 1) return `${drawn.length} overlay windows draw the pill`;
+    [{ page: pillPage, rect: pill }] = drawn;
+    const sent = lastSent();
+    return sent && Math.round(pill!.x + pill!.w) === sent.x + sent.w && Math.round(pill!.y + pill!.h) === sent.y + sent.h
+      ? 'placed' : 'not where main last put it';
+  }, { timeout: 15_000, message: 'one overlay window draws the pill, where main last told the helper' }).toBe('placed');
   expect(pill!.h).toBe(32);
   expect(pill!.w).toBeLessThanOrEqual(180);
   const wa = works.find((a) => pill!.x >= a.x && pill!.x < a.x + a.width && pill!.y >= a.y && pill!.y < a.y + a.height);
   expect(wa, 'the pill is inside a display’s work area').toBeDefined();
   expect(Math.round(pill!.x + pill!.w)).toBe(wa!.x + wa!.width - 16);
   expect(Math.round(pill!.y + pill!.h)).toBe(wa!.y + wa!.height - 16);
-  const sent = computerRequests(w!, 'setOverlays').map((r) => r.p.stopBar as { x: number; y: number; w: number; h: number } | null).filter(Boolean).at(-1)!;
+  const sent = lastSent()!;
   expect(sent).toEqual({ x: wa!.x + wa!.width - 16 - sent.w, y: wa!.y + wa!.height - 16 - 32, w: sent.w, h: 32 });
   expect(pill!.x).toBeGreaterThanOrEqual(sent.x - 0.5);   // no wider than the rect the helper keeps Claude's clicks out of
   await page.waitForTimeout(1_000);   // a second of sampling with the overlay on screen
 
-  // The Stop pill, clicked in the overlay's page (the pill's own handler): Claude stops, and still nothing came to the front.
-  await pillPage!.getByTestId('overlay-stop').evaluate((el) => (el as unknown as { click(): void }).click());
-  await expect(overlay.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'off', { timeout: 15_000 });
+  // The Stop pill, clicked in the page of the overlay window that draws it (the pill's own handler): Claude stops, and still nothing
+  // came to the front.
+  const stopPage = await overlayPageWith(app, 'overlay-stop');
+  expect(stopPage, 'the pill is still in the window it was measured in').toBe(pillPage);
+  await stopPage.getByTestId('overlay-stop').evaluate((el) => (el as unknown as { click(): void }).click());
+  await expect(stopPage.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'off', { timeout: 15_000 });
+  await expect(overlay.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'off');
   await waitIdle(page, 30_000);
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((x) => x.isFocused()).length)).toBe(0);
   await app.close();

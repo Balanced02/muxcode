@@ -1,9 +1,10 @@
 #!/usr/bin/env node
-// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.273 that MuxCode uses.
+// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.284 (the pin; most shapes were first taken from 2.1.273
+// and re-checked since, TF header) that MuxCode uses.
 // Contract: docs/ARCHITECTURE.md §7. Shapes: docs/technical-findings.md (TF) §1.6, §1.8, §3.2-3.4, §4.2-4.3, §5.3-5.6.
 //
 // Surface
-//   --version | -v                          -> "2.1.273 (Claude Code)"
+//   --version | -v                          -> "2.1.284 (Claude Code)"
 //   auth status [--text]                    TF 1.6 (exit 0 logged in, 1 not)
 //   auth login [--claudeai|--console] [--email e] [--sso]   TF 1.8 (127.0.0.1 /callback listener, BROWSER <autoUrl>, stdin code#state)
 //   auth logout                             removes oauthAccount (+ account caches) from the global config
@@ -52,23 +53,50 @@
 //                             once <dir>/go-<n> exists, then creates <dir>/done-<n>; without it a step every FAKE_CLAUDE_MONITOR_STEP_MS
 //                             (default 1500), steps 4 and 10 after FAKE_CLAUDE_MONITOR_FETCH_MS (default 4000). stop_task stops it (`stopped`).
 //   .fake-usage.json    get_usage response (beats FAKE_USAGE_JSON); a bare rate_limits object is wrapped automatically
-//   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON)
+//   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON); default: the 2.1.284 lineup (loadModels)
 //   .fake-max-effort    organisation effort cap (low|medium|high|xhigh|max; beats FAKE_CLAUDE_MAX_EFFORT): get_settings applies at most it
+//   .fake-hooks.json    hooks the profile has (beats FAKE_CLAUDE_HOOKS, JSON), reported as 2.1.284 reports them (TF 5.3; loadHooks):
+//                       { "userPromptSubmit": { "block": "<reason>" } } the prompt never runs: system/informational (level warning,
+//                             prevent_continuation, "UserPromptSubmit operation blocked by hook:\n<reason>\n\nOriginal prompt: <prompt>")
+//                             with its system record (same uuid), no user record, and a result of num_turns 0 whose `result` is that text;
+//                       { "userPromptSubmit": { "systemMessage": "<m>" } } system/informational level notice "UserPromptSubmit says:
+//                             <m>" + its hook_system_message attachment (same uuid), then the turn as usual;
+//                       { "stop": { "block": "<reason>" } } after the reply (ok scenario): a synthetic user frame "Stop hook
+//                             feedback:\n<reason>\n" + its isMeta record (same uuid), system/notification stop-hook-error, then a second
+//                             reply "Addressed the Stop hook: <reason>";
+//                       { "stop": { "continue": false, "stopReason": "<r>" } } the result carries terminal_reason stop_hook_prevented;
+//                             only the transcript's hook_stopped_continuation attachment names <r>
+//
+// Models (2.1.284, TF 5.6): the lineup is default / opus (Opus 5.5), Fable, sonnet (Sonnet 5.5) and haiku, each row naming the id it runs
+//   (resolvedModel). It is 2.1.284's but for Fable, which keeps 2.1.280's claude-fable-5-1[1m] value because many tests pin it: a real
+//   2.1.284 lists Fable as claude-fable-5-1, and a subscriber seven older rows besides (TF 5.6). A session runs the RESOLVED id: --model /
+//   set_model `sonnet` runs claude-sonnet-5-5 and system/init, get_settings.applied.model and the transcript's assistant records say so;
+//   `opus[1m]` runs claude-opus-5-5[1m]; no model runs the plan default, claude-opus-5-5. A value no row resolves runs as given
+//   (`sonnet-5-5` is no alias). Each id has its own window and default
+//   effort (MODEL_CATALOG): 1M and medium for Opus 5.5 and Sonnet 5.5, 1M and high for Sonnet 5 and Fable, 200k and none for Haiku,
+//   200k and high for an unknown id, 1M for any `[1m]` id.
 //
 // Effort (verified against the pinned 2.1.273): --effort <low|medium|high|xhigh|max> (an unknown value warns on stderr and is ignored);
 //   control request apply_flag_settings { settings: { effortLevel } } (null resets to the model's default, an unknown value is ignored);
-//   get_settings -> { effective, sources, applied: { model, effort, advisor: null, ultracode } }. applied.effort is the session
-//   level (default 'high') downgraded for the model (no effort -> null; a level the model lacks -> 'high'), then capped. system/init
-//   carries no effort field on stream-json (like the real CLI).
+//   get_settings -> { effective, sources, errors?, applied: { model, effort, advisor: null, ultracode } } (errors: the profile's
+//   settings.json skipped whole — invalid JSON, not an object, or a non-number cleanupPeriodDays — else no key, TF 5.6).
+//   applied.effort is the session level (default: the model's own, MODEL_CATALOG) downgraded for the model (no effort -> null; a level
+//   the model lacks -> 'high'), then capped. system/init carries no effort field on stream-json (like the real CLI).
 //
-// Ultracode (SDK Settings.ultracode = xhigh effort + standing workflow orchestration; session-scoped): control request
-//   apply_flag_settings { settings: { ultracode } } (true = on; null/false = off keeping the current effort). Enabling it is rejected with a
-//   control_response error, text "ultracode is not available" (code ultracode_unavailable), when FAKE_CLAUDE_ULTRACODE_UNAVAILABLE is set
-//   (workflows/model not allowed on the account); turning it off always succeeds. get_settings reports applied.ultracode = the current state.
-//   The two flags are COUPLED, verified on 2.1.280: ultracode *is* xhigh, so enabling it forces the session level to xhigh (whatever
-//   --effort or an earlier request set), and applying any other valid effortLevel — including null, the model default — turns ultracode
-//   off. effortLevel 'xhigh' leaves it on, an unknown level changes neither, and { ultracode: true } in the same request wins over an
-//   effortLevel beside it. Hosts therefore order a pick: ultracode → xhigh then on; a level → off then the level (ARCHITECTURE §5.8).
+// Ultracode (SDK Settings.ultracode = standing workflow orchestration; session-scoped), as the pinned 2.1.284 does it (TF 5.10): control
+//   request apply_flag_settings { settings: { ultracode } } (true = requested; null/false = off keeping the current effort). It never
+//   touches the effort: { ultracode: true } keeps the session's level (2.1.280 forced xhigh), and a request carrying both keys applies both
+//   ({ ultracode: true, effortLevel: 'low' } = low + ultracode). An effortLevel sent WITHOUT an ultracode key that moves the session's level
+//   — null (the model default) included — turns ultracode off; one naming the current level leaves it; an unknown level changes neither.
+//   get_settings reports applied.ultracode = requested AND available, applied.ultracodeRequested = the flag, applied.ultracodeAvailable =
+//   workflows on (FAKE_CLAUDE_ULTRACODE_UNAVAILABLE unset) and a model whose row lists 'xhigh'. Over stream-json the real CLI never refuses:
+//   an unavailable { ultracode: true } answers success and stays off. FAKE_CLAUDE_ULTRACODE_UNAVAILABLE=reject instead stands for a CLI
+//   that refuses it with a control_response error "apply_flag_settings: ultracode is not available for this session (…)" (code
+//   ultracode_unavailable; the Remote Control bridge's reply) and whose get_settings has no availability keys (as 2.1.280's had none), so
+//   the host's lenient text match stays covered. { effortLevel: 'ultracode' } turns it on at xhigh. Turning it off always succeeds.
+//   The profile's settings.json `"ultracode": true` (unless the file is skipped) starts the session with ultracode requested, at the
+//   session's own level: --effort, else the model's default (2.1.284; 2.1.280 raised it to xhigh). set_model keeps the session's level and
+//   the ultracode flag, so applied.ultracode follows the new model's availability with nothing else sent (TF 5.10's set_model rows).
 //   .fake-subscription  subscription type string
 //   .fake-logged-out    marker: treat the profile as signed out
 //
@@ -80,6 +108,13 @@
 //   FAKE_CLAUDE_HANG (comma list of control subtypes never answered, e.g. "get_usage"),
 //   FAKE_CLAUDE_FAIL (comma list of control subtypes answered with a control_response error, as a CLI that lacks them, e.g. "list_models"),
 //   FAKE_CLAUDE_EXIT_ON_START (exit code; stderr FAKE_CLAUDE_EXIT_MESSAGE), FAKE_CLAUDE_DEFAULT_MODEL,
+//   FAKE_CLAUDE_STARTUP_FAILURE (a startup_failure_reason, TF 5.15: a stream-json start fails the way 2.1.284's does — stderr, exit 1,
+//     never an initialize answer — and writes the zeroed error_during_execution result naming the reason first ONLY when the child env
+//     sets CLAUDE_CODE_STARTUP_FAILURE_RESULTS; the kill switch's five stderr lines for cli_version_too_old, the proxy text naming
+//     HTTPS_PROXY and its value for proxy_invalid, else FAKE_CLAUDE_STARTUP_FAILURE_TEXT),
+//   FAKE_CLAUDE_UNKNOWN_COMMAND=reply (an unknown `/x` is answered "Unknown command: /x[. Did you mean /y?]" as a local command's output,
+//     with local_command_outcome {kind:'unknown', suggestion} and no model turn, as 2.1.284 does when the server kill switch
+//     tengu_polished_quill_killswitch is on (TF 5.6); unset, it goes to the model like any prompt),
 //   FAKE_CLAUDE_AI_TITLE (after the first ok reply of a process, append an `ai-title` record with this title),
 //   FAKE_CLAUDE_LOG (append one JSON line per invocation: argv, cwd, CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENTRYPOINT, hasUser,
 //     hasHome, leakedKeys = CLAUDE*/ANTHROPIC_* minus the recipe's own keys, plus AI_AGENT/NODE_OPTIONS/DEBUG; pid),
@@ -87,11 +122,12 @@
 //     allowBypass = true when --allow-dangerously-skip-permissions (the bypass availability GATE) is present,
 //   FAKE_CLAUDE_SET_MODE_ERROR (when non-empty, every control set_permission_mode returns a control_response error with this exact
 //     text — used to exercise the host's revert-on-rejection path; the real §2 strings match /cannot set permission mode/i etc.),
-//   FAKE_CLAUDE_ULTRACODE_UNAVAILABLE (when non-empty, apply_flag_settings enabling ultracode returns the "ultracode is not available"
-//     error — exercises the host's ultracode revert + warn path),
+//   FAKE_CLAUDE_ULTRACODE_UNAVAILABLE (when non-empty, ultracode cannot run on the session: get_settings reports ultracodeAvailable false
+//     and enabling it answers success but stays off, as 2.1.284 does; the value `reject` refuses it with the "ultracode is not available"
+//     error instead — exercises the host's ultracode revert + warn path either way),
 //   FAKE_CLAUDE_FLAGS_LOG (append one JSON line { settings, pid } per apply_flag_settings control request, so tests assert the exact
 //     wire shape, e.g. { ultracode: true } vs { ultracode: null }),
-//   FAKE_USAGE_JSON, FAKE_MODELS_JSON, FAKE_CLAUDE_MAX_EFFORT,
+//   FAKE_USAGE_JSON, FAKE_MODELS_JSON, FAKE_CLAUDE_MAX_EFFORT, FAKE_CLAUDE_HOOKS (see .fake-hooks.json),
 //   FAKE_LOGIN_AUTO_COMPLETE_MS (alias FAKE_LOGIN_DELAY_MS), FAKE_LOGIN_EMAIL, FAKE_LOGIN_ORG, FAKE_LOGIN_ORG_TYPE,
 //   FAKE_LOGIN_ACCOUNT_UUID, FAKE_LOGIN_ORG_UUID, FAKE_LOGIN_DISPLAY_NAME, FAKE_LOGIN_RESULT (success|fail)
 //
@@ -106,7 +142,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
-const VERSION = '2.1.273';
+const VERSION = '2.1.284';
 const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 const MANUAL_REDIRECT = 'https://platform.claude.com/oauth/code/callback';
 const OAUTH_SCOPES =
@@ -241,7 +277,7 @@ function logInvocation() {
   if (!file) return;
   // Keys the child env recipe may SET (TF 1.5); every other CLAUDE*/ANTHROPIC_* key, and the other keys
   // ARCHITECTURE §0 rule 3 drops (AI_AGENT, NODE_OPTIONS, DEBUG), counts as leaked.
-  const allowed = new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP']);
+  const allowed = new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP', 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS']);
   const dropped = new Set(['AI_AGENT', 'NODE_OPTIONS', 'DEBUG']);
   const leakedKeys = Object.keys(env)
     .filter((k) => ((/^CLAUDE|^ANTHROPIC_/.test(k) && !allowed.has(k)) || dropped.has(k)))
@@ -609,16 +645,70 @@ function loadModels() {
     }
   }
   if (Array.isArray(m)) return m;
-  // The CLI 2.1.273 lineup as a real `initialize` returns it (value, displayName, description, effort support). Verified with the pinned
-  // binary: default, Opus and Sonnet 5 list low..max with adaptive thinking; Haiku carries no effort fields at all.
-  const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true };
+  // The CLI 2.1.284 lineup (TF 5.6), each row with the id it runs (resolvedModel): Opus 5.5 on `default` and `opus` (the row 2.1.283
+  // renamed from `opus[1m]` "Opus (1M context)"), Sonnet 5.5 on `sonnet` — but for Fable, which keeps the `[1m]` value real accounts
+  // listed on 2.1.280, since many tests pin it; 2.1.284 lists `claude-fable-5-1`, signed out and for a subscriber, and a subscriber seven
+  // older rows besides (TF 5.6). Verified with the binary signed out, where the rows also carry a "· $x/$y per Mtok" price the subscriber
+  // lineup of 2.1.280 did not: default, Opus, Fable and Sonnet list low..max with adaptive thinking and auto mode, the Opus rows fast mode
+  // too; Haiku carries no effort fields.
+  const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true, supportsAutoMode: true };
+  const opus = 'Opus 5.5 · Best for everyday, complex tasks';
   return [
-    { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5 with 1M context · Best for everyday, complex tasks', ...effort },
-    { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5 with 1M context', ...effort },
-    { value: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks', ...effort },
-    { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 5 · Efficient for routine tasks', ...effort },
-    { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: opus, ...effort, supportsFastMode: true },
+    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: opus, ...effort, supportsFastMode: true },
+    { value: 'claude-fable-5-1[1m]', resolvedModel: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks', ...effort },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks', ...effort },
+    { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
   ];
+}
+
+/** The hooks the header's .fake-hooks.json describes (beats FAKE_CLAUDE_HOOKS); {} when none or unreadable. Read on every turn. */
+function loadHooks() {
+  const fromFile = readJson(path.join(CONFIG_DIR, '.fake-hooks.json'));
+  if (fromFile && typeof fromFile === 'object') return fromFile;
+  if (env.FAKE_CLAUDE_HOOKS) {
+    try {
+      const parsed = JSON.parse(env.FAKE_CLAUDE_HOOKS);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch { /* none */ }
+  }
+  return {};
+}
+
+/**
+ * What each model id runs with on 2.1.284 (TF 5.6, measured through get_settings and get_context_usage): its context window and its
+ * default effort. Sonnet 5.5 and Opus 5.5 default to medium, Sonnet 5 and Fable to high; the 1M models need no `[1m]`. An id not here
+ * (`sonnet-5-5`, which is no alias, or a model this CLI does not know) runs with the unknown-model defaults: 200k and high.
+ */
+const MODEL_CATALOG = {
+  'claude-opus-5-5': { window: 1_000_000, defaultEffort: 'medium' },
+  'claude-sonnet-5-5': { window: 1_000_000, defaultEffort: 'medium' },
+  'claude-sonnet-5': { window: 1_000_000, defaultEffort: 'high' },
+  'claude-fable-5-1': { window: 1_000_000, defaultEffort: 'high' },
+  'claude-haiku-4-5-20251001': { window: 200_000, defaultEffort: null },
+};
+const ONE_M = /\[1m\]$/i;
+function catalogEntry(model) {
+  return MODEL_CATALOG[String(model ?? '').replace(ONE_M, '')];
+}
+/** get_context_usage's window for a session model: its catalog window, 1M for any `[1m]` id, else 200k. */
+function modelWindow(model) {
+  return ONE_M.test(String(model ?? '')) ? 1_000_000 : catalogEntry(model)?.window ?? 200_000;
+}
+
+/**
+ * The id a `--model` / set_model value runs, as system/init, get_settings.applied.model and the transcript's assistant records name it
+ * (2.1.284: `sonnet` → claude-sonnet-5-5, `opus[1m]` → claude-opus-5-5[1m], nothing / `default` → claude-opus-5-5). A value whose row
+ * names a resolvedModel runs that, keeping a `[1m]` the value asked for; `X[1m]` without a row of its own takes X's row. A value no row
+ * resolves (a full id, a model the list lacks, a custom .fake-models.json without resolvedModel) runs as given; `default` then runs Opus 5.5.
+ */
+function resolveModel(value) {
+  const v = typeof value === 'string' && value ? value : 'default';
+  const models = loadModels();
+  const row = models.find((m) => m?.value === v) ?? (ONE_M.test(v) ? models.find((m) => m?.value === v.replace(ONE_M, '')) : undefined);
+  const resolved = typeof row?.resolvedModel === 'string' && row.resolvedModel ? row.resolvedModel : undefined;
+  if (!resolved) return v === 'default' ? 'claude-opus-5-5' : v;
+  return ONE_M.test(v) && !ONE_M.test(resolved) ? `${resolved}[1m]` : resolved;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -627,12 +717,17 @@ function loadModels() {
 const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const isEffort = (v) => typeof v === 'string' && EFFORT_LEVELS.includes(v);
 
-/** The models row a session model refers to: same value, else same family (fable/opus/sonnet/haiku) and [1m] suffix, else same family. */
+/**
+ * The models row a session model refers to: same value, else the row that runs that id (resolvedModel, the plan default aside), else same
+ * family (fable/opus/sonnet/haiku) and [1m] suffix, else same family.
+ */
 function modelRowFor(model) {
   const models = loadModels();
   const value = typeof model === 'string' ? model : '';
   const exact = models.find((m) => m?.value === value);
   if (exact) return exact;
+  const resolved = models.find((m) => m?.value !== 'default' && m?.resolvedModel === value);
+  if (resolved) return resolved;
   const family = (s) => ['fable', 'opus', 'sonnet', 'haiku'].find((f) => String(s).toLowerCase().includes(f));
   const f = family(value);
   if (!f) return undefined;
@@ -641,24 +736,79 @@ function modelRowFor(model) {
   return same.find((m) => oneM(m.value) === oneM(value)) ?? same[0];
 }
 
-/** get_settings applied.effort: the session level (default high) downgraded for the model, then capped by the organisation. */
+/**
+ * get_settings applied.effort: the session level (none: the model's own default — medium for Opus 5.5 and Sonnet 5.5, high for Fable and
+ * Sonnet 5 and an unknown id, MODEL_CATALOG) downgraded for the model, then capped by the organisation.
+ */
 function appliedEffort(model, sessionLevel) {
   const row = modelRowFor(model);
   if (row && row.supportsEffort !== true && !Array.isArray(row.supportedEffortLevels)) return null;
   const supported = Array.isArray(row?.supportedEffortLevels) ? row.supportedEffortLevels.filter(isEffort) : ['low', 'medium', 'high'];
   if (supported.length === 0) return null;
-  let level = isEffort(sessionLevel) ? sessionLevel : 'high';
+  let level = isEffort(sessionLevel) ? sessionLevel : catalogEntry(model)?.defaultEffort ?? 'high';
   if (!supported.includes(level)) level = supported.includes('high') ? 'high' : supported[supported.length - 1];
   const capRaw = (readText(path.join(CONFIG_DIR, '.fake-max-effort')) ?? env.FAKE_CLAUDE_MAX_EFFORT ?? '').trim();
   if (isEffort(capRaw) && EFFORT_LEVELS.indexOf(level) > EFFORT_LEVELS.indexOf(capRaw)) level = capRaw;
   return level;
 }
 
+/**
+ * Whether an effortLevel request moves the session's level (2.1.284's `Wun`, TF 5.10): a session level is compared with the level asked
+ * for, also as the model would run it; the model's default (no session level) by what each resolves to.
+ */
+function effortMoves(model, sessionLevel, level) {
+  if (isEffort(sessionLevel)) return !(level === sessionLevel || (isEffort(level) && appliedEffort(model, level) === sessionLevel));
+  return appliedEffort(model, sessionLevel) !== appliedEffort(model, level);
+}
+
+/** 'unavailable' | 'reject' | '' — FAKE_CLAUDE_ULTRACODE_UNAVAILABLE (see the header). */
+function ultracodeBlock() {
+  const v = (env.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE || '').trim();
+  return !v ? '' : v === 'reject' ? 'reject' : 'unavailable';
+}
+
+/** get_settings applied.ultracodeAvailable (2.1.284): workflows on and a model that supports ultracode, i.e. its row lists 'xhigh'. */
+function ultracodeAvailable(model) {
+  if (ultracodeBlock()) return false;
+  const row = modelRowFor(model);
+  return !row || (Array.isArray(row.supportedEffortLevels) && row.supportedEffortLevels.includes('xhigh'));
+}
+
+/**
+ * get_settings `errors` for the profile's settings.json (TF 5.6; 2.1.280 and 2.1.284 skip a file that fails validation WHOLE and say so
+ * only here): invalid JSON or not an object -> path '', a `cleanupPeriodDays` that is not a number -> that key, each with the CLI's
+ * unhelpful message; null when the file loads (or there is none), and get_settings then has no `errors` key at all, as 2.1.280 and 2.1.284
+ * answer (TF 5.6). Only these two rules of the CLI's schema are emulated.
+ */
+function settingsErrors() {
+  const file = path.join(CONFIG_DIR, 'settings.json');
+  const text = readText(file);
+  if (text === undefined || text === null) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = undefined;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [{ file, path: '', message: 'Expected object, but received undefined' }];
+  if ('cleanupPeriodDays' in parsed && typeof parsed.cleanupPeriodDays !== 'number') {
+    return [{ file, path: 'cleanupPeriodDays', message: 'Expected number, but received undefined' }];
+  }
+  return null;
+}
+
+/** settings.json `"ultracode": true` (unless the file is skipped): 2.1.284 starts the session with ultracode requested, at its own level (TF 5.10). */
+function settingsUltracode() {
+  const s = settingsErrors() ? null : readJson(path.join(CONFIG_DIR, 'settings.json'));
+  return !!s && s.ultracode === true;
+}
+
+/** The model a session without --model runs: FAKE_CLAUDE_DEFAULT_MODEL, else settings.json `model` (unless skipped), else the plan default; resolved. */
 function defaultModel() {
-  if (env.FAKE_CLAUDE_DEFAULT_MODEL) return env.FAKE_CLAUDE_DEFAULT_MODEL;
-  const s = readJson(path.join(CONFIG_DIR, 'settings.json'));
-  if (s && typeof s.model === 'string' && s.model) return s.model;
-  return 'claude-sonnet-4-6';
+  if (env.FAKE_CLAUDE_DEFAULT_MODEL) return resolveModel(env.FAKE_CLAUDE_DEFAULT_MODEL);
+  const s = settingsErrors() ? null : readJson(path.join(CONFIG_DIR, 'settings.json'));
+  if (s && typeof s.model === 'string' && s.model) return resolveModel(s.model);
+  return resolveModel('default');
 }
 
 function currentScenario() {
@@ -1080,10 +1230,37 @@ const COMMANDS = [
   { name: 'code-review', description: 'Review a pull request', argumentHint: '', aliases: ['review'] },
   { name: 'compact', description: 'Clear conversation history but keep a summary in context', argumentHint: '<optional custom summarization instructions>' },
   { name: 'context', description: 'Visualize current context usage as a colored grid', argumentHint: '' },
+  // New in 2.1.284 (TF 5.6): a local command a stream-json session can run. MuxCode neither offers nor sends it (shared/slashCommands).
+  { name: 'focus', description: 'Toggle focus view: just your prompt, summary, and response', argumentHint: '[on|off]' },
   { name: 'init', description: 'Initialize a new CLAUDE.md file with codebase documentation', argumentHint: '' },
   { name: 'security-review', description: 'Complete a security review of the pending changes on the current branch', argumentHint: '' },
   { name: 'usage', description: 'Show plan usage limits', argumentHint: '', aliases: ['cost', 'stats'] },
 ];
+
+/** The built-in (or alias) nearest to `name` within 2 edits, as 2.1.284's "Did you mean /y?" suggests one; undefined when none is. */
+function nearestCommand(name) {
+  const distance = (a, b) => {
+    const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      let prev = row[0];
+      row[0] = i;
+      for (let j = 1; j <= b.length; j++) {
+        const next = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+        prev = row[j];
+        row[j] = next;
+      }
+    }
+    return row[b.length];
+  };
+  let best;
+  for (const c of COMMANDS) {
+    for (const n of [c.name, ...(c.aliases ?? [])]) {
+      const d = distance(name, n);
+      if (d <= 2 && (!best || d < best.d)) best = { n, d };
+    }
+  }
+  return best?.n;
+}
 
 /**
  * initialize.commands with the custom commands and skills first (TF 5.6, as CLI 2.1.273 lists them): skills from <configDir>/skills
@@ -1166,9 +1343,18 @@ function commandList(args) {
   return [...custom, ...COMMANDS].filter((c) => !seen.has(c.name) && seen.add(c.name));
 }
 
+/**
+ * Built-in commands that only a terminal can run (TF 5.6): not listed, and over stream-json answered "/x isn't available in this
+ * environment." without a model call (2.1.284: local_command_outcome {kind:'unavailable_headless'}).
+ */
+const TERMINAL_ONLY_COMMANDS = ['theme'];
+
+/** The isMeta user record 2.1.284 writes before the typed line of a local command that ran (TF 5.6; `$ae()` in the binary). */
+const LOCAL_COMMAND_CAVEAT = '<local-command-caveat>Caveat: The messages below were generated by the user while running local commands. DO NOT respond to these messages or otherwise consider them in your response unless the user explicitly asks you to.</local-command-caveat>';
+
 /** Local commands run without a model call (TF 5.6): their output is what the CLI echoes back (synthetic text). */
 const LOCAL_COMMAND_OUTPUT = {
-  context: (S) => `## Context Usage\n\n**Model:** ${S.model}\n**Tokens:** ${Math.round((S.lastContextTokens || 13000) / 100) / 10}k / 200k`,
+  context: (S) => `## Context Usage\n\n**Model:** ${S.model}\n**Tokens:** ${Math.round((S.lastContextTokens || 13000) / 100) / 10}k / ${modelWindow(S.model) / 1000}k`,
   usage: (S) => `Total cost:            $${S.totalCost.toFixed(4)}\nTotal duration (API):  0s`,
 };
 
@@ -1385,18 +1571,29 @@ class Engine {
       if (S.crossProfile && S.turns === 1 && acct.oa?.emailAddress) {
         S.append('attachment', { attachment: { type: 'session_context', context: { userEmail: acct.oa.emailAddress }, changed: true, reason: 'session_start' } });
       }
-      // A slash command (string content starting with "/"): a local one (or an unknown name) answers without a model call; a prompt
-      // command (init, code-review, a custom one) expands into an ordinary turn, which the echo below stands in for.
+      // A slash command (string content starting with "/"): a local one answers without a model call; a prompt command (init,
+      // code-review, a custom one) expands into an ordinary turn, which the echo below stands in for. An unknown name is no command at
+      // all: the real CLI (2.1.280 and 2.1.284, TF 5.6) sends it to the model as the prompt, with no "Unknown command" reply — unless
+      // 2.1.284's server kill switch is on, which FAKE_CLAUDE_UNKNOWN_COMMAND=reply stands for.
       const slash = typeof content === 'string' ? /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(content.trim()) : null;
       if (slash) {
         const command = COMMANDS.find((c) => c.name === slash[1] || (c.aliases ?? []).includes(slash[1]));
         const local = command && LOCAL_COMMAND_OUTPUT[command.name];
-        if (local || !command) {
-          return await this.localCommandTurn(started, slash[1], (slash[2] ?? '').trim(), local ? local(S) : `Unknown command: /${slash[1]}`);
+        if (local) return await this.localCommandTurn(started, command.name, (slash[2] ?? '').trim(), local(S));
+        if (!command && TERMINAL_ONLY_COMMANDS.includes(slash[1])) {
+          return await this.localCommandTurn(started, slash[1], (slash[2] ?? '').trim(), `/${slash[1]} isn't available in this environment.`, { kind: 'unavailable_headless' });
+        }
+        if (!command && env.FAKE_CLAUDE_UNKNOWN_COMMAND === 'reply') {
+          const suggestion = nearestCommand(slash[1]);
+          const text = suggestion ? `Unknown command: /${slash[1]}. Did you mean /${suggestion}?` : `Unknown command: /${slash[1]}`;
+          return await this.localCommandTurn(started, slash[1], (slash[2] ?? '').trim(), text, { kind: 'unknown', ...(suggestion ? { suggestion } : {}) });
         }
       }
+      const ups = loadHooks().userPromptSubmit;
+      if (typeof ups?.block === 'string') return this.promptBlockedTurn(started, ups.block, promptText);
       const userRec = S.append('user', { message: { role: 'user', content } });
       S.appendMeta({ type: 'last-prompt', lastPrompt: promptText.slice(0, 200), leafUuid: userRec.uuid, sessionId: S.sid });
+      if (typeof ups?.systemMessage === 'string') this.hookNotice('UserPromptSubmit', 'UserPromptSubmit', ups.systemMessage);
 
       const scenario = currentScenario();
       if (!acct.loggedIn || scenario === 'auth_failed') return await this.authFailedTurn(turn, started, acct);
@@ -1444,16 +1641,42 @@ class Engine {
   }
 
   /**
-   * A local slash command (TF 5.6): the transcript gets the command and its output as `system/local_command` records; live, the output is
-   * echoed as a replayed `<local-command-stdout>` user message and the turn ends with a result of num_turns 0 carrying the same text.
+   * A local slash command (TF 5.6, as 2.1.284 sends it over stream-json): live, the output arrives as an `assistant` frame of model
+   * `<synthetic>` whose text is the output, with `local_command_source` (the `<local-command-stdout>` wrapper) and `local_command_run` beside
+   * the message and the SAME uuid as the transcript's output record, and the turn ends with a result of num_turns 0 carrying the same text.
+   * (TF 5.6 once said a replayed `isReplay` user message; the binary never sends one.) The transcript of a command that ran gets two `user`
+   * records for the typed line — an isMeta `<local-command-caveat>`, then the `<command-name>` wrapper naming the command by its canonical
+   * name (`/cost` is `/usage`) — and the output as a `system/local_command` record with `commandRun` (seen for /context, /effort low and
+   * /cost on the pinned 2.1.284, 2026-09-30; a session that is not interactive always writes the typed line as a user record, and only the
+   * terminal's writes it as a system/local_command `<command-name>` record).
+   * `outcome`: a command that did not run (a terminal-only one, `unavailable_headless`; the kill switch's unknown name, `unknown`; 2.1.284):
+   * the transcript keeps the typed line as a PLAIN `/x[ args]` system/local_command record — no caveat, no `<command-name>` wrapper — and the
+   * output as another with `commandOutcome` (the binary's one builder for both, `{type:'system', subtype:'local_command', content,
+   * level:'info'}`; seen for /theme on the pinned 2.1.284), and the frame carries `local_command_outcome` instead of `local_command_run`.
    */
-  async localCommandTurn(started, name, args, output) {
+  async localCommandTurn(started, name, args, output, outcome) {
     const S = this.S;
-    S.append('system', { subtype: 'local_command', level: 'info', content: `<command-name>/${name}</command-name>\n<command-message>${name}</command-message>\n<command-args>${args}</command-args>` });
     const stdout = `<local-command-stdout>${output}</local-command-stdout>`;
-    const rec = S.append('system', { subtype: 'local_command', level: 'info', content: stdout });
-    this.emit({ type: 'user', message: { role: 'user', content: stdout }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, isReplay: true });
-    this.emit(this.resultFrame({ text: output, started, numTurns: 0 }));
+    let rec;
+    if (outcome) {
+      S.append('system', { subtype: 'local_command', level: 'info', isMeta: false, content: `/${name}${args ? ` ${args}` : ''}` });
+      rec = S.append('system', { subtype: 'local_command', level: 'info', isMeta: false, content: stdout, commandOutcome: outcome });
+    } else {
+      S.append('user', { isMeta: true, message: { role: 'user', content: LOCAL_COMMAND_CAVEAT } });
+      S.append('user', { message: { role: 'user', content: `<command-name>/${name}</command-name>\n            <command-message>${name}</command-message>\n            <command-args>${args}</command-args>` } });
+      rec = S.append('system', { subtype: 'local_command', level: 'info', isMeta: false, content: stdout, commandRun: { command: name, args } });
+    }
+    this.emit({
+      type: 'assistant',
+      message: {
+        id: uuid(), type: 'message', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: output }],
+        stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+      },
+      parent_tool_use_id: null, local_command_source: stdout,
+      ...(outcome ? { local_command_outcome: outcome } : { local_command_run: { command: name, args } }),
+      session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp,
+    });
+    this.emit(this.resultFrame({ text: output, started, numTurns: 0, stopReason: null }));
   }
 
   /**
@@ -1537,7 +1760,7 @@ class Engine {
     } else {
       reply = `Echo: ${promptText}`;
     }
-    const usage = this.usageFor(Math.max(1, Math.ceil(reply.length / 4)), promptText.length);
+    let usage = this.usageFor(Math.max(1, Math.ceil(reply.length / 4)), promptText.length);
     await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
     S.okTurns++;
     if (env.FAKE_CLAUDE_AI_TITLE && !S.aiTitleWritten) {
@@ -1545,7 +1768,49 @@ class Engine {
       S.aiTitleWritten = true;
       S.appendMeta({ type: 'ai-title', aiTitle: env.FAKE_CLAUDE_AI_TITLE, sessionId: S.sid });
     }
-    this.emit(this.resultFrame({ text: reply, usage, started }));
+    // Stop hooks (the header's .fake-hooks.json, TF 5.3): a block sends its reason back to Claude, which replies once more; `continue:
+    // false` ends the turn with terminal_reason stop_hook_prevented and names its stopReason in the transcript only.
+    const stop = loadHooks().stop;
+    let numTurns = 1;
+    const extra = {};
+    if (typeof stop?.block === 'string') {
+      const feedback = `Stop hook feedback:\n${stop.block}\n`;
+      const rec = S.append('user', { message: { role: 'user', content: [{ type: 'text', text: feedback }] }, isMeta: true });
+      this.emit({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: feedback }] }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, isSynthetic: true });
+      this.emit({ type: 'system', subtype: 'notification', key: 'stop-hook-error', text: 'Stop hook error occurred · ctrl+o to see', priority: 'immediate', session_id: S.sid, uuid: uuid() });
+      S.append('system', { subtype: 'stop_hook_summary', level: 'suggestion', stopReason: '', hookErrors: [`${stop.block}\n`], preventedContinuation: false });
+      reply = `Addressed the Stop hook: ${stop.block}`;
+      const usage2 = this.usageFor(Math.max(1, Math.ceil(reply.length / 4)), feedback.length);
+      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+      usage = sumUsage(usage, usage2);
+      numTurns = 2;
+    } else if (stop?.continue === false) {
+      const stopReason = typeof stop.stopReason === 'string' ? stop.stopReason : '';
+      S.append('attachment', { attachment: { type: 'hook_stopped_continuation', message: stopReason, hookName: 'Stop', toolUseID: uuid(), hookEvent: 'Stop' } });
+      S.append('system', { subtype: 'stop_hook_summary', level: 'suggestion', stopReason, hookErrors: [], preventedContinuation: true });
+      extra.terminal_reason = 'stop_hook_prevented';
+    }
+    this.emit(this.resultFrame({ text: reply, usage, started, numTurns, extra }));
+  }
+
+  /**
+   * A UserPromptSubmit hook blocked the prompt (TF 5.3, 2.1.284): no user record and no model call. The warning goes out as
+   * system/informational with prevent_continuation, and into the transcript as its system record (same uuid), and the turn ends with a
+   * zeroed result of num_turns 0 whose `result` is the same text.
+   */
+  promptBlockedTurn(started, reason, promptText) {
+    const S = this.S;
+    const content = `UserPromptSubmit operation blocked by hook:\n${reason}\n\nOriginal prompt: ${promptText}`;
+    const rec = S.append('system', { subtype: 'informational', content, isMeta: false, level: 'warning', preventContinuation: true });
+    this.emit({ type: 'system', subtype: 'informational', content, level: 'warning', prevent_continuation: true, uuid: rec.uuid, session_id: S.sid });
+    this.emit(this.resultFrame({ text: content, started, numTurns: 0, stopReason: null }));
+  }
+
+  /** A hook's systemMessage (TF 5.3): a notice to the user, live and as the transcript's hook_system_message attachment (same uuid). */
+  hookNotice(event, hookName, message) {
+    const S = this.S;
+    const rec = S.append('attachment', { attachment: { type: 'hook_system_message', content: message, hookName, toolUseID: uuid(), hookEvent: event } });
+    this.emit({ type: 'system', subtype: 'informational', content: `${hookName} says: ${message}`, level: 'notice', uuid: rec.uuid, session_id: S.sid });
   }
 
   async slowTurn(turn, started, promptText) {
@@ -2456,7 +2721,7 @@ function sessionOptions(args, defaultEntrypoint) {
     effort = undefined;
   }
   return {
-    model: args.get('--model') || defaultModel(),
+    model: args.get('--model') ? resolveModel(args.get('--model')) : defaultModel(),
     permissionMode: mode,
     stdioPermissions: args.get('--permission-prompt-tool') === 'stdio',
     partial: args.has('--include-partial-messages'),
@@ -2494,6 +2759,32 @@ function notFoundExit(id, streamJson) {
 // ---------------------------------------------------------------------------------------------------------------
 // stream-json mode (TF 5.4, 5.6)
 
+/** The CLI's `Le()` truthiness for an env switch: 1, true, yes, on (any case). */
+const envTruthy = (v) => typeof v === 'string' && ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase());
+
+/**
+ * FAKE_CLAUDE_STARTUP_FAILURE (the header): the start-up failure 2.1.284 reports for that reason. Its text goes to stderr; with
+ * CLAUDE_CODE_STARTUP_FAILURE_RESULTS set (stream-json only, as here) a zeroed result carrying it and the reason comes first, before any
+ * initialize answer (the kill switch's without a result_index). Then exit 1.
+ */
+function startupFailureExit(reason) {
+  const text = reason === 'cli_version_too_old'
+    ? `It looks like your version of Claude Code (${VERSION}) needs an update.\nA newer version (2.1.290 or higher) is required to continue.\n\nTo update, please run:\n    claude update\n\nThis will ensure you have access to the latest features and improvements.`
+    : reason === 'proxy_invalid'
+      ? `Invalid proxy URL in HTTPS_PROXY: "${env.HTTPS_PROXY ?? ''}" cannot be parsed as a URL.\nProxy settings must be a complete URL including the scheme, e.g. "http://proxy.example.com:8080".\nFix or unset HTTPS_PROXY and restart Claude Code.`
+      : env.FAKE_CLAUDE_STARTUP_FAILURE_TEXT || `Claude Code could not start (${reason}).`;
+  if (envTruthy(env.CLAUDE_CODE_STARTUP_FAILURE_RESULTS)) {
+    const zero = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
+    out(`${JSON.stringify({
+      type: 'result', subtype: 'error_during_execution', is_error: true, duration_ms: 0, duration_api_ms: 0, num_turns: 0, stop_reason: null,
+      session_id: '', total_cost_usd: 0, usage: zero, modelUsage: {}, permission_denials: [], errors: [text], startup_failure_reason: reason,
+      ...(reason === 'cli_version_too_old' ? {} : { result_index: 0 }), uuid: uuid(),
+    })}\n`);
+  }
+  err(`\n${text}\n`);
+  return finish(1);
+}
+
 function streamJsonMode(args) {
   if (args.get('--output-format') !== 'stream-json') {
     err('Error: --input-format=stream-json requires output-format=stream-json.\n');
@@ -2503,6 +2794,7 @@ function streamJsonMode(args) {
     err('Error: When using --print, --output-format=stream-json requires --verbose\n');
     return finish(1);
   }
+  if (env.FAKE_CLAUDE_STARTUP_FAILURE) return startupFailureExit(env.FAKE_CLAUDE_STARTUP_FAILURE.trim());
   const opts = sessionOptions(args, 'sdk-cli');
   if (!opts) return finish(1);
   const resolved = resolveSession(args, opts);
@@ -2511,7 +2803,7 @@ function streamJsonMode(args) {
   const S = resolved.session;
   registerLiveSession(S, 'sdk');
   S.effortLevel = opts.effort;   // session effort (flag layer): --effort, then apply_flag_settings; null = the model's default
-  S.ultracode = false;           // session ultracode (SDK Settings.ultracode); has no launch flag — set only via apply_flag_settings
+  S.ultracode = settingsUltracode();   // session ultracode (SDK Settings.ultracode); no launch flag: settings.json at start, then apply_flag_settings
 
   const hang = new Set((env.FAKE_CLAUDE_HANG || '').split(',').map((s) => s.trim()).filter(Boolean));
   const fail = new Set((env.FAKE_CLAUDE_FAIL || '').split(',').map((s) => s.trim()).filter(Boolean));
@@ -2643,7 +2935,8 @@ function streamJsonMode(args) {
         return success(id, {});
       }
       case 'set_model':
-        S.model = !req.model || req.model === 'default' ? defaultModel() : req.model;
+        // The session's level (S.effortLevel) and ultracode flag (S.ultracode) stay as they are (TF 5.10's set_model rows).
+        S.model = !req.model || req.model === 'default' ? defaultModel() : resolveModel(req.model);
         return success(id, {});
       case 'get_usage': {
         const usage = loadUsage(acct, S);
@@ -2653,9 +2946,10 @@ function streamJsonMode(args) {
       case 'get_context_usage': {
         const total = S.lastContextTokens || 13000 + Math.ceil(JSON.stringify(S.allChain()).length / 4);
         // SPEC FEATURE 1 (TF 5.6, read from the 2.1.273 binary): maxTokens = rawMaxTokens = the resolved autocompact window (here the
-        // model's window: 1M for a `[1m]` model, else 200k) and autoCompactThreshold = window - min(max output, 20000) - 13000, so
-        // MuxCode's autoCompactPct is 84 at 200k and 97 at 1M. `detail` ('summary' | 'full') changes only how the categories are counted.
-        const window = /\[1m\]$/i.test(S.model) ? 1_000_000 : 200_000;
+        // model's window: 1M for Opus 5.5, Sonnet 5.5, Sonnet 5, Fable and any `[1m]` id, else 200k, as 2.1.284 measures them) and
+        // autoCompactThreshold = window - min(max output, 20000) - 13000, so MuxCode's autoCompactPct is 84 at 200k and 97 at 1M.
+        // `detail` ('summary' | 'full') changes only how the categories are counted.
+        const window = modelWindow(S.model);
         return success(id, {
           categories: [{ name: 'Messages', tokens: total, color: 'purple' }],
           totalTokens: total,
@@ -2718,34 +3012,38 @@ function streamJsonMode(args) {
       case 'apply_flag_settings': {
         const settings = req.settings && typeof req.settings === 'object' ? req.settings : {};
         recordFlagSettings(settings);   // FAKE_CLAUDE_FLAGS_LOG: capture the exact wire shape (e.g. { ultracode: true } vs { ultracode: null })
-        if ('ultracode' in settings) {
-          // Session ultracode (SDK Settings.ultracode = xhigh effort + workflow orchestration): true enables, null/false turns it off
-          // keeping the current effort. Enabling is rejected ("ultracode is not available", code ultracode_unavailable) when the
-          // account/workflows don't allow it (FAKE_CLAUDE_ULTRACODE_UNAVAILABLE), matching the real CLI; turning it off always succeeds.
-          if (settings.ultracode === true) {
-            if ((env.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE || '').trim()) return failure(id, 'ultracode is not available');
-            S.ultracode = true;
-            S.effortLevel = 'xhigh';   // ultracode IS xhigh: enabling it raises the session level whatever it was (2.1.280)
-          } else {
-            S.ultracode = false;   // null (or false) = off
-          }
+        // Session ultracode as 2.1.284 applies it (see the header, TF 5.10). A stream-json CLI never refuses it; `reject` stands for one that does.
+        const wantsUltracode = settings.ultracode === true || (!('ultracode' in settings) && settings.effortLevel === 'ultracode');
+        if (wantsUltracode && ultracodeBlock() === 'reject') {
+          return failure(id, 'apply_flag_settings: ultracode is not available for this session (dynamic workflows are off)');
         }
-        // Ultracode enabled in THIS request wins over an effortLevel beside it (2.1.280); otherwise a valid level applies, and any
-        // level but 'xhigh' — including null, the model default — also turns ultracode off. An unknown value changes neither.
-        if ('effortLevel' in settings && settings.ultracode !== true) {
-          if (settings.effortLevel === null || isEffort(settings.effortLevel)) {
-            S.effortLevel = settings.effortLevel === null ? null : settings.effortLevel;
-            if (settings.effortLevel !== 'xhigh') S.ultracode = false;
-          }
+        if (settings.effortLevel === 'ultracode' && !('ultracode' in settings)) {
+          S.effortLevel = 'xhigh';   // /effort ultracode: on, at xhigh (both versions)
+          S.ultracode = true;
+        } else if ('effortLevel' in settings && (settings.effortLevel === null || isEffort(settings.effortLevel))) {
+          // A level that moves the session's level turns ultracode off unless the same request names ultracode; the current level keeps it.
+          if (!('ultracode' in settings) && effortMoves(S.model, S.effortLevel, settings.effortLevel)) S.ultracode = false;
+          S.effortLevel = settings.effortLevel;
         }
+        // true = requested (on when it can run); null/false = off keeping the effort. Neither touches the level (2.1.280 forced xhigh).
+        if ('ultracode' in settings) S.ultracode = settings.ultracode === true;
         return success(id, {});
       }
-      case 'get_settings':
+      case 'get_settings': {
+        // 2.1.284: ultracode = requested and available; ultracodeRequested / ultracodeAvailable beside it (`reject`: a CLI without them).
+        const available = ultracodeAvailable(S.model);
+        const requested = S.ultracode === true;
+        const skipped = settingsErrors();
         return success(id, {
           effective: S.effortLevel && S.effortLevel !== 'max' ? { effortLevel: S.effortLevel } : {},
           sources: [],
-          applied: { model: S.model, effort: appliedEffort(S.model, S.effortLevel), advisor: null, ultracode: S.ultracode === true },
+          ...(skipped ? { errors: skipped } : {}),   // no key when every file loaded, never null (TF 5.6)
+          applied: {
+            model: S.model, effort: appliedEffort(S.model, S.effortLevel), advisor: null, ultracode: requested && available,
+            ...(ultracodeBlock() === 'reject' ? {} : { ultracodeRequested: requested, ultracodeAvailable: available }),
+          },
         });
+      }
       case 'stop_task': {
         // research-agents §1.3: response is {}, errors on a non-string id; afterwards a `stopped` task_notification arrives.
         const taskId = req.task_id;

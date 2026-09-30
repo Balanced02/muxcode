@@ -13,7 +13,7 @@ import type { AccountModel } from '@shared/models';
 
 import { phoneSlashAction } from '@mobile/composer/parsing';
 import {
-  currentEffortChoice, effortOptions, effortPickSteps, sessionControls,
+  currentEffortChoice, effortChipLabel, effortOptions, effortPickSteps, sessionControls,
   type EffortChoiceContext, type EffortChoiceState,
 } from '@mobile/session/controls';
 
@@ -104,6 +104,14 @@ describe('what the sheet shows as chosen', () => {
     expect(chosen(state)).toHaveLength(1);
     expect(currentEffortChoice(state)).toBe('ultracode');
     expect(currentEffortChoice({ ...state, model: SONNET.value })).toBe('high');
+    expect(effortChipLabel(state)).toBe('Ultracode');
+    expect(effortChipLabel({ models: MODELS, model: OPUS.value })).toBe('Default thinking');
+  });
+
+  it('the chip names what the CLI reports, as the checked row does', () => {
+    // The settings file's ultracode at xhigh, which the conversation never stored; and the owner's, which a model change took off.
+    expect(effortChipLabel({ models: MODELS, model: OPUS.value, effort: null, applied: 'xhigh', appliedUltracode: true })).toBe('Ultracode');
+    expect(effortChipLabel({ models: MODELS, model: OPUS.value, effort: 'xhigh', ultracode: true, applied: 'xhigh', appliedUltracode: false })).toBe('Extra high');
   });
 });
 
@@ -133,6 +141,15 @@ describe('a control this phone may not use', () => {
     const on = ctx({ ultracodeControl: guarded.ultracode, effort: 'xhigh', ultracode: true });
     expect(rowFor('High', on).unavailable).toBe(capMessage('write'));
     expect(rowFor('Ultracode', on).unavailable).toBe(capMessage('write'));
+  });
+
+  it('judges "already on" by what the CLI reports, as the calls are planned', () => {
+    // The owner's settings file runs ultracode the conversation never stored: a level row has to turn it off, so it needs that channel.
+    const settings = ctx({ ultracodeControl: guarded.ultracode, effort: null, applied: 'xhigh', appliedUltracode: true });
+    expect(rowFor('Extra high', settings).unavailable).toBe(capMessage('write'));
+    // A stored Ultracode the CLI is not running (a model change took it off): a level row is the single setEffort it looks like.
+    const stored = ctx({ ultracodeControl: guarded.ultracode, effort: 'xhigh', ultracode: true, applied: 'xhigh', appliedUltracode: false });
+    expect(rowFor('High', stored).unavailable).toBeUndefined();
   });
 
   it('prefers the effort channel\'s reason, since that is the one every row needs', () => {
@@ -167,12 +184,28 @@ describe('the calls a pick makes', () => {
 
   it('does not re-send an ultracode that is already on', () => {
     expect(effortPickSteps('ultracode', { ultracode: true })).toEqual([{ kind: 'effort', level: 'xhigh' }]);
+    expect(effortPickSteps('ultracode', { ultracode: false, appliedUltracode: true })).toEqual([{ kind: 'effort', level: 'xhigh' }]);
+  });
+
+  // The chip and the checked row show what the CLI reports; the calls are planned against the same value, as the Mac plans its pick
+  // (applied, else what was sent, else stored). Planned against the stored flag alone, both of these taps did nothing the owner could see.
+  it('plans against the ultracode the CLI reports, not only the stored preference', () => {
+    // The settings file's ultracode, paired by a model change: stored unset, running. Extra high has to turn it off first.
+    expect(effortPickSteps('xhigh', { ultracode: false, appliedUltracode: true })).toEqual([
+      { kind: 'ultracode', on: false },
+      { kind: 'effort', level: 'xhigh' },
+    ]);
+    // The owner's Ultracode that a model change took off: stored on, not running. Ultracode has to turn it on again.
+    expect(effortPickSteps('ultracode', { ultracode: true, appliedUltracode: false })).toEqual([
+      { kind: 'effort', level: 'xhigh' },
+      { kind: 'ultracode', on: true },
+    ]);
   });
 
   // A typed "/effort …" is a choice, not a level: the session screen feeds it to this same planner, so the command and the row of
   // the same name make the identical calls — typing a level turns ultracode off exactly as tapping that row does.
   it('a typed /effort makes the same calls as the row of the same name', () => {
-    const typed = (text: string, current: { ultracode?: boolean }) => {
+    const typed = (text: string, current: { ultracode?: boolean; appliedUltracode?: boolean }) => {
       const action = phoneSlashAction(text);
       if (action?.kind !== 'effort') throw new Error(`not a native /effort: ${text}`);
       return effortPickSteps(action.choice, current);
@@ -181,6 +214,7 @@ describe('the calls a pick makes', () => {
     expect(typed('/effort low', { ultracode: true })).toEqual([{ kind: 'ultracode', on: false }, { kind: 'effort', level: 'low' }]);
     expect(typed('/effort default', { ultracode: true })).toEqual([{ kind: 'ultracode', on: false }, { kind: 'effort', level: null }]);
     expect(typed('/effort max', { ultracode: false })).toEqual([{ kind: 'effort', level: 'max' }]);
+    expect(typed('/effort ultracode', { ultracode: true, appliedUltracode: false })).toEqual(effortPickSteps('ultracode', { ultracode: true, appliedUltracode: false }));
   });
 
   it('never sends ultracode as an effort level, from any row and any state', () => {

@@ -11,7 +11,7 @@ import path from 'node:path';
 import type {
   GitBranches, GitCommitOptions, GitCommitResult, GitDiff, GitFileChange, GitFileStatus, GitInstallInfo, GitStatus, WorktreeInfo,
 } from '@shared/models';
-import { buildChildEnv } from '../env/childEnv';
+import { buildChildEnv, CLI_ONLY_KEYS } from '../env/childEnv';
 
 /** Runs `git <args>` in cwd. Resolves with the exit code (never rejects on a non-zero exit; rejects only when git cannot start). */
 export type GitExec = (args: string[], o: { cwd: string; input?: string; env: Record<string, string>; maxBuffer?: number; timeoutMs?: number })
@@ -361,8 +361,7 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
     const env = { ...buildChildEnv(this.baseEnv(), { configDir: null }) };
     for (const key of REPO_SELECTING_ENV) delete env[key];
     // git is not a claude process: hooks that launch `claude` must not inherit the SDK markers (as for the shell terminal, §5.9).
-    delete env.CLAUDE_CODE_ENTRYPOINT;
-    delete env.CLAUDE_AGENT_SDK_CLIENT_APP;
+    for (const key of CLI_ONLY_KEYS) delete env[key];
     env.GIT_OPTIONAL_LOCKS = '0';
     env.GIT_TERMINAL_PROMPT = '0';
     return env;

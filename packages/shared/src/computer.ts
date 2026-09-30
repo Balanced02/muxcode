@@ -774,6 +774,25 @@ export function computerNotice(resultText: string): string | undefined {
   if (m(/^Not done: at that point another window has come in front of the one your latest screenshot showed there\./)) {
     return 'Not done: another window came in front after Claude’s screenshot';
   }
+  // Which window made Claude's screenshot old, and how (TF 5.17, 2026-09-29): its app, never its title — "a window of <app>", as the
+  // answer has it, never "a <app> window" (the re-review: "a Obsidian window").
+  if ((x = m(/^Not done: a window of (.+?) in your latest screenshot has closed or left the screen since\./))) return `Not done: a window of ${x[1]} closed after Claude’s screenshot`;
+  if ((x = m(/^Not done: a window of (.+?) in your latest screenshot has moved since\./))) return `Not done: a window of ${x[1]} moved after Claude’s screenshot`;
+  if ((x = m(/^Not done: a window of (.+?) in your latest screenshot has changed size since\./))) return `Not done: a window of ${x[1]} changed size after Claude’s screenshot`;
+  if ((x = m(/^Not done: at that point a window of (.+?) that your latest screenshot didn't show is on top now/))) {
+    return `Not done: a window of ${x[1]} that Claude’s screenshot didn’t show was on top there`;
+  }
+  if ((x = m(/^Not done: the window of (.+?) your latest screenshot showed at that point is no longer there\./))) {
+    return `Not done: the window of ${x[1]} that Claude’s screenshot showed there was gone`;
+  }
+  if ((x = m(/^Not done: at that point another window of (.+?) has come in front of the one your latest screenshot showed there\./))) {
+    return `Not done: another window of ${x[1]} came in front after Claude’s screenshot`;
+  }
+  if ((x = m(/^Not done: at that point a window of (.+?) has come in front of the window of (.+?) your latest screenshot showed there\./))) {
+    return `Not done: a window of ${x[1]} came in front of ${x[2]} after Claude’s screenshot`;
+  }
+  if ((x = m(/^Not done: what is at that point in (.+?) changed while MuxCode checked it\./))) return `Not done: what was there in ${x[1]} changed while MuxCode checked it`;
+  if ((x = m(/^Not done: MuxCode couldn't check what is at that point in (.+?) quickly enough/))) return `Not done: MuxCode couldn’t check that point in ${x[1]} in time`;
   if (m(/^Not done: at that point a notification or another system window is on top/)) return 'Not done: a notification or a system window was on top';
   // Before the owner's decision of 2026-09-28 the menu bar was refused with this answer too (older transcripts).
   if (m(/^Not done: at that point the menu bar or another system window is on top/)) return 'Not done: the menu bar or a system window was on top';
@@ -790,8 +809,10 @@ export function computerNotice(resultText: string): string | undefined {
   if (m(/^Not done: the action was cut short/)) return 'Not done: it was cut short before it finished';
   if (m(/^Not done: what was at that point changed partway through the action/)) return 'Not done: the screen changed partway through, so it was stopped';
   if (m(/^Not done: where the drag was to end changed before the drop/)) return 'Not done: where the drag was to end changed, so it was taken back';
+  // Another item under where the drag started, or none there any more (the view moved or a folder opened: the file may have gone
+  // into the folder shown); the fifth review: the row said "another item" for both.
   if ((x = m(/^Not done: the drag was taken back to where it started, but in (.+?) another item had come under that point/))) {
-    return `Not done: the drag was let go over another item in ${x[1]}, which had come under where it started`;
+    return `Not done: the drag was let go where it started in ${x[1]}, over another item or the folder shown there`;
   }
   if ((x = m(/^Not done: the drag was taken back to where it started, but (.+?) had come over that point too/))) {
     return `Not done: the drag was let go over ${x[1]}, which had come over where it started`;
@@ -820,7 +841,7 @@ export function computerNotice(resultText: string): string | undefined {
   if ((x = m(/^Not done: in (.+?) that would open an app, run a program/))) return `Not done: in ${x[1]} that would have opened an app or run a program`;
   if ((x = m(/^Not done: MuxCode couldn't read the item at that point in (.+?), so/))) return `Not done: MuxCode couldn’t read that item in ${x[1]}`;
   if ((x = m(/^Not done: MuxCode couldn't read the item the drag starts on in (.+?), so/))) return `Not done: MuxCode couldn’t read the item the drag starts on in ${x[1]}`;
-  if (m(/^Not done: the drag would start on a button or another control/)) return 'Not done: the drag would have started on a button or another control';
+  if (m(/^Not done: the drag would start on a button(?:, a link)? or another control/)) return 'Not done: the drag would have started on a button, a link or another control';
   if ((x = m(/^Not done: (.+?) has no “(.+?)”\./))) return `Not done: ${x[1]} has no “${x[2]}”`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) is disabled/))) return `Not done: “${x[1]}” in ${x[2]} was greyed out`;
   if ((x = m(/^Not done: “(.+?)” in (.+?) opens no submenu/))) return `Not done: “${x[1]}” in ${x[2]} opens no submenu`;

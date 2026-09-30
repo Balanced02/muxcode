@@ -24,6 +24,8 @@ afterEach(async () => {
   await h.cleanup();
 });
 
+const starts = () => h.log().filter((l) => l.event === 'start').map((l) => l.pid);
+
 const reason = async (p: Promise<unknown>): Promise<HelperRequestError> => {
   try {
     await p;
@@ -152,6 +154,147 @@ describe('the handshake', () => {
   });
 });
 
+describe('a relaunch the helper asked for (status.relaunch: a grant that came while it ran; TF 5.17, 2026-09-29)', () => {
+  it('quits it and launches a new one through the start loop: starting, then ready — never off, and no failure', async () => {
+    const c = h.client();
+    const first = await c.start();
+    const phases: string[] = [];
+    c.on('state', (s: HelperClientState) => phases.push(s.phase));
+    h.setWorld({ delay: { status: 2_000 } });
+    const inFlight = reason(c.request('status', {}));
+    await waitFor(() => h.requests('status').length === 1, 'the status request to reach the helper');
+    h.setWorld({});
+    const state = await c.relaunch();
+    expect(state).toMatchObject({ phase: 'ready', failures: 0 });
+    expect(state.pid).not.toBe(first.pid);
+    expect(alive(first.pid)).toBe(false);
+    expect(phases).not.toContain('off');
+    expect(phases[0]).toBe('starting');
+    expect(phases.at(-1)).toBe('ready');
+    // The old one was told to quit, and what it held fails as a restart; nothing is sent again to the new one.
+    expect(h.requests('quit').map((l) => l.pid)).toEqual([first.pid]);
+    expect(await inFlight).toMatchObject({ code: 'restarted', message: HELPER_RESTARTED });
+    expect(h.log().filter((l) => l.event === 'start').map((l) => l.pid)).toEqual([first.pid, state.pid]);
+    expect(await c.request('ping', {})).toEqual({});
+    // Asked again while one runs: the same relaunch.
+    const [a, b] = [c.relaunch(), c.relaunch()];
+    expect((await a).pid).toBe((await b).pid);
+    expect(h.log().filter((l) => l.event === 'start')).toHaveLength(3);
+  });
+
+  it('a real helper: waits for the old process to be gone before LaunchServices is asked for a new one', async () => {
+    const launched: ChildProcess[] = [];
+    let aliveAtLaunch: boolean[] = [];
+    const c = h.client({
+      target: {
+        kind: 'app', build: 'release', bundleId: 'app.muxcode.computer', appPath: '/Users/alex/Applications/MuxCode Computer Helper.app',
+        executablePath: '/Users/alex/Applications/MuxCode Computer Helper.app/Contents/MacOS/MuxCodeComputerHelper',
+        peercheckPath: '/nonexistent/muxcode-peercheck', socketPath: h.socketPath,
+      },
+      // LaunchServices finds a running copy and starts none: only a new one is spawned once the old one is gone.
+      launch: async (_t, env) => {
+        const previous = launched.at(-1);
+        aliveAtLaunch.push(!!previous && alive(previous.pid));
+        if (!previous || !alive(previous.pid)) {
+          launched.push(spawn(FAKE_HELPER, [], { env: { ...env, ...h.target.fakeEnv, MUXCODE_COMPUTER_SOCKET: h.socketPath }, stdio: 'ignore' }));
+        }
+        return {};
+      },
+      verify: async () => ({ ok: true, pid: launched.at(-1)!.pid! }),
+    });
+    const first = await c.start();
+    aliveAtLaunch = [];
+    // The helper takes its time to exit after answering quit (it lets go of what it holds first).
+    h.setWorld({ exitDelayMs: 300 });
+    const state = await c.relaunch();
+    expect(state.phase).toBe('ready');
+    expect(state.pid).not.toBe(first.pid);
+    expect(aliveAtLaunch).toEqual([false]);
+    for (const p of launched) p.kill('SIGKILL');
+  });
+
+  it('a restart pressed while it runs (setup’s "Reopen the helper") ends ready: a start after a stop never takes the older run’s promise', async () => {
+    const c = h.client();
+    const first = await c.start();
+    h.setWorld({ exitDelayMs: 200 });
+    const relaunch = c.relaunch();
+    const restarted = await c.restart();
+    await relaunch;
+    expect(restarted.phase).toBe('ready');
+    expect(restarted.pid).not.toBe(first.pid);
+    expect(alive(restarted.pid)).toBe(true);
+    // The relaunch that was cut short does not undo the restart as it ends.
+    await new Promise((r) => setTimeout(r, 400));
+    expect(c.state()).toMatchObject({ phase: 'ready', pid: restarted.pid });
+    expect(await c.request('ping', {})).toEqual({});
+  });
+
+  it('a run a stop has ended never clears the one a start began after it: a start meanwhile joins the newer run', async () => {
+    const gates: (() => void)[] = [];
+    let launches = 0;
+    const children: ChildProcess[] = [];
+    const c = h.client({
+      launch: async (_t, env) => {
+        const n = (launches += 1);
+        if (n > 1) await new Promise<void>((r) => gates.push(r));
+        if (n === 2) return {};   // the relaunch's: a stop has ended it by now
+        const child = spawn(FAKE_HELPER, [], { env: { ...env, ...h.target.fakeEnv, MUXCODE_COMPUTER_SOCKET: h.socketPath }, stdio: 'ignore' });
+        children.push(child);
+        return { child };
+      },
+    });
+    await c.start();
+    const relaunch = c.relaunch();   // quits it; its start loop waits at its launch
+    await waitFor(() => gates.length === 1, 'the relaunch at its launch');
+    const restart = c.restart();     // a stop, then a start whose loop waits at its launch too
+    await waitFor(() => gates.length === 2, 'the restart at its launch');
+    gates[0]!();
+    await relaunch;                  // the older run ends while the newer one runs
+    const again = c.start();
+    expect(launches).toBe(3);
+    gates[1]!();
+    const [a, b] = await Promise.all([restart, again]);
+    expect(a.phase).toBe('ready');
+    expect(b.pid).toBe(a.pid);
+    expect(launches).toBe(3);
+    for (const p of children) p.kill('SIGKILL');
+  });
+
+  it('asked for while a stop waits for `quit`, or after it: nothing is relaunched, and the helper stays off', async () => {
+    const c = h.client();
+    const first = await c.start();
+    h.setWorld({ exitDelayMs: 200, delay: { quit: 300 } });
+    expect(c.stopping()).toBe(false);
+    const stopping = c.stop();
+    // The stop's `quit` is not answered yet: the phase still reads ready, and `stopping()` says why a relaunch does nothing (so
+    // relaunchForGrant audits none: the review of §9.47).
+    expect([c.state().phase, c.stopping()]).toEqual(['ready', true]);
+    const during = c.relaunch();
+    await stopping;
+    await during;
+    expect(c.state().phase).toBe('off');
+    expect(c.stopping()).toBe(false);
+    expect((await c.relaunch()).phase).toBe('off');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(c.state().phase).toBe('off');
+    expect(starts()).toEqual([first.pid]);
+    expect(h.requests('quit').map((l) => l.pid)).toEqual([first.pid]);
+  });
+});
+
+describe('a stop', () => {
+  it('the helper going away while the stop waits for its answer to `quit` is no crash: nothing is launched after the stop', async () => {
+    const c = h.client();
+    const first = await c.start();
+    h.setWorld({ crashOn: 'quit#1' });
+    await c.stop();
+    expect(c.state().phase).toBe('off');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(c.state()).toMatchObject({ phase: 'off', failures: 0 });
+    expect(starts()).toEqual([first.pid]);
+  });
+});
+
 describe('one controller', () => {
   it('answers a second connection busy and keeps serving the first', async () => {
     const c = h.client();
@@ -210,6 +353,38 @@ describe('timeouts and the ping', () => {
     expect(again.pid).not.toBe(first.pid);
     expect(alive(first.pid)).toBe(false);
     expect(await c.request('status', {})).toMatchObject({ fuses: 'open' });
+  });
+
+  it("takes the helper's own answer a while after main's timeout, when the request asks for it (lateMs; the sixth review)", async () => {
+    const c = h.client();
+    const first = await c.start();
+    // Asked for: what comes 300 ms in, after a 100 ms timeout, is the error's `late` — a result, or a refusal.
+    h.setWorld({ delay: { status: 300, focused: 300 } });
+    const status = await reason(c.request('status', {}, { timeoutMs: 100, lateMs: 1_000 }));
+    expect(status.code).toBe('timeout');
+    expect(await status.late).toMatchObject({ ok: true, result: { fuses: 'open' } });
+    const focused = await reason(c.request('focused', {}, { timeoutMs: 100, lateMs: 1_000 }));
+    const refused = await focused.late;
+    expect(refused?.ok === false ? refused.error : undefined).toBeInstanceOf(HelperRequestError);
+    expect(refused).toMatchObject({ ok: false, error: { code: 'no_accessibility' } });
+    // Not asked for: none (a late answer after it is dropped, as before).
+    expect((await reason(c.request('status', {}, { timeoutMs: 100 }))).late).toBeUndefined();
+    h.setWorld({});
+    await c.request('status', {});   // an answer: no timeouts in a row
+    // Later than it waits: none.
+    h.setWorld({ delay: { status: 600 } });
+    expect(await (await reason(c.request('status', {}, { timeoutMs: 100, lateMs: 200 }))).late).toBeUndefined();
+    h.setWorld({});
+    await c.request('status', {});
+    // A helper gone meanwhile answers nothing: settled at once.
+    h.setWorld({ delay: { status: 3_000 } });
+    const gone = await reason(c.request('status', {}, { timeoutMs: 100, lateMs: 10_000 }));
+    const since = Date.now();
+    await c.stop();
+    expect(await gone.late).toBeUndefined();
+    expect(Date.now() - since).toBeLessThan(2_000);
+    expect(c.state().phase).toBe('off');
+    expect(first.phase).toBe('ready');
   });
 
   it('kills and relaunches a helper that misses three pings', async () => {

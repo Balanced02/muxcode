@@ -25,10 +25,67 @@ export const NO_ACCESSIBILITY =
 export const LOCK_HELD = 'Another MuxCode session is using the computer right now, and only one can at a time. Wait and try later, or carry on without the computer.';
 export const PLAN_MODE = 'The session is in plan mode: screenshots are allowed, computer actions are not.';
 export const NO_SCREENSHOT = 'Take a screenshot first: coordinates are read against your latest screenshot.';
+/** STALE_SHOT's words when nothing says which window (an older helper's `stale`); `staleShot` names the app and how. */
 export const STALE_SHOT = 'Not done: a window in your latest screenshot moved, resized or closed. Take a new screenshot and use its coordinates.';
-/** Phase C (STALE_SHOT's code): at the point, a window of the picture that was behind another there has been raised over it since. */
+/**
+ * Phase C (STALE_SHOT's code): at the point, a window of the picture that was behind another there has been raised over it since. The
+ * words of main's own check before 2026-09-29, which couldn't say which — only in a transcript an older MuxCode recorded (an older
+ * helper's `stale` was always the bare STALE_SHOT; the review of §9.47); `staleShot` names the apps now.
+ */
 export const STALE_ORDER =
   'Not done: at that point another window has come in front of the one your latest screenshot showed there. Take a new screenshot and use its coordinates.';
+const RESHOOT = 'Take a new screenshot and use its coordinates.';
+
+/**
+ * What made the latest screenshot stale, for STALE_SHOT's answer and its audit note (TF 5.17, 2026-09-29: a refusal that named no window
+ * left the owner guessing): the app by name and how its window changed — never the window's title or anything in it. geometry.ts
+ * ShotChange (main's own check, and the helper's `e.data.change`), with names: `over` the app of the window the picture showed in front
+ * there (`raised`); `size` in points and `layer` for the owner's log only.
+ */
+export interface StaleWhat {
+  kind: 'closed' | 'moved' | 'resized' | 'appeared' | 'raised' | 'left' | 'changing' | 'slow';
+  app: string;
+  over?: string;
+  size?: { w: number; h: number };
+  layer?: number;
+  atPoint: boolean;
+}
+
+/** Phase C: STALE_SHOT, naming the app whose window changed and how (StaleWhat). */
+export function staleShot(c: StaleWhat): string {
+  switch (c.kind) {
+    case 'closed': return `Not done: a window of ${c.app} in your latest screenshot has closed or left the screen since. ${RESHOOT}`;
+    case 'moved': return `Not done: a window of ${c.app} in your latest screenshot has moved since. ${RESHOOT}`;
+    case 'resized': return `Not done: a window of ${c.app} in your latest screenshot has changed size since. ${RESHOOT}`;
+    case 'appeared':
+      return `Not done: at that point a window of ${c.app} that your latest screenshot didn't show is on top now (a new window, a sheet, a menu or a pop-up). ${RESHOOT}`;
+    case 'left': return `Not done: the window of ${c.app} your latest screenshot showed at that point is no longer there. ${RESHOOT}`;
+    case 'raised':
+      return !c.over || c.over === c.app
+        ? `Not done: at that point another window of ${c.app} has come in front of the one your latest screenshot showed there. ${RESHOOT}`
+        : `Not done: at that point a window of ${c.app} has come in front of the window of ${c.over} your latest screenshot showed there. ${RESHOOT}`;
+    case 'changing': return `Not done: what is at that point in ${c.app} changed while MuxCode checked it. ${RESHOOT}`;
+    case 'slow':
+      return `Not done: MuxCode couldn't check what is at that point in ${c.app} quickly enough to be sure of it. Take a new screenshot and try again.`;
+  }
+}
+
+/** STALE_SHOT's audit note: which app's window, how, where, and its size (and layer, when above the normal one); never a title. */
+export function staleNote(c: StaleWhat): string {
+  const where = c.atPoint ? 'at the point' : 'elsewhere in the picture';
+  const how = {
+    closed: `closed or left the screen, ${where}`,
+    moved: `moved, ${where}`,
+    resized: `changed size, ${where}`,
+    appeared: 'not in the picture is on top at the point',
+    left: 'is no longer at the point',
+    raised: `came in front of ${c.over && c.over !== c.app ? `${c.over}’s` : 'another of its windows'} at the point`,
+    changing: 'at the point changed while the helper checked it',
+    slow: 'at the point: the helper took too long to check it',
+  }[c.kind];
+  const size = c.size ? ` · ${Math.round(c.size.w)} × ${Math.round(c.size.h)} pt${c.layer ? `, layer ${c.layer}` : ''}` : '';
+  return c.kind === 'changing' || c.kind === 'slow' ? `what ${c.app} shows ${how}` : `a window of ${c.app} ${how}${size}`;
+}
 /** The Stop pill in the corner of the screen (and 4 pt around it): the one thing on screen Claude never clicks. */
 export const OVER_STOP_BAR = "Not done: that point is under MuxCode's Stop button in the corner of the screen. Scroll or pick another point, then take a new screenshot.";
 export const OWNER_STILL_ACTIVE = "Not done: the user has been using the Mac for 30 seconds. Try again later; don't retry in a tight loop.";
@@ -126,26 +183,31 @@ export const dragLetGoCovered = (over?: string): string =>
   `Not done: the drag was taken back to where it started, but ${over ?? 'another window'} had come over that point too, so the helper let go over it: what was dragged may have been dropped there. Take a new screenshot to see what happened, and tell the user.`;
 /**
  * Phase C (the final review's re-check; ACTION_CUT_SHORT's code): a drag in Finder the helper let go where it started — taken back, or
- * cut short by a stop — while another item lay under that point (`e.data.dropCovered` with `e.data.droppedOnItem`): the drag had
- * scrolled the view or spring-loaded a folder, or what is there couldn't be read. It waited half a second, then let go there, since it
- * never leaves a button down: the file may have been moved into that item, or opened with it. `app` names the app (Finder).
+ * cut short by a stop — while another item lay under that point, or none where the drag started on one (`e.data.dropCovered` with
+ * `e.data.droppedOnItem`; the re-check's review): the drag had scrolled the view or spring-loaded a folder, or what is there couldn't be
+ * read. It waited half a second, then let go there, since it never leaves a button down: the file may have been moved into that item or
+ * into the folder shown there, or opened with it (the fourth review: no item is one too). `app` names the app (Finder).
  */
 export const dragLetGoOverItem = (app: string): string =>
-  `Not done: the drag was taken back to where it started, but in ${app} another item had come under that point (the view moved, or what is there couldn't be read), so the helper let go over it: what was dragged may have been moved into it or opened with it. Take a new screenshot to see what happened, and tell the user.`;
+  `Not done: the drag was taken back to where it started, but in ${app} another item had come under that point, or none was there any more (the view moved or a folder opened, or what is there couldn't be read), so the helper let go there: what was dragged may have been moved into that item or the folder shown, or opened with it. Take a new screenshot to see what happened, and tell the user.`;
 /**
  * Phase C (the final review's re-check; FINDER_UNREADABLE's code): the item a drag starts on in a file manager couldn't be read (`opens_item`,
  * `e.data.item: 'unreadable'`, `e.data.at: 'start'`), so the helper couldn't hold a take-back or a stop to it: nothing was done. An item
- * or a control with no address is one (its re-check): a toolbar, a tab, a sidebar row — the model is told where a drag can start.
+ * or a control with no address is one (its re-check): a toolbar's button, a tab, a sidebar row — the model is told where a drag can start
+ * (the window's own chrome, its toolbar's empty area, starts one: the fourth review). Where such a drag ends is no longer said: the
+ * fifth review told it "on a toolbar or an empty spot", but a window moved along its toolbar follows the pointer, and its end, read
+ * before the move over a toolbar button or an app's icon, was refused; the sixth review lets it end anywhere the window follows to (a
+ * drag from the title is still judged as any drop is: a press there may take the window's own folder).
  */
 export const dragStartUnreadable = (app: string): string =>
-  `Not done: MuxCode couldn't read the item the drag starts on in ${app}, so it didn't drag it (in a file manager a drag starts on a file, a folder or an empty spot of a window's list, not on a toolbar, a tab or the sidebar). Take a new screenshot and try again, or ask the user.`;
+  `Not done: MuxCode couldn't read the item the drag starts on in ${app}, so it didn't drag it (in a file manager a drag starts on a file, a folder or an empty spot of a window's list, or on the toolbar's empty area to move the window; not on a toolbar button, a tab or the sidebar). Take a new screenshot and try again, or ask the user.`;
 /**
  * Phase C (the re-check's review; DRAG_FROM_CONTROL's code): a drag whose start is on a control that tracks the mouse — a button, a
- * checkbox, a pop-up… (`control`, `e.data.role`, `e.data.at: 'start'`). A take-back or a stop lets a drag go where it started, and a
- * release inside the control it pressed there clicks it: nothing was done.
+ * link outside a web page (the fourth review), a checkbox, a pop-up… (`control`, `e.data.role`, `e.data.at: 'start'`). A take-back or
+ * a stop lets a drag go where it started, and a release inside the control it pressed there clicks it: nothing was done.
  */
 export const DRAG_FROM_CONTROL =
-  "Not done: the drag would start on a button or another control (a checkbox, a pop-up menu…), and letting go there, as the helper does when a drag is taken back or stopped, would press it. Start the drag on what you mean to move; to press the control, click it.";
+  "Not done: the drag would start on a button, a link or another control (a checkbox, a pop-up menu…), and letting go there, as the helper does when a drag is taken back or stopped, would press it. Start the drag on what you mean to move; to press the control, click it.";
 /** Phase C: a packaged MuxCode whose own Electron fuses don't read closed never clicks or types (owner decision 3's belt and braces). */
 export const FUSES_OPEN =
   "This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.";

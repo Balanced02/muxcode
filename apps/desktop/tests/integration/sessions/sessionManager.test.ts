@@ -36,7 +36,7 @@ describe('send', () => {
     const state = await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
     expect(state.phase).toBe('idle');
     expect(state.accountId).toBe(H.personal.id);
-    expect(state.model).toBe('claude-sonnet-4-6');
+    expect(state.model).toBe('claude-opus-5-5');   // system/init names the id the plan default runs (CLI 2.1.284: Opus 5.5, TF 5.6)
     expect(state.mcpServers?.map((s) => s.name)).toContain('linear');
 
     const items = H.items(conv.id);
@@ -111,7 +111,7 @@ describe('send', () => {
     expect(argAfter(log[1]!.argv, '--resume')).toBe(sid);
     expect(log[1]!.argv).not.toContain('--session-id');
     expect(log[1]!.argv).not.toContain('--fork-session');
-    expect(argAfter(log[1]!.argv, '--model')).toBe('claude-sonnet-4-6');
+    expect(argAfter(log[1]!.argv, '--model')).toBe('claude-opus-5-5');
     const conversation = H.store.getConversation(conv.id)!;
     expect(conversation.segments).toHaveLength(1);
     const userRecords = readJsonl(conversation.segments[0]!.transcriptPath).filter((r) => r.type === 'user');
@@ -207,7 +207,9 @@ describe('turn control', () => {
     expect(H.state(conv.id)).toMatchObject({ model: 'opus', permissionMode: 'acceptEdits' });
     expect(H.store.getConversation(conv.id)).toMatchObject({ model: 'opus', permissionMode: 'acceptEdits' });
     const live = await H.sendAndWait(conv.id, 'Hello');
-    expect(live).toMatchObject({ model: 'opus', permissionMode: 'acceptEdits' });   // from the next system/init
+    // The next system/init names the id `opus` runs (claude-opus-5-5 on 2.1.284, TF 5.6); the conversation keeps the alias it chose.
+    expect(live).toMatchObject({ model: 'claude-opus-5-5', permissionMode: 'acceptEdits' });
+    expect(H.store.getConversation(conv.id)!.model).toBe('opus');
     await expect(H.sm.setPermissionMode(conv.id, 'yolo' as never)).rejects.toThrow(/Unknown permission mode/);
 
     await H.sm.stop(conv.id);
@@ -242,10 +244,11 @@ describe('listModels + context window (EXTRAS_SPEC Features 1-2)', () => {
     const requests = vi.spyOn(ClaudeProcess.prototype, 'request');
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
     await H.sendAndWait(conv.id, 'Hello');
-    // The fake follows the 2.1.273 rule (TF 5.6): a 200k window, threshold 200000 - 20000 - 13000 = 167000 -> round(83.5) = 84%.
-    await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, 'the window after the turn');
-    expect(H.state(conv.id)).toMatchObject({ contextWindow: 200_000, autoCompactPct: 84 });
-    expect(H.sm.liveState(conv.id)).toMatchObject({ contextWindow: 200_000, autoCompactPct: 84 });
+    // The fake follows the CLI's rule (TF 5.6): the plan default runs Opus 5.5 on 2.1.284, a 1M window, threshold
+    // 1000000 - 20000 - 13000 = 967000 -> 97%.
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 1_000_000, 'the window after the turn');
+    expect(H.state(conv.id)).toMatchObject({ contextWindow: 1_000_000, autoCompactPct: 97 });
+    expect(H.sm.liveState(conv.id)).toMatchObject({ contextWindow: 1_000_000, autoCompactPct: 97 });
     const usage = requests.mock.calls.filter((c) => c[0] === 'get_context_usage');
     expect(usage.length).toBeGreaterThan(0);
     expect(usage.every((c) => (c[1] as { detail?: string } | undefined)?.detail === 'summary')).toBe(true);   // local estimates, no token-count calls
@@ -255,17 +258,17 @@ describe('listModels + context window (EXTRAS_SPEC Features 1-2)', () => {
     const { contextTokens } = await H.sm.previewSwitch(conv.id, H.work.id);
     expect(contextTokens).toBeGreaterThan(0);
     expect(requests.mock.calls.filter((c) => c[0] === 'get_context_usage').map((c) => c[1])).toEqual([{}]);
-    expect(H.sm.liveState(conv.id)).toMatchObject({ contextWindow: 200_000, autoCompactPct: 84 });
+    expect(H.sm.liveState(conv.id)).toMatchObject({ contextWindow: 1_000_000, autoCompactPct: 97 });
   });
 
   it('setModel re-reads the window for the new model on a live process, and forgets it when no process runs (Feature 1)', async () => {
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
     await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, 'the 200k window');
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 1_000_000, 'the 1M window (Opus 5.5)');
 
-    await H.sm.setModel(conv.id, 'opus[1m]');
-    await H.waitFor(() => H.state(conv.id)?.contextWindow === 1_000_000, 'the 1M window after set_model');
-    expect(H.state(conv.id)).toMatchObject({ model: 'opus[1m]', contextWindow: 1_000_000, autoCompactPct: 97 });   // 967000 / 1M
+    await H.sm.setModel(conv.id, 'haiku');
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, 'the 200k window after set_model');
+    expect(H.state(conv.id)).toMatchObject({ model: 'haiku', contextWindow: 200_000, autoCompactPct: 84 });   // 167000 / 200k
 
     await H.sm.stop(conv.id);
     await H.sm.setModel(conv.id, 'sonnet');
@@ -277,14 +280,14 @@ describe('listModels + context window (EXTRAS_SPEC Features 1-2)', () => {
   it("a switch drops the source account's window until the target's first turn re-reads it (Feature 1)", async () => {
     const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
     await H.sendAndWait(conv.id, 'Remember the codeword PAPAYA-42');
-    await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, 'the source window');
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 1_000_000, 'the source window');
     const mark = H.events.length;
     await H.sm.continueOn(conv.id, H.personal.id, { mode: 'clean', acknowledgeCrossOrg: true });
     // A clean continuation sends nothing (§5.16), so there is no turn on the target yet: the window stays unknown rather than keeping
     // the source account's answer.
     await H.waitFor(() => (H.state(conv.id)?.accountId === H.personal.id && H.state(conv.id)?.contextWindow === undefined ? true : undefined), 'the target without a window');
     await H.sendAndWait(conv.id, 'Fix the header overlap');
-    await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, "the target's window");
+    await H.waitFor(() => H.state(conv.id)?.contextWindow === 1_000_000, "the target's window");
     const onTarget = H.events.slice(mark).flatMap((e) => (e.type === 'session.state' && e.state.conversationId === conv.id && e.state.accountId === H.personal.id ? [e.state] : []));
     expect(onTarget.some((s) => s.contextWindow === undefined && s.autoCompactPct === undefined)).toBe(true);
   });
@@ -538,7 +541,7 @@ describe('message queue (§5.8)', () => {
 });
 
 describe('slash commands', () => {
-  const FAKE_COMMANDS = ['clear', 'code-review', 'compact', 'context', 'init', 'security-review', 'usage'];
+  const FAKE_COMMANDS = ['clear', 'code-review', 'compact', 'context', 'focus', 'init', 'security-review', 'usage'];   // focus: new in 2.1.284
 
   it("slashCommands: the account's probed list before a process exists, then the process's own initialize.commands (kept after it exits)", async () => {
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
@@ -582,23 +585,65 @@ describe('slash commands', () => {
     expect(await H.sm.slashCommands(other.id)).toEqual(H.personal.slashCommands);             // nothing else: the account's probed list
   });
 
-  it('a local command shows its output as a note without a model reply (an alias too); an unknown one says so; a reload shows both', async () => {
+  it('a local command shows its output once, as a note and not as a reply (an alias too); an unknown one is a prompt; a reload agrees', async () => {
+    // The output arrives as a <synthetic> assistant frame carrying local_command_source, then a num_turns 0 result with the same text
+    // (TF 5.6, as 2.1.280 and 2.1.284 send it): one note, no assistant text. An unknown "/nosuch" is not a command at all — the CLI
+    // sends it to the model as the prompt, so it is the owner's message and an ordinary reply.
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
     await H.sendAndWait(conv.id, 'Hello');
     await H.sendAndWait(conv.id, '/context');
     await H.sendAndWait(conv.id, '/cost');
     await H.sendAndWait(conv.id, '/nosuch');
     const notes = ofKind(H.items(conv.id), 'system_note').map((n) => n.text);
-    expect(notes).toEqual([expect.stringContaining('## Context Usage'), expect.stringContaining('Total cost:'), 'Unknown command: /nosuch']);
-    expect(texts(H.items(conv.id), 'assistant_text')).toEqual(['Echo: Hello']);
+    expect(notes).toEqual([expect.stringContaining('## Context Usage'), expect.stringContaining('Total cost:')]);
+    expect(texts(H.items(conv.id), 'assistant_text')).toEqual(['Echo: Hello', 'Echo: /nosuch']);
     expect(ofKind(H.items(conv.id), 'turn_result')).toHaveLength(4);
+    // What the reload below reads, as 2.1.284 writes it over stream-json (TF 5.6, seen offline 2026-09-30): each typed line is two user
+    // records, an isMeta <local-command-caveat> and the <command-name> wrapper; the output is a system/local_command record with commandRun.
+    const records = fs.readFileSync(H.store.getConversation(conv.id)!.segments[0]!.transcriptPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const typedLines = records.filter((r) => r.type === 'user' && /^<(local-command-caveat|command-name)>/.test(String(r.message?.content)));
+    expect(typedLines.map((r) => [r.isMeta === true, String(r.message.content).split('\n')[0]])).toEqual([
+      [true, expect.stringContaining('<local-command-caveat>')], [false, '<command-name>/context</command-name>'],
+      [true, expect.stringContaining('<local-command-caveat>')], [false, '<command-name>/usage</command-name>'],
+    ]);
+    expect(records.filter((r) => r.type === 'system' && r.subtype === 'local_command').map((r) => [r.commandRun, String(r.content).slice(0, 22)])).toEqual([
+      [{ command: 'context', args: '' }, '<local-command-stdout>'], [{ command: 'usage', args: '' }, '<local-command-stdout>'],
+    ]);
 
     await H.sm.stop(conv.id);
     await H.restart();
     const opened = await H.sm.open(conv.id);
+    // The transcript names a command by its canonical name, as the CLI records it: /cost is written as /usage.
     expect(ofKind(opened.items, 'system_note').map((n) => n.text)).toEqual([
-      '/context', expect.stringContaining('## Context Usage'), '/cost', expect.stringContaining('Total cost:'), '/nosuch', 'Unknown command: /nosuch',
+      '/context', expect.stringContaining('## Context Usage'), '/usage', expect.stringContaining('Total cost:'),
     ]);
+    expect(texts(opened.items, 'assistant_text')).toEqual(['Echo: Hello', 'Echo: /nosuch']);
+  });
+
+  it("with 2.1.284's server kill switch on, an unknown /x is the CLI's own one-line reply: one note, no model turn; a reload agrees", async () => {
+    // tengu_polished_quill_killswitch turns the fallback to the model off (TF 5.6): the CLI answers "Unknown command: /x. Did you mean
+    // /y?" as a local command's output, marked local_command_outcome {kind:'unknown'}. Never seen signed out; the fake stands in for it,
+    // writing what the binary's code path writes: the typed line and the output as system/local_command records, no user record.
+    H.extraEnv.FAKE_CLAUDE_UNKNOWN_COMMAND = 'reply';
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, '/contxt');
+    await H.sendAndWait(conv.id, '/nosuchcmd');
+    await H.sendAndWait(conv.id, '/theme dark');   // terminal-only: the same records, seen on the pinned 2.1.284
+    const said = ['Unknown command: /contxt. Did you mean /context?', 'Unknown command: /nosuchcmd', "/theme isn't available in this environment."];
+    const typed = ['/contxt', '/nosuchcmd', '/theme dark'];
+    expect(ofKind(H.items(conv.id), 'system_note').map((n) => [n.level, n.text])).toEqual(said.map((t) => ['info', t]));
+    expect(texts(H.items(conv.id), 'user')).toEqual(typed);
+    expect(texts(H.items(conv.id), 'assistant_text')).toEqual([]);
+    expect(ofKind(H.items(conv.id), 'turn_result')).toHaveLength(3);
+    const records = fs.readFileSync(H.store.getConversation(conv.id)!.segments[0]!.transcriptPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    expect(records.filter((r) => r.type === 'user')).toEqual([]);
+
+    await H.sm.stop(conv.id);
+    await H.restart();
+    const opened = (await H.sm.open(conv.id)).items;
+    expect(ofKind(opened, 'system_note').map((n) => n.text)).toEqual(said);
+    expect(texts(opened, 'user')).toEqual(typed);   // what the owner typed, as it was drawn when sent
+    expect(texts(opened, 'assistant_text')).toEqual([]);
   });
 });
 
@@ -733,7 +778,7 @@ describe('continueOn', () => {
     expect(path.isAbsolute(argAfter(fork.argv, '--resume')!)).toBe(true);
     expect(fork.argv).toContain('--fork-session');
     expect(argAfter(fork.argv, '--session-id')).toBe(seg1!.claudeSessionId);
-    expect(argAfter(fork.argv, '--model')).toBe('claude-sonnet-4-6');
+    expect(argAfter(fork.argv, '--model')).toBe('claude-opus-5-5');
     expect(argAfter(fork.argv, '--permission-mode')).toBe('default');
     expect(alive(log[0]!.pid)).toBe(false);                            // the source process was stopped
 
@@ -979,6 +1024,67 @@ describe('worktrees and summaries', () => {
     expect(fs.existsSync(wt.cwd)).toBe(false);
     expect(H.store.getConversation(wt.id)!.cwd).toBe(H.repo);
     expect(H.store.getConversation(wt.id)!.worktree).toBeUndefined();
+  });
+});
+
+describe('settings the CLI skipped (TF 5.6, 8.1)', () => {
+  const warnings = (items: ChatItem[]) => ofKind(items, 'system_note').filter((n) => n.level === 'warn').map((n) => n.text);
+  const NOTE = "Claude Code didn't load ~/.claude/settings.json: its `cleanupPeriodDays` setting isn't valid for this version of Claude Code, so none of that file's settings apply to this session.";
+
+  it("a settings file get_settings reports as skipped is one warning in the transcript, once per file and key while MuxCode runs", async () => {
+    fs.writeFileSync(path.join(H.defaultProfile.dir, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 'soon', model: 'haiku' }));
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.waitFor(() => warnings(H.items(conv.id)).length > 0, 'the warning');
+    expect(warnings(H.items(conv.id))).toEqual([NOTE]);
+    // The skipped file's `model` did not apply either: the plan default runs.
+    expect(H.state(conv.id)!.model).toBe('claude-opus-5-5');
+
+    await H.sm.setEffort(conv.id, 'low');               // another get_settings on the same process
+    await H.sm.stop(conv.id);
+    await H.sendAndWait(conv.id, 'Again');              // a new process reads get_settings again
+    expect(warnings(H.items(conv.id))).toEqual([NOTE]);
+  });
+
+  it('a settings file that loads adds nothing', async () => {
+    fs.writeFileSync(path.join(H.defaultProfile.dir, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 30 }));
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sm.setEffort(conv.id, 'low');
+    expect(warnings(H.items(conv.id))).toEqual([]);
+  });
+});
+
+describe('start-up failures the CLI names (TF 5.15)', () => {
+  it("the kill switch is said in plain words, not as the stderr's `claude update`, and nothing reaches the transcript", async () => {
+    H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
+    H.binary.source = 'bundled';
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    const message = "MuxCode's built-in Claude Code (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update MuxCode to start sessions again.";
+    await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
+    expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
+    expect(H.items(conv.id).filter((i) => i.kind !== 'user')).toEqual([]);   // the result is no turn: no note, no turn_result
+    expect(H.store.getConversation(conv.id)!.segments).toEqual([]);
+    // buildChildEnv asked for it; without the result the error would be the stderr's last lines ("… claude update …").
+    expect(H.log()[0]!.leakedKeys).toEqual([]);
+  });
+
+  it("the kill switch on the system claude says to update that one, not MuxCode: updating MuxCode would leave it refused", async () => {
+    H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
+    H.binary.source = 'system';
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    const message = `The Claude Code at ${H.binary.path} (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
+    await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
+    expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
+  });
+
+  it('a bad proxy names its variable and never its value, which can hold a password', async () => {
+    H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'proxy_invalid';
+    H.extraEnv.HTTPS_PROXY = 'http://alex:fakeProxyPass1@bad host:8080';
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow("Claude Code can't start: the proxy in HTTPS_PROXY isn't a valid URL.");
+    expect(H.state(conv.id)!.lastError).not.toContain('fakeProxyPass1');
+    expect(JSON.stringify(H.events)).not.toContain('fakeProxyPass1');
   });
 });
 

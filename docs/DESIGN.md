@@ -313,7 +313,13 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     any attached chips, so "/clear now fix the header" is one keystroke rather than two and the clear never costs what was already written.
     It is therefore the one command that still runs with chips attached. `/exit` is not listed and is refused with a toast. A clear is refused, with a toast, while a turn is running or
     messages are queued behind one: those were written for what is on screen now. Output of local commands (/context, /usage) appears in the transcript as info notes rendered as Markdown (small headings, bold, tables)
-    in the note's muted tone. While the menu fades out it keeps its own content.
+    in the note's muted tone. While the menu fades out it keeps its own content. What the owner's **hooks** say appears the same way, as
+    notes, never as a message from Claude or the owner (ARCHITECTURE §3): a prompt a hook blocked keeps its bubble, and a warning note under it
+    gives the reason ("UserPromptSubmit operation blocked by hook: …"); a Stop hook's feedback to Claude is a warning note between the two
+    replies; a hook's message to the owner ("PreToolUse:Bash says: …") and a hook that stopped Claude are info notes, warning ones when it cut
+    a turn short. The CLI's own warnings to the owner (a session folder deleted mid-session) are warning notes too, and so is a settings
+    file Claude Code skipped: "Claude Code didn't load ~/.claude-work/settings.json: its `attribution` setting isn't valid for this version
+    of Claude Code, so none of that file's settings apply to this session." (once per file while MuxCode runs).
   - **Message queue (MuxCode addition; ARCHITECTURE §5.8 · §6):** while Claude works the placeholder reads "Claude is working — ↵ queues a
     message, ⌘↵ interrupts and sends". Queued messages sit above the attachments as compact rows (26 px, radius 7, dashed `border-strong`,
     `surface` fill — `surface-2` in light): a 11 px clock glyph (text-3) and "Queued" 10.5/500 text-3 — or a `primary` return glyph and
@@ -370,9 +376,12 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     left of the label and the tooltip "Starts when the current task finishes."; the transcript also gets an info note ("Bypass permissions will
     start when the current task finishes."). The pending look clears the moment the restart runs. The same applies to the bypass-off drop.
 - **Model & effort popover** (MuxCode addition, the session-header model pill; ARCHITECTURE §5 header right · §6.1 · §5.8):
-  - The header pill reads `<model> · <effort>` ("Opus (1M context) · High"), or just the model name when the model has no effort setting or
-    nothing is chosen; a chevron opens the popover. While ultracode is on the effort half reads **Ultracode** ("Opus (1M context) · Ultracode")
-    rather than "Extra high", because that is the choice the owner made.
+  - The header pill reads `<model> · <effort>` ("Opus · High"), or just the model name when the model has no effort setting or
+    nothing is chosen; a chevron opens the popover. While ultracode is on the effort half reads **Ultracode** ("Opus · Ultracode")
+    rather than "Extra high", because that is the choice the owner made. The name is the CLI's row name, which carries no version ("Sonnet"
+    runs Sonnet 5.5 on CLI 2.1.284): the version is in the row's description in the popover, and the pill's tooltip names the id the session
+    runs ("Running claude-sonnet-5-5"). A conversation stored with a model value the list has since renamed — `opus[1m]`, which CLI 2.1.283
+    lists as `opus` — reads and checks as that row ("Opus"), never as the raw id.
   - The popover lists the account's CLI models (name + description, the running model marked) and an **Effort control** — a horizontal
     **dragger**, not a row of pills: effort is a scale, so it gets a scale. Seven stops in order — **Default · Low · Medium · High ·
     Extra high · Max · Ultracode** — evenly spaced along a 4 px `inset` rail (a 1 px `border` hairline inside it) that fills in `primary`
@@ -396,7 +405,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - **"Use a specific model…" row** (MuxCode addition, at the bottom of the model list): a row that reveals a small text input (radius 6,
     `surface-2` fill, `input-border` hairline, mono value) with the muted helper "e.g. claude-opus-4-8". A non-empty, trimmed id runs that model
     verbatim (`--model <id>`) — for a model the CLI accepts but does not advertise. The header pill then names that model: its catalog name when
-    the list has that exact id ("Opus 4.8"), else the id as typed (`claude-opus-4-8`) — never a same-family entry such as "Opus (1M context)" —
+    the list has that exact id ("Opus 4.8"), else the id as typed (`claude-opus-4-8`) — never a same-family entry such as "Opus" —
     and no model row shows the check.
   - **Ultracode choice** (the **top stop** of the Effort dragger — on the phone, the last row of the Thinking sheet, §6.17 — not a control of
     its own): picking it runs extra-high effort with workflow orchestration, and stores both; its one-line description, in the tooltip and in
@@ -461,7 +470,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **MCP indicator** (right of the toolbar): a plug icon, "3 MCP servers", "from claude-work" in text-3, and a chevron that opens a popover listing servers with status.
 - **Browser chip** (MuxCode addition, left of the MCP indicator; §6.13, §6.14): an app-window icon, the label 11 (max 140, truncated), a 7 px status dot and a chevron, in the MCP indicator's 26 px outlined style. With an agent browser profile: the profile's 7 px colour dot and its name, the dot for its Chrome; otherwise "Chrome" while Claude in Chrome is on (the dot for its connection) or "Browser", dashed and muted, when both are off. **It makes it obvious the agent is using the browser** (whenever the session is on screen, not only while the browser is watched), and only while the profile's Chrome runs: a **tab badge** after the name whenever the session has a tab open — a panels icon 11 and the count in mono 10 tabular, `h-4 rounded-[4px] px-1 bg-surface-3 text-text-2` — counting the SESSION's own tabs (Claude's and the owner's), never other sessions' on the same profile; while Claude is using it, a `primary` border at 55% (light: `primary-text` at 50%) and the app-window icon in `primary` (light `primary-text`) with the live pulse — reduced motion keeps the colour and stops the pulse; while a page waits for the owner (a dialog or file chooser their own action opened), a 6 px `warning` dot at the badge's top-right. The `aria-label` says it: "Agent browser: Harbor tools, 2 tabs open, Claude is using it." (and ", a page is waiting for you").
 - **Agents pill** (MuxCode addition, left of the MCP indicator): shown whenever any non-ambient background task is running — a small `primary` spinner and mono "3 agents · 1 workflow" (TUI wording), even while the session's main phase is idle. Clicking it opens the Agents tab. Hidden when nothing runs. See §6.1.
-- **Header right:** a model select pill showing the resolved display name from the session account's CLI model list ("Opus (1M context) ⌄"; the .pen file's "Opus 4.5" is a placeholder, never hardcoded), then the Session account chip.
+- **Header right:** a model select pill showing the resolved display name from the session account's CLI model list ("Opus ⌄"; the .pen file's "Opus 4.5" is a placeholder, never hardcoded), then the Session account chip.
 - **A session window** (§6.20) is this frame without the sidebar: TitleBar 40 (traffic lights; the session's name, project and account
   in the centre; Move back, the "need you" pill, the right-panel toggle and the ⌘K pill on the right) over [Main | Right panel]. It is
   at least 560 × 480, and its right panel hides below 931 px (R2). **While a session is dragged out** of the main window, the tear-off's
@@ -557,7 +566,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Live graph (the Graph view; "Agents view styles" below).** DOM + SVG on a dot grid (`text` at 7%, a 20 px pitch that scales with the
   zoom). No hex anywhere: every tint is a token or the agent's colour.
   - **Lead** (left; a focusable group, nothing to open): the Claude mark and "Lead session", the session's account alias and model on two
-    mono lines (10.5 text-4), a state pill (Orchestrating · Paused · Finished · Failed · Stopped · Ended), rows Agents ("5 so far" while
+    mono lines (10.5 text-4) — the model named as the header pill names it ("Sonnet", never the `claude-sonnet-5-5` it runs; the phone's
+    lead tile and page do the same, `leadModelName`), a state pill (Orchestrating · Paused · Finished · Failed · Stopped · Ended), rows Agents ("5 so far" while
     live), Tokens (the workflow's own; "Agents' tokens" when it is the agents' sum) and Elapsed, and at full density the run's description
     (11 text-3, three lines). Full 176 × 212, standard 164 × 168, compact 148 × 144 (no Tokens row).
   - **Columns**, one per phase in index order (a phase an agent names that the list lacks is added; agents with no phase go in a trailing
@@ -1089,7 +1099,9 @@ while it is open, each run in a new session.
   - **Name** (placeholder "Morning PR summary") and **Instructions** (5 rows; hint "Sent as the first message of each run. Runs can start late
     (a catch-up), so say what period to look at.").
   - A 2 × 2 grid: **Project**, **Account** (defaults: the project's default account, else the app default), **Model** ("Account default" plus
-    the account's models; changing the account resets it) and **Permission mode** (Bypass only when allowed in Settings or already set). Under
+    the account's models; changing the account resets it. A stored model is shown as the row it is, the way the session pill names it
+    (`@shared/modelNames`): a routine saved as `opus[1m]` before CLI 2.1.283 renamed that row reads "Opus", and saving keeps `opus[1m]`
+    unless another row is picked; a model the list lacks is one more option, as typed) and **Permission mode** (Bypass only when allowed in Settings or already set). Under
     it in 11.5 `text-3`: "A run stops at a permission prompt until you answer it, so pick a mode that lets the routine do its work unattended."
   - **Project** can be a project MuxCode doesn't have yet. The select lists MuxCode's projects under "Projects"; then "On this Mac": up to 8
     recent repositories that are not projects yet (the folder name, its `~` path as the description); then, after a separator, the actions
@@ -1525,7 +1537,16 @@ full-width call to action and 44 pt in a row of them.
   leaves the owner guessing (REMOTE.md §9). A row whose pick would *change* ultracode — Ultracode itself, and any level while ultracode is on —
   is greyed with the ultracode channel's own reason when that capability is not armed, so the reason sits on the row rather than in a note
   underneath. The composer's thinking chip reads "Ultracode" when it is on and the model can run it, else the effective level, else
-  "Default thinking" (a chip is read on its own, without the sheet's title beside it).
+  "Default thinking" (a chip is read on its own, without the sheet's title beside it). "On" and "the effective level" are what the Mac
+  reports the CLI applied, else what is stored — for the chip, the checked row and the calls a pick makes alike, as on the Mac — so a
+  tap on Extra high under the settings file's Ultracode turns it off, and a tap on Ultracode after a model change took the owner's off
+  turns it on again.
+- **The model chip and the Model sheet name a model the way the Mac's pill does** (`@shared/modelNames`): the chip is the chosen model's
+  row name ("Sonnet"), "Default" when nothing is chosen, the id as typed for a model the list lacks — never the raw id a running session
+  reports (`claude-sonnet-5-5`). The sheet's rows are the account's models, each with its description and, as a mono meta line, the id the
+  row runs today (`claude-sonnet-5-5` under "Sonnet"), because neither the name nor the value says which version or context window that is.
+  The checked row is the chosen one (a stored `opus[1m]` checks "Opus"), else "Default (recommended)". Tapping the checked row only closes
+  the sheet, as the Mac's picker ignores a click on its checked row: the stored model is kept as it is.
 - **Where the Inbox and the wall depart from their samples.** The agents' monograms are the view model's own (`UT` for "Update the booking
   copy", not the sample's `UB`), because the desktop's cards use the same letters; a workflow agent's worktree branch is not drawn, because
   the task frames do not carry one; the phase progress reads the view model's "1 of 1 done so far"; and a digest lists up to three calls
@@ -1633,9 +1654,16 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   Finder", "Scrolled in Preview", "Dragged in Finder", with where it acted in the meta — the screenshot's pixel "(686, 491)", "(300, 600) →
   (900, 600)", or the scroll's "down 3 lines"; while it runs, what is tried ("click (686, 491)"). **One that was not done** keeps what was tried,
   the meta "not done", and a line under it in `warning-text` with why, **in the owner's words** (`@shared/computer` `computerNotice`, the same
-  on the phone): "Not done: Notes was on top of Preview", "Not done: MuxCode was on top of Preview", "Not done: a window moved or closed after
-  Claude's screenshot", "Not done: that point is under the Stop button", "Not done: you were using the Mac, and the screen changed while the
-  click waited" (its new screenshot as a thumbnail), "Not done: you were using the Mac for 30 seconds". A refusal or a stop is a failed row with
+  on the phone): "Not done: Notes was on top of Preview", "Not done: MuxCode was on top of Preview", "Not done: a window of Preview moved
+  after Claude’s screenshot", "Not done: that point is under the Stop button", "Not done: you were using the Mac, and the screen changed while
+  the click waited" (its new screenshot as a thumbnail), "Not done: you were using the Mac for 30 seconds". **A stale screenshot names the
+  app and how** (never a title), always "a window of <app>" — never "a <app> window", which reads "a Obsidian window": "a window of Preview
+  closed / moved / changed size after Claude’s screenshot", "a window of Preview that Claude’s screenshot didn’t show was on top there", "the
+  window of Notes that Claude’s screenshot showed there was gone", "another window of Preview came in front after Claude’s screenshot", "a
+  window of Notes came in front of Preview after Claude’s screenshot", "what was there in Safari changed while MuxCode checked it",
+  "MuxCode couldn’t check that point in Safari in time"; only an older helper's refusal, which says no more, reads "Not done: a window moved
+  or closed after Claude’s screenshot" ("another window came in front after Claude’s screenshot" is only in a transcript an older MuxCode
+  recorded: its own check's words before 2026-09-29, never a helper's). A refusal or a stop is a failed row with
   the same kind of line in `error-text`: "Not done: clicking needs Accessibility for MuxCode Computer Helper", "Stopped by you (Esc)".
   **An app's own menus** (the `menu` tool; the owner's decision of 2026-09-28) read the same way: a choice's target is the answer's own words,
   "Chose File › Export as PDF… in Preview" (the app's titles, joined by " › "), with no meta; a list's "Preview · File menu" (or "Preview ·
@@ -1778,7 +1806,7 @@ A session can leave the main window for a macOS window of its own and come back,
 desktops. The owner chose direction **B · Explicit** from three drawn directions (`designs/exports/popout/samples/png/b-*`, gitignored like
 every export): the row says "In its own window" with its status, the main window shows a card with the session's live status and
 [Show window] / [Move back here], the session window has a labelled **Move back** button and a "2 need you" pill, and each menu item
-carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, which also lists what the owner checks at the Mac).
+carries a line of explanation. Everything below is built (ARCHITECTURE §9.58, which also lists what the owner checks at the Mac).
 
 - **Opening a session in its own window**, from the main window, all the same act: the row's menu **Open in New Window ⌘⇧O**
   ("Chat, files, terminals and browser go with it"); **⌘-click** on the row; **⌘⇧O** or Session › Open in New Window for the session

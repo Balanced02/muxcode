@@ -26,10 +26,10 @@ import type { ComputerAccessAnswer, ComputerCallContext, SessionComputerHost } f
 import type { ComputerAudit } from './audit';
 import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type InputArgs, type MenuArgs, type ParsedArgs } from './computerTools';
 import { combineFuses } from './fuses';
-import { shotStale, shotToGlobal, visualTokens } from './geometry';
+import { shotChange, shotToGlobal, visualTokens, type ShotChange } from './geometry';
 import {
   MAX_LEVEL, checkCall, clickReadiness, decideAccess, decideUse, expectedWindows, fusesAllowInput, grantStands, isInputTool, judgePoints, menuPathRefusal,
-  withinRate, type FeatureFacts, type GuardRefusal, type TargetApp,
+  staleRefusal, withinRate, type FeatureFacts, type GuardRefusal, type TargetApp,
 } from './guard';
 import { PATCH_PT, abortableSleep, holdForOwner, ownerActive, type HoldOutcome, type HoldTiming } from './hold';
 import { HelperClient, HelperRequestError, type HelperClientOptions, type HelperClientState, type HelperTarget, type HelperTiming } from './HelperClient';
@@ -51,7 +51,7 @@ import { OFF_INPUT, OverlayManager, type ComputerUiBindings, type OverlayInput }
 import type { ComputerRules } from './rules';
 import { DoubleEsc } from './stopKey';
 import {
-  CLICK_FEATURES, MENU_FEATURES, VIEW_FEATURES, type Expect, type HelperAppIdentity, type HelperHit, type HelperMethod, type HelperStatus,
+  CLICK_FEATURES, HELPER_LATE_ANSWER_MS, MENU_FEATURES, VIEW_FEATURES, type Expect, type HelperAppIdentity, type HelperHit, type HelperMethod, type HelperStatus,
   type HelperWindow, type ParamsOf, type Pt, type Rect, type ResultOf,
 } from './wire';
 
@@ -81,6 +81,12 @@ export const ICON_MAX_BYTES = 16 * 1024;
 /** After a permission request, main re-reads the helper's status every second for this long (the setup page follows it). */
 export const TCC_POLL_MS = 1_000;
 export const TCC_POLL_FOR_MS = 120_000;
+/**
+ * A helper that asks for a relaunch again this soon after the last one it asked for is not relaunched again (`relaunchForGrant`): a
+ * new process has read Accessibility granted from its launch on and never asks (HelperCore GrantHistory), so asking again at once can
+ * only be a fault, and a loop of relaunches would take the Mac from every session each time.
+ */
+export const GRANT_RELAUNCH_GAP_MS = 10_000;
 /** getState over IPC re-reads the install at most this often (a codesign check; the Settings page asks on every event). */
 export const INSTALL_CHECK_EVERY_MS = 2_000;
 export const NOTHING_TO_REMOVE_MESSAGE = 'This MuxCode runs its computer helper in place (a dev or test build), so there is nothing to remove.';
@@ -167,7 +173,7 @@ export interface ComputerServiceOptions {
  */
 interface LastShot {
   displayId: number; origin: { x: number; y: number }; scale: number; width: number; height: number;
-  bundleIds: string[]; windows: { id: number; bundleId: string; frame: Rect }[]; at: number;
+  bundleIds: string[]; windows: { id: number; bundleId: string; frame: Rect; layer?: number }[]; at: number;
   scope: AppRef[]; named?: TargetApp;
 }
 
@@ -274,13 +280,20 @@ function menuDataOf(data: Record<string, unknown> | undefined): { why?: string; 
   };
 }
 
-/** What a drag was let go over where it started, in the owner's log (`e.data.droppedOnItem`; the final review's re-check). */
+/**
+ * What a drag was let go over where it started, in the owner's log (`e.data.droppedOnItem`; the final review's re-check). 'other' is
+ * another item allowed on its own, one still moving, or no item where the drag started on one — the view moved or a folder opened, and
+ * the file may have gone into the folder shown (the fifth review: the log said "another item" for that too).
+ */
 const LET_GO_ITEM: Readonly<Record<string, string>> = {
-  app: 'an app', program: 'a program', never: 'an item an app Claude may never use opens', unreadable: 'an item it couldn’t read', other: 'another item',
+  app: 'an app', program: 'a program', never: 'an item an app Claude may never use opens', unreadable: 'an item it couldn’t read',
+  other: 'another item or the folder shown there',
 };
 
 /** How an input action is named where it waits or changed ("the click waited", "Held: double-click"). */
 const INPUT_VERB: Readonly<Record<InputArgs['tool'], string>> = { click: 'click', double_click: 'double-click', drag: 'drag', scroll: 'scroll' };
+/** The helper's `stale` refusals' `e.data.change` (HelperCore StaleChange), as main names them. */
+const STALE_KINDS: readonly ShotChange['kind'][] = ['appeared', 'moved', 'resized', 'raised', 'changing', 'slow'];
 
 /** The helper's scroll: whole lines, positive `dy` down and `dx` right (wire.ts). */
 export function scrollDelta(direction: 'up' | 'down' | 'left' | 'right', lines: number): { dx: number; dy: number } {
@@ -299,11 +312,14 @@ function hitOf(data: Record<string, unknown> | undefined): Pick<HelperHit, 'wind
   const w = (hit as { window?: unknown }).window;
   if (!w || typeof w !== 'object') return { window: null };
   const win = w as Record<string, unknown>;
+  const f = win.frame && typeof win.frame === 'object' ? win.frame as Record<string, unknown> : {};
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
   return {
     window: {
       id: typeof win.id === 'number' ? win.id : 0, pid: typeof win.pid === 'number' ? win.pid : 0,
       bundleId: typeof win.bundleId === 'string' ? win.bundleId : null, name: typeof win.name === 'string' ? win.name : null,
-      frame: { x: 0, y: 0, w: 0, h: 0 }, layer: typeof win.layer === 'number' ? win.layer : 0,
+      // Its size names it in a stale answer's audit note (a pop-up, a panel, a document window); zero when the helper gave none.
+      frame: { x: n(f.x), y: n(f.y), w: n(f.w), h: n(f.h) }, layer: typeof win.layer === 'number' ? win.layer : 0,
     },
   };
 }
@@ -323,6 +339,18 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   private tcc: { screenRecording: TccState; accessibility: TccState } | undefined;
   /** setUpOnceGranted is recording `computerSetupDone` (so a burst of status readings records it once). */
   private recordingSetup = false;
+  /** The relaunch the helper asked for (`relaunchForGrant`), while it runs; and when the last one began. */
+  private relaunching: Promise<void> | undefined;
+  private grantRelaunchAt: number | undefined;
+  /** relaunchForGrant's relaunch is under way: the permission reading stands until the new helper's status replaces it. */
+  private grantRelaunchRuns = false;
+  /** A relaunch the gap refused, asked for again once it has passed (`retryGrantRelaunch`). */
+  private grantRelaunchRetry: NodeJS.Timeout | undefined;
+  /**
+   * The running helper read Accessibility as not granted at a reading main took (its status, its `tcc` event) since it started. (Its
+   * own readings, which main may not have seen, are `status.deniedSinceLaunch`.)
+   */
+  private helperReadDenied = false;
   private offForThisRun: string | undefined;
   private stopWatch: (() => void) | undefined;
   private readonly sessions = new Map<string, SessionRec>();
@@ -641,26 +669,136 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   /** The helper's status for what the `tcc` event doesn't carry (postEvents, fuses); the event's permission state stands. */
   private async refreshPostEvents(): Promise<void> {
     if (!this.helperReady()) return;
+    const epoch = this.helperEpoch;
     try {
-      this.status = await this.client!.request('status', {});
+      const status = await this.client!.request('status', {});
+      // The answer of a helper that has gone since (a relaunch, a crash) is not the running one's reading.
+      if (epoch !== this.helperEpoch) return;
+      this.status = status;
       this.emitState();
+      if (this.status.relaunch === true) void this.relaunchForGrant();
     } catch {
       // the next status read has it
     }
   }
 
-  /** Re-reads the helper's status (permission state, fuses, refused peers). */
+  /**
+   * Re-reads the helper's status (permission state, fuses, refused peers). When it says Accessibility came after it started
+   * (`relaunch`), the helper is relaunched first and its new status read (`relaunchForGrant`): what this resolves with — the state, or
+   * the check before a click — sees the grant.
+   */
   async refreshStatus(): Promise<ComputerState> {
-    if (this.client?.state().phase === 'ready') {
-      try {
-        this.status = await this.client.request('status', {});
-        this.setTcc({ screenRecording: this.status.screenRecording, accessibility: this.status.accessibility }, true);
-      } catch (e) {
-        this.o.log?.(`[computer] status failed: ${e instanceof Error ? e.message : String(e)}`);
-      }
-      this.emitState();
-    }
+    if (this.client?.state().phase === 'ready' && (await this.readStatus())) await this.relaunchForGrant();
     return this.getState();
+  }
+
+  /** One status read, its permission state taken and the state sent; whether the helper asked to be relaunched. */
+  private async readStatus(): Promise<boolean> {
+    const client = this.client;
+    if (!client || client.state().phase !== 'ready') return false;
+    const epoch = this.helperEpoch;
+    try {
+      const status = await client.request('status', {});
+      // The answer of a helper that has gone since (a relaunch, a crash): the reading kept, or the next helper's, stands.
+      if (epoch !== this.helperEpoch) return false;
+      this.status = status;
+      this.setTcc({ screenRecording: status.screenRecording, accessibility: status.accessibility }, true, status.relaunch === true);
+    } catch (e) {
+      this.o.log?.(`[computer] status failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    this.emitState();
+    return this.status?.relaunch === true;
+  }
+
+  /**
+   * The helper asked to be relaunched (`status.relaunch`, the `tcc` event's): Accessibility came after it started, and macOS answers a
+   * process's posting and listening preflights from what it read first, so until a new process runs every click is refused and the
+   * owner's mouse tap was never made (TF 5.17, the owner's Mac, 2026-09-29: setup read "Waiting for you" until a manual relaunch). One
+   * relaunch at a time, audited, never again within GRANT_RELAUNCH_GAP_MS; then the new helper's status, read at once, reaches the UI
+   * (and a click waiting on it) — and when that helper asks at once, the gap refuses it as any ask (`refusedByGap`). The watches — the
+   * windows, the owner, the Esc key — and the overlays' layout are asked for again as for any helper that comes back (`ensureClient`'s
+   * `state` handler). Nothing on this path asks macOS for anything.
+   */
+  private relaunchForGrant(): Promise<void> {
+    if (this.relaunching) return this.relaunching;
+    const client = this.client;
+    const bar = this.grantRelaunchBar();
+    if (bar === 'off' || !client) return Promise.resolve();
+    if (bar === 'gap') {
+      this.refusedByGap();
+      return Promise.resolve();
+    }
+    this.cancelGrantRelaunchRetry();
+    this.grantRelaunchAt = this.now();
+    this.o.log?.('[computer] Accessibility came while the helper ran: relaunching it so that it can post and watch the mouse');
+    this.o.audit?.append({ outcome: 'done', detail: 'relaunched the helper: Accessibility was granted while it ran' });
+    // Before client.relaunch(), which sends its `starting` at once (ensureClient's `state` handler keeps the reading while this is set).
+    this.grantRelaunchRuns = true;
+    this.relaunching = (async () => {
+      await client.relaunch();
+      // The new helper asks at once: it read Accessibility off at its launch — the owner switched it off and on while it relaunched —
+      // and granted by its hello, so its `tcc` event never comes and main never saw it read off (the review of §9.47: the ask was
+      // dropped, and clicking stayed blocked). Its own `deniedSinceLaunch` is what `refusedByGap` asks again on.
+      if (await this.readStatus()) this.refusedByGap();
+    })().finally(() => {
+      this.relaunching = undefined;
+      this.grantRelaunchRuns = false;
+    });
+    return this.relaunching;
+  }
+
+  /**
+   * Why relaunchForGrant would not relaunch the helper now — 'off': MuxCode quits, computer control is off for this run (a helper being
+   * stopped is not brought back: the re-review), the helper is not ready, or a stop is under way ("Reopen the helper", Remove: it waits
+   * for `quit` with the phase still ready, and HelperClient.relaunch does nothing then — so nothing is audited either: the review of
+   * §9.47 found a relaunch that never ran in the owner's log); 'gap': the last one began within GRANT_RELAUNCH_GAP_MS; undefined: it
+   * would.
+   */
+  private grantRelaunchBar(): 'off' | 'gap' | undefined {
+    const client = this.client;
+    if (this.disposed || this.offForThisRun || !client || !this.helperReady() || client.stopping()) return 'off';
+    if (this.grantRelaunchAt !== undefined && this.now() - this.grantRelaunchAt < GRANT_RELAUNCH_GAP_MS) return 'gap';
+    return undefined;
+  }
+
+  /**
+   * An ask the gap refused: left as it is — and asked again once the gap has passed when this helper read Accessibility off since it
+   * started, by main's own reading (`helperReadDenied`: the owner switched it off and on again, and its `tcc` event comes only on a
+   * change, so nothing might read its status again; the re-review) or by its own (`status.deniedSinceLaunch`: it read it off at its
+   * launch alone; the review of §9.47). The ask is the helper's own rule's then. A helper that asks with nothing of the kind read is
+   * left alone: no loop.
+   */
+  private refusedByGap(): void {
+    const readDenied = this.helperReadDenied || this.status?.deniedSinceLaunch === true;
+    if (!this.grantRelaunchRetry) {
+      this.o.log?.(`[computer] the helper asked to be relaunched again at once; ${readDenied ? 'relaunching it once the gap has passed' : 'left as it is'}`);
+    }
+    if (readDenied) this.retryGrantRelaunch();
+  }
+
+  /**
+   * The relaunch the gap refused, asked for again once it has passed: the helper's status is read then (every TCC_POLL_MS until it has),
+   * and relaunchForGrant runs if it still asks. Only while the same helper is ready; a relaunch that runs meanwhile cancels it.
+   */
+  private retryGrantRelaunch(): void {
+    if (this.grantRelaunchRetry || this.disposed) return;
+    const tick = () => {
+      this.grantRelaunchRetry = undefined;
+      if (this.disposed || !this.helperReady()) return;
+      if (this.grantRelaunchAt !== undefined && this.now() - this.grantRelaunchAt < GRANT_RELAUNCH_GAP_MS) {
+        this.grantRelaunchRetry = setTimeout(tick, TCC_POLL_MS);
+        this.grantRelaunchRetry.unref?.();
+        return;
+      }
+      void this.refreshStatus();
+    };
+    this.grantRelaunchRetry = setTimeout(tick, TCC_POLL_MS);
+    this.grantRelaunchRetry.unref?.();
+  }
+
+  private cancelGrantRelaunchRetry(): void {
+    if (this.grantRelaunchRetry) clearTimeout(this.grantRelaunchRetry);
+    this.grantRelaunchRetry = undefined;
   }
 
   /**
@@ -837,8 +975,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (isInputTool(tool) && this.helperReady()) {
       // A packaged build's own fuses are read once, before its first click (fuses.ts: at launch there already).
       if (this.packagedBuild()) await this.readOwnFuses();
-      // The helper's grants as it reads them now, before a click is refused for a stale reading (the owner may have just granted it).
-      if (this.tcc?.accessibility !== 'granted' || this.status?.postEvents === 'denied') await this.refreshStatus();
+      // The helper's grants as it reads them now, before a click is refused for a stale reading (the owner may have just granted it) —
+      // and a new helper's before its first click (the reading kept through a grant relaunch is the old process's).
+      if (this.tcc?.accessibility !== 'granted' || !this.status || this.status.postEvents === 'denied') await this.refreshStatus();
     }
     if (signal.aborted) throw new CallAborted();
     const holder = this.holderNow();
@@ -1269,7 +1408,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       if (!g) return refused({ code: 'OUT_OF_SHOT', text: outOfShot(pt.x, pt.y, shot.width, shot.height), isError: true });
       globals.push(g);
     }
-    if (!(await this.shotStands(shot, signal))) return refused({ code: 'STALE_SHOT', text: STALE_SHOT, isError: false });
+    // Which window made it stale is said (never a title); a passing one away from the points doesn't (geometry.ts passing).
+    const change = await this.shotChangeNow(shot, globals, signal);
+    if (change) return refused(this.stale(rec, change));
 
     // What is on top at each point now; its owner is the target (the arguments never name an app).
     const hits: HelperHit[] = [];
@@ -1277,7 +1418,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const judged = judgePoints(hits, shot, globals, (bundleId) => this.appName(rec, bundleId));
     if (!judged.ok) return refused(judged);
     const owner = (await this.runningApps(signal)).find((a) => a.pid === judged.target.pid && lower(a.bundleId) === lower(judged.target.bundleId));
-    if (!owner) return refused({ code: 'STALE_SHOT', text: STALE_SHOT, isError: false });
+    if (!owner) {
+      // The app of the window at the point quit since the hit test (or another process has its pid now).
+      const gone = hits.find((x) => x.window?.id === judged.target.windowId)?.window;
+      return refused(this.stale(rec, { kind: 'closed', bundleId: judged.target.bundleId, atPoint: true,
+        ...(gone ? { size: { w: gone.frame.w, h: gone.frame.h }, layer: gone.layer } : {}) }));
+    }
     const app: TargetApp = { ref: refOf(owner), category: owner.category, signed: owner.signed, enclosing: enclosingOf(owner) };
     // Plan mode since the call began (it was placed meanwhile: the picture, the hit test, the apps): looking only, so nothing below —
     // no grant recorded, no lock taken (the final review: taking it back undid permissionModeChanged's release, and read Controlling).
@@ -1320,7 +1466,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     const how = p.tool === 'click' ? `${p.button === 'left' ? '' : ` ${p.button}`}${p.modifiers.length ? ` ${p.modifiers.join('+')}` : ''}`
       : p.tool === 'scroll' ? ` ${p.direction} ${p.amount}` : '';
     const doneDetail = `${tool}${how} ${where} · global ${global}${label ? ` · “${label}”` : ''}`;
-    const failed = (e: unknown) => this.inputError(e, app) ?? { code: e instanceof HelperRequestError ? e.code : 'error', text: this.helperErrorText(e), isError: true };
+    const failed = (e: unknown) => this.inputError(e, app, rec) ?? { code: e instanceof HelperRequestError ? e.code : 'error', text: this.helperErrorText(e), isError: true };
     if (signal.aborted) {
       // Aborted while the helper had it (a Stop, a release, the CLI's cancellation, the app taken back): the helper was told to stop,
       // and its answer is what happened — audited as that; the call then answers as aborted, saying the action went if it did.
@@ -1495,10 +1641,18 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return JSON.stringify(now.map((w) => [w.id, w.frame.x, w.frame.y, w.frame.w, w.frame.h, w.onScreen, w.title ?? null]));
   }
 
-  /** Whether every window of the picture is still on screen where it saw it (geometry.ts shotStale), read from the helper now. */
-  private async shotStands(shot: LastShot, signal: AbortSignal): Promise<boolean> {
+  /**
+   * What no longer stands of the picture for an action at `points` (geometry.ts shotChange: a window of it not on screen where it saw it,
+   * but a passing one away from the points), read from the helper now; undefined when it stands.
+   */
+  private async shotChangeNow(shot: LastShot, points: readonly Pt[], signal: AbortSignal): Promise<ShotChange | undefined> {
     const now = await this.ask(signal, 'windows', { apps: shot.scope.map(identityOf), titles: false });
-    return !shotStale(shot, now);
+    return shotChange(shot, now, points);
+  }
+
+  /** STALE_SHOT naming the app whose window changed, and how (guard.ts staleRefusal); `hitName` the helper's own name for it. */
+  private stale(rec: SessionRec, c: ShotChange, hitName?: string | null): GuardRefusal {
+    return staleRefusal(c, (bundleId) => (bundleId ? this.appName(rec, bundleId) ?? hitName ?? bundleId : hitName ?? 'another app'));
   }
 
   /** An app's name for the model, by bundle id: the session's grants, else the latest picture's apps. */
@@ -1568,8 +1722,9 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * One ACTION of a tool call (click, drag, scroll, a menu choice): never sent once the call is aborted; once sent it is never given up
    * on, unlike `ask`. An abort while the helper has it (a Stop, a release, the CLI's cancellation, the app taken back) — or main's own
    * timeout — tells the helper to stop (`cutShort`: between two of its events, a menu choice between two steps), and the helper's own
-   * answer is waited for (bounded by the request's timeout): done, cut short (`stopped`) or refused, which the caller audits. Until that
-   * answer the session keeps the Mac (`acting`): no other session takes the lock while events may still go out.
+   * answer is waited for (bounded by the request's timeout, and after main's own timeout by HELPER_LATE_ANSWER_MS more): done, cut
+   * short (`stopped`) or refused, which the caller audits. Until that answer the session keeps the Mac (`acting`): no other session
+   * takes the lock while events may still go out.
    */
   private async act<M extends 'click' | 'drag' | 'scroll' | 'menuChoose'>(rec: SessionRec, signal: AbortSignal, method: M, params: ParamsOf<M>):
     Promise<{ ok: true; result: ResultOf<M> } | { ok: false; error: unknown }> {
@@ -1582,10 +1737,16 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     };
     signal.addEventListener('abort', cutShort, { once: true });
     try {
-      return { ok: true, result: await this.client!.request(method, params) };
+      return { ok: true, result: await this.client!.request(method, params, { lateMs: HELPER_LATE_ANSWER_MS }) };
     } catch (e) {
-      // Main stopped waiting (its own timeout): the helper may still be at it, so it is told to stop as well.
-      if (e instanceof HelperRequestError && e.code === 'timeout') cutShort();
+      if (e instanceof HelperRequestError && e.code === 'timeout') {
+        // Main stopped waiting (its own timeout): the helper may still be at it, so it is told to stop as well — and its own answer
+        // to the action, which says what it did (a drag let go at its drop, or over another item at its start), is still waited for,
+        // a while (HELPER_LATE_ANSWER_MS; the sixth review: it was dropped, and the audit said only "cut short").
+        cutShort();
+        const late = await e.late;
+        if (late) return late.ok ? { ok: true, result: late.result as ResultOf<M> } : { ok: false, error: late.error };
+      }
       return { ok: false, error: e };
     } finally {
       signal.removeEventListener('abort', cutShort);
@@ -1646,7 +1807,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
           for (const at of t.points ?? (t.at ? [t.at] : [])) hashes.push((await this.ask(signal, 'patch', { apps: [identity], at, size: PATCH_PT })).sha256);
           return hashes.join(' ');
         },
-        framesStand: () => (t.shot ? this.shotStands(t.shot, signal) : Promise.resolve(true)),
+        // Which window of the picture changed is kept for the audit line (the review of §9.47: it named none).
+        framesChanged: () => (t.shot ? this.shotChangeNow(t.shot, t.points ?? [], signal) : Promise.resolve(undefined)),
         // No picture to hold the windows to (a menu choice): the app's own, as they were when the hold began — which window is in front,
         // where, and its title (another folder, another document) —, read again before it goes.
         ...(t.shot ? {} : { appWindows: () => this.appWindowsNow(identity, signal) }),
@@ -1702,8 +1864,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
         return text(OWNER_STILL_ACTIVE);
       case 'changed': {
         const name = t.app.ref.name;
+        // The picture's window that changed, named as a STALE_SHOT's note is (never a title): "· a window of TextEdit closed or left the
+        // screen, at the point · 180 × 24 pt, layer 101".
+        const note = outcome.shot ? this.stale(rec, outcome.shot).note : undefined;
+        const which = note ? ` · ${note}` : '';
         audit(outcome.what === 'target' ? `not done: the user used ${name} while it waited`
-          : `not done: the ${outcome.what === 'patch' ? 'pixels around the target' : outcome.what === 'front' ? 'front app' : 'windows'} changed while it waited`);
+          : `not done: the ${outcome.what === 'patch' ? 'pixels around the target' : outcome.what === 'front' ? 'front app' : 'windows'} changed while it waited${which}`);
         if (t.tool === 'menu') return text(heldChangedMenu(name, outcome.what === 'patch' ? 'windows' : outcome.what));
         const picture = await this.reshoot(ctx, rec, signal);
         const said = outcome.what === 'target' ? heldUsedApp(t.verb, name, !!picture) : picture ? heldChanged(t.verb) : heldChangedNoShot(t.verb);
@@ -1733,7 +1899,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * A helper's refusal of an input action, as the model reads it (wire.ts error codes; `e.data.hit` names what is at the point). `note`:
    * what the owner's log adds to the code.
    */
-  private inputError(e: unknown, app: TargetApp): { code: string; text: string; isError: boolean; note?: string } | undefined {
+  private inputError(e: unknown, app: TargetApp, rec?: SessionRec): { code: string; text: string; isError: boolean; note?: string } | undefined {
     if (!(e instanceof HelperRequestError)) return undefined;
     const notDone = (code: string, t: string) => ({ code, text: t, isError: false });
     // A drag let go where it started with another window over that point too (taken back, or stopped; the re-review): whatever else
@@ -1748,6 +1914,11 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       }
       const over = w ? (w.bundleId ? w.name ?? w.bundleId : 'a system window') : undefined;
       return { ...notDone('ACTION_CUT_SHORT', dragLetGoCovered(over)), note: `let go where it started, over ${over ?? 'another window'}` };
+    }
+    // A drag in Finder stopped while its drop was looked at, which found an empty spot of the very view it started in: the helper let
+    // go there, not where it started (the fifth review) — the file most likely stayed in its folder; the owner's log says where.
+    if (e.data?.letGoAtDrop === true) {
+      return { ...notDone('ACTION_CUT_SHORT', ACTION_CUT_SHORT), note: `let go where it was to end, on an empty spot of the view it started in, in ${app.ref.name}` };
     }
     const hit = hitOf(e.data);
     // Refused after part of the action went (the helper looks again before every press, drop and scroll event: the review's finding
@@ -1765,7 +1936,24 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       case 'stop_bar': return notDone('OVER_STOP_BAR', OVER_STOP_BAR);
       case 'no_window': return notDone('NOTHING_THERE', NOTHING_THERE);
       case 'muxcode': return notDone('COVERED', covered('MuxCode', app.ref.name));
-      case 'stale': return notDone('STALE_SHOT', STALE_SHOT);
+      case 'stale': {
+        // What changed at the point (`e.data.change`), named with the app of what is there now (`e.data.hit`) — but for 'changing' and
+        // 'slow' — never a title. No `change` (an older helper): the bare STALE_SHOT.
+        const kind = STALE_KINDS.find((k) => k === e.data?.change);
+        if (!kind || !rec) return notDone('STALE_SHOT', STALE_SHOT);
+        // What the target showed there — its open menu, its page — changed while the helper read it, or the helper's look took too long:
+        // the target's own, named whatever is at the point after it (the desktop, another app's window: the re-review).
+        if (kind === 'changing' || kind === 'slow') return this.stale(rec, { kind, bundleId: app.ref.bundleId, atPoint: true }, app.ref.name);
+        const w = hit?.window;
+        if (!w) return notDone('STALE_SHOT', STALE_SHOT);
+        const shown = rec.lastShot?.windows.find((s) => s.id === w.id);
+        const frame = (kind === 'moved' || kind === 'resized') && shown ? shown.frame : w.frame;
+        return this.stale(rec, {
+          kind, bundleId: w.bundleId, ...(frame.w > 0 || frame.h > 0 ? { size: { w: frame.w, h: frame.h } } : {}), layer: w.layer, atPoint: true,
+          // The helper refuses `raised` only among the target's own windows.
+          ...(kind === 'raised' && w.bundleId ? { over: w.bundleId } : {}),
+        }, w.name);
+      }
       // The owner holding a button, or (e.data.owner 'active', the review's finding 20) using the Mac since main's hold last looked.
       case 'owner_active': return e.data?.owner === 'active' ? notDone('OWNER_ACTIVE', OWNER_ACTIVE) : notDone('OWNER_PRESSING', OWNER_PRESSING);
       // The menu bar strip, and a point inside a menu the app has open: the Apple menu, Services, an item the helper can't read.
@@ -2139,19 +2327,25 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     void this.client!.request('watch', { apps: grants.map((g) => identityOf(g.app)), maxHz: 10, owner }).catch(() => undefined);
   }
 
-  /** The helper's Esc watch is on exactly while the overlay shows (owner decision 4: two Esc stop; one Esc still reaches the app). */
+  /**
+   * The helper's Esc watch is on exactly while the overlay shows (owner decision 4: two Esc stop; one Esc still reaches the app). Only
+   * the running helper's answer counts: one from a helper that has gone since — quit for a relaunch, crashed — says nothing of the
+   * watch now (the review of §9.47: the old helper's late `available` showed "esc esc" on the Stop pill while no helper watched Esc).
+   */
   private setEscArmed(on: boolean): void {
     if (on === this.escArmed || !this.helperReady()) return;
     this.escArmed = on;
     this.esc.reset();
+    const epoch = this.helperEpoch;
     void this.client!.request('keyWatch', { escape: on }).then((r) => {
+      if (epoch !== this.helperEpoch) return;
       const available = on && r.available === true;
       if (available !== this.escAvailable) {
         this.escAvailable = available;
         if (on) this.refreshOverlay();
       }
     }, () => {
-      this.escAvailable = false;
+      if (epoch === this.helperEpoch) this.escAvailable = false;
     });
     if (!on) this.escAvailable = false;
   }
@@ -2192,17 +2386,22 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     return this.refreshStatus();
   }
 
-  /** Every second for a while after a permission request: the setup page follows the grant without asking again. */
+  /**
+   * Every second for a while after a permission request: the setup page follows the grant without asking again. A helper coming back
+   * (the relaunch a grant brings, a crash) skips a tick; one that is off or failed ends the poll (the re-review: the grant's own relaunch
+   * ended it, and a later grant went unread).
+   */
   private pollTcc(): void {
     this.tccPollUntil = this.now() + TCC_POLL_FOR_MS;
     if (this.tccPoll) return;
     this.tccPoll = setInterval(() => {
-      if (this.now() > this.tccPollUntil || !this.helperReady()) {
+      const phase = this.client?.state().phase;
+      if (this.now() > this.tccPollUntil || (phase !== 'ready' && phase !== 'starting')) {
         clearInterval(this.tccPoll);
         this.tccPoll = undefined;
         return;
       }
-      void this.refreshStatus();
+      if (phase === 'ready') void this.refreshStatus();
     }, TCC_POLL_MS);
     this.tccPoll.unref?.();
   }
@@ -2343,6 +2542,7 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     this.stopWatch = undefined;
     if (this.tccPoll) clearInterval(this.tccPoll);
     this.tccPoll = undefined;
+    this.cancelGrantRelaunchRetry();
     for (const rec of this.sessions.values()) {
       this.abortCalls(rec, { by: 'release' });
       if (rec.viewTimer) clearTimeout(rec.viewTimer);
@@ -2376,13 +2576,17 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
    * owner decision 4). Here, not in the event's handler: pollTcc and the check before a click read the grant too, often first, and the
    * event that followed found nothing changed — so the double Esc stayed off while Claude clicked (the review's finding 16).
    */
-  private setTcc(next: { screenRecording: TccState; accessibility: TccState }, withStatus = false): void {
+  private setTcc(next: { screenRecording: TccState; accessibility: TccState }, withStatus = false, relaunch = false): void {
     const before = this.tcc?.accessibility;
     this.tcc = next;
+    if (next.accessibility !== 'granted') this.helperReadDenied = true;
     this.setUpOnceGranted();
     if (next.accessibility === before) return;
     if (!withStatus) void this.refreshPostEvents();
-    if (this.escArmed) {
+    // Not of a helper that asks to be relaunched for the grant, unless the gap leaves it running: it is about to be quit, and the new
+    // helper's `ready` asks for the watch (the review of §9.47: the old one's answer showed the double Esc while no helper watched, and
+    // it made a keyboard tap in a process whose listening reading was its launch's).
+    if (this.escArmed && (!relaunch || this.grantRelaunchBar() === 'gap')) {
       this.escArmed = false;
       this.setEscArmed(true);
     }
@@ -2425,15 +2629,23 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
       this.clientState = s;
       if (s.phase !== 'ready') {
         this.status = undefined;
-        this.tcc = undefined;
+        // The relaunch main asked for keeps the permission reading until the new helper's status replaces it (the re-review: setup's
+        // Screen Recording card read Off, and Finish was disabled, for as long as the relaunch took — the moment the owner granted
+        // Accessibility). The new process's own readings — postEvents, what it asks — come with that status.
+        if (!(this.grantRelaunchRuns && s.phase === 'starting')) this.tcc = undefined;
+        this.helperReadDenied = false;
         this.watching = undefined;
         this.escArmed = false;
         this.escAvailable = false;
       }
       this.watchInspectorWhileReady(target, s);
       this.emitState();
-      // The helper came back under a session that was using it: outlines, the overlays' numbers and the Esc watch again.
-      if (s.phase !== was && (s.phase === 'ready' || s.phase === 'starting')) this.refreshOverlay();
+      // A new helper knows nothing of the overlays: their window numbers (click-through for it) and the Stop pill, sent again even
+      // when they haven't changed (a relaunch, a crash).
+      if (s.phase === 'ready' && was !== 'ready') this.overlay?.helperReconnected();
+      // The helper came back under a session that was using it: outlines, the overlays' numbers and the Esc watch again. Off or failed
+      // too: the overlay no longer reads "Reconnecting…", nor offers the double Esc no helper watches (the review of §9.47).
+      if (s.phase !== was) this.refreshOverlay();
     });
     client.on('event', (e: { ev: string; d: Record<string, unknown> }) => this.helperEvent(e));
     this.client = client;
@@ -2445,9 +2657,12 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     switch (e.ev) {
       case 'tcc': {
         const tcc = (v: unknown): TccState => (v === 'granted' || v === 'denied' ? v : 'unknown');
-        // Accessibility coming or going reads postEvents and asks for the Esc watch again (setTcc).
-        this.setTcc({ screenRecording: tcc(e.d.screenRecording), accessibility: tcc(e.d.accessibility) });
+        // Accessibility coming or going reads postEvents and asks for the Esc watch again (setTcc) — of the new helper, when this one
+        // asks to be relaunched for it.
+        this.setTcc({ screenRecording: tcc(e.d.screenRecording), accessibility: tcc(e.d.accessibility) }, false, e.d.relaunch === true);
         this.emitState();
+        // Granted after the helper started: a new helper takes it (relaunchForGrant; TF 5.17, 2026-09-29).
+        if (e.d.relaunch === true) void this.relaunchForGrant();
         return;
       }
       case 'escape':

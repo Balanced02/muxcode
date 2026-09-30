@@ -19,7 +19,8 @@
 //   hang "<method>" | ["<method>", …] (never answer)   oversizeOn "<method>" (answer with a frame header over the limit)
 //   events [{ev, d}] (sent right after a successful hello)   emitOn {"<method>": [{ev, d}]} (sent after answering that method)
 //   refuse true (close every connection unanswered, as for a peer
-//   that fails the signature check, and count it in peerRefusals)   idleExitMs (30000)
+//   that fails the signature check, and count it in peerRefusals)   idleExitMs (30000)   exitDelayMs (0: after answering `quit`, the
+//   process exits this much later, its socket still bound, as the real helper lets go of what it holds before it ends)
 //   Phase B (view only):
 //   displays [{id, frame, visibleFrame, scale, main}] (one 1512 × 982 display, id 1, scale 2)
 //   apps [{bundleId, name, teamId, pid, category, signed, platform, cdhash, active, hidden, enclosing}] (Finder, Preview, Notes); `cdhash`
@@ -49,6 +50,11 @@
 //   covered true | {bundleId, name?, pid?} (another app's window is on top at every point: `covered`, and e.data.hit names it)
 //   stale true (the window at every point moved 10 pt since the shot: `stale` when main sent expect.windows); `expect.front` (one window
 //   id per point, as main sends it) must name the window on top at each point, else `stale` (a window raised over it since the shot);
+//   each `stale` says what changed with e.data {hit, change: 'appeared' | 'moved' | 'resized' | 'raised'} (HelperCore StaleChange);
+//   changesWhileChecked {change: 'changing' | 'slow', hit?: 'none' | {bundleId, name?, pid?}} (every point passed, then what is there
+//   changed while the helper read the menu or the page there, or its look took too long — HelperCore Targeting.pointsRefusal: `stale`
+//   with e.data.change, and e.data.hit what is at the first point after the second look: only the desktop ('none'), another app's
+//   window, or — absent — the hit that passed);
 //   an `expect` with more than 64 windows or 8 front ids is `bad_request`, as HelperCore ExpectParams parses it; expectRejected true (a
 //   helper that reads the wire otherwise — older or newer: click, drag and scroll answer `bad_request`, nothing posted)
 //   owner {active, mouseIdleMs?, keyIdleMs?, front?} (activity, and `owner` events while `watch {owner: true}` runs: the first reading
@@ -59,7 +65,18 @@
 //   final review's re-check —, the item a double click or a drag's drop at that exact
 //   global point would open: `opens_item` with e.data.item, nothing posted — HelperCore FinderRules, the review's finding 14; at a
 //   drag's start only 'unreadable' counts — an item or a control with no address among it, the re-check's review —: `opens_item`
-//   with e.data {item: 'unreadable', at: 'start'} — FinderRules.startRefusal)
+//   with e.data {item: 'unreadable', at: 'start'} — FinderRules.startRefusal —, read before the drop's, as the real helper's step 3b
+//   comes before its 3c (the fifth review); a marked point is a complete read: what the real helper refuses at a drop because its
+//   read was cut short can't be told apart here)
+//   finderChromeAt {"x,y": 'chrome' | 'title'} (in Finder or another file manager, the window's own chrome at that exact global point,
+//   FinderRead.chrome — 'title' its title, FinderRead.title; the fourth review —: a drag starts there whatever finderItemsAt says (it
+//   carries no file, and where it lets go is held to the window alone: no finderStartChangesAt); a drag from chrome may end on chrome
+//   (the fifth review); chrome at a double click's point, or at the drop of a drag from anything else, is refused `opens_item`
+//   'unreadable'. From 'chrome' (not the title) a drop point finderItemsAt marks isn't refused before the move: it is held to the
+//   window's chrome under the pointer at the drop, which follows it — the drag goes —, unless finderChromeUnmoved is true or
+//   finderChangesAt names that point: then the drop is taken back, `opens_item` with {partial, dragReturned, item} (the item it was
+//   held for; FinderRules.chromeHold, FinderLookAgain.unmoved; the sixth review), logged {event: 'posted', partial: true}. From
+//   'title' a marked drop point is refused before the move as any drop's)
 //   finderChangesAt {"x,y": 'app' | 'program' | 'never' | 'unreadable' | 'other' | 'moving'} (in Finder, the item there changes once the
 //   action has begun — the first click opened a column, the drag scrolled the view — and the helper reads it again right before the
 //   press or release that opens it, HelperCore FinderRules.lookAgain: a double click's second press is refused, `opens_item` with
@@ -77,10 +94,23 @@
 //   controlsAt {"x,y": 'AXButton' | 'AXCheckBox' | …} (in any app, the control that tracks the mouse under that exact global point, as
 //   HelperCore ControlRules reads it: a drag starting there is `control` with e.data {role, at: 'start'}, nothing posted — a take-back
 //   or a stop, letting go there, would press it; the re-check's review. A click there goes as ever)
-//   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash)   patchChangesAt [{x, y}] (only a
-//   patch whose square holds one of these global points hashes differently each time: the content there changed, as a scrolled list)
+//   patchChanges true (every patch hashes differently; otherwise the same world gives the same hash of what its square shows — the
+//   scope's on-screen windows that reach into it, as the real patch draws only those, so a window away from the square changes nothing)
+//   patchChangesAt [{x, y}] (only a patch whose square holds one of these global points hashes differently each time: the content there
+//   changed, as a scrolled list)
 //   elementLabels {"x,y": "Continue"} (the label elementAt and click report at that exact global point)
 //   focused {pid, bundleId, role, subrole, secure}   postEvents 'granted' | 'denied' (status)
+//   grantsAtLaunch true: the grants as the real helper holds them (TF 5.17, the owner's Mac, 2026-09-29; HelperCore GrantHistory) —
+//   posting is what this PROCESS read at its launch (macOS answers CGPreflightPostEventAccess from a process's first reading), so with
+//   tcc.accessibility denied at launch `status.postEvents` stays 'denied' and click, drag and scroll answer `no_accessibility` however
+//   the world's tcc changes (world.postEvents still wins when set); the owner watch's tap is made only when a `watch {owner: true}`
+//   finds Accessibility granted, and kept (activity's `source`); `status.relaunch` is true once Accessibility is granted and this
+//   process read it denied at any request since its launch (`status.deniedSinceLaunch` says the latter alone); and, like the real
+//   TccWatch, a `tcc` event {screenRecording, accessibility, relaunch} whenever the world's tcc changes after hello (polled every
+//   100 ms; tccWatch false: none, as before the real poll's next tick). A relaunched fake reads the world anew: granted from its
+//   launch, it posts, and never asks again.
+//   relaunch true (with grantsAtLaunch: status.relaunch and every tcc event's `relaunch` say true whatever this process read — a faulty
+//   helper that asks with Accessibility granted from its launch)
 //   FAKE_HELPER_LOG gets one {event: 'posted', m, …} line per input action that went through, with its exact global points
 //   (at, or from/to), button, count, mods, dx/dy and expect — what the real helper would have posted; a refused action gets none.
 //   changesMidAction true | {bundleId, name?, pid?} (another app's window comes over the point once the action has begun: the helper
@@ -91,6 +121,9 @@
 //   go there all the same: e.data {dropCovered: true, dragReturned: false, droppedOn} (HelperCore InputRun.letGo; the re-review)
 //   stopLetsGoOver {bundleId, name?, pid?}: a drag a `stop` cuts short had begun (logged {event: 'posted', partial: true}) and another
 //   app's window lay over its start: `stopped` with e.data {dropCovered: true, dragReturned: false, droppedOn} (InputRun.letGo)
+//   stopLetsGoAtDrop true: a drag a `stop` cuts short came while its drop was looked at in Finder, and that look found an empty spot of
+//   the very view the drag started in (FinderLookAgain.ownView): let go right there (logged {event: 'posted', partial: true}),
+//   `stopped` with e.data {dragReturned: false, letGoAtDrop: true} (InputRun's dropInOwnView; the fifth review)
 //   Like InputPoster.cancel: a `stop` (or a disconnect) cuts short every input action or menu choice still waiting on `delay` — it
 //   answers `stopped`, posts and presses nothing, and logs {event: 'cut', m} — as the real helper stops one between two of its events.
 //   lateAnswer {"<method>": ms}: the action is done at once (posted, or pressed) but answered ms later — an action the helper finished
@@ -204,7 +237,18 @@ const BUILT_IN_NEVER = { exact: { 'app.muxcode': 'muxcode', 'com.apple.passwords
   prefix: [['app.muxcode.', 'muxcode'], ['com.anthropic.', 'anthropic'], ['com.1password.', 'passwords']] };
 const lower = (x) => String(x ?? '').toLowerCase();
 const view = { overlays: [], stopBar: null, watching: null, watchKey: '', keyWatch: false, sent: new Set(), owner: false, ownerLast: undefined, patches: 0,
-  inputGen: 0 };
+  inputGen: 0, ownerTap: false, tccLast: undefined };
+/** world.grantsAtLaunch: this process's own readings (HelperCore GrantHistory), the first taken now, at its launch. */
+const grants = (() => {
+  const atLaunch = world().tcc?.accessibility === 'granted';
+  return { atLaunch, deniedSeen: !atLaunch };
+})();
+/** Every request and every poll reads Accessibility, as the real helper's gate and tcc poll do. */
+const noteAccessibility = (w) => {
+  if (w.tcc?.accessibility !== 'granted') grants.deniedSeen = true;
+};
+/** status.relaunch (world.grantsAtLaunch): granted now, read denied since this process started. */
+const relaunchForGrant = (w) => w.relaunch === true || (w.tcc?.accessibility === 'granted' && grants.deniedSeen);
 
 const displaysOf = (w) => (Array.isArray(w.displays) && w.displays.length ? w.displays : DEFAULT_DISPLAYS);
 const appsOf = (w) => (Array.isArray(w.apps) ? w.apps : DEFAULT_APPS).map((a) => ({
@@ -406,13 +450,18 @@ function inputRefusal(w, points, expect) {
       return refuse('covered', `${hit.window.bundleId ?? 'another process'} is on top at ${at}, not ${expect.bundleId}.`);
     }
     if (hit.never) return refuse('never_app', `${hit.window.bundleId} is on MuxCode's never list (${hit.never}), so the helper won't act in it.`);
+    // HelperCore Targeting.judge: a `stale` says what changed there (e.data.change, StaleChange), which main names.
+    const stale = (message, change) => ['stale', message, { hit, change }];
     if (Array.isArray(expect.windows)) {
       const seen = expect.windows.find((x) => x.id === hit.window.id);
-      if (!seen) return refuse('stale', `A window Claude's screenshot didn't show is at ${at}.`);
-      if (!sameFrame(seen.frame, hit.window.frame)) return refuse('stale', `The window at ${at} moved or changed size since the screenshot.`);
+      if (!seen) return stale(`A window Claude's screenshot didn't show is at ${at}.`, 'appeared');
+      if (!sameFrame(seen.frame, hit.window.frame)) {
+        const sameSize = Math.abs(seen.frame.w - hit.window.frame.w) <= 0.5 && Math.abs(seen.frame.h - hit.window.frame.h) <= 0.5;
+        return stale(`The window at ${at} moved or changed size since the screenshot.`, sameSize ? 'moved' : 'resized');
+      }
     }
     if (front !== null && hit.window.id !== front[i]) {
-      return refuse('stale', `At ${at} another window is in front of the one Claude's screenshot showed there.`);
+      return stale(`At ${at} another window is in front of the one Claude's screenshot showed there.`, 'raised');
     }
     // A menu the target has open: the item there, as AX would read it (MenuRules.pointRefusal).
     if (hit.window.layer === 101) {
@@ -426,6 +475,15 @@ function inputRefusal(w, points, expect) {
       const page = w.pagesAt && typeof w.pagesAt === 'object' ? w.pagesAt[`${pt.x},${pt.y}`] : undefined;
       if (typeof page === 'string' && PAGE_MESSAGES[page]) return ['password_manager', PAGE_MESSAGES[page], { hit, page }];
     }
+  }
+  // world.changesWhileChecked: what is at the first point changed while the helper read it, or its look took too long (Targeting.pointsRefusal).
+  const whileChecked = w.changesWhileChecked;
+  if (whileChecked && (whileChecked.change === 'changing' || whileChecked.change === 'slow')) {
+    const at = points[0];
+    const hit = whileChecked.hit === 'none' ? { kind: 'none', displayId: 1, window: null, muxcode: false, never: null }
+      : whileChecked.hit && typeof whileChecked.hit === 'object' ? coveringHit(whileChecked.hit, at) : hitAt(w, at);
+    return ['stale', whileChecked.change === 'slow' ? `The helper took too long reading what is at (${at.x}, ${at.y}) to be sure of it now.`
+      : `What is at (${at.x}, ${at.y}) changed while the helper read the menu there.`, { hit, change: whileChecked.change }];
   }
   // Targeting.pathRefusal over InputPlan.pointerPath (Input.swift step 3a): a drag's way there and the take-back's way home, every
   // point on a display and out of its corners, e.data {hit, path: true} (the re-review: a straight line can cut a corner).
@@ -461,7 +519,7 @@ function activityOf(w) {
     keyIdleMs: Number(w.owner?.keyIdleMs ?? 60_000),
     active,
     front: w.owner?.front ?? (frontApp ? { bundleId: frontApp.bundleId, name: frontApp.name } : null),
-    source: !untrustedIn(w) && view.owner ? 'tap' : 'hid',
+    source: (w.grantsAtLaunch === true ? view.ownerTap : !untrustedIn(w)) && view.owner ? 'tap' : 'hid',
   };
 }
 const labelAt = (w, pt) => (w.elementLabels && typeof w.elementLabels === 'object' ? w.elementLabels[`${pt.x},${pt.y}`] : undefined);
@@ -642,6 +700,7 @@ function answer(socket, state, frame) {
   const p = frame.p && typeof frame.p === 'object' ? frame.p : {};
   const w = world();
   if (!frame.delayed) log({ m, p });
+  noteAccessibility(w);
 
   const count = frame.delayed ? calls.get(m) ?? 1 : (calls.get(m) ?? 0) + 1;
   calls.set(m, count);
@@ -677,7 +736,15 @@ function answer(socket, state, frame) {
   // An action still waiting when a `stop` came (InputPoster.cancel, MenuActor.cancel): cut short, nothing posted or pressed.
   if (frame.delayed && INPUT.has(m) && frame.inputGen !== view.inputGen) {
     log({ event: 'cut', m });
-    const startItem = m === 'drag' ? finderStartChanged(w, p) : undefined;
+    if (m === 'drag' && w.stopLetsGoAtDrop === true && isPoint(p.from)) {
+      // A drag stopped during its drop's look, which found an empty spot of its own view in Finder: let go there (the fifth review).
+      log({ event: 'posted', m, from: p.from, to: p.to, expect: p.expect, partial: true });
+      const data = { dragReturned: false, letGoAtDrop: true };
+      return socket.write(encode({ id, ok: false, e: { code: 'stopped', message: 'Stopped: MuxCode told the helper to stop.', data } }));
+    }
+    // A drag from the window's chrome is let go at its start held to the window alone (FinderRules.heldAtStart): no item read there.
+    const fromChrome = m === 'drag' && isPoint(p.from) && isFileManager(p.expect?.bundleId) && w.finderChromeAt?.[`${p.from.x},${p.from.y}`];
+    const startItem = m === 'drag' && !fromChrome ? finderStartChanged(w, p) : undefined;
     if (startItem && isPoint(p.from)) {
       // A drag cut short on its way, let go where it started with another item of Finder's there (HelperCore InputRun.letGo).
       log({ event: 'posted', m, from: p.from, to: p.to, expect: p.expect, partial: true });
@@ -714,6 +781,10 @@ function answer(socket, state, frame) {
     if (ACCESSIBILITY.has(m) && untrustedIn(w)) {
       return fail('no_accessibility', "The helper doesn't have Accessibility permission, so it can't click, drag, scroll, use an app's menus or read what is under the pointer.");
     }
+    // Input.swift's own preflight, Accessibility AND posting: with world.grantsAtLaunch posting is this process's launch reading.
+    if (['click', 'drag', 'scroll'].includes(m) && w.grantsAtLaunch === true && (w.postEvents ?? (grants.atLaunch ? 'granted' : 'denied')) !== 'granted') {
+      return fail('no_accessibility', "The helper doesn't have Accessibility permission, so it can't click, drag, scroll, use an app's menus or read what is under the pointer.");
+    }
     if (INPUT.has(m) && w.build === 'release' && (w.fuses ?? 'open') !== 'closed') {
       return fail('not_authorized', "MuxCode's Electron fuses aren't closed, so another program could pose as MuxCode: the helper won't click or type for it.");
     }
@@ -730,6 +801,7 @@ function answer(socket, state, frame) {
         return fail('version', `This helper is version ${helperVersion} and MuxCode is ${p.appVersion}.`);
       }
       state.helloDone = true;
+      view.tccLast = JSON.stringify([w.tcc?.screenRecording ?? 'denied', w.tcc?.accessibility ?? 'denied']);   // the tcc poll's baseline
       ok({
         protocol: typeof w.protocol === 'number' ? w.protocol : 1,
         helperVersion, build, pid: process.pid, bundlePath: standalone ? '/Users/alex/Applications/MuxCode Computer Helper.app'
@@ -745,15 +817,19 @@ function answer(socket, state, frame) {
       return ok({
         screenRecording: w.tcc?.screenRecording ?? 'denied',
         accessibility: w.tcc?.accessibility ?? 'denied',
-        postEvents: w.postEvents ?? (w.tcc?.accessibility === 'granted' ? 'granted' : 'denied'),
+        postEvents: w.postEvents ?? ((w.grantsAtLaunch === true ? grants.atLaunch : w.tcc?.accessibility === 'granted') ? 'granted' : 'denied'),
+        ...(w.grantsAtLaunch === true ? { relaunch: relaunchForGrant(w), deniedSinceLaunch: grants.deniedSeen } : {}),
         secureInput: w.secureInput === true,
         fuses: w.fuses ?? 'open',
         peerRefusals: (Number(w.peerRefusals) || 0) + refusals,
       });
-    case 'quit':
+    case 'quit': {
       ok();
-      socket.end(() => cleanupAndExit(0));
+      // world.exitDelayMs: the process lives on that long after answering (the real helper lets go of what it holds first).
+      const linger = Number(w.exitDelayMs) || 0;
+      socket.end(() => (linger > 0 ? setTimeout(() => cleanupAndExit(0), linger) : cleanupAndExit(0)));
       return;
+    }
     case 'displays':
       return ok(displaysOf(w));
     case 'apps':
@@ -780,6 +856,8 @@ function answer(socket, state, frame) {
       view.watching = scopeOf(p);
       view.watchKey = '';
       view.owner = p.owner === true;
+      // OwnerWatch: the tap is made when Accessibility is granted now, and a watch asked again keeps it (ActivityRules.keepsTap).
+      view.ownerTap = view.owner && (view.ownerTap || !untrustedIn(w));
       view.ownerLast = undefined;
       ok();
       sendWatch(socket);
@@ -788,6 +866,7 @@ function answer(socket, state, frame) {
     case 'unwatch':
       view.watching = null;
       view.owner = false;
+      view.ownerTap = false;
       return ok();
     case 'setOverlays': {
       view.overlays = Array.isArray(p.windowIds) ? p.windowIds.filter((n) => typeof n === 'number') : [];
@@ -808,6 +887,7 @@ function answer(socket, state, frame) {
     case 'stop':
       view.watching = null;
       view.owner = false;
+      view.ownerTap = false;
       view.inputGen += 1;
       return ok();
     case 'hitTest':
@@ -836,8 +916,12 @@ function answer(socket, state, frame) {
       view.patches += 1;
       const changingHere = Array.isArray(w.patchChangesAt)
         && w.patchChangesAt.some((pt) => Math.abs(pt.x - p.at.x) <= size / 2 && Math.abs(pt.y - p.at.y) <= size / 2);
-      const basis = JSON.stringify({ windows: helperWindows(w, scope), at: p.at, size, n: w.patchChanges === true || changingHere ? view.patches : 0 });
       const rect = { x: Math.round(p.at.x - size / 2), y: Math.round(p.at.y - size / 2), w: size, h: size };
+      // Only what the square shows, as Capture.capturePatch draws it: the scope's on-screen windows that reach into it, front to back
+      // (a window of the target's own that comes or goes elsewhere leaves the hash as it was — the review of ARCHITECTURE §9.47).
+      const inSquare = helperWindows(w, scope).filter((x) => x.onScreen && x.frame.x < rect.x + rect.w && rect.x < x.frame.x + x.frame.w
+        && x.frame.y < rect.y + rect.h && rect.y < x.frame.y + x.frame.h);
+      const basis = JSON.stringify({ windows: inSquare, at: p.at, size, n: w.patchChanges === true || changingHere ? view.patches : 0 });
       return ok({ sha256: createHash('sha256').update(basis).digest('hex'), width: size * 2, height: size * 2, rect });
     }
     case 'click':
@@ -851,18 +935,29 @@ function answer(socket, state, frame) {
         const [code, message, data] = refusal;
         return socket.write(encode({ id, ok: false, e: { code, message, ...(data ? { data } : {}) } }));
       }
-      // HelperCore FinderRules (the review's finding 14): in Finder, the item a double click or a drag's drop would open.
+      const inFileManager = isFileManager(p.expect.bundleId);
+      /** The window's own chrome at a point in a file manager (world.finderChromeAt: 'chrome', or 'title' for its title), if any. */
+      const chromeAt = (pt) => (inFileManager && w.finderChromeAt ? w.finderChromeAt[`${pt.x},${pt.y}`] : undefined);
+      // FinderRules.startRefusal (the final review's re-check): the item a drag starts on, where a take-back or a stop lets it go — read
+      // first, as Input.swift's step 3b is (the fifth review: what a drag carries decides what its drop may land on). The window's own
+      // chrome carries no file, and starts one.
+      const startChrome = m === 'drag' ? chromeAt(p.from) : undefined;
+      if (m === 'drag' && inFileManager && !startChrome && w.finderItemsAt?.[`${p.from.x},${p.from.y}`] === 'unreadable') {
+        const message = 'What is at that point in the file manager could not be read, so the helper won\'t open it.';
+        return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item: 'unreadable', at: 'start' } } }));
+      }
+      // HelperCore FinderRules (the review's finding 14): in Finder, the item a double click or a drag's drop would open (step 3c). The
+      // window's chrome there is no item for a drag from chrome (the fifth review), and one with no address for anything else; from
+      // chrome other than the title a marked point isn't refused before the move but held to the chrome at the drop (the sixth review).
       const opensAt = m === 'drag' ? p.to : m === 'click' && Number(p.count ?? 1) === 2 ? p : null;
-      const item = opensAt && isFileManager(p.expect.bundleId) && w.finderItemsAt ? w.finderItemsAt[`${opensAt.x},${opensAt.y}`] : undefined;
+      const endChrome = opensAt ? chromeAt(opensAt) : undefined;
+      const marked = opensAt && inFileManager && w.finderItemsAt ? w.finderItemsAt[`${opensAt.x},${opensAt.y}`] : undefined;
+      const item = endChrome ? (startChrome ? undefined : 'unreadable') : startChrome === 'chrome' ? undefined : marked;
+      const heldToChrome = startChrome === 'chrome' && !endChrome ? marked : undefined;
       if (item) {
         const message = item === 'unreadable' ? 'What is at that point in the file manager could not be read, so the helper won\'t open it.'
           : `That would open ${item === 'app' ? 'an application' : item === 'program' ? 'a program' : 'the item in a never-listed app'} from a file manager: never done.`;
         return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item } } }));
-      }
-      // FinderRules.startRefusal (the final review's re-check): the item a drag starts on, where a take-back or a stop lets it go.
-      if (m === 'drag' && isFileManager(p.expect.bundleId) && w.finderItemsAt?.[`${p.from.x},${p.from.y}`] === 'unreadable') {
-        const message = 'What is at that point in the file manager could not be read, so the helper won\'t open it.';
-        return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { item: 'unreadable', at: 'start' } } }));
       }
       // HelperCore ControlRules (the re-check's review): in any app, a drag whose start is on a control that tracks the mouse.
       const control = m === 'drag' && w.controlsAt && typeof w.controlsAt === 'object' ? w.controlsAt[`${p.from.x},${p.from.y}`] : undefined;
@@ -870,15 +965,23 @@ function answer(socket, state, frame) {
         const message = `The drag starts on a control (${control}): let go there, as a take-back or a stop does, it would be pressed.`;
         return socket.write(encode({ id, ok: false, e: { code: 'control', message, data: { role: control, at: 'start' } } }));
       }
-      // Where a drag is let go if it is taken back: in Finder, another item under its start is said (InputRun.letGo).
-      const startItem = m === 'drag' ? finderStartChanged(w, p) : undefined;
+      // Where a drag is let go if it is taken back: in Finder, another item under its start is said (InputRun.letGo) — but a drag from
+      // the window's chrome is held to the window alone there (FinderRules.heldAtStart), no item read.
+      const startItem = m === 'drag' && !startChrome ? finderStartChanged(w, p) : undefined;
       const letGoStart = startItem ? { dragReturned: false, dropCovered: true, droppedOnItem: startItem } : { dragReturned: true };
       const posted = m === 'drag' ? { from: p.from, to: p.to }
         : m === 'scroll' ? { at: { x: p.x, y: p.y }, dx: Number(p.dx) || 0, dy: Number(p.dy) || 0 }
           : { at: { x: p.x, y: p.y }, button: p.button ?? 'left', count: p.count ?? 1, mods: p.mods ?? [] };
       // HelperCore FinderRules.lookAgain (the final review): the item read again right before the press or release that opens it.
       const changed = opensAt && isFileManager(p.expect.bundleId) && w.finderChangesAt ? w.finderChangesAt[`${opensAt.x},${opensAt.y}`] : undefined;
-      if (changed && !(m === 'drag' && changed === 'unreadable')) {
+      if (heldToChrome && (w.finderChromeUnmoved === true || changed)) {
+        // The sixth review (FinderRules.chromeHold, FinderLookAgain.unmoved): no chrome under the pointer at the drop — what the drag
+        // pressed didn't follow it —, so the drop is taken back, named with why its point would be refused.
+        log({ event: 'posted', m, ...posted, expect: p.expect, partial: true });
+        const message = "What the drag started on in the file manager didn't move with the pointer, and the drop would land on what lay there.";
+        return socket.write(encode({ id, ok: false, e: { code: 'opens_item', message, data: { partial: true, ...letGoStart, item: heldToChrome } } }));
+      }
+      if (changed && !heldToChrome && !(m === 'drag' && changed === 'unreadable')) {
         log({ event: 'posted', m, ...posted, expect: p.expect, partial: true });
         const stale = changed === 'other' || changed === 'moving';
         const data = { partial: true, ...(m === 'drag' ? letGoStart : {}), ...(stale ? {} : { item: changed }) };
@@ -956,7 +1059,7 @@ function answer(socket, state, frame) {
       const bytes = png(width, height, rects);
       return ok({
         data: bytes.toString('base64'), mediaType: 'image/png', width, height, displayId: display.id, origin: { x: crop.x, y: crop.y }, scale,
-        windows: wins.map((x) => ({ id: x.id, bundleId: x.bundleId, frame: x.frame })), sha256: createHash('sha256').update(bytes).digest('hex'),
+        windows: wins.map((x) => ({ id: x.id, bundleId: x.bundleId, frame: x.frame, layer: x.layer })), sha256: createHash('sha256').update(bytes).digest('hex'),
         ...(p.format === 'jpeg' ? { quality: Number(p.quality) || 80 } : {}),
       });
     }
@@ -984,10 +1087,22 @@ function sendOwner(socket, w) {
   socket.write(encode({ ev: 'owner', d: now }));
 }
 
+/** world.grantsAtLaunch: the real TccWatch — a `tcc` event whenever the world's grants change after hello, with `relaunch`. */
+function sendTcc(socket, w) {
+  if (w.grantsAtLaunch !== true || w.tccWatch === false || view.tccLast === undefined) return;
+  const now = [w.tcc?.screenRecording ?? 'denied', w.tcc?.accessibility ?? 'denied'];
+  const key = JSON.stringify(now);
+  if (key === view.tccLast) return;
+  view.tccLast = key;
+  socket.write(encode({ ev: 'tcc', d: { screenRecording: now[0], accessibility: now[1], relaunch: relaunchForGrant(w) } }));
+}
+
 /** world.emitNow: each {id, ev, d} is sent once (an Esc press, a tcc change), then the watch is checked again. */
 function pollWorld(socket) {
   const w = world();
+  noteAccessibility(w);
   sendOwner(socket, w);
+  sendTcc(socket, w);
   for (const e of Array.isArray(w.emitNow) ? w.emitNow : []) {
     if (!e || view.sent.has(e.id)) continue;
     view.sent.add(e.id);
@@ -1048,6 +1163,8 @@ const server = net.createServer((socket) => {
     view.watching = null;
     view.keyWatch = false;
     view.owner = false;
+    view.ownerTap = false;
+    view.tccLast = undefined;
     view.inputGen += 1;
     log({ event: 'disconnect' });
     armIdle();
@@ -1066,7 +1183,7 @@ server.listen(socketPath, () => {
     // best effort
   }
   // What reached this process's env that should not have (ARCHITECTURE §0 rule 3): main builds it with helperChildEnv(), which is
-  // buildChildEnv() without the CLI's own two keys — the helper is not a CLI, so no CLAUDE* key at all belongs here.
+  // buildChildEnv() without the keys it adds for the CLI (CLI_ONLY_KEYS) — the helper is not a CLI, so no CLAUDE* key at all belongs here.
   const leakedKeys = Object.keys(process.env).filter((k) => /^(CLAUDE|ANTHROPIC_)/.test(k) || ['AI_AGENT', 'NODE_OPTIONS', 'DEBUG'].includes(k));
   log({ event: 'start', leakedKeys });
   armIdle();

@@ -30,12 +30,27 @@ export const DEFAULT_EMAIL = 'alex@example.com';
 export const WORK_EMAIL = 'work@example.com';
 export const WORK_ORG = 'Acme Ltd';
 
-/** A Team seat has no Fable (the CLI 2.1.273 lineup minus Fable). */
+/**
+ * What a Team seat lists on CLI 2.1.284, as `tests/live/realSetup.test.ts` recorded it on 2026-09-30, run on its own under MUXCODE_LIVE=1
+ * (TF header, TF 5.6): the same 12 rows as a Max account —
+ * Opus 5.5 on `default` and `opus`, Fable as `claude-fable-5-1`, Sonnet 5.5 on `sonnet`, Haiku, then seven rows whose value is the id they
+ * run — and no `[1m]` row. The values and `resolvedModel`s are the recorded ones; the live diagnostics keep no names or descriptions, so
+ * the seven older rows' are placeholders. No effort fields, as before: the claude-work journeys never read them.
+ */
+const olderRow = (id: string, name: string) => ({ value: id, resolvedModel: id, displayName: name, description: `${name} · Earlier model` });
 export const TEAM_MODELS = [
-  { value: 'default', displayName: 'Default (recommended)', description: 'Opus 4.6 · Most capable for complex work' },
-  { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 4.6 for long sessions' },
-  { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 4.6 · Best for everyday tasks' },
-  { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+  { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks' },
+  { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5 · Best for everyday, complex tasks' },
+  { value: 'claude-fable-5-1', resolvedModel: 'claude-fable-5-1', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks' },
+  { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks' },
+  { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+  olderRow('claude-sonnet-5', 'Sonnet 5'),
+  olderRow('claude-opus-5', 'Opus 5'),
+  olderRow('claude-fable-5', 'Fable 5'),
+  olderRow('claude-opus-4-8', 'Opus 4.8'),
+  olderRow('claude-opus-4-7', 'Opus 4.7'),
+  olderRow('claude-opus-4-6', 'Opus 4.6'),
+  olderRow('claude-sonnet-4-6', 'Sonnet 4.6'),
 ];
 
 export interface World {
@@ -235,19 +250,70 @@ export function computerEvents(w: World, event: string): Record<string, unknown>
 }
 
 /** The fake helper's requests so far (method and params), oldest first. */
-export function computerRequests(w: World, method?: string): { m: string; p: Record<string, unknown> }[] {
+export function computerRequests(w: World, method?: string): { m: string; p: Record<string, unknown>; pid: number }[] {
   if (!existsSync(w.computer.log)) return [];
-  return readFileSync(w.computer.log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { m?: string; p?: Record<string, unknown>; event?: string })
-    .filter((l): l is { m: string; p: Record<string, unknown> } => typeof l.m === 'string' && l.event === undefined && (method === undefined || l.m === method));
+  return readFileSync(w.computer.log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { m?: string; p?: Record<string, unknown>; pid: number; event?: string })
+    .filter((l): l is { m: string; p: Record<string, unknown>; pid: number } => typeof l.m === 'string' && l.event === undefined && (method === undefined || l.m === method));
 }
 
-/** The overlay window of the first display (a hidden panel whose page still paints), once main has created it. */
+/** The overlay pages (one window per display; a hidden panel's page still paints). */
+function overlayPages(app: ElectronApplication): Page[] {
+  return app.windows().filter((p) => p.url().endsWith('/overlay.html'));
+}
+
+/**
+ * The first overlay window Playwright lists, once main has created one. Main sends every overlay the same model, so its phase reads the
+ * same in each; but it lists the windows in the order their pages attached, which with several displays need not be the main
+ * display's. What only one display's window draws is found with overlayPageWith (the Stop pill above all) or mainDisplayOverlayPage
+ * (the fake helper's windows' outlines, a held click's marker).
+ */
 export async function overlayPage(app: ElectronApplication): Promise<Page> {
   let found: Page | undefined;
   await expect.poll(() => {
-    found = app.windows().find((p) => p.url().endsWith('/overlay.html'));
+    found = overlayPages(app)[0];
     return !!found;
   }, { timeout: 15_000 }).toBe(true);
+  return found!;
+}
+
+/**
+ * The overlay window whose page draws `testId`, once exactly one does. The Stop pill ('overlay-stop', 'overlay-stop-bar') is drawn in
+ * one window only, its display's — the latest target's display, else the main display (ARCHITECTURE §5.21 `stopPillRect`) —, and on a
+ * Mac with several displays that is any of the windows overlayPage may take; while the pill moves to another display, two pages may
+ * draw it for a moment, so this waits for one.
+ */
+export async function overlayPageWith(app: ElectronApplication, testId: string, timeout = 15_000): Promise<Page> {
+  let found: Page | undefined;
+  await expect.poll(async () => {
+    const drawing: Page[] = [];
+    for (const p of overlayPages(app)) if (await p.getByTestId(testId).count().catch(() => 0)) drawing.push(p);
+    found = drawing.length === 1 ? drawing[0] : undefined;
+    return drawing.length;
+  }, { timeout, message: `one overlay window draws ${testId}` }).toBe(1);
+  return found!;
+}
+
+/**
+ * The main display's overlay window: the one whose window lies on Electron's primary display (main puts one at each display's bounds).
+ * The fake helper's windows are there — its display 1, at 0,0 —, and a page draws only the outlines and the held marker that fall on its
+ * own display (OverlayPage's `onDisplay`), so they are read here and not in overlayPage's first window, which on a Mac with several
+ * displays is whichever page attached first (ARCHITECTURE §9.55).
+ */
+export async function mainDisplayOverlayPage(app: ElectronApplication, timeout = 15_000): Promise<Page> {
+  const main = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().bounds);
+  let found: Page | undefined;
+  await expect.poll(async () => {
+    const onMain: Page[] = [];
+    for (const p of overlayPages(app)) {
+      const b = await app.browserWindow(p).then((win) => win.evaluate((x) => (x as { getBounds(): typeof main }).getBounds())).catch(() => undefined);
+      if (!b) continue;
+      const cx = b.x + b.width / 2;
+      const cy = b.y + b.height / 2;
+      if (cx >= main.x && cx < main.x + main.width && cy >= main.y && cy < main.y + main.height) onMain.push(p);
+    }
+    found = onMain.length === 1 ? onMain[0] : undefined;
+    return onMain.length;
+  }, { timeout, message: 'one overlay window on the main display' }).toBe(1);
   return found!;
 }
 

@@ -81,19 +81,40 @@ public struct Hit: Equatable, Sendable {
   }
 }
 
-/// A refusal at one of an action's points, with what the helper found there (main names it in its message: `e.data.hit`) and, for a
-/// point in a browser, which kind of password-manager page it is (`e.data.page`).
+/// What changed at a point since Claude's screenshot, when the helper refuses `stale` (`e.data.change`). Main names it in the audit and
+/// the model's answer — `appeared`, `moved`, `resized` and `raised` with the app of `e.data.hit`, `changing` and `slow` with the app
+/// acted on, whatever `hit` is (what the second look found there: the desktop, another app's window) — never a window's title or
+/// anything in it.
+public enum StaleChange: String, Sendable {
+  /// A window of the app the shot didn't show is on top there (a new window, a sheet, a menu, a pop-up).
+  case appeared
+  /// The shot's window there is where it was not: the same size, somewhere else.
+  case moved
+  /// The shot's window there has another size (and maybe place).
+  case resized
+  /// Another of the shot's windows has come in front of the one it showed there.
+  case raised
+  /// What is there changed while the helper read the menu or the page there.
+  case changing
+  /// The helper's look took longer than `Targeting.maxCheckMs`.
+  case slow
+}
+
+/// A refusal at one of an action's points, with what the helper found there (main names it in its message: `e.data.hit`), for a
+/// point in a browser which kind of password-manager page it is (`e.data.page`), and for `stale` what changed (`e.data.change`).
 public struct PointRefusal: Equatable, Sendable {
   public let failure: HelperFailure
   public let hit: Hit
   public let owner: OwnerInfo?
   public let page: PageRefusal?
+  public let change: StaleChange?
 
-  public init(failure: HelperFailure, hit: Hit, owner: OwnerInfo?, page: PageRefusal? = nil) {
+  public init(failure: HelperFailure, hit: Hit, owner: OwnerInfo?, page: PageRefusal? = nil, change: StaleChange? = nil) {
     self.failure = failure
     self.hit = hit
     self.owner = owner
     self.page = page
+    self.change = change
   }
 }
 
@@ -364,8 +385,8 @@ public enum Targeting {
     for (point, front) in zip(points, fronts) {
       let hit = look(point, list)
       let who = hit.window.map { owner($0.pid) }
-      if let failure = refusal(at: point, hit: hit, owner: who, expect: expect, context: context, front: front) {
-        return PointRefusal(failure: failure, hit: hit, owner: who)
+      if let (failure, change) = judge(at: point, hit: hit, owner: who, expect: expect, context: context, front: front) {
+        return PointRefusal(failure: failure, hit: hit, owner: who, change: change)
       }
       if let window = hit.window, isPopUpMenu(window) {
         readThrough = "the menu"
@@ -385,13 +406,13 @@ public enum Targeting {
         let now = look(point, again)
         if now != before {
           return PointRefusal(failure: HelperFailure(.stale, "What is at \(format(point)) changed while the helper read \(readThrough) there."),
-                              hit: now, owner: now.window.map { owner($0.pid) })
+                              hit: now, owner: now.window.map { owner($0.pid) }, change: .changing)
         }
       }
     }
     if (clock() - started) * 1000 > maxCheckMs, let point = points.first {
       return PointRefusal(failure: HelperFailure(.stale, "The helper took too long reading what is at \(format(point)) to be sure of it now."),
-                          hit: hits.first ?? look(point, list), owner: hits.first?.window.map { owner($0.pid) })
+                          hit: hits.first ?? look(point, list), owner: hits.first?.window.map { owner($0.pid) }, change: .slow)
     }
     return nil
   }
@@ -400,51 +421,63 @@ public enum Targeting {
   /// takes it — with `front`, the very window the shot showed in front there. `owner` describes `hit.window`'s process.
   public static func refusal(at point: CGPoint, hit: Hit, owner: OwnerInfo?, expect: ExpectedTarget, context: TargetContext,
                              front: UInt32? = nil) -> HelperFailure? {
+    judge(at: point, hit: hit, owner: owner, expect: expect, context: context, front: front)?.failure
+  }
+
+  /// `refusal(at:)` with, for `stale`, what changed there since the shot (`StaleChange`: main names it, never a title).
+  public static func judge(at point: CGPoint, hit: Hit, owner: OwnerInfo?, expect: ExpectedTarget, context: TargetContext,
+                           front: UInt32? = nil) -> (failure: HelperFailure, change: StaleChange?)? {
+    let failure = { (f: HelperFailure) -> (failure: HelperFailure, change: StaleChange?)? in (f, nil) }
     let at = "(\(format(point.x)), \(format(point.y)))"
     switch hit.kind {
     case .offDisplay:
-      return HelperFailure(.offDisplay, "\(at) is on no display.")
+      return failure(HelperFailure(.offDisplay, "\(at) is on no display."))
     case .corner:
-      return HelperFailure(.corner, "\(at) is in a corner of the display, where moving the pointer sets off a hot corner.")
+      return failure(HelperFailure(.corner, "\(at) is in a corner of the display, where moving the pointer sets off a hot corner."))
     case .edge:
-      return HelperFailure(.edge, "\(at) is at the edge of the display, where moving the pointer can bring up the Dock or the menu bar.")
+      return failure(HelperFailure(.edge, "\(at) is at the edge of the display, where moving the pointer can bring up the Dock or the menu bar."))
     case .stopBar:
-      return HelperFailure(.stopBar, "\(at) is on MuxCode's Stop button.")
+      return failure(HelperFailure(.stopBar, "\(at) is on MuxCode's Stop button."))
     case .none:
-      return HelperFailure(.noWindow, "Nothing but the desktop is at \(at).")
+      return failure(HelperFailure(.noWindow, "Nothing but the desktop is at \(at)."))
     case .window:
       break
     }
-    guard let window = hit.window else { return HelperFailure(.noWindow, "Nothing but the desktop is at \(at).") }
+    guard let window = hit.window else { return failure(HelperFailure(.noWindow, "Nothing but the desktop is at \(at).")) }
     if isMuxCode(window, owner: owner, context: context) {
-      return HelperFailure(.muxcode, "MuxCode's own window is at \(at).")
+      return failure(HelperFailure(.muxcode, "MuxCode's own window is at \(at)."))
     }
     if isMenuBarStrip(window) {
-      return HelperFailure(.menuBar, "\(at) is on the menu bar: an app's menus are chosen by name (menuChoose), never clicked there.")
+      return failure(HelperFailure(.menuBar, "\(at) is on the menu bar: an app's menus are chosen by name (menuChoose), never clicked there."))
     }
     let ownerId = owner?.bundleId ?? ""
     if window.pid != expect.pid || ownerId.lowercased() != expect.bundleId.lowercased() {
       let who = owner?.bundleId ?? "another process"
-      return HelperFailure(.covered, "\(who) is on top at \(at), not \(expect.bundleId).")
+      return failure(HelperFailure(.covered, "\(who) is on top at \(at), not \(expect.bundleId)."))
     }
     if let never = owner?.never {
-      return HelperFailure(.neverApp, Policy.neverActMessage(bundleId: ownerId, reason: never))
+      return failure(HelperFailure(.neverApp, Policy.neverActMessage(bundleId: ownerId, reason: never)))
     }
     if let expected = expect.windows {
       guard let seen = expected.first(where: { $0.id == window.id }) else {
-        return HelperFailure(.stale, "A window Claude's screenshot didn't show is at \(at).")
+        return (HelperFailure(.stale, "A window Claude's screenshot didn't show is at \(at)."), .appeared)
       }
       if !sameFrame(seen.frame, window.frame) {
-        return HelperFailure(.stale, "The window at \(at) moved or changed size since the screenshot.")
+        return (HelperFailure(.stale, "The window at \(at) moved or changed size since the screenshot."), sameSize(seen.frame, window.frame) ? .moved : .resized)
       }
     }
     // One of the shot's windows raised over the one it showed in front here: its frame is the same, its content at this point is not.
     // At a drop, the window the drag started on, moved there by the drag itself, is the drop's own (`draggedWindow`).
     if let front, window.id != front {
       if let dragged = expect.draggedWindow, window.id == dragged.id, !sameFrame(dragged.frame, window.frame) { return nil }
-      return HelperFailure(.stale, "At \(at) another window is in front of the one Claude's screenshot showed there.")
+      return (HelperFailure(.stale, "At \(at) another window is in front of the one Claude's screenshot showed there."), .raised)
     }
     return nil
+  }
+
+  /// The same size, within the tolerance (a window that moved, not one that was resized).
+  public static func sameSize(_ a: CGRect, _ b: CGRect) -> Bool {
+    abs(a.width - b.width) <= frameTolerance && abs(a.height - b.height) <= frameTolerance
   }
 
   public static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {

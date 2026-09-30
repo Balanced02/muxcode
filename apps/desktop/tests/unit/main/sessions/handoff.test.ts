@@ -200,6 +200,19 @@ const fs = require('fs');
 const readline = require('readline');
 const mode = process.env.SCRIPT_MODE;
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+if (mode === 'tooold') {
+  // The remote kill switch (TF 5.15), as a start-up failure result, then stderr and exit 1.
+  const text = 'It looks like your version of Claude Code (2.1.284) needs an update.\nA newer version (2.1.290 or higher) is required to continue.';
+  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, errors: [text], startup_failure_reason: 'cli_version_too_old' }) + '\n', () => { process.stderr.write(text + '\n'); process.exit(1); });
+}
+if (mode === 'startup') {
+  // A start-up failure (TF 5.15): the zeroed result only when the env asks for it, before any answer, then stderr and exit 1.
+  const text = 'Invalid proxy URL in HTTPS_PROXY: "http://alex:fakeProxyPass1@bad host:8080" cannot be parsed as a URL.';
+  const done = () => { process.stderr.write(text + '\n'); process.exit(1); };
+  if (process.env.CLAUDE_CODE_STARTUP_FAILURE_RESULTS === '1') {
+    process.stdout.write(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, errors: [text], startup_failure_reason: 'proxy_invalid' }) + '\n', done);
+  } else done();
+}
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   fs.appendFileSync(process.env.SCRIPT_LOG, line + '\n');
   const msg = JSON.parse(line);
@@ -314,6 +327,14 @@ describe('regenerateWithClaude', () => {
     expect(leak).toMatch(/^Claude Code exited before replying \(code 2\): fake: proxy http:\/\/\[redacted\]@proxy\.example\.com refused Authorization: Bearer \[redacted\] key \[redacted\]$/);
     const errleak = await run('errleak').then(() => '', (e: Error) => e.message);
     expect(errleak).toBe('API Error: 401 sk-ant-[redacted] is invalid');
+    // A start-up failure the CLI names (TF 5.15; buildChildEnv asks for it) is said in plain words, the proxy by its variable only.
+    const startup = await run('startup').then(() => '', (e: Error) => e.message);
+    expect(startup).toBe("Claude Code can't start: the proxy in HTTPS_PROXY isn't a valid URL. Fix or unset HTTPS_PROXY in your shell profile, then quit and reopen MuxCode.");
+    // The kill switch names the claude that was run: a system one is updated where it lives, not by updating MuxCode.
+    const tooOld = await regenerateWithClaude({
+      binary: '/opt/claude', binarySource: 'system', account: { configDir: null }, baseEnv: base('tooold'), cwd: dir, package: pkg(), excerpt: 'x', spawn,
+    }).then(() => '', (e: Error) => e.message);
+    expect(tooOld).toBe('The Claude Code at /opt/claude (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.');
     await Promise.all(procs.map((p) => p.waitForExit(3000)));
   });
 

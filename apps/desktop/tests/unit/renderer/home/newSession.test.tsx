@@ -325,7 +325,7 @@ describe('NewSessionPopover', () => {
     // Radix renders a hidden native <select> inside the form for each Select; the model one lists the account's model values.
     const selects = Array.from(document.querySelectorAll('select'));
     const modelSelect = selects.find((el) => Array.from(el.options).some((o) => o.value === 'claude-fable-5-1[1m]'))!;
-    expect(Array.from(modelSelect.options).map((o) => o.value).filter(Boolean)).toEqual(['default', 'opus[1m]', 'claude-fable-5-1[1m]', 'sonnet', 'haiku']);
+    expect(Array.from(modelSelect.options).map((o) => o.value).filter(Boolean)).toEqual(['default', 'opus', 'claude-fable-5-1[1m]', 'sonnet', 'haiku']);
     fireEvent.change(modelSelect, { target: { value: 'claude-fable-5-1[1m]' } });
     await act(tick);
     expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('Fable');

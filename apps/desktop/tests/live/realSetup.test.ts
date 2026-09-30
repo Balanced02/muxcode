@@ -6,6 +6,11 @@
 // - `claude auth status` on existing profiles (the scan) and initialize + get_usage probes (no model calls);
 // - three tiny `haiku` turns in a scratch git repo: a new session on the alias profile, a full-history fork onto the default profile
 //   and a summary handoff back to the alias profile;
+// - only with MUXCODE_LIVE_SONNET=1: two tiny Sonnet 5.5 turns (`--model sonnet`), one on the alias profile and one after a full-history
+//   fork onto the default profile, for what only a real Sonnet 5.5 turn settles (TF 3.4: its org-locked thinking across organisations).
+//   A profile whose settings.json has `"ultracode": true` runs its turn with ultracode, which MuxCode pairs with xhigh after the spawn
+//   while the message is on its way (ARCHITECTURE §5.8): dearer than tiny, so each turn's level and ultracode go to diagnostics.json and a
+//   shape-only line says when a turn ran with it;
 // - at the end it deletes exactly what those turns created: `<profile>/projects/<slug of the scratch cwd>` plus
 //   `file-history/<sid>`, `session-env/<sid>` and `tasks/<sid>` of the scratch session ids, in each imported profile.
 //   The slug dir must not exist before the run, so nothing that predates the run is ever deleted.
@@ -15,6 +20,7 @@
 // Options (env):
 // - MUXCODE_LIVE_CWD      scratch project dir (created, `git init`). Default: a new temp dir. Must be empty or a previous scratch dir.
 // - MUXCODE_LIVE_LOG_DIR  writes diagnostics.json there (it holds real paths and account data: keep it outside the repo).
+// - MUXCODE_LIVE_SONNET   `1` runs the Sonnet 5.5 case (f); without it that case is skipped and its facts stay unverified.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -23,16 +29,26 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
-import type { Account, Conversation, LiveSessionState, ScanCandidate, ScanResult } from '@shared/models';
+import type { Account, Conversation, LiveSessionState, Project, ScanCandidate, ScanResult } from '@shared/models';
 import { probeAccount } from '../../src/main/claude/probe';
 import { fakeSecretCrypto } from '../setup/fakeSecrets';
 import { fakeBrowserBindings } from '../setup/fakeBrowserBindings';
 import { createServices, type ElectronBindings, type Services } from '../../src/main/services';
 import { projectSlug } from '../../src/main/sessions/jsonl';
 import { snapshotFromGetUsage } from '../../src/main/usage/UsageMonitor';
+import { runConfig, runConfigNote } from './sessionDiag';
+import { attachmentCount, forkTurnAttachments, forkTurnThinking, thinkingBlocks } from './transcriptDiag';
 
 const LIVE = process.env.MUXCODE_LIVE === '1';
+const SONNET = process.env.MUXCODE_LIVE_SONNET === '1';
 const MODEL = 'haiku';
+/** What the `sonnet` row runs on the pinned CLI 2.1.284 (TF 5.6). */
+const SONNET_5_5 = 'claude-sonnet-5-5';
+/**
+ * The title line of the warning 2.1.284 adds when a Sonnet 5.5 session's thinking came from another organisation (TF 3.4): the body
+ * follows a newline, so the warning is matched on this line alone.
+ */
+const ORG_THINKING_WARNING = "Claude can't use thinking from another organization";
 const CODEWORD = 'PAPAYA-42';
 const TURN_TIMEOUT_MS = 150_000;
 const SCRATCH_MARKER = '.muxcode-live-scratch';
@@ -57,6 +73,7 @@ let scan: ScanResult;
 let personal: Account;       // default profile (configDir null)
 let aliased: Account;        // the first ready CLAUDE_CONFIG_DIR profile launched by a shell alias
 let conv: Conversation;
+let project: Project;
 const sessionIds = new Set<string>();
 const profileDirs = new Set<string>();       // absolute profile dirs whose scratch slug this run owns
 let listingsBefore: Record<string, Record<string, string[]>> = {};
@@ -338,6 +355,9 @@ describe.skipIf(!LIVE)('live: the real Claude setup of this machine', () => {
       expect(snapshot.windows.length).toBeGreaterThan(0);
       expect(snapshot.windows.some((w) => (w.key === 'five_hour' || w.key === 'seven_day') && typeof w.usedPct === 'number')).toBe(true);
       expect(r.models?.some((m) => m.value === MODEL)).toBe(true);
+      // CLI 2.1.284 runs Sonnet 5.5 as the `sonnet` row (TF 5.6): the row says so on every account that lists it.
+      const sonnetRow = r.models?.find((m) => m.value === 'sonnet');
+      if (sonnetRow) expect(sonnetRow.resolvedModel).toBe(SONNET_5_5);
 
       // The service path (UsageMonitor -> probeAccount -> AccountService.applyProbeResult) fills usage state and models.
       const states = await timed(`usage.refresh:${a.alias}`, () => api.usage.refresh(a.id));
@@ -348,7 +368,8 @@ describe.skipIf(!LIVE)('live: the real Claude setup of this machine', () => {
       expect(account.models?.some((m) => m.value === MODEL)).toBe(true);
       expect(account.identity.email ?? '').toMatch(/@/);
       out.push({
-        alias: a.alias, probeMs: r.durationMs, models: r.models?.map((m) => m.value), subscriptionType: r.account?.subscriptionType,
+        alias: a.alias, probeMs: r.durationMs, models: r.models?.map((m) => ({ value: m.value, resolvedModel: m.resolvedModel ?? null })),
+        subscriptionType: r.account?.subscriptionType,
         windows: snapshot.windows.map((w) => ({ key: w.key, label: w.label, usedPct: w.usedPct, resets: w.resetsAt !== null })),
       });
     }
@@ -360,7 +381,7 @@ describe.skipIf(!LIVE)('live: the real Claude setup of this machine', () => {
   });
 
   it(`c) a haiku session on the alias profile remembers ${CODEWORD}`, async () => {
-    const project = await api.projects.add(scratch);
+    project = await api.projects.add(scratch);
     expect(project.path).toBe(realScratch);
     conv = await api.conversations.create(project.id, { accountId: aliased.id, model: MODEL, permissionMode: 'default' });
     const before = turnResultIds(conv.id);
@@ -456,7 +477,67 @@ describe.skipIf(!LIVE)('live: the real Claude setup of this machine', () => {
     expect(activity.filter((e) => e.kind === 'account_switched')).toHaveLength(2);
   });
 
-  it('f) cleanup removes the scratch slug dirs and session entries from both real profiles and the temp app data', async () => {
+  // Only a real Sonnet 5.5 turn settles these (TF 3.4, 5.6): the resolved id a session reports, and what a switch to the other profile does
+  // to its thinking, which 2.1.284 treats as tied to the organisation (`org_locked_thinking`). The fork's turn must reply either way; what
+  // happened to the thinking is recorded in diagnostics.json (diag.sonnet) rather than asserted, since it depends on the two accounts'
+  // organisations and a server gate. Opt-in (MUXCODE_LIVE_SONNET=1): it costs two small Sonnet 5.5 turns, at xhigh with ultracode on a
+  // profile whose settings file turns it on — so the level and ultracode each turn ran at are recorded beside its thinking.
+  it.skipIf(!SONNET)('f) Sonnet 5.5: the `sonnet` row runs claude-sonnet-5-5, and its turn forked onto the default profile replies', async () => {
+    expect(aliased.models?.find((m) => m.value === 'sonnet')?.resolvedModel).toBe(SONNET_5_5);
+    const sonnet = await api.conversations.create(project.id, { accountId: aliased.id, model: 'sonnet', permissionMode: 'default' });
+    const before = turnResultIds(sonnet.id);
+    await timed('sonnet:send+reply', async () => {
+      await api.conversations.send(sonnet.id, 'What is 17 times 23? Work it out step by step, then reply with just the number.');
+      await waitForTurn(sonnet.id, before, 'the Sonnet 5.5 turn');
+    });
+    const first = await api.conversations.open(sonnet.id);
+    recordSessionIds(first.conversation);
+    expect(first.live.model ?? '').toMatch(/^claude-sonnet-5-5\b/);   // system/init names the id the alias runs
+    expect(first.conversation.model).toBe('sonnet');                   // the stored choice keeps the alias
+    const source = first.conversation.segments[0]!;
+
+    const preview = await api.conversations.previewSwitch(sonnet.id, personal.id);
+    const beforeFork = turnResultIds(sonnet.id);
+    await timed('sonnet:full_history+reply', async () => {
+      await api.conversations.continueOn(sonnet.id, personal.id, {
+        mode: 'full_history', message: 'Add 1 to that number. Reply with just the result.', ...(preview.crossesOrgBoundary ? { acknowledgeCrossOrg: true } : {}),
+      });
+      await waitForTurn(sonnet.id, beforeFork, 'the forked Sonnet 5.5 turn');
+    });
+    const opened = await api.conversations.open(sonnet.id);
+    recordSessionIds(opened.conversation);
+    const target = opened.conversation.segments[1]!;
+    expect(target).toMatchObject({ accountId: personal.id, handoffMode: 'full_history' });
+    const reply = assistantText(opened.items, target.index);
+    expect(reply).toMatch(/\S/);
+    expect(opened.items.some((i) => i.kind === 'turn_result' && i.segmentIndex === target.index && !i.isError)).toBe(true);
+    const notes = opened.items.filter((i) => i.kind === 'system_note' && i.segmentIndex === target.index).map((i) => (i.kind === 'system_note' ? i.text : ''));
+    // What each process ran at by the end of its turn (get_settings as MuxCode read it back): a thinking count means little without it.
+    const sourceRun = runConfig(first.live, first.conversation);
+    const forkRun = runConfig(opened.live, opened.conversation);
+    for (const [label, run] of [['sonnet:source', sourceRun], ['sonnet:fork', forkRun]] as const) {
+      const note = runConfigNote(label, run);
+      if (note) console.log(note);
+    }
+    diag.sonnet = {
+      model: first.live.model, forkModel: opened.live.model, crossesOrgBoundary: preview.crossesOrgBoundary, sourceRun, forkRun,
+      // The fork's transcript starts with a copy of the source chain, thinking and chain attachments included (TF 3.4): only the forked
+      // turn's own records say whether it had thinking after the switch, recorded a new organisation or stripped thinking.
+      sourceThinking: thinkingBlocks(source.transcriptPath), forkTurnThinking: forkTurnThinking(source.transcriptPath, target.transcriptPath),
+      credentialOrg: {
+        source: attachmentCount(source.transcriptPath, 'credential_org'),
+        forkTurn: forkTurnAttachments(source.transcriptPath, target.transcriptPath, 'credential_org'),
+      },
+      thinkingStripped: {
+        source: attachmentCount(source.transcriptPath, 'thinking_stripped'),
+        forkTurn: forkTurnAttachments(source.transcriptPath, target.transcriptPath, 'thinking_stripped'),
+      },
+      orgThinkingWarning: notes.some((t) => t.includes(ORG_THINKING_WARNING)),
+      replies: [assistantText(first.items, source.index), reply], cacheCreationTokens: target.firstTurnCacheCreationTokens ?? null,
+    };
+  });
+
+  it('g) cleanup removes the scratch slug dirs and session entries from both real profiles and the temp app data', async () => {
     const result = await timed('cleanup', () => cleanup()) as { removed: string[]; leftovers: string[]; errors: string[]; userDataRemoved: boolean };
     expect(result.errors).toEqual([]);
     expect(sessionIds.size).toBeGreaterThanOrEqual(3);

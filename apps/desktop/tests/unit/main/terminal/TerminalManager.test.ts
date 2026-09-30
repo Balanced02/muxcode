@@ -61,8 +61,9 @@ function baseEnv(extra: Record<string, string | undefined> = {}): Record<string,
     ...extra,
   };
 }
+// CLAUDE_CODE_STARTUP_FAILURE_RESULTS is not inherited (the bait has none): buildChildEnv sets it for the CLI, and a terminal drops it.
 const BAIT_KEYS = ['ANTHROPIC_API_KEY', 'CLAUDECODE', 'CLAUDE_CODE_RETRY_WATCHDOG', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP',
-  'AI_AGENT', 'NODE_OPTIONS', 'TERM_PROGRAM', 'ELECTRON_RUN_AS_NODE', 'PWD', 'COLUMNS'];
+  'CLAUDE_CODE_STARTUP_FAILURE_RESULTS', 'AI_AGENT', 'NODE_OPTIONS', 'TERM_PROGRAM', 'ELECTRON_RUN_AS_NODE', 'PWD', 'COLUMNS'];
 
 interface Harness {
   tm: TerminalManager;

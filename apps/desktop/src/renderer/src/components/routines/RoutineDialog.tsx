@@ -12,6 +12,7 @@ import { DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
 import { describeSchedule, nextRunAfter, scheduleError, type RoutineInput, type RoutineSchedule, type RoutineView } from '@shared/routines';
 import { api, errorMessage } from '../../lib/api';
 import { formatResetTime, tildify } from '../../lib/format';
+import { listedModelValue } from '@shared/modelNames';
 import { modelOptionName } from '../../lib/models';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
@@ -113,6 +114,9 @@ export function RoutineDialog({ open, routine, onClose }: RoutineDialogProps) {
   const schedule = useMemo(() => (form ? scheduleOf(form) : undefined), [form]);
   const problem = schedule ? scheduleError(schedule) : undefined;
   const account = accounts.find((a) => a.id === form?.accountId);
+  // The row the stored model is, as every other model surface names it (@shared/modelNames): a routine saved as `opus[1m]` before CLI
+  // 2.1.283 renamed that row shows as "Opus", not as a raw "opus[1m]" beside it. A model the list lacks is its own option, as typed.
+  const shownModel = !form || form.model === ACCOUNT_DEFAULT_MODEL ? ACCOUNT_DEFAULT_MODEL : listedModelValue(account?.models, form.model);
   const next = schedule && !problem ? nextRunAfter(schedule, Date.now()) : undefined;
 
   if (!form || !schedule) return null;
@@ -232,12 +236,13 @@ export function RoutineDialog({ open, routine, onClose }: RoutineDialogProps) {
             />
             <Select
               label="Model"
-              value={form.model}
-              onValueChange={(v) => set({ model: v })}
+              value={shownModel}
+              // Picking the row a stored model already shows keeps the stored string: it is what --model gets (§5.17).
+              onValueChange={(v) => { if (v !== shownModel) set({ model: v }); }}
               options={[
                 { value: ACCOUNT_DEFAULT_MODEL, label: 'Account default', textValue: 'Account default' },
                 ...(account?.models ?? []).filter((m) => m.value !== 'default').map((m) => ({ value: m.value, label: modelOptionName(m), textValue: modelOptionName(m) })),
-                ...(form.model !== ACCOUNT_DEFAULT_MODEL && !account?.models?.some((m) => m.value === form.model) ? [{ value: form.model, label: form.model }] : []),
+                ...(shownModel !== ACCOUNT_DEFAULT_MODEL && !account?.models?.some((m) => m.value === shownModel) ? [{ value: form.model, label: form.model }] : []),
               ]}
             />
             <Select

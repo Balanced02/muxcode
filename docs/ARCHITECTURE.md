@@ -31,7 +31,9 @@ conversation hits a usage limit, the user picks another account and the conversa
    (personal ↔ organization account, or different `organizationUuid`) needs an explicit confirmation, and a project can restrict which accounts may run it.
 8. **Tests never touch real profiles.** Unit and E2E tests use a temp `HOME` (`MUXCODE_HOME`), a temp userData dir (`MUXCODE_USER_DATA`), a fake
    keychain and the fake CLI (`MUXCODE_CLAUDE_BIN=tests/fixtures/fake-claude.mjs`). Live tests are opt-in (`MUXCODE_LIVE=1`), use
-   `--model haiku`, run in a scratch cwd and delete the scratch slug dirs they create.
+   `--model haiku`, run in a scratch cwd and delete the scratch slug dirs they create. The visible-Chrome one
+   (`tests/live/browserHeadful.test.ts`, no account) takes the focus when a dialog raises Chrome, so it also needs
+   `MUXCODE_LIVE_HEADFUL=1` and the owner at the Mac: `npm run test:live` skips it.
 
 9. **Public repo, no personal data.** Code, mocks, fixtures, tests, docs, screenshots and design files must never contain real names, emails,
    organisation names, account or org UUIDs, machine paths (`/Users/<real name>`), keychain hashes of real paths, or real project names.
@@ -52,7 +54,7 @@ conversation hits a usage limit, the user picks another account and the conversa
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`), three + `@react-three/fiber` (the Agents tab's Office view, a lazy chunk loaded on first use, §6; React is pinned to 19.3.0 for it, BUILD-NOTES §1).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit` in the renderer, and `@xterm/headless` with `@xterm/addon-serialize` in main (the mirror a window takes a terminal over from, §5.9).
-- CLI: `@anthropic-ai/claude-agent-sdk@0.3.280` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.280) and the types.
+- CLI: `@anthropic-ai/claude-agent-sdk@0.3.284` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.284, the first that knows Sonnet 5.5) and the types.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
 - Packaging: electron-builder, mac arm64 dmg, signed ad hoc or with a local identity after packing (`apps/desktop/build/sign.cjs`) and not notarized (personal use). `node-pty` and the claude binary are `asarUnpack`ed. The packed Electron's fuses are flipped before the first signature (`build/fuses.cjs`: RunAsNode, NODE_OPTIONS and `--inspect` off; asar integrity, app.asar only and cookie encryption on; §5.21) and read back; the dev and E2E Electron is stock.
@@ -276,6 +278,17 @@ export type AccountOrigin =
 export type AccountStatus =
   | 'ready' | 'needs_signin' | 'plaintext_credentials' | 'subscription_overridden' | 'duplicate' | 'error';
 
+// One entry of an account's CLI model list (initialize `models[]` / list_models, an SDK ModelInfo subset; mapped by probe.ts
+// modelsFromList). `resolvedModel` is the id the row runs today — on CLI 2.1.284 `sonnet` → claude-sonnet-5-5, `default` / `opus` →
+// claude-opus-5-5 (TF 5.6) — which is what a live session's system/init names; an alias row's version lives there and in `description`,
+// never in `value` or `displayName`. Effort fields are absent when unknown.
+export interface AccountModel {
+  value: string; displayName?: string; description?: string; resolvedModel?: string;
+  supportsEffort?: boolean;               // false: the model takes no effort level (e.g. Haiku)
+  supportedEffortLevels?: EffortLevel[];  // the levels the model accepts
+  supportsAdaptiveThinking?: boolean;
+}
+
 export interface AccountFlags {
   plaintextCredentials: boolean;   // <dir>/.credentials.json exists
   apiKeyOverride: boolean;         // settings.json apiKeyHelper or env.ANTHROPIC_*
@@ -297,7 +310,8 @@ export interface Account {
   statusDetail?: string;
   flags: AccountFlags;
   tierWeight: number;              // ranking weight, default 1
-  models?: { value: string; displayName?: string; description?: string }[];  // from initialize probe
+  models?: AccountModel[];         // from the initialize probe, merged with list_models (§5.5)
+  modelsCliVersion?: string;       // BinaryInfo.version of the claude that listed `models` (AccountService stamps every probe and live initialize); a live session's initialize merges the known catalog only when it matches (§5.5 modelsForInitialize)
   slashCommands?: SlashCommandInfo[];   // the probe's initialize.commands (neutral folder: built-ins, user/plugin commands, skills); only a probe sets it, never a live session's initialize (§5.5). The composer's "/" menu falls back to it when no project list is known (§5.8)
   addedAt: number;
   lastCheckedAt?: number;
@@ -937,7 +951,8 @@ export const MAX_RESULT_IMAGES: number;                                    // 20
 export function createTranscriptState(o?: { images?: ToolImageSink }): TranscriptState;
 // live stream frames (assistant/user/stream_event/result/system/*/rate_limit_event are passed through; unknown ignored)
 export function applyFrame(s: TranscriptState, frame: unknown, ctx: { segmentIndex: number; now: number }): ChatItem[]; // returns changed items
-// JSONL transcript records (compact JSON objects already parsed); skips metadata/attachment records; hides isMeta/synthetic
+// JSONL transcript records (compact JSON objects already parsed); skips metadata/attachment records (but a queued prompt and a hook's
+// message or stop); hides isMeta/synthetic (but the continuation prompt and a Stop hook's feedback)
 export function applyRecord(s: TranscriptState, record: unknown, ctx: { segmentIndex: number }): ChatItem[];
 export function itemsFromRecords(records: unknown[], ctx: { segmentIndex: number }, o?: { images?: ToolImageSink }): ChatItem[];
 // A tool_result's base64 `image` blocks go through the sink (in order, at most MAX_RESULT_IMAGES) into `ToolResultView.images`; the text
@@ -980,12 +995,32 @@ Rules:
   The reducer has no account, so it never creates `limit` items: SessionManager adds them from `classify` (§5.8 limit handling).
 - `result` → `turn_result` (`durationMs` = `duration_ms`, `costUsd` = cumulative `total_cost_usd`); an error result with non-empty `errors[]` also adds an error note.
   `system/api_retry` → one `warn` note per turn, updated by later attempts. `system/compact_boundary` (frames and records, even `isMeta`) → divider with `preTokens`.
-  `system/local_command_output` → `info` note. A local slash command's output (TF 5.6) — a replayed user frame or a user / `system/local_command`
-  record holding `<local-command-stdout>` or `<local-command-stderr>` — becomes an `info` note with `markdown: true` (rendered with the
-  Markdown component) and terminal colour codes stripped; when a
-  turn's `result` has `num_turns: 0` and non-empty `result` text but no such note came first, that text becomes the note (`<result id>:output`).
+  `system/local_command_output` → `info` note. A local slash command's output (TF 5.6) — live, the `assistant` frame of model `<synthetic>`
+  that CLI 2.1.280 and 2.1.284 send, read by its `local_command_source` (never as assistant text) and keyed by its uuid, which is the output
+  record's; an older CLI's replayed user frame; on reload a user / `system/local_command` record holding `<local-command-stdout>` or
+  `<local-command-stderr>` — becomes an `info` note with `markdown: true` (rendered with the Markdown component) and terminal colour codes
+  stripped; when a turn's `result` has `num_turns: 0` and non-empty `result` text but no such note came first, that text becomes the note
+  (`<result id>:output`). An unknown `/x` is no command: the CLI sends it to the model, so it is a user item and an ordinary reply — while
+  2.1.284's server kill switch `tengu_polished_quill_killswitch` is off, its default (TF 5.6). With it on, the CLI answers "Unknown command:
+  /x[. Did you mean /y?]" itself, as the same `<synthetic>` output frame marked `local_command_outcome: {kind: 'unknown'}`, which is one
+  info note like any local command's output, and no model turn. A command that did not run (that one, or a terminal-only `/theme`) is
+  recorded as two `system/local_command` records and no user record: the plain typed line `/x[ args]` — on reload a **user item**, what
+  MuxCode drew live when it sent it — and the output with `commandOutcome` (a note).
+- Hooks and CLI warnings (TF 5.3; shapes as 2.1.280–2.1.284 send them). `system/informational` (main thread; frames, and its `system`
+  record with the same uuid) is a note: `warning` and `suggestion` → `warn`, `notice` → `info`, `info` → nothing. It carries a
+  UserPromptSubmit hook's block ("UserPromptSubmit operation blocked by hook:\n<reason>", `prevent_continuation`), a hook's
+  `systemMessage` ("<Event>[:<Tool>] says: <message>", `notice`) and the CLI's own warnings (a working directory that vanished mid-session,
+  2.1.284). A blocked prompt's turn ends with a `num_turns: 0` result carrying the same text, which then adds no `:output` note; live the
+  "\n\nOriginal prompt: …" tail is cut (MuxCode drew the prompt when it sent it), while on reload it stays (the CLI keeps no record of the
+  prompt). A Stop hook's block reaches Claude as a synthetic user frame "Stop hook feedback:\n<reason>" (an `isMeta` record with the same
+  uuid on reload): a `warn` note, never a user item; the `system/notification` `stop-hook-error` beside it ("… · ctrl+o to see") is not
+  shown. A hook's `continue: false` shows on the wire only as `result.terminal_reason` — `hook_stopped` → `warn` "A hook stopped Claude.",
+  `stop_hook_prevented` → `info` "A Stop hook stopped Claude from continuing." (id `<result id>:stopped`) — and on reload the
+  `hook_stopped_continuation` attachment names the hook and its stopReason ("<hookName> hook stopped Claude: <message>"; `info` for a Stop
+  hook, else `warn`). A `hook_system_message` attachment is a live notice's record ("<hookName> says: <content>", same uuid).
+  `hook_blocking_error` attachments are not shown (a Stop block's reason is the feedback note already; a PostToolUse block only told Claude).
   Other system subtypes, `rate_limit_event`, control frames and unknown types are ignored.
-- Only human text becomes a `user` item. `isMeta` records, compact summaries, `origin.kind` other than `human` (task notifications, peers), `<system-reminder>` /
+- Only human text becomes a `user` item. `isMeta` records (but for the two above and below), compact summaries, `origin.kind` other than `human` (task notifications, peers), `<system-reminder>` /
   `<task-notification>` / `<local-command-caveat>` wrappers, and `tool_result`-only user records are skipped. A `<command-name>` wrapper (user record or
   `system/local_command`) becomes a compact `info` note ("/model sonnet"), `<bash-input>` becomes "! cmd", and "[Request interrupted by user…]" becomes
   "Interrupted by user". A prompt queued mid-turn exists only as an `attachment` `queued_command` (`commandMode: 'prompt'`) and becomes a `user` item.
@@ -1419,7 +1454,10 @@ Types only (`import type` from the SDK, nothing bundled). Decode leniently: ever
   `ControlResponseFrame<T>`, `ControlCancelRequestFrame`, `KeepAliveFrame`, `HostControlRequest` (initialize without `systemPrompt`, interrupt,
   set_permission_mode, set_model, get_usage, get_context_usage, rename_session `{title, source?, session_id?}`, mcp_status), `InitializeResponse`,
   `CanUseToolRequest`, `CanUseToolResponse`, `RateLimitInfoWire` (`SDKRateLimitInfo` + `unifiedWindows`, `rateLimitGraceActive`), `RateLimitEventFrame`,
-  `SystemInitFrame` (`session_id`, `cwd`, `model?`, `permissionMode?`, `mcp_servers?: {name, status}[]`, `claude_code_version?`, `apiKeySource?`, `memory_paths?`; TF 5.3).
+  `SystemInitFrame` (`session_id`, `cwd`, `model?`, `permissionMode?`, `mcp_servers?: {name, status}[]`, `claude_code_version?`, `apiKeySource?`, `memory_paths?`,
+  `view_mode?` (2.1.284; MuxCode refuses `/focus`, so `'default'`); TF 5.3), `GetSettingsResponse` (`applied?: { model?, effort?, ultracode?,
+  ultracodeRequested?, ultracodeAvailable? }` — the last two new in 2.1.284 and, like `ultracode`, not in sdk.d.ts; TF 5.10 —, and
+  `errors?: SDKSettingsParseError[]`, the settings files the CLI skipped, absent when every file loaded; TF 5.6).
 
 ### 4c. Remote control over IPC (`shared/models.ts`, the `remote` group)
 
@@ -1539,7 +1577,7 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
 export function sanitizePath(path: string | undefined): string;   // ensure /usr/bin before others; add ~/.local/bin, /opt/homebrew/bin
 ```
 Implemented behaviour (additive exports: `assertValidConfigDir(configDir, home)`, `sanitizePathFor(path, home)`, `DROPPED_KEY_RE`,
-`DROPPED_KEYS`, `LOGIN_DROPPED_KEYS`, `CLIENT_APP`; `runShellEnvCapture({ shell?, timeoutMs?, env? })`, `parseMarkedEnv`,
+`DROPPED_KEYS`, `LOGIN_DROPPED_KEYS`, `CLIENT_APP`, `STARTUP_FAILURE_RESULTS_ENV`, `CLI_ONLY_KEYS`; `runShellEnvCapture({ shell?, timeoutMs?, env? })`, `parseMarkedEnv`,
 `resetLoginShellEnvCache`):
 - **shellEnv:** `$SHELL` (else the user-database shell, else `/bin/zsh`) `-lic` in its own process group; the start/end markers are random
   and assembled by `printf` at run time; only the bytes between them are parsed; it finishes as soon as the end marker arrives (a background
@@ -1549,6 +1587,11 @@ Implemented behaviour (additive exports: `assertValidConfigDir(configDir, home)`
   output without both markers gives up early. A `timeoutMs` of NaN means the default; values beyond `setTimeout`'s range are capped.
 - **buildChildEnv:** `HOME` = `opts.home` ?? `MUXCODE_HOME` ?? `base.HOME` ?? `os.homedir()` (empty counts as unset); `USER` = `opts.user` ??
   `base.USER` ?? `process.env.USER` ?? `os.userInfo().username`. `CLAUDE_AGENT_SDK_CLIENT_APP=muxcode/<package.json version>`.
+  `CLAUDE_CODE_STARTUP_FAILURE_RESULTS=1` (TF 5.15): a stream-json CLI that cannot start then writes one zeroed `result` naming why
+  (`startup_failure_reason`) before it exits, which `claude/startupFailure.ts` puts in plain words (§5.8 start failures, §5.5 the probe's
+  error, the handoff one-shot); it changes nothing for a CLI that starts, nor outside stream-json. `CLI_ONLY_KEYS` (`CLAUDE_CODE_ENTRYPOINT`,
+  `CLAUDE_AGENT_SDK_CLIENT_APP`, `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`) are the keys set for the CLI only: git, the computer helper and both
+  terminal kinds drop them.
   `configDir` validation throws for `""`, a NUL byte, any path segment starting with `~` (so `com~apple~CloudDocs` stays valid), a relative
   path, a trailing `/`, and `<HOME>/.claude` (compared as given, and NFC + `//`, `/./`, `/../` normalised, so `<HOME>//.claude` is rejected
   too). `extra` is applied last but may not contain `CLAUDE_CONFIG_DIR` (throws).
@@ -1664,11 +1707,11 @@ Implemented behaviour (additive: `trySend(frame): boolean`, `stderrTail(): strin
 export interface ProbeResult {
   ok: boolean; durationMs: number; error?: string;
   account?: { email?: string; organization?: string; subscriptionType?: string; apiProvider?: string };
-  models?: { value: string; displayName?: string; description?: string }[];
+  models?: AccountModel[];        // modelsFromList: value, resolvedModel, displayName, description, effort fields
   usage?: GetUsageResponse;
 }
-export async function probeAccount(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
-  cwd: string; usage: boolean; timeoutMs?: number; tracker?: ProbeTracker }): Promise<ProbeResult>;
+export async function probeAccount(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+  baseEnv: Record<string, string | undefined>; cwd: string; usage: boolean; timeoutMs?: number; tracker?: ProbeTracker }): Promise<ProbeResult>;
 // spawn(probeArgs) -> initialize -> (get_usage {skip_behaviors:true}) -> closeInput -> wait exit (kill after 3 s)
 export class ProbeTracker {            // the probes one service graph has running (services.ts: usage, AccountService, ProjectCommands)
   get closed(): boolean; get size(): number; add(p: ClaudeProcess): void; delete(p: ClaudeProcess): void;
@@ -1677,7 +1720,9 @@ export class ProbeTracker {            // the probes one service graph has runni
 ```
 Implemented behaviour (additive: `accountFromInitialize`, `modelsFromInitialize`, `DEFAULT_PROBE_TIMEOUT_MS` 20 s, `PROBE_EXIT_GRACE_MS` 3 s):
 env = `buildChildEnv(baseEnv, { configDir })`; `initialize` is sent with no payload. Never throws: an invalid `configDir`, a spawn failure, an
-early exit (the error names the exit code and the last stderr line), or the overall timeout (the process is SIGKILLed) give `ok: false`.
+early exit (the error names the exit code and the last stderr line, or — when the CLI wrote a start-up failure's `result` first, TF 5.15 —
+`startupFailureMessage`, the same plain words as a session's, §5.8, with the optional `binarySource` naming where the binary came from —
+the kill switch's advice depends on it), or the overall timeout (the process is SIGKILLed) give `ok: false`.
 When `initialize` succeeded but `get_usage` failed, `account`/`models` are kept and `ok` is false. After success stdin is closed;
 `waitForExit(3000)` sends SIGTERM at 3 s and SIGKILL 2 s later. `timeoutMs` NaN means the default; `Infinity` (or > 2^31-1 ms) means no
 overall timeout. With a `tracker` the running process is registered until it has exited; `tracker.close()` (the quit, once it can no
@@ -1692,7 +1737,13 @@ description / effort fields). It is best-effort: if `list_models` errors or is u
 throws. So `Account.models` becomes the full selectable catalog wherever the CLI offers one (for a LOCAL session `list_models` may just echo
 `initialize.models`; TF 5.6). The merge helper is exported (`mergeModels(base, extra)`) because a live session's `initialize` (§5.8
 `onInitialize`, which carries no `list_models` entries) is merged INTO the account's known catalog the same way rather than replacing it, so
-starting a session never drops a `list_models`-only model; the next probe replaces the whole catalog again.
+starting a session never drops a `list_models`-only model; the next probe replaces the whole catalog again. That merge is
+`modelsForInitialize(init, account, binary.version)`, and it takes the known catalog only when the same CLI version listed it
+(`Account.modelsCliVersion`, which `AccountService` stamps with `BinaryInfo.version` whenever it stores models): a catalog persisted before
+an update, or before Settings › Claude Code › Binary changed, is replaced whole. Merged, it would keep every row the old version had and
+the new one renamed or dropped — 2.1.280's `opus[1m]` "Opus (1M context)" beside 2.1.284's `opus` (TF 5.6), naming a stored `opus[1m]` by
+the stale row — for as long as the account stays active, since an active account is never polled (TF 4.7). A version that is not known on
+either side counts as another version.
 
 **Slash commands (TF 5.6).** The probe also maps `initialize.commands` with `commandsFromList` (lenient: names without "/", empty hints and bad
 aliases dropped) into `ProbeResult.commands`, which `AccountService.applyProbeResult` stores as `Account.slashCommands`. Only a probe carries it:
@@ -1702,8 +1753,8 @@ a live session's `initialize` (`onInitialize`) lists that project's commands too
 started IN the project also runs its hooks, plugins and MCP servers. So the "/" menu of a session without a running process uses:
 ```ts
 export interface CommandsProbeResult { ok: boolean; durationMs: number; error?: string; commands?: SlashCommandInfo[] }
-export async function probeCommands(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
-  cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: ProbeTracker }): Promise<CommandsProbeResult>;
+export async function probeCommands(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+  baseEnv: Record<string, string | undefined>; cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: ProbeTracker }): Promise<CommandsProbeResult>;
 // spawn(commandsProbeArgs({ addDirs })) in the neutral probe folder -> initialize -> closeInput -> wait exit (kill after 3 s)
 ```
 The same process handling as `probeAccount` (shared runner: env, 20 s overall timeout, 3 s exit grace, the tracker, never throws, redacted errors). The
@@ -2151,8 +2202,9 @@ export interface SessionManagerOptions {
   regenerate?: typeof regenerateWithClaude;                                  // injectable for tests
   onInitialize?: (accountId: string, init: InitializeResponse) => void;      // additive (E2E journeys): a live session's initialize
   // (account + model list); services.ts merges it with accounts.applyProbeResult, so an account that was active before its first probe
-  // (active accounts are not polled, TF 4.7) still gets Account.models. Its models are mergeModels(initialize, known catalog) (§5.5), so
-  // the list_models-only models of the last probe survive a session start
+  // (active accounts are not polled, TF 4.7) still gets Account.models. Its models are modelsForInitialize(initialize, account,
+  // binary.version) (§5.5): the known catalog is merged in when the same CLI version listed it, so the list_models-only models of the
+  // last probe survive a session start, and replaced when another version did
   toolImages?: ToolImageSink;                                                // Tool images below: services.ts passes ToolImageStore.put
 }
 export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent: session.items/state, conversation.updated, summaries.changed, notice)
@@ -2428,15 +2480,28 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   suggestions", nothing is answered and the request stays pending. Only a checked `setMode` entry changes `permissionMode`; it is stored on
   the conversation like `setPermissionMode` (without a second control request), so a resume, `continueOn` and a Claude terminal start in
   it. The mock rejects the same.
+- **Settings the CLI skipped (TF 5.6, 8.1).** A settings file the CLI cannot validate is dropped whole and silently; `get_settings.errors`
+  (`[{file, path, message}]`, no key when all loaded; typed in `GetSettingsResponse`) is the one place that says so. Every get_settings
+  MuxCode sends (after each spawn, and around effort and ultracode changes) goes through `getSettings(live, proc)`, which hands its errors
+  to `noteSkippedSettings`: each skipped file becomes one `warn` system note in the transcript (`claude/settingsErrors.ts`
+  `settingsSkippedNotes`), naming the file under `~` and the keys that failed — "Claude Code didn't load ~/.claude-work/settings.json: its
+  `attribution` setting isn't valid for this version of Claude Code, so none of that file's settings apply to this session.", or for a
+  `path` of `''` "…: it isn't a valid settings file (JSON, one object)…" — never the CLI's message, which often misleads. Once per
+  conversation, file and key while MuxCode runs (`Live.settingsWarned`), not per process.
 - **Effort & ultracode (§5.8; `apply_flag_settings`, TF 5.10, DESIGN §5 · §6.1).** Both are session flags carried on the conversation and
   re-applied on every spawn; `ConversationStore.ConversationPatch` carries `effort` and `ultracode`.
   - `setEffort(id, effort)` stores `Conversation.effort` (null = the model's default); when a process is live, `syncEffort` clamps the level
     to what the model accepts (`shared/effort.ts`) and sends `apply_flag_settings { settings: { effortLevel } }` (null resets it), then
     `get_settings` reads `applied.effort` back into `live.state.effort.applied` (org caps, model downgrades; unknown when the CLI omits it).
-    The two flags are **coupled in the CLI** (TF 5.10, verified on 2.1.280): that request also turns ultracode OFF for every level but
-    `'xhigh'`, `null` (the model's default) included. **`syncEffort` follows that truth rather than leaving it stale.** When a request is
-    actually sent (a changed level, or `force`) *and* ultracode was on — `live.state.ultracode.requested` or the stored
-    `Conversation.ultracode` — a level other than `'xhigh'` clears `live.state.ultracode.requested`, and (for an explicit pick, `force`)
+    The two flags are **coupled in the CLI** (TF 5.10): on 2.1.284 an `effortLevel` sent without an `ultracode` key turns ultracode OFF
+    when it **moves the session's level** — `null` (the model's default) included — and leaves it when it names the level the session has.
+    MuxCode only ever turns ultracode on together with `'xhigh'` (below), so while it is on the level is xhigh and "moves" means every level
+    but `'xhigh'` — the same set 2.1.280 used. **`syncEffort` follows that truth rather than leaving it stale.** When a request is
+    actually sent (a changed level, or `force`) *and* ultracode was on — `live.state.ultracode.requested`, the stored
+    `Conversation.ultracode`, or the last readback's `live.state.ultracode.applied` (the owner's settings turn it on without MuxCode, and a
+    bare `conversations:setEffort` — its own channel, so any caller that did not plan an ordered pick — sends no ultracode-off step then) —
+    a level other than `'xhigh'` clears
+    `live.state.ultracode.requested`, and (for an explicit pick, `force`)
     the stored `Conversation.ultracode` with it, and the
     same `get_settings` that reads the applied level reads `applied.ultracode` beside it (`readAppliedEffort(live, proc, { ultracode })`,
     sharing `setAppliedUltracode` with `readAppliedUltracode`), so the pair costs **one** round-trip and the ordinary case — ultracode already
@@ -2447,29 +2512,62 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     CLI truth to follow yet, and the next spawn re-applies the stored pair.
     Only an **explicit pick** replaces the preference. `setModel` re-clamps the effort through the same `syncEffort` (no `force`), so moving a
     session that is running ultracode onto a model without `'xhigh'` sends the clamped level and the CLI drops the flag — the readback reports
-    that honestly — but `Conversation.ultracode` is left alone, so the next start brings it back and moving to a capable model again does not
-    cost the owner their choice. It is the model that cannot run ultracode, not a decision they made. That matches the **spawn** rule:
-    re-applying a stored preference onto an account that cannot run ultracode keeps it and only marks it inactive.
+    that honestly — but `Conversation.ultracode` is left alone, and moving to a capable model again does not cost the owner their choice: the
+    first model change onto a model that can run it (the `get_settings` read before the level, below, says `ultracodeAvailable`) sends the
+    pair `{ ultracode: true, effortLevel: 'xhigh' }`, not the bare `{ effortLevel: 'xhigh' }` its level re-clamps to, which moves the level
+    off the other model's and so leaves ultracode off (TF 5.10). Opus → Haiku → Sonnet 5.5 ends at Ultracode, as it does for the settings
+    file's ultracode, and so does a stored preference a Haiku start kept but could not apply. It is the model that cannot run ultracode, not
+    a decision they made. That matches the **spawn** rule: re-applying a stored preference onto an account that cannot run ultracode keeps
+    it and only marks it inactive; an account where no model can run it (workflows off) gets no pair from a model change either, and a CLI
+    that refuses the pair outright ("ultracode is not available") gets the level alone, the preference marked inactive.
   - `setUltracode(id, on)` mirrors it: it stores `Conversation.ultracode` (a plain boolean via `updateConversation`) and, on a live process,
-    `syncUltracode(live, on, { force: true })` sends `apply_flag_settings { settings: { ultracode: on ? true : null } }` — `null` turns
-    ultracode OFF while **keeping the current effort** (TF 5.10) — then reads `live.state.ultracode.applied` back from `get_settings`
-    (optimistically `= requested` when `get_settings` does not report `ultracode`); `emitState` follows. Turning it **on** is the other half of
-    the coupling: the CLI runs the session at xhigh whatever the level said, so the stored `Conversation.effort` moves to `'xhigh'` and the same
-    `get_settings` reads `applied.effort` back beside the flag (`readAppliedUltracode(live, proc, { effort: true })`, sharing `setAppliedEffort`
-    with `readAppliedEffort`) — again one round-trip, and again so a bare `conversations:setUltracode` cannot leave the record naming a level the
-    session is not running. A model **supports ultracode** iff it
-    is xhigh-capable (`supportedEffortLevels` includes `'xhigh'`, `shared/effort.ts supportsUltracode`).
-  - **Revert on unavailable:** when the `control_response` for `apply_flag_settings { ultracode: true }` is `subtype:"error"` whose text
-    matches "ultracode is not available" (code `ultracode_unavailable`, TF 5.10 — the account has workflows disabled or the model is not
-    xhigh-capable), `syncUltracode` REVERTS the stored `Conversation.ultracode` and `live.state.ultracode.requested` to the previous value
-    and emits a `warn` notice ("Ultracode needs workflows enabled and an xhigh-capable model on this account"); any other error rethrows.
+    `syncUltracode(live, on, { force: true })` sends **one** `apply_flag_settings`: on is `{ settings: { ultracode: true, effortLevel:
+    'xhigh' } }`, off is `{ settings: { ultracode: null } }` — `null` turns ultracode OFF while **keeping the current effort** (TF 5.10) —
+    then reads `live.state.ultracode.applied` back from `get_settings` (optimistically `= requested` when `get_settings` does not report
+    `ultracode`); `emitState` follows. In MuxCode ultracode is **xhigh + orchestration**, and since CLI 2.1.284 that pairing is MuxCode's:
+    a bare `{ ultracode: true }` keeps whatever level the session had (2.1.280 forced xhigh), and a request carrying both keys is the one
+    that gives xhigh + ultracode on either CLI (TF 5.10's matrix). So turning it **on** also moves the stored `Conversation.effort` to
+    `'xhigh'`, and the same `get_settings` reads `applied.effort` back beside the flag (`readAppliedUltracode(live, proc, { effort: true })`,
+    sharing `setAppliedEffort` with `readAppliedEffort`) — one round-trip, and a bare `conversations:setUltracode` (its own channel, a
+    REMOTE.md `allow` entry) ends with the record naming the level the session runs. A model **supports ultracode** iff it is xhigh-capable
+    (`supportedEffortLevels` includes `'xhigh'`, `shared/effort.ts supportsUltracode`); a live session's CLI says so itself in
+    `get_settings.applied.ultracodeAvailable` (2.1.284).
+  - **Revert on unavailable:** over stream-json the CLI never refuses ultracode — an unavailable `{ ultracode: true }` answers success and
+    stays off (TF 5.10; the "ultracode is not available" refusal is the Remote Control bridge's). So before turning it **on**, `syncUltracode`
+    reads `get_settings`; `applied.ultracodeAvailable: false` (workflows disabled, or a model that is not xhigh-capable) means **nothing is
+    sent** — the level is not moved to xhigh for nothing — and an explicit toggle (`force`) REVERTS the stored `Conversation.ultracode` and
+    `live.state.ultracode.requested` to the previous value and emits a `warn` notice ("Ultracode needs workflows enabled and an xhigh-capable
+    model on this account"), while re-applying the stored preference on a spawn keeps it and marks it inactive (`applied: false`, no
+    notice). A `control_response` error matching "ultracode is not available" (code `ultracode_unavailable`) is handled the same way, as a
+    lenient fallback; any other error rethrows.
   - **Carry across spawns:** ultracode is a session flag, not a launch argument, so every spawn re-applies it — after `initialize` the manager
     syncs model → effort → ultracode, calling `syncUltracode(live, conv.ultracode)` so a resume / `continueOn` / respawn (including a bypass
     respawn) restores it.
+  - **Ultracode the owner's settings turn on** (`"ultracode": true` in a settings file): a 2.1.284 session starts with it on at its own
+    level — the model's default, medium on Sonnet 5.5 — where 2.1.280 also raised the level to xhigh (TF 5.10). The pill would then read
+    "Ultracode" over a session running medium. So after the spawn's readback, `alignSettingsUltracode` brings ultracode MuxCode did not
+    send (`requested` false, `applied` true) into MuxCode's pairing with one `{ ultracode: true, effortLevel: 'xhigh' }` (then `requested`
+    true, and one `get_settings` reads both back), unless the level is xhigh already. Nothing is stored: the preference is the settings
+    file's, so a level picked later turns it off for that process only (`syncEffort` reads it back) and the next start pairs it again, as
+    2.1.280 did. The pairing is marked on the live entry (`Live.settingsUltracode`) — at xhigh already too, where nothing is sent, and not
+    when the CLI refused the request — because `Conversation.effort` stays null (or names a level of its own): a **model
+    change** (`setModel` → `syncEffort` without `force`) re-clamps the pairing's `'xhigh'` for the new model instead of the conversation's
+    null, which would go out as a bare `{ effortLevel: null }` and turn ultracode off (TF 5.10). A model that still takes xhigh gets
+    nothing (2.1.284's `set_model` keeps the session's level and ultracode flag, TF 5.10's `set_model` rows); one that does not gets its
+    clamped level (ultracode off for now, the stored-preference rule above); the next model that takes xhigh again is paired again with
+    `{ ultracode: true, effortLevel: 'xhigh' }`. An explicit effort or ultracode pick (`force`) and the next start clear the mark
+    (`integration/sessions/ultracode.test.ts`). **Every model change reads `get_settings` first** (`syncEffort(live, effort, { model: true
+    })`), before any level goes out: `applied.ultracode` is the flag AND the model's availability, so the model alone turns the settings
+    file's ultracode on (a session started on Haiku, where it cannot run, then switched to Sonnet 5.5 runs it at medium) or off (a switch to
+    Haiku). Ultracode the CLI then runs that MuxCode did not send is paired as at a spawn (`alignSettingsUltracode`, which sets the mark) and
+    nothing else is sent, so a pairing the spawn could not make is made by the first model that can run it — whatever level the
+    conversation stores. Sending that level first, re-clamped for the new model, moved the level and turned the flag off before the readback
+    could see it (a Haiku start with a stored `'high'` or `'xhigh'`), where a start on Sonnet 5.5 with the same record is paired. When
+    nothing is sent, that read is the change's readback; when a level or the pair is sent, `get_settings` is read again after it.
   - **One control, two pieces of state (`shared/effort.ts`, pure; DESIGN §4 · §6.17).** The UI offers ultracode as the last *choice* of the
     effort control rather than a switch beside it, so `EffortChoice = EffortLevel | 'ultracode' | null` describes a pick:
     `ULTRACODE_CHOICE`, `isUltracodeChoice`, `effortChoiceLabel` ("Default" … "Max", "Ultracode"), `effortChoiceDescription`,
-    `effortChoiceState(choice)` → `{ effort, ultracode }` (ultracode → `{ effort: 'xhigh', ultracode: true }`, because the CLI runs ultracode
+    `effortChoiceState(choice)` → `{ effort, ultracode }` (ultracode → `{ effort: 'xhigh', ultracode: true }`, because MuxCode runs ultracode
     at xhigh and a level that agrees with it survives turning ultracode off; anything else → that level with ultracode off) and
     `effortChoiceOf({ effort, ultracode, supported })` → `'ultracode'` only when it is on AND the model is xhigh-capable, else the clamped
     level. `'ultracode'` is a UI value only: it is stored as `Conversation.effort` + `Conversation.ultracode` and never sent as
@@ -2485,7 +2583,7 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     “x”. Use low, medium, high, xhigh, max, ultracode or default." Both composers run it through the ordered pick above — the desktop's
     through `sessionStore.setEffortChoice`, the phone's through `effortPickSteps` — so typing a level turns ultracode off exactly as picking
     that stop does. The shared file stays pure: it knows the words, not the model, so `/effort ultracode` parses on any model and the main
-    side's clamp + the CLI's "ultracode is not available" rejection (with its revert and warn notice) decide what happens.
+    side's clamp + the CLI's `get_settings.applied.ultracodeAvailable` (with its revert and warn notice) decide what happens.
 - **Claude in Chrome (TF 5.13; DESIGN §6.13).** A launch flag carried on the conversation.
   - `create` stores `Conversation.chrome: true` when `settings.claudeInChrome` is on. Every chat spawn (send, resume, `continueOn`) passes
     `--chrome` when the stored choice is on, re-read at spawn; the Claude terminal (`terminalArgs`) and `terminalCommand` too.
@@ -2724,7 +2822,21 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
 - **Auth:** an `assistant` frame with `error: "authentication_failed"` → phase `error`, `lastError` "<alias> needs to sign in again",
   segment end `auth`, a `notice`, and the `'auth-failed'` event (index.ts can refresh the account). Unexpected exit (non-zero or signal) →
   phase `error`, `lastError` "Claude Code exited unexpectedly (code N | SIGNAL)" + the last stderr lines; exit 0 or a requested stop →
-  `closed`. Every stderr-derived UI string goes through `stderrForUi` (`claude/stderrForUi.ts`, re-exported here): `lastError`, the probe
+  `closed`. **A start the CLI refused names why** (TF 5.15; `buildChildEnv` sets `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`): before it exits,
+  a stream-json CLI that cannot start writes one zeroed `result` with `startup_failure_reason`, ahead of any `initialize` answer. `onFrame`
+  keeps it (`startupFailureOf`) and never hands it to the reducer (its `errors[]` echo the environment verbatim, a proxy URL's password with
+  it); the failed start's error — the rejected send, `lastError`, and the exit's — is then `startupFailureMessage`: the remote kill switch
+  (`cli_version_too_old`) "MuxCode's built-in Claude Code (2.1.284) is too old: Anthropic now requires version Y or newer. Update MuxCode to
+  start sessions again." (its stderr ended on "claude update", which cannot update the bundled binary) — for the built-in binary only:
+  `startupFailureMessage(failure, env, binary)` takes the `BinaryInfo` that ran, and a `system` or `custom` claude is "The Claude Code at
+  ~/.local/bin/claude (X) is too old: … Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code ›
+  Binary.", `MUXCODE_CLAUDE_BIN` "The Claude Code in MUXCODE_CLAUDE_BIN (<path>) (X) is too old: … Update it, or unset MUXCODE_CLAUDE_BIN
+  to use MuxCode's built-in one." (updating MuxCode leaves those refused), `proxy_invalid` naming the variable
+  and never its value, `temp_dir_unusable`, `cwd_unavailable`, `shell_tool_missing`, `session_held_by_background`, the worktree refusals and
+  `bypass_root` each with its fix, the organisation / managed-settings / gateway reasons as the organisation's settings, and anything else
+  as the CLI's first line, redacted. The probe (§5.5; `binarySource`) and the handoff one-shot (`RegenerateOptions.binarySource`) say the
+  same. A result with `startup_failure_reason: null`
+  ("No conversation found…", TF 3.3) stays an ordinary error result. Every stderr-derived UI string goes through `stderrForUi` (`claude/stderrForUi.ts`, re-exported here): `lastError`, the probe
   error (usage meter), `claude auth status` errors (scan warnings, `statusDetail`), LoginRunner errors (sign-in dialog) and the
   regenerate notice (its error `result` text too, through `redactForUi`). ClaudeProcess's non-JSON stdout echoes are dropped, and
   `sk-ant-…`, `Bearer …`/`Basic …`, secret-looking `key=value` pairs, `scheme://user:password@` credentials and the values of
@@ -2735,7 +2847,7 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   prepares everything that can fail on input (source transcript, model, rendered summary, argv) before it stops the source. Stopping
   interrupts a turn that is still running (tracked independently of the phase) and waits for its result or idle (TF 3.5 step 3.1). The
   source segment is ended `manual` (an earlier limit/auth end stays) only after the target initialized; a model the target's CLI model
-  list (`Account.models`) lacks (same value or family, `SwitchPreview.modelAvailable === false`, e.g. Fable on a Team seat) is not passed:
+  list (`Account.models`) lacks (same value or family, `SwitchPreview.modelAvailable === false`, e.g. Fable on an account that does not list it) is not passed:
   the target starts on its default model and `conversation.model` is cleared once the target initialized; on failure the phase returns to
   idle/limited/closed with `lastError` and the conversation keeps its source segment. A source transcript missing at its recorded path is
   searched in `<profile>/projects/*/` (and corrected) before `full_history` falls back to `clean` (no transcript on disk). The explicit model
@@ -3324,7 +3436,7 @@ export function createTerminalParking(o: { terminals: Pick<TerminalManager, 'isC
   owners: TerminalOwners; changed(): void; idleMs?: number; now?(): number /* parkedAt's clock, default Date.now */ }): TerminalParking;
 ```
 - `kind: 'shell'` (default for the Terminal tab and dock) runs the user's login shell (`$SHELL -l` from baseEnv, else `/bin/zsh`) in the
-  conversation cwd. Env = `buildChildEnv(base, account)` minus `CLAUDE_CODE_ENTRYPOINT` and `CLAUDE_AGENT_SDK_CLIENT_APP` (an interactive
+  conversation cwd. Env = `buildChildEnv(base, account)` minus `CLI_ONLY_KEYS` (`CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_AGENT_SDK_CLIENT_APP`, `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`; an interactive
   `claude` typed by the user must not identify as the SDK; TF 1.5, TF 8.3 q13) + `TERM=xterm-256color` + `MUXCODE_SESSION_ID=<conversationId>`,
   so `claude` typed there uses the session's account. No single-writer lock is needed; it does not resume the session. An account the
   project's `allowedAccountIds` excludes rejects ("claude is not allowed in Harbor", §0 rule 7); an account that needs sign-in may open a
@@ -3334,7 +3446,7 @@ export function createTerminalParking(o: { terminals: Pick<TerminalManager, 'isC
   segment transcript (fs.watch + poll) and run `classifyTranscriptRecord` on new lines → `terminal.limit`.
 
 **Terminal (implemented).**
-- **Env (both kinds)**, `buildTerminalEnv`: `buildChildEnv(base, account)` minus `CLAUDE_CODE_ENTRYPOINT`/`CLAUDE_AGENT_SDK_CLIENT_APP` (the
+- **Env (both kinds)**, `buildTerminalEnv`: `buildChildEnv(base, account)` minus `CLI_ONLY_KEYS` (the
   claude kind's TUI is not the SDK either), minus the launching terminal's per-process and identity keys (`PWD`, `OLDPWD`, `SHLVL`, `_`,
   `COLUMNS`, `LINES`, `TERM_PROGRAM*`, `TERM_SESSION_ID`, `LC_TERMINAL*`, `COLORFGBG`, `TMUX*`, `STY`, `WINDOWID`, `WT_SESSION`,
   `TERMINAL_EMULATOR`, `INSIDE_EMACS`, `VTE_VERSION`, `ELECTRON_*`, `ITERM_*`, `KITTY_*`, `WEZTERM_*`, `ALACRITTY_*`, `GHOSTTY_*`, `VSCODE_*`),
@@ -3583,7 +3695,7 @@ agentBrowser = AgentBrowser{ browserProfiles, chrome: findChrome({home}), env: b
                              clipboard: electron.readClipboard / writeClipboard, pickFiles: electron.pickFiles,
                              deviceScale: electron.displayScale } → dispose()   (§5.19a; store 'conversation' → conversationChanged(id))
 sessions = SessionManager{ store, accounts, binary, baseEnv, usage, index, home, git, activity, settings, mcpServers: accounts.mcpServers,
-                           onInitialize: accounts.applyProbeResult(initialize account + mergeModels(initialize models, known models)),
+                           onInitialize: accounts.applyProbeResult(initialize account + modelsForInitialize(initialize, account, binary.version)),
                            projectCommands: projectCommands.list, toolImages: toolImages.put,
                            browser: { hasProfile: browserProfiles.get, tools: browserToolList, instructions: BROWSER_INSTRUCTIONS,
                                       version: appVersion, call: runBrowserTool(agentBrowser.session(conv, profile), …),
@@ -4266,7 +4378,7 @@ export class GitService extends EventEmitter {   // emits 'changed' (cwd: string
 - Every call runs `git` through `execFile` (no shell) with `cwd` and env = `buildChildEnv(baseEnv(), { configDir: null })` minus git's
   repository-selecting variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`,
   `GIT_COMMON_DIR`, `GIT_PREFIX`, `GIT_NAMESPACE`, `GIT_CEILING_DIRECTORIES`; set when the app or `npm test` runs inside a git hook) +
-  `GIT_OPTIONAL_LOCKS=0` + `GIT_TERMINAL_PROMPT=0` (and without `CLAUDE_CODE_ENTRYPOINT`/`CLAUDE_AGENT_SDK_CLIENT_APP`, as for the shell
+  `GIT_OPTIONAL_LOCKS=0` + `GIT_TERMINAL_PROMPT=0` (and without `CLI_ONLY_KEYS`, as for the shell
   terminal, so hooks that start `claude` do not inherit them). Never pushes, never fetches. Arguments that come from the renderer (paths, branch
   names, URLs) are passed after `--` (with `--literal-pathspecs`) or validated so they cannot be read as options (a branch or URL starting with `-` is rejected).
 - **status:** `status --porcelain=v2 --branch -z --untracked-files=all --find-renames` + `diff --numstat -z -M HEAD` (the empty tree when
@@ -4531,7 +4643,7 @@ export function buildHandoffPackage(conversation: Conversation, items: ChatItem[
 export function renderHandoffSummary(pkg: HandoffPackage, message?: string): string;
 export function transcriptExcerpt(items: ChatItem[], maxChars?: number /* 24_000 */): string;
 export function parseSectionsJson(text: string): HandoffSections | null;
-export interface RegenerateOptions { binary: string; account: { configDir: string | null } /* TARGET */; baseEnv: Record<string, string | undefined>;
+export interface RegenerateOptions { binary: string; binarySource?: BinaryInfo['source']; account: { configDir: string | null } /* TARGET */; baseEnv: Record<string, string | undefined>;
   cwd: string; package: HandoffPackage; excerpt: string; model?: string /* 'sonnet' */; timeoutMs?: number /* 90_000 */;
   spawn?: typeof ClaudeProcess.spawn; now?: () => number }
 export async function regenerateWithClaude(o: RegenerateOptions): Promise<HandoffPackage>;
@@ -5226,11 +5338,28 @@ display's real scale; two measured facts decide how.
   the agent sees one size). Window bounds would not do: they cannot differ per tab, would visibly resize the owner's real window, and the
   headless window is shared by every session on the profile. Playwright's screenshots (viewport, device-scale, full-page, element) leave
   width/height with scale 0 alone — **but not when one overlaps a screenshot of the driver's own session** (below).
-- *An override outlives the session that set it* (a detach alone leaves the tab at the emulated size). So a driver never detaches
-  without `Emulation.clearDeviceMetricsOverride` first — on `unwatch`, `releaseConversation`, `dispose` and 250 ms after the last surface
-  goes (`SURFACE_GRACE_MS`, the tab ↔ dock handover) — and a driver attaching to a tab of a session nobody sizes heals a leftover: a clear
-  from a session that never set a size does nothing, so it reads the page's current `[innerWidth, innerHeight]` (300 ms timeout), sets
-  exactly that (nothing relayouts), then clears.
+- *What a detach does to an override depends on Chrome* (TF 5.14 **Overrides and their sessions**, measured again on Chrome 154,
+  2026-09-29). On Chrome 153 a size whose session detached without clearing it stays on the tab. On Chrome 154 the detach of a session
+  that still has a size set drops that size, and with it the page's size, whoever set that. The rules below hold on either:
+  - A driver never detaches without `Emulation.clearDeviceMetricsOverride` first. That covers `unwatch`, `releaseConversation`, `dispose`,
+    and 250 ms after the last surface goes (`SURFACE_GRACE_MS`, the tab ↔ dock handover). After the clear a detach changes nothing on
+    either version.
+  - A driver attaching to a tab of a session nobody sizes heals a leftover: one from a session still attached (either version), or from
+    one that detached (153). A clear from a session that never set a size does nothing. So the driver reads the page's current
+    `[innerWidth, innerHeight]` (300 ms timeout), sets exactly that (nothing relayouts), then clears.
+  - Another size on the viewed tab, from whatever source (on 154 that includes another session's detach), shows in the cast frames, and
+    the driver sets its own again (*The frames say*, below). This works only once a frame comes: after such a drop Chrome may send none
+    until the page paints (TF 5.14 **Cast frames around a drop**).
+
+  MuxCode's other sessions on a tab never set a size, so they can come and go while it is sized:
+  - the target-id lookup
+  - Show window's session
+  - a crashed tab's reload
+  - the `Page.windowOpen` counter
+  - Playwright's own session, which a revive detaches and attaches again
+
+  `interactive.test.ts` asserts all three rules on the installed Chrome (the third after a paint) and logs which way that Chrome
+  treats a detach.
 - *One size channel per driver; the last intent is the last on the wire.* DevTools runs one session's commands in order, so the tab ends at
   whatever was issued last. Every set, clear and heal goes through `issueSize` / `heal`, which track what was put on the wire (`onWire`,
   a set size or `'own'`) and bump an epoch (`sizeEpoch`) per intent: `setViewport` compares with what was *sent* (not merely asked for);
@@ -5254,7 +5383,10 @@ display's real scale; two measured facts decide how.
   size is not the size set (±1 px) more than `REASSERT_AFTER_MS` (150 ms) after that set was answered makes the driver set it again —
   checked on each cast frame and once more when the wait is over (a still page sends no further frame), at most once per 150 ms and at
   most 5 times in a row without a frame at the size (a page Chrome will not lay out at it is not set again for ever). Re-sending the same
-  set re-applies it (TF 5.14 [E]). A cast frame at another size **within** those 150 ms is the layout from before the set landed and is
+  set re-applies it (TF 5.14 [E]). Once Chrome answers that set, a frame is primed, as for any new size. Chrome need not send a cast
+  frame of the page laid out again: on Chrome 154, after another session's detach dropped the size, a still page sent none after the set
+  (TF 5.14 [E]), and the surface kept the frame at the other size. A cast frame at another size **within** those 150 ms is the layout
+  from before the set landed and is
   not drawn (acked; the check above and the prime follow): measured 2026-09-25 on Chrome 153, after a re-watch the first cast frame, 44
   ms after the set was answered, showed the page at Chrome's own 1280 × 813 with 828 × 694 set, and drawn it was a frame of the
   "screenshot look" (journey 20 step 12c, 2 runs in 18) (TF 5.14 [E]).
@@ -5308,8 +5440,13 @@ tab's driver only (not Playwright's `page.screencast`); an unviewed tab's frame,
 - **Throttle** (`Viewer.FrameThrottle`), leading and TRAILING: at most one frame per 16 ms (`FRAME_MIN_GAP_MS`, 60 fps) and 48 MB/s
   (`FRAME_BYTES_PER_S`, burst `FRAME_BURST_BYTES` 8 MB); a frame that must wait replaces an older waiting one, with one timer for the
   earliest moment it may go. The last frame is never lost, so a page that settles always shows its final state.
-- **Prime:** no frame 200 ms after a cast starts or its box changes (`PRIME_AFTER_MS`) → one `Page.captureScreenshot {jpeg, q80,
-  optimizeForSpeed}` as a frame (a still page never paints on its own; its viewport: the override, else `Page.getLayoutMetrics`). One
+- **Prime:** no frame 200 ms after a cast starts or its box changes (`PRIME_AFTER_MS`), after the driver set its size again because the
+  frames showed another (**Layout size**), or after a cast frame was dropped as stale or as the layout before a size landed → one
+  `Page.captureScreenshot {jpeg, q80, optimizeForSpeed}` as a frame (a still page never paints on its own; its viewport: the override,
+  else `Page.getLayoutMetrics`). "No frame" means none went out since the prime was asked for, counted (`framesOut`): a dropped frame is
+  none, and a frame in the same millisecond as the ask does not count as one since. The prime used to compare timestamps, and a dropped
+  frame's own, stamped in the same millisecond as the prime it asked for, cancelled that prime. A still page then kept the frame of the
+  old layout until it next painted. One
   screenshot at a time; none while an agent screenshot of the tab runs (tried again every 50 ms; cast frames painted meanwhile are
   dropped), and a size change waits for one in flight (**Layout size**).
 - **Capture mode** (a visible window's fallback for a minimised or covered window, not yet measured headful): on
@@ -5843,7 +5980,7 @@ Security › Screen & System Audio Recording, Accessibility or Input Monitoring,
   runtime, the version and the payload's cdhash; a failure is final and launches nothing): never `-n`, never `-b`, never a direct
   spawn. LaunchServices starts it and it is its own responsible process (TF 5.17). **`open` hands the app its own environment** (not launchd's; TF 5.17), so the env main gives
   `open` is the helper's: `helperEnv.ts` `helperChildEnv()` — `buildChildEnv(…, { configDir: null })` without the CLI's
-  `CLAUDE_CODE_ENTRYPOINT` / `CLAUDE_AGENT_SDK_CLIENT_APP` — so no `CLAUDE*`, `ANTHROPIC_*`, `NODE_OPTIONS`, `AI_AGENT` or `DEBUG` reaches
+  `CLI_ONLY_KEYS` — so no `CLAUDE*`, `ANTHROPIC_*`, `NODE_OPTIONS`, `AI_AGENT` or `DEBUG` reaches
   it (the probe checks its `ps eww`). No secret may ever be passed to the helper in env or argv (any same-user process can read them,
   TF 5.17). Then main connects, retrying every 150 ms for 5 s.
 - **The self-checks.** `hello` answers `responsibleSelf` from the private `responsibility_get_pid_responsible_for_pid` (dlsym; `null`
@@ -5982,13 +6119,25 @@ check) exists only in a dev helper built with `npm run helper:dev -- --capture-t
 hour after the build) into its Info.plist (`build/helper-dev-keys.cjs`): it answers ONE capture per launch, before that deadline, to a peer
 the exec screen passed (`CaptureTestOptIn`; CC-SEC-2); the everyday dev helper and every release helper call it unknown. **Phase C adds
 `CLICK_FEATURES`**: `hitTest`, `elementAt`, `focused`, `patch`, `activity`, `click`, `drag`, `scroll` (below), `watch {owner: true}`
-(`owner` events), `requestPermission {kind: 'accessibility'}`, `status.postEvents` (CGPreflightPostEventAccess), and an optional
+(`owner` events), `requestPermission {kind: 'accessibility'}`, `status.postEvents` (CGPreflightPostEventAccess), `status.relaunch` and
+the `tcc` event's `relaunch` (true once Accessibility is granted and this helper process read it denied at any look since its launch:
+macOS answers a process's posting and listening preflights from its first reading, so only a new process reads them granted — TF 5.17,
+the owner's Mac, 2026-09-29; HelperCore `GrantHistory`, the launch's own reading taken before the server listens; a relaunched helper,
+granted from its launch on, never says it again), `status.deniedSinceLaunch` (whether this process has read Accessibility denied at any
+look since its launch, `GrantHistory.deniedSinceLaunch`: `relaunch` is it AND the grant now; main asks a relaunch its gap refused again
+on it — the review of §9.47), and an optional
 `e.data` on an error (an input refusal's `{hit}`, what is at the point, with `partial: true` when a press or a scroll event had already
 gone and `dragReturned: true` for a drag taken back — or `dropCovered: true` and `droppedOn` (a HelperHit) when a window lay over the
 drag's start as well and it was let go there all the same, or `droppedOnItem` when in Finder or another file manager another item lay
-under it (the final review's re-check) —, a stopped drag's `{dragReturned}` or `{dropCovered, droppedOn | droppedOnItem}`, a drag
+under it (the final review's re-check) —, a stopped drag's `{dragReturned}`, `{dropCovered, droppedOn | droppedOnItem}` or
+`{dragReturned: false, letGoAtDrop: true}` (a drag in a file manager stopped during its drop's look, which found an empty spot of the
+very view it started in, let go right there: the fifth review), a drop from a window's chrome held to it and taken back `opens_item`
+with `{partial, dragReturned, item}` (the sixth review), a drag
 whose start in a file manager can't be read `opens_item` with `{item: 'unreadable', at: 'start'}`, a drag whose start is on a control
-`control` with `{role, at: 'start'}`, and `owner_active`'s `{owner}`; HelperClient keeps it as `HelperRequestError.data`,
+`control` with `{role, at: 'start'}`, `owner_active`'s `{owner}`, and a `stale` refusal's `{hit, change}` — what changed at the point:
+'appeared', 'moved', 'resized', 'raised', 'changing' (while a menu or a page there was read; `hit` is what is there after the second
+look, so main names the app acted on, never `hit`'s), 'slow' (HelperCore `StaleChange`; TF 5.17, 2026-09-29) —; the screenshot's
+windows carry their `layer`; HelperClient keeps it as `HelperRequestError.data`,
 and keeps a `null` result as `null`). The protocol stays 1: each addition is a method a helper lists in `features`, or a field an older reader
 ignores. `ACCESSIBILITY_METHODS` (`elementAt`, `focused`, `click`, `drag`, `scroll`, `menuList`, `menuChoose`) are the ones a helper
 without Accessibility answers `no_accessibility`. The new error codes: `stop_bar`, `off_display`, `stale`, `muxcode`, `owner_active`, and
@@ -6113,8 +6262,17 @@ nothing here runs until main asks.
   inside a view, a toolbar's button (an app the owner put in the toolbar opens what is dropped on it), a tab, a role the helper doesn't
   know: failing closed; the re-review); a folder, a document an app Claude may use opens, and a point on no item — a view's own empty
   area (the outline, list, browser, table or grid itself under the point: a drop there moves the item into the folder shown), a scroll
-  area, a split group, a group outside any view — go. A drag's start is read too, right after, and only what can't be read there is
-  refused (`FinderRules.startRefusal`; the final review's re-check: see where a drag lets go, step 5). The window
+  area, a split group, a group outside any view — go. A drag's start is read too, before its drop (the fifth review: what a drag
+  carries decides what its drop may land on), and only what can't be read there is refused (`FinderRules.startRefusal`; the final
+  review's re-check: see where a drag lets go, step 5); a drag that starts on the window's own chrome carries no file, and the window's
+  chrome at its drop is no item (`FinderRules.refusal`'s `from`: a window moved along its toolbar, a knob along its bar; the fifth
+  review), while anything else there is judged as any drop's for a drag from the title (a press there may take the window's own
+  folder: TF 5.17 "to verify live"). **From other chrome** — its toolbar's empty area, a scroll bar or its knob, a divider, a slider
+  (`FinderRead.title` false) — what the drag pressed follows the pointer, so its drop point, read before the move, is not what the
+  release will be over: anything a complete read found there goes before the first event, and why a drop there would be refused (an
+  app's icon, a toolbar's button, an item with no address…) is held to the drop's look instead (`FinderRules.chromeHold`; step 5; the
+  sixth review: a window moved sideways along its toolbar, its end over the view switcher or the search field before the move, was
+  refused `unreadable`, and a sidebar widened by its divider over an app's icon `app`). The window
   list is looked at again right before the first press (step 5), and **the item is read again right before the press or release that
   opens it** (step 5; the final review: a double click's first click can bring another item under the point — a column view opening
   the folder's column and scrolling left, a gallery's strip —, and a drag can scroll the view under its drop point). Left as it is: a single click on an app the owner put in Finder's
@@ -6150,10 +6308,19 @@ nothing here runs until main asks.
   own), a view still moving `stale`, and what the read can't tell `opens_item` 'unreadable', each with `partial` (main:
   `CHANGED_MIDWAY`) —; a drop is taken back when another item is plainly there (an address other than the first read's), when no item
   is where the first read found one (a view's own empty area or layout: the view scrolled, or a folder spring-loaded, and the drop would
-  move the file into the folder shown — `stale`; the re-check's review), or when the view under it is still moving, and what the
+  move the file into the folder shown — `stale`; the re-check's review) **unless that is the very view the drag started in** — the
+  start's read names the scroll area holding it (`FinderRead.area`, read on past the item's address; a view's place, which its own
+  scrolling doesn't move), the drop's two second reads name theirs, and no item in that very scroll area is `ownView`, which goes: the
+  file is already in the folder that view shows (the fourth review) —, or when the view under it is still moving, and what the
   read can't tell there goes on the first read and the window check (at a drop Accessibility may answer through the drag's own image:
   another process's element, or Finder's own window or application element as the very element under the point — `windowItself`, read
-  as what can't be told, never as a view's empty area; TF 5.17 "to verify live"). The move, a click's release and a drag's moves are not looked at again: they go to the window that took the press.
+  as what can't be told, never as a view's empty area; TF 5.17 "to verify live"). **A drop held to the chrome** (a drag from the
+  window's chrome other than its title whose drop point would be refused: `FinderRules.chromeHold`, `lookAgain`'s `heldToChrome`; the
+  sixth review) goes only when both reads find the window's own chrome under the pointer — what the drag pressed followed it, the
+  window along its toolbar, the divider with it —; anything else there (the refused item still under the pointer: a divider at the end
+  of its travel, a window the screen held back, or a press that took the window's folder after all; nothing of Finder's; a read cut
+  short) is `unmoved`, and the drop is taken back, `opens_item` with `partial` and why the point would be refused as `e.data.item`
+  (main: `DRAG_TAKEN_BACK`). The move, a click's release and a drag's moves are not looked at again: they go to the window that took the press.
   Refused there, the action stops with that refusal and its `e.data.hit`, plus `partial: true` when a press or a scroll event had
   already gone (a double click's first click, part of a scroll); **a drop refused is taken back**:
   dragged back along the same even steps to `from` — the last point found to be the target's, right before the press — and released
@@ -6164,11 +6331,17 @@ nothing here runs until main asks.
   there is read again** (`InputRun.startCheck` is `opens` and `start`; the final review's re-check: the drag itself — a list
   autoscrolling under a drop point near its edge, a folder spring-loading while it hovered — can bring another item under the start
   as well, and a release on it moves the file into that folder or opens it with that app, where it used to be answered "taken back").
-  The item a drag starts on is read before the first event, after the drop's (`FinderRules.startRefusal`: only what can't be read is
+  The item a drag starts on is read before the first event, before the drop's (`FinderRules.startRefusal`: only what can't be read is
   refused, `opens_item` with `e.data {item: 'unreadable', at: 'start'}` — dragging an app or a script moves it and opens nothing —, an
-  item or a control with no address among it: a toolbar, the window's title, a tab, a sidebar row with no address, which a second read
-  answers `unknown` every time, so a take-back or a stop of it waited half a second and said it may have dropped; the final review's
-  re-check — `dragStartUnreadable` says where a drag in a file manager starts), and the release there goes only on the very item the drag started on, holding still (the two reads a moment apart agree), or — where the
+  item or a control with no address among it: a toolbar's button, a tab, a sidebar row with no address, an icon or a row inside a view
+  with none, which a second read answers `unknown` every time, so a take-back or a stop of it waited half a second and said it may have
+  dropped; the final review's re-check — `dragStartUnreadable` says where a drag in a file manager starts; **the window's own chrome
+  outside any view goes** — the toolbar's own area, the title straight under the window, a scroll bar or its knob, a split view's
+  divider, a slider (`FinderRead.chrome`, `FinderRules.chromeRoles`, only layout between it and the window; the fourth review: a
+  Finder window could not be moved by any drag) —, held to the window alone where it lets go, since it carries no file
+  (`FinderRules.heldAtStart`); a double-click there, and a drop there from a file or a view's empty area, is still refused — a drop
+  there from chrome goes, neither end carrying a file: the fifth review — and from chrome other than the title a drop anywhere a
+  complete read found goes, held to the window's chrome under the pointer at the drop: the sixth review), and the release there goes only on the very item the drag started on, holding still (the two reads a moment apart agree), or — where the
   drag started on no item (a view's own empty area) — on no item still; anything else, another item, no item where the drag started on
   one (a folder that spring-loaded while the helper waited over it shows its own empty area there, and a release on it moves the file
   into it: 'other'; the re-check's review), one still moving or what the read can't tell (at the start, too, Accessibility may
@@ -6179,7 +6352,7 @@ nothing here runs until main asks.
   review: it counted looks, and six slow ones could outlast the exit's drain), and if it is still there the button is released there
   all the same — the helper never leaves a button down, and knows no other point of that window it has read — and the answer says
   so: `dropCovered: true` with what was there (`droppedOn`, a window; `droppedOnItem` — 'app', 'program', 'never', 'unreadable' or
-  'other' —, another item in Finder), never `dragReturned`. **A drag never starts on a control that tracks the mouse**, in any app
+  'other' —, another item in Finder, or none where the drag started on one), never `dragReturned`. **A drag never starts on a control that tracks the mouse**, in any app
   (the re-check's review: a take-back or a stop lets the drag go at its start, and a press, a move out and back and a release
   inside such a control is a click — AppKit's cell tracking, a SwiftUI button, an HTML element given both the mousedown and the mouseup
   —, so a Stop pressed the button the drag started on, answered "taken back"): before the first event, after the file manager's reads,
@@ -6187,7 +6360,29 @@ nothing here runs until main asks.
   page (HelperCore `ControlRules`, `AX.startControl`), and a drag starting on `AXButton`, `AXCheckBox`, `AXRadioButton` (but a tab,
   subrole `AXTabButton`: chosen on its press, and dragged to reorder it), `AXPopUpButton`, `AXMenuButton`, `AXDisclosureTriangle`,
   `AXIncrementor`, `AXMenuItem` or `AXMenuBarItem` is refused, nothing posted (`control`, `e.data {role, at: 'start'}`); what can't be
-  read goes as before, since an app that answers nothing through Accessibility would otherwise take no drag at all.
+  read goes as before, since an app that answers nothing through Accessibility would otherwise take no drag at all. **Two roles only
+  outside a web page** (the fourth review): the walk goes on past them, up to 160 steps (`ControlRules.pageSteps`, as far as
+  `PageRules` reads), and a web area above lets them go, while the window, the application, nothing above, a failed read or the walk
+  running out refuses them — **a link** (`AXLink`: outside a page a text view's link or a SwiftUI Link, which a press and a release
+  open in the default browser, an app the session may not be allowed; inside a page a card or a row is often a link, and one the page
+  lets drag starts a drag session) and **a button that says it is dragged** (its `AXRoleDescription`, `AXHelp` or `AXDescription`
+  names dragging, `ControlRules.saysDragged`: dnd-kit's `aria-roledescription` "draggable" or "sortable" on the whole item it drags,
+  react-beautiful-dnd's lift instructions on its handle, a "Drag handle" label — Chrome and WebKit read `role="button"` as `AXButton`,
+  so every card or block reorder in such a page or Electron app was refused; a native button stays refused, whatever it says). A
+  control found above either within six steps refuses the drag as that control. The element under `from` may be **another
+  process's** (the fourth review): a web page in Safari, Mail's message view or another WKWebView app is served by WebKit's WebContent
+  process (as `pageRefusal` allows for) — it is read unless it is MuxCode's, the helper's or a never-listed app's; it used to be
+  dropped as "no control", so the rule never applied to such a page's buttons. **The window at `from` is looked at again right before
+  each such read** (`ControlRules.startLook`, `ControlRules.startWindow`: step 3's door for `from` alone — the window the shot showed in
+  front there, at its frame, its menu and its page —; the fifth review): only once it is the expected app's is the element read, and a
+  window refused there is the answer (`covered`, `stale`… with `e.data.hit`), the element never read — the reads between step 3 and
+  the control's (the file manager's, up to half a second each; before the press, the move and the settle) leave time for another
+  app's window to come over `from`, whose button was read and answered `control`, `DRAG_FROM_CONTROL`, where the window check after it
+  said `covered`. **And it is read again right before the drag's press** (`StepCheck.startsDrag`, first in that press's look, the
+  window list after it as the last look; the fourth review): the read before the first event comes while the pointer is elsewhere, and
+  the move to `from` can reveal a control there — a tab's close button where its icon was, a mail row's Archive and Delete icons where
+  its date was, a card's edit pencil — which then took the press, and a take-back's or a stop's release after it; found only then, the
+  drag is refused the same way (`control`), nothing but the move posted and nothing to let go.
 - **`stop`, a disconnect and the dead-man switch** cancel an action between two events (it answers `stopped`) and release any button it
   holds, with the helper's own tagged events. `InputRun` asks about a stop before each step **and again once a step's look has passed,
   right before it goes** (a look can take up to 300 ms — in Finder the item read again, then the window list —, and a stop that came
@@ -6195,7 +6390,14 @@ nothing here runs until main asks.
   review's re-check). What is held is let go: a click's press where it pressed; **a drag's where the drag started** — straight back to
   `from` (one move, no pause), looked at again and released as above (`{dragReturned}` or `{dropCovered, droppedOn | droppedOnItem}`
   on the `stopped` answer), never on the straight path between the two ends, which nothing checks and another app's window may lie across, nor one step
-  short of a drop point just refused (the re-review); the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main
+  short of a drop point just refused (the re-review) — **but a drag in Finder stopped during its drop's look, when that look found an
+  empty spot of the very view it started in (`ownView`: no item there, in the scroll area the drag started in, whether or not the
+  drop's first read found one — the sixth review: a drop aimed at a gap of that view read `same`, and such a stop went back to
+  `from`), is let go right there, at once**, the helper's own release, no modifiers
+  (`InputRun`'s `dropInOwnView`; `{dragReturned: false, letGoAtDrop: true}`; main audits "let go where it was to end, on an empty spot
+  of the view it started in", and answers `ACTION_CUT_SHORT`): the view changed under the drop point while the drag stayed in it, and
+  the same change has most likely brought another item under `from`, where the half-second wait and the release moved the file into it
+  or opened it with it (the fifth review) — the file stays in its folder (in icon view it may take that spot); the same happens, with the owner watch stopped, when the controller has sent nothing for 6 s (main
   pings every 2 s). **The helper's exit** — `quit`, SIGTERM (main's restart of an unhealthy helper) and the idle exit — cancels the input
   and a menu choice the same way and waits for them to let go, at most 1.5 s (`Server.exitDrainSeconds`: a drag's button is released
   within one pause, 80 ms at most, or a look in progress — a drop's, in Finder its item read again within 300 ms —, plus the move back
@@ -6235,11 +6437,22 @@ nothing here runs until main asks.
   `AXUIElementSetAttributeValue`, `kAXValueAttribute`, `kAXExtrasMenuBarAttribute` (anyone's status items), `IOHID*`, `CGRequestPostEventAccess`,
   `CGRequestListenEventAccess`, activation and windows.
 
-**Main's HelperClient** (`start`, `stop`, `restart`, `request(m, p, {timeoutMs})`, `state()`; events `state` and `event`). Timeouts:
-screenshot 10 s, input 5 s, `requestPermission` 60 s, the rest 3 s; two in a row mark the helper unhealthy: SIGTERM, SIGKILL after
-2 s, relaunch. A ping every 2 s; three missed, the same. A closed socket while ready is a crash: in-flight requests reject with
-`HELPER_RESTARTED` (nothing is replayed), relaunch after 0.5, 1, 2, 4 s; five failures within 60 s → phase `error` with a sentence. A
-frame from the helper that breaks the framing is treated as a crash. `hello.pid` must be the pid peercheck saw.
+**Main's HelperClient** (`start`, `stop`, `restart`, `relaunch`, `stopping()`, `request(m, p, {timeoutMs, lateMs})`, `state()`; events
+`state` and `event`). `relaunch` is the one the helper asks for (`status.relaunch`): `quit`, the old process gone (the real helper
+waited for up to the kill grace, then SIGTERM and SIGKILL — `open` finds a copy still exiting and starts none), then the start loop as
+ever (verified, LaunchServices, peercheck, hello); the phase goes `starting` → `ready`, never `off`, no failure is counted, and what was in
+flight fails `HELPER_RESTARTED`. Only a ready helper is relaunched: one off, failed or being stopped is left as it is. A start loop (a
+start, a relaunch, the crash path) runs for one generation, which `stop` bumps: `start` joins only a loop of the current one (a restart
+during a relaunch ends `ready`, never with the relaunch's `off`), and an older loop that ends never clears a newer one. While `stop` waits
+for `quit` (the phase still `ready`), a relaunch is not started and the helper going away is no crash: nothing is launched after a stop (the
+review of §9.46); `stopping()` says a stop is under way, so a caller that would audit a relaunch knows none will run (the review of §9.47).
+Timeouts: screenshot 10 s, input 5 s, `requestPermission` 60 s, the rest 3 s; two in a row mark the helper unhealthy: SIGTERM, SIGKILL after
+2 s, relaunch. `lateMs`: the helper's own answer to a request main timed out on is still taken for that long after, as the `timeout` error's
+`late` (a promise of `{ok: true, result}` or `{ok: false, error}`, undefined when none came or the helper went away; an answer counts as
+one, so no timeouts in a row) — ComputerService's `act` asks it for every action (`HELPER_LATE_ANSWER_MS`, 2 s; the sixth review). A ping
+every 2 s; three missed, the same. A closed socket while ready is a crash: in-flight requests reject with `HELPER_RESTARTED` (nothing is
+replayed), relaunch after 0.5, 1, 2, 4 s; five failures within 60 s → phase `error` with a sentence. A frame from the helper that breaks the
+framing is treated as a crash. `hello.pid` must be the pid peercheck saw.
 
 **ComputerService** (`services.computer`; SessionManager's `SessionComputerHost`, §5.8): `getState(): ComputerState` (with `lock` while
 a click/type session holds it; `stateNow()` re-reads the install first, for the IPC), `startHelper()`, `installHelper()`,
@@ -6347,11 +6560,22 @@ this order — the first failure is the answer, every outcome audited with the t
 3. **The picture** (`geometry.ts`): the session's latest screenshot (`NO_SCREENSHOT`), each point in it (`OUT_OF_SHOT`), mapped to a global
    point `origin + (x, y) / scale` (kept to a hundredth; the shot's origin is the crop's global top-left, so several displays, Retina and
    fitted scales, crops and negative origins all read the same); then **the picture must still stand** — every window it showed on
-   screen where it showed it, ±0.5 pt, read from the helper's `windows` for the shot's apps now (`shotStale`) — else `STALE_SHOT`.
+   screen where it showed it, ±0.5 pt, read from the helper's `windows` for the shot's apps now (`shotChange`) — else `STALE_SHOT`,
+   **naming the app whose window changed and how** (`staleShot`: closed or left the screen, moved, changed size; the audit note adds
+   where — at the point or elsewhere in the picture — and its size and layer; never a title or anything in it: TF 5.17, 2026-09-29).
+   **A passing window doesn't count** (`passing`): one at none of the action's points — where the picture showed it or where it is
+   now, within 1 pt — that is small (each side at most `PASSING_MAX_SIDE_PT`, 400) or above the normal window layer (a floating panel, a
+   utility window, a pop-up menu: the shot now names each window's `layer`; absent, normal): a completion list, a correction bubble, a
+   tooltip or a popover that came and went while the owner typed changes nothing at the points, where step 4 and the helper still
+   require the very window the picture showed in front, where it showed it. A document window (bigger, at the normal layer) counts
+   wherever it is, as before. The owner's rail looks again with the same points (`framesChanged`: a passing window of the picture that
+   came or went away from them while the action was held leaves it standing, and the one that changed is named in the held audit line
+   as in a STALE_SHOT's note — the review of §9.47); with no points, every window counts.
 4. **The target** (`judgePoint`, over the helper's `hitTest` at each point): on no display → `OFF_DISPLAY`; within 8 pt of a display's
    corner (`corner`: a hot corner) → `DISPLAY_CORNER`; within 2 pt of its outer edge (`edge`: the Dock or a full-screen app's menu bar;
    the re-check's review) → `DISPLAY_EDGE`; on the Stop pill (+ 4 pt) →
-   `OVER_STOP_BAR`; only the desktop → `STALE_SHOT` when the picture showed a window there, else `NOTHING_THERE`; MuxCode's window →
+   `OVER_STOP_BAR`; only the desktop → `STALE_SHOT` when the picture showed a window there ("the window of <app> … is no longer there"),
+   else `NOTHING_THERE`; MuxCode's window →
    `COVERED` naming MuxCode (whatever its process is called: the stock Electron in dev); **the menu bar strip** — the menu bar (layer 24)
    or any status item on it (layer 25), whoever draws it, the target's own too (`MENU_BAR_LAYERS`) — → `MENU_BAR`, which points the
    model to the `menu` tool (the owner's decision of 2026-09-28); **a window with no app — a notification — → `SYSTEM_ON_TOP`** (the
@@ -6359,8 +6583,13 @@ this order — the first failure is the answer, every outcome audited with the t
    the window the picture showed **in front at that point**, where it showed it → its owner is the target (a menu the app has open
    included, once a screenshot shows it); another of the picture's windows, where it showed it but raised since over the one the picture
    showed in front there — by Claude's own click on a part only it covered, or the owner's; both apps may be clicked, or it is a second
-   window of the same app — → `STALE_SHOT` in `STALE_ORDER`'s words ("another window has come in front of the one your latest screenshot
-   showed there"); a window of an app the picture showed but not that window (a sheet, a menu opened since, a new window) → `STALE_SHOT`; anything else →
+   window of the same app — → `STALE_SHOT` naming both apps ("a window of <app> has come in front of the window of <app> your latest
+   screenshot showed there", or "another window of <app>…"); a window of an app the picture showed but not that window (a sheet, a menu
+   opened since, a new window) → `STALE_SHOT` naming it ("a window of <app> that your latest screenshot didn't show is on top now");
+   the picture's window there moved or resized → `STALE_SHOT` naming it; the helper's own `stale` the same way, from its `e.data.change`
+   and `e.data.hit` (`inputError`: 'appeared', 'moved', 'resized' and 'raised' name `hit`'s window, the size the picture showed for a
+   move or a resize; 'changing' and 'slow' name the app acted on, whatever `hit` is — the desktop, another app's window —; only a
+   `stale` with no `change`, an older helper's, is the bare `STALE_SHOT`); anything else →
    `COVERED` naming what is on top. A drag's two ends must be the same app's (`DRAG_ACROSS`). The tool's arguments never name an app:
    the target is whoever owns the window at the point, found among the running apps by pid (bundle id AND signer), and it needs `click`
    (`decideUse`: the session's grant, a rule, bypass mode; a browser's default ceiling of `see` holds unless a rule or bypass mode lifts
@@ -6392,24 +6621,27 @@ this order — the first failure is the answer, every outcome audited with the t
    idle time under 2 s) → **held**: the session is `paused` (`ComputerSessionState.phase`), the overlay model carries `pausedFront` (the
    app the owner is using) and `held {at, label}` ("Held: click", then "Held: click “Continue”" once the helper's `elementAt` reads a
    label), the audit says `held`, and a 96 pt `patch` around **every point of the action** is hashed (a drag's drop as well as its start:
-   the review's finding 19); then `activity` every 250 ms until the owner has been idle 2 s, at most 30 s. Before it goes it is **checked
-   again**: the picture still stands, the same app is in front as when the hold began, **the target app was never in front at a reading
-   at which the owner was active** (the first or any poll: the owner used the app itself meanwhile — keys and clicks go to the app in
-   front —, so what is selected in it or its window in front may have changed anywhere, not only around the point; the pointer resting
-   on the Stop pill alone doesn't count: `pointerOnStop`; the review's finding 10), and new patches hash the same — all of them: it goes
-   (and the session is `controlling` again); anything changed → `HELD_CHANGED` with **a new screenshot** of the same apps on the same
-   display (it becomes the latest; without one, `heldChangedNoShot`) — `heldUsedApp` when it was the owner using the target —; still
-   active at 30 s → `OWNER_STILL_ACTIVE`. Stop, the double Esc, the CLI's cancellation and **the app taken back** (the chip's ✕, a phone, leaving
-   bypass mode, a rule lowered or a never entry: `ACCESS_TAKEN_BACK`) and **a switch to plan mode** (`permissionModeChanged`: looking
-   only, so the session's input calls answer `PLAN_MODE`; a screenshot on its way goes on) end a hold at once (the call's signal; the
-   audit's `held` entry says why it was not done); **a restart of the helper during the hold** — its requests fail with `restarted`, and `helperEpoch` moves
-   whenever the helper stops or starts being ready — → `HELPER_RESTARTED`, and nothing is replayed on the new helper. **Right before the
-   action goes**, held or not (`stillAllowed`, the belt beside those aborts): the session must not be in plan mode since (`PLAN_MODE`,
+   the review's finding 19; only that square, with only the target's windows drawn — a window of the target's own that comes or goes
+   away from it changes nothing there); then `activity` every 250 ms until the owner has been idle 2 s, at most 30 s. Before it goes it
+   is **checked again**: the picture still stands, the same app is in front as when the hold began, **the target app was never in front at a
+   reading at which the owner was active** (the first or any poll: the owner used the app itself meanwhile — keys and clicks go to the app
+   in front —, so what is selected in it or its window in front may have changed anywhere, not only around the point; the pointer resting on
+   the Stop pill alone doesn't count: `pointerOnStop`; the review's finding 10), and new patches hash the same — all of them: it goes (and
+   the session is `controlling` again); anything changed → `HELD_CHANGED` with **a new screenshot** of the same apps on the same display
+   (it becomes the latest; without one, `heldChangedNoShot`) — `heldUsedApp` when it was the owner using the target —, and the audit's
+   `held` line says what: the user used the target, the front app, the pixels, or the windows — then which window of the picture and how,
+   "· a window of TextEdit closed or left the screen, at the point · 180 × 24 pt, layer 101" (the review of §9.47); still active at 30 s →
+   `OWNER_STILL_ACTIVE`. Stop, the double Esc, the CLI's cancellation and **the app taken back** (the chip's ✕, a phone, leaving bypass
+   mode, a rule lowered or a never entry: `ACCESS_TAKEN_BACK`) and **a switch to plan mode** (`permissionModeChanged`: looking only, so the
+   session's input calls answer `PLAN_MODE`; a screenshot on its way goes on) end a hold at once (the call's signal; the audit's `held`
+   entry says why it was not done); **a restart of the helper during the hold** — its requests fail with `restarted`, and `helperEpoch`
+   moves whenever the helper stops or starts being ready — → `HELPER_RESTARTED`, and nothing is replayed on the new helper. **Right before
+   the action goes**, held or not (`stillAllowed`, the belt beside those aborts): the session must not be in plan mode since (`PLAN_MODE`,
    the mode as last heard, from `permissionModeChanged` or a later call of the session: `decideUse` alone knows only bypass mode; asked
    first, since plan mode lets go of the lock), must still hold the lock (another holder → `LOCK_HELD`; none, its turn having ended
-   meanwhile → `CANCELLED`, audited `LOCK_LOST`), and its
-   grant for the app must still stand with the session's permission mode and the rules as they are now (`decideUse`: the never list → `APP_NEVER`; a grant gone since →
-   `ACCESS_TAKEN_BACK` — a rule or bypass mode does not give it again mid-action).
+   meanwhile → `CANCELLED`, audited `LOCK_LOST`), and its grant for the app must still stand with the session's permission mode and the
+   rules as they are now (`decideUse`: the never list → `APP_NEVER`; a grant gone since → `ACCESS_TAKEN_BACK` — a rule or bypass mode does
+   not give it again mid-action).
 7. **Do it**: the helper's `click` (`count` 1 or 2, the button, the modifiers), `drag` or `scroll` (`scrollDelta`: whole lines, positive
    `dy` down), always with `expect {pid, bundleId, windows, front}` — the target, the picture's windows of it, and the window the picture
    showed in front at each point (`judgePoints`' `front`), so the helper refuses a stale target at the moment it posts — a window raised
@@ -6423,7 +6655,7 @@ this order — the first failure is the answer, every outcome audited with the t
    'unreadable'` → `PAGE_UNREADABLE` (not done); in Finder or another file manager `opens_item` → `OPENS_ITEM` (an error: never
    done; `opensItem(app)`, naming it), with `e.data.item: 'unreadable'` → `FINDER_UNREADABLE` (not done; `itemUnreadable(app)`), and with `e.data.at: 'start'` (the item a drag starts on can't be read; the final
    review's re-check) → `FINDER_UNREADABLE` in words of its own, `dragStartUnreadable(app)`; `control` (a drag whose start is on a
-   button or another control that tracks the mouse; the re-check's review) → `DRAG_FROM_CONTROL` (not done: letting go there, as
+   button, a link outside a web page or another control that tracks the mouse; the re-check's review, the fourth review) → `DRAG_FROM_CONTROL` (not done: letting go there, as
    a take-back or a stop does, would press it — start on what is moved, or click the control); `owner_active` (the owner is pressing a button) → `OWNER_PRESSING`, and with `e.data.owner:
    'active'` (they moved the mouse or typed between the hold's last look and the helper's first event) → `OWNER_ACTIVE`, nothing sent;
    `stopped` (a `stop`, the
@@ -6435,8 +6667,13 @@ this order — the first failure is the answer, every outcome audited with the t
    with "· let go where it started, over <app>", in words of its own: `dragLetGoCovered(app)` ("…what was dragged may have been dropped
    there… tell the user"; a call aborted meanwhile answers it too, unless a Stop's STOPPED says more); in Finder, another item under
    that point (`e.data.dropCovered` with `e.data.droppedOnItem` and no window: the final review's re-check) → the same, audited "· let
-   go where it started, over an app / a program / another item… in Finder", in words of its own: `dragLetGoOverItem(app)` ("…another
-   item had come under that point… what was dragged may have been moved into it or opened with it… tell the user"); `not_authorized`
+   go where it started, over an app / a program / another item or the folder shown there… in Finder", in words of its own:
+   `dragLetGoOverItem(app)` ("…another item had come under that point, or none was there any more (the view moved or a folder
+   opened…)… what was dragged may have been moved into that item or the folder shown, or opened with it… tell the user"; 'other' is no
+   item where one was too: the fourth review), its owner's row "the drag was let go where it started in Finder, over another item or
+   the folder shown there" (the fifth review: the row and the log said "another item" where none was); a drag in Finder stopped
+   during its drop's look, let go on an empty spot of its own view (`e.data.letGoAtDrop`, on a `stopped`: the fifth review) →
+   `ACTION_CUT_SHORT`, audited "· let go where it was to end, on an empty spot of the view it started in, in Finder"; `not_authorized`
    (a release helper that doesn't read MuxCode's fuses as closed) → `HELPER_REFUSED_INPUT`; `restarted` → `HELPER_RESTARTED`;
    `bad_request` (main and the helper read the wire differently) → `HELPER_BAD_REQUEST`, an error, never the helper's raw sentence.
    **The action is sent with `act`, never given up on** (the review: an abort used to answer "cancelled" at once while the helper still
@@ -6445,7 +6682,11 @@ this order — the first failure is the answer, every outcome audited with the t
    watches are asked for again after) and **waits for the helper's own answer**, which is what is audited: done → `done` "click (686, 491)
    · global … · done before the stop reached the helper", and the call answers `DONE_BEFORE_CANCEL` ("The call was cancelled, but the
    action had already been done."; `STOPPED` after a Stop); `stopped` → `stopped` `ACTION_CUT_SHORT · click (686, 491)`, answered
-   `ACTION_CUT_SHORT`; a refusal → audited as one, and the abort's own answer. **Until the helper answers, the session keeps the Mac**
+   `ACTION_CUT_SHORT`; a refusal → audited as one, and the abort's own answer. After main's own timeout the request is no longer
+   pending, so its answer is taken as the error's `late`, at most `HELPER_LATE_ANSWER_MS` (2 s) more — a stop lets a drag go within
+   about 1.5 s — and audited and answered as any (a drag's `letGoAtDrop`, `dropCovered` and `droppedOnItem` with their notes and words;
+   done is the action's own done: main's timeout is no abort); none by then, a bare `timeout` → `ACTION_CUT_SHORT` (the sixth review:
+   the answer was dropped, and every drag cut short by main's timeout was audited "cut short" with no word of where it was let go). **Until the helper answers, the session keeps the Mac**
    (`acting`; `holderNow`, which the guard's `LOCK_HELD` and `takeLock` both ask): its lock let go by a Stop, a release or its turn's end,
    no other session acts while events may still go out.
 8. **Done**: "Clicked “Continue” in Figma." / "Double-clicked …" / "Right-clicked … with cmd held." / "Dragged in Figma from (x1, y1) to
@@ -6461,8 +6702,32 @@ the helper's, asked for only on the owner's click**: `computer.requestPermission
 Recording; setup, the card and Settings offer "Grant Accessibility to the helper") sends `requestPermission {kind: 'accessibility'}` to a
 helper that clicks (an older one: `HELPER_CANT_CLICK`), audited, and main follows its status every second for two minutes and its `tcc`
 events — a change of Accessibility, **whichever reading sees it first** (the `tcc` event, that status poll, or the check before a click;
-`setTcc`), re-reads `postEvents` (a status read already carries it) and asks for the Esc watch again (the double Esc needs it). No model call ever
-asks for a permission, and no phone reaches the channel. Setup never needs Accessibility; Settings keeps "MuxCode holds neither".
+`setTcc`), re-reads `postEvents` (a status read already carries it) and asks for the Esc watch again (the double Esc needs it) — never
+of a helper that asks to be relaunched for the grant (`relaunch`), unless the gap leaves it running: it is about to be quit, and the new
+helper is asked once it is ready (the review of §9.47: the old one's answer, which came after the relaunch began, put "esc esc" on the
+Stop pill while no helper watched Esc). Only the running helper's answer to `keyWatch` is taken (`helperEpoch`). **A grant
+given while the helper runs reaches clicking at once** (TF 5.17, the owner's Mac, 2026-09-29: the running helper went on reading posting
+denied, and setup "Waiting for you", until it was relaunched by hand): when the helper's status or `tcc` event says `relaunch`,
+`relaunchForGrant` relaunches it (`HelperClient.relaunch`; audited "relaunched the helper: Accessibility was granted while it ran"),
+one at a time and never again within `GRANT_RELAUNCH_GAP_MS` (10 s: a helper that asks again at once is left as it is, never relaunched in
+a loop), reads the new helper's status at once and sends the state; the check before a click that finds `relaunch` waits for it, so that
+click goes on the new helper. Never while MuxCode quits or computer control is off for the run (`disposed`, `offForThisRun`), nor while a
+stop is under way (`HelperClient.stopping()`: "Reopen the helper" or Remove as the grant lands — nothing audited either; the review of
+§9.47; `grantRelaunchBar`). A relaunch the gap refused — the new helper's own ask at its first status read included — is asked for again
+once it has passed (`refusedByGap`, `retryGrantRelaunch`: the status read every `TCC_POLL_MS` from then until it is) when this helper
+read Accessibility not granted since it started: at a reading main took (`helperReadDenied`: the owner switched it off and on again, and
+the helper's `tcc` event comes only on a change, so nothing else might read its status), or by its own `status.deniedSinceLaunch` (it
+read it off at its launch alone — switched off during the relaunch and on again before main's first status read, so its `tcc` watch
+started granted and said nothing: the review of §9.47); a helper that asks with nothing of the kind read is a fault, left alone. While
+the relaunch runs, **the permission reading stands** (Screen Recording and Accessibility, not `unknown`: setup's Screen Recording card, its
+"Set up." note and Finish stay as they were) until the new helper's status replaces it; the old process's own `status` (its `postEvents`) is
+dropped with it, a status answer of a helper that has gone since is not taken, and the check before a click reads a new helper's status
+before its first click. The status poll after a permission request skips a tick while the helper is coming back (a relaunch, a crash) and
+ends only when it is off or failed (the review of §9.46). As for any helper that comes back (a relaunch, a crash), main asks it again for
+the outlines' window watch, the owner watch while a session holds the lock (its mouse tap made now, with the grant), the Esc watch, and the
+overlays' layout (`OverlayManager.helperReconnected`: sent again though unchanged — a helper that doesn't know them counts the overlays as
+MuxCode's own windows over every point, and the Stop pill as nothing). Nothing on this path asks macOS for anything. No model call ever asks
+for a permission, and no phone reaches the channel. Setup never needs Accessibility; Settings keeps "MuxCode holds neither".
 
 **Clicking: the renderer's side (Phase C;** DESIGN §6.19). `lib/computer.ts` `AVAILABLE_LEVELS` is `['see', 'click']`, so a card offers
 Click whenever main put it in `options`, preselected when Claude asked for it ("Allow clicking"). **"Grant Accessibility to the helper"**
@@ -6597,25 +6862,26 @@ skipTransformProcessType: true})`, `setHiddenInMissionControl(true)`, `setConten
 true})`, and only ever `showInactive()`), rebuilt on display changes, hidden (not destroyed) when Claude stops, each sent
 `OverlayView {model, display, theme}` on `mux:computer-overlay` at most 20 a second. The model (`OverlayModel`, `@shared/computer`) carries
 the phase, session, account, action, the scope chips (with icons), outlines from the helper's `watch` of the subject's granted apps,
-`barDisplayId`/`stopBar` and `esc` (whether the double Esc works right now). **The Stop pill** (the owner asked, after seeing the first
-version's 820 × 84 bar live on 2026-09-27, for "so much smaller": the border is the signal): `stopBar` = `@shared/computer`
-`stopPillRect(workArea, esc)` on the last target's display (else the main display) — the bottom-right corner of that display's **work
-area**, `STOP_PILL.inset` (16 pt) in from its right and bottom edges, so never over the Dock or the menu bar; 32 tall, 112 wide without
-the esc esc cap, 176 with it (the page draws the pill no wider than its content, right-aligned in the rect). With the pointer on it the
-page opens it up and to the left only (≤ `STOP_PILL.maxW` × `maxH`, 360 × 64) to say what Claude is doing; its bottom-right corner never
-moves, so it stays under the pointer. Only the pill takes clicks: the page reports the pointer entering and leaving it (`mux:overlay
-{type: 'pointer'}`) and only the pill's window stops ignoring the mouse — but `setIgnoreMouseEvents` is per window, so while the pointer
-is on the pill ALL of that display's overlay takes clicks, and the pill is its open card. So, while it is (`OverlayManager.pointerOnPill`):
-**every action of Claude's is held**, as while the owner uses the Mac (the hold reads it as `active`; an action then would press Stop,
-land on the overlay instead of the app, or pull the pointer off Stop as the owner reaches for it), and **the helper is told the open
-card's rect** (`stopPillOpenRect`: `maxW` × `maxH` from the pill's bottom-right corner) instead of the collapsed pill's, so a point of the
-card is `OVER_STOP_BAR`; the collapsed rect again once the pointer left. When the pill moves to another display under the pointer (its
-page drops it with no "left"), that window goes back to click-through (the review's finding 7). Other displays pass clicks through
-throughout. Main sends the helper `setOverlays {windowIds, stopBar}` (window numbers from
-`getMediaSourceId()`); the helper's `overlayCheck` warns once if an overlay is not hidden from capture. The "👁 Claude" menu-bar item
-(`Tray` with a title; "Stop Claude", "Show session…" — the one explicit way computer control brings MuxCode forward, to the window that
-holds the session: `windows.focusHost`, §5.10) shows with it.
-`MUXCODE_COMPUTER_OVERLAY=hidden` (unpackaged only; E2E) keeps the windows off screen with their pages painting.
+`barDisplayId`/`stopBar` and `esc` (whether the double Esc works right now: the running helper's `keyWatch` answer, never one of a helper
+that has gone since). The phase is `reconnecting` while the helper is `starting`; the model is sent again at every change of the helper's
+phase, so a helper that ends off or failed leaves no "Reconnecting…" and no `esc` behind (the review of §9.47). **The Stop pill** (the
+owner asked, after seeing the first version's 820 × 84 bar live on 2026-09-27, for "so much smaller": the border is the signal): `stopBar` =
+`@shared/computer` `stopPillRect(workArea, esc)` on the last target's display (else the main display) — the bottom-right corner of that
+display's **work area**, `STOP_PILL.inset` (16 pt) in from its right and bottom edges, so never over the Dock or the menu bar; 32 tall, 112
+wide without the esc esc cap, 176 with it (the page draws the pill no wider than its content, right-aligned in the rect). With the pointer
+on it the page opens it up and to the left only (≤ `STOP_PILL.maxW` × `maxH`, 360 × 64) to say what Claude is doing; its bottom-right corner
+never moves, so it stays under the pointer. Only the pill takes clicks: the page reports the pointer entering and leaving it (`mux:overlay
+{type: 'pointer'}`) and only the pill's window stops ignoring the mouse — but `setIgnoreMouseEvents` is per window, so while the pointer is
+on the pill ALL of that display's overlay takes clicks, and the pill is its open card. So, while it is (`OverlayManager.pointerOnPill`):
+**every action of Claude's is held**, as while the owner uses the Mac (the hold reads it as `active`; an action then would press Stop, land
+on the overlay instead of the app, or pull the pointer off Stop as the owner reaches for it), and **the helper is told the open card's
+rect** (`stopPillOpenRect`: `maxW` × `maxH` from the pill's bottom-right corner) instead of the collapsed pill's, so a point of the card is
+`OVER_STOP_BAR`; the collapsed rect again once the pointer left. When the pill moves to another display under the pointer (its page drops it
+with no "left"), that window goes back to click-through (the review's finding 7). Other displays pass clicks through throughout. Main sends
+the helper `setOverlays {windowIds, stopBar}` (window numbers from `getMediaSourceId()`) whenever they change, and to every new helper
+process (a relaunch, a crash) though they haven't; the helper's `overlayCheck` warns once if an overlay is not hidden from capture. The "👁
+Claude" menu-bar item (`Tray` with a title; "Stop Claude", "Show session…" — the one explicit way computer control brings MuxCode forward,
+to the window that holds the session: `windows.focusHost`, §5.10) shows with it. `MUXCODE_COMPUTER_OVERLAY=hidden` (unpackaged only; E2E) keeps the windows off screen with their pages painting.
 
 **Stop.** The chip, the Stop pill, the menu-bar item, Settings, a phone (`computer.stop`, audited as `phone:<deviceId>`) and **Esc twice
 within 400 ms** (owner decision 4; `stopKey.ts`). A single Esc always reaches the owner's app: no global shortcut is registered (it would
@@ -6893,7 +7159,7 @@ Like AccountService, the mock rejects an import selection with an invalid or cla
 | `lib/dropGuard.ts` | `installDropGuard(target = document)` (bootstrap): cancels every unhandled `dragover` / `drop` so a stray drop never navigates (text into a text field keeps its default), and `tagInternalDrag` on every `dragstart` (capture) so a drag that starts in the window is never taken for an upload; returns the uninstall |
 | `lib/typeToFocus.ts` | Pure predicates `isTypeToFocusKey`, `typeToFocusTarget`, `typeToFocusLayerOpen`, `shouldTypeToFocus`, the selectors `TYPE_TO_FOCUS_EDITABLE` / `TYPE_TO_FOCUS_TYPEAHEAD`, and `useTypeToFocus(enabled, focus)` (a bubble-phase window `keydown`; `ChatSurface` is its one caller) — DESIGN §7 Type to focus. `TYPE_TO_FOCUS_EDITABLE` includes the whole `[data-browser-surface]` (the browser dock sits on the Chat tab: a key typed in its page, address bar or buttons is the browser's), and a non-modal (`aria-modal="false"`) layer inside a browser surface — a page's dialog card — does not count as an open layer, like the permission card in the chat column |
 | `lib/menuActions.ts` | Integration: `MENU_SHORTCUT` (menu action → shortcut id: settings, newSession, newProject → newWorkspace, toggleRightPanel → rightPanel, toggleTerminal → terminal, missionControl → mission, commandPalette → palette, switchAccount → switcher, `zoomIn` / `zoomOut` / `zoomReset` → the shortcut ids of the same name, and `toggleSessionWindow` → `sessionWindow`, display-only in the menu), `runMenuAction(action)` (shortcut actions via `runShortcut`; `addProject` → `pickAndAddProject`, in a session window `showMainWindow({ action })` (projects are added in the main window); `toggleSidebar` (nothing in a session window, which has none), `toggleTheme`, `interruptSession` (the session on screen, only when this window holds it: `liveConversationId`, never a popped session's card), `renameSession` → `uiStore.requestRename` (the same: never the card), `closeTab` → with the keyboard in an in-app browser (`activeBrowserSurface()`), its viewed tab — never the window — unless ⌘W already ran there within 500 ms (§5.19a, the native menu's backstop); else the Files tab's active file of the session this window holds (`editorStore.requestClose`, which asks about unsaved edits) or `window.close()`; nothing while a sign-in is open), `connectMenuActions(onEvent)` (bootstrap subscribes it to `window.mux.onEvent`, also under a forced `?mock=`) |
-| `lib/models.ts` | Integration: model names only from `Account.models` (CLI initialize) and `LiveSessionState.model` (system/init), never a hardcoded list. `findModelOption(models, value)` (value, else family + `[1m]` suffix, else family), `modelOptionName` ("Default (recommended)" → "Default"), `modelLabel(chosen, running, models)` (header pill), `selectedModelValue`, `modelAvailableOn(account, model)` (same rule as `SwitchPreview.modelAvailable`), `DEFAULT_MODEL_VALUE` |
+| `lib/models.ts` | Integration: model names only from `Account.models` (CLI initialize) and `LiveSessionState.model` (system/init), never a hardcoded list. `findModelOption(models, value)` (value, else the row whose `resolvedModel` is that id — `claude-sonnet-5-5` is the `sonnet` row on 2.1.284 — the plan default aside, else family + `[1m]` suffix, else family), `modelAvailableOn(account, model)` (same rule as `SwitchPreview.modelAvailable`), and, re-exported from the pure `@shared/modelNames` the phone's chip and Model sheet run too (REMOTE.md §7): `modelOptionName` ("Default (recommended)" → "Default"), `modelLabel(chosen, running, models)` (header pill), `selectedModelValue`, `listedModelValue` (a stored `X[1m]` the list only has as `X` — `opus[1m]`, renamed `opus` by CLI 2.1.283, TF 5.6 — is named and checked as `X`; display only, `--model` still gets the stored string; the routine dialog's Model select shows a stored routine model through it too, and keeps the stored string unless another row is picked), `DEFAULT_MODEL_VALUE` |
 | `lib/back.ts` | R3: `goBack()` = `uiStore.back(routeUsable)`; `routeUsable(route)` (false for a session no longer in `summaries` or a removed project, once those lists loaded); `backTarget()` (the route goBack opens, undefined = home) |
 | `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)`. `browser.frame` and `browser.cursor` go past the stores to `lib/browserFrames.ts`; `browser.view`, `browser.favicon` and `browser.activity` to `browserStore` (`applyView` / `applyFavicon` / `applyActivity`). `settings.changed` → `appStore.applySettings` (the theme re-resolves at once). `window.navigate` (§5.10: main shows this window a route, a session's own or an app page a session window handed over) → parsed by the router and navigated like a notification's `session.open` (the palette, the switcher and the New session popover close first); a route the router does not know, and onboarding, are not followed. `window.quitRefused` (§5.10 A quit: main only) → `sayWindowAsks(id, 'quit')`, the "has unsaved edits in its window" toast with Show window. A `notice` becomes a toast through `noticeMessage(e, route, summaries)`: one with a `conversationId` starts with that session's title, “Fix flaky login test”: …, unless the route is that session's (a tab or its handoff); an unknown id, or none, leaves the message as it is |
 | `lib/browserFrames.ts` | The in-app browser's frames and page cursor (§5.19a), deliberately NOT a store (up to 60 frames a second through zustand would re-render the session on each): `onBrowserFrame(conversationId, cb)` / `pushBrowserFrame`, `onBrowserCursor(conversationId, cb)` / `pushBrowserCursor`; the surface paints the canvas and sets its cursor itself |
@@ -7001,8 +7267,10 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     shortcuts keep Terminal on ⌘5 (unchanged muscle memory) and bind the Agents tab to **⌘6** (`lib/shortcuts.ts` `tabTerminal` '5',
     `tabAgents` '6'). `SessionToolbar` adds `agents` to `TAB_META` (label "Agents", a lucide icon e.g. `Bot`/`Workflow`) and to `counts`
     (`useBackgroundRunningCount(convId)`).
-  - **`session/agents/AgentsTab {conversationId, account?, model?}`** (SessionView passes the session account and `live?.model ??
-    conversation.model`, for the lead node and the close-up) is the shell of three views (DESIGN §6.1): **Graph** (`graph/AgentsGraph`, the
+  - **`session/agents/AgentsTab {conversationId, account?, chosenModel?, runningModel?}`** (SessionView passes the session account,
+    `conversation.model` and `live?.model`; the tab names the model as the header pill does, `modelLabel(chosenModel, runningModel,
+    account.models)` — "Sonnet", never the `claude-sonnet-5-5` it runs, "Opus" for a stored `opus[1m]` — for the lead node and the
+    close-up) is the shell of three views (DESIGN §6.1): **Graph** (`graph/AgentsGraph`, the
     default), **Office** (the lazy `office/OfficeSlot`) and **List** (`AgentsList`, the former tab body). It builds ONE pure view model per
     render, `buildAgentsView({ tasks, activity, now, scopeKey, shownKey })` with `now` from `useNow(1000)`, and renders `AgentsHeaderBar`,
     the view's banner, then the effective view. No non-ambient task → the EmptyState and nothing else: no header, no watch, no three.js.
@@ -7369,7 +7637,7 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   first character (the caret still in that first word, `activeSlash`) opens a "Commands" list in the composer's popover
   (`data-testid="slash-popover"`, `role="listbox"` "Commands"), fetched with `api.conversations.slashCommands` each time it opens.
   `rankSlashCommands` orders a name prefix, then an alias prefix, a name substring, a description substring, alphabetically within each, and
-  never offers `/clear` (reset, new) or `/exit`. Rows show `/name` in mono, the argument hint dimmed and the description. ↑↓ move; Tab
+  never offers `/exit` (`quit`) or — new in CLI 2.1.284 — `/focus` (the shared `HIDDEN` set). `/clear` (reset, new) is offered (§5.8d). Rows show `/name` in mono, the argument hint dimmed and the description. ↑↓ move; Tab
   completes the highlighted entry to "/name "; ↵ completes it when its name or alias starts with what is typed (or it was arrowed to) and
   otherwise sends what is typed, so a fully typed name runs and "/clear" never turns into "/compact". Esc closes the menu, which then stays
   closed until the text changes, and never opens one: the first key after the composer takes the focus also fires React's `onSelect`
@@ -7378,8 +7646,9 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   `/effort <level|ultracode|default>` (`sessionStore.setEffortChoice` — the **ordered pick** of §5.8, so a typed level turns ultracode off
   exactly as dragging to that stop does, and `/effort ultracode` is that stop) and `/rename <title>` (`rename`), so the header and the stored
   session agree with the CLI; `/clear` (`/reset`, `/new`) clears the context in place (§5.8d) and `/exit` is refused with a `warn` notice
-  (draft kept). Everything else goes to the CLI as typed; local command output shows as notes (§3). The mock lists a
-  sample catalogue.
+  (draft kept). **`/focus` is refused too** (`FOCUS_REFUSAL`, the same words on the phone): 2.1.284's `/focus` tells the model the user
+  sees only each turn's final message (TF 5.6), and MuxCode's transcript shows the whole turn. Everything else goes to the CLI as typed;
+  local command output shows as notes (§3). The mock lists a sample catalogue.
 - **Composer message queue (renderer-session; `session/Composer`; §5.8 · DESIGN §4).** While a turn runs the textarea stays usable: ↵ (or the
   Queue button, which joins Stop once something is typed) sends with no options, which main queues; ⌘↵ sends with `{ interrupt: true }`.
   The placeholder says so ("Claude is working — ↵ queues a message, ⌘↵ interrupts and sends"). `LiveSessionState.queuedMessages` renders as a
@@ -7535,7 +7804,7 @@ Component ownership and final props. `App.tsx` routes to them and mounts the ove
 | `routines/RoutineDialog` | `{ open: boolean; routine?: RoutineView; onClose(): void }` | renderer-home |
 | `settings/SettingsView` | none | renderer-home |
 | `session/SessionView` | `{ conversationId: string; tab: 'chat' \| 'files' \| 'git' \| 'tasks' \| 'agents' \| 'terminal' }` | renderer-session |
-| `session/agents/AgentsTab` | `{ conversationId: string; account?: AccountLike \| null; model?: string }` (the Agents tab's shell: Graph · Office · List; the Office view is the lazy `office/OfficeView` with `OfficeViewProps`, see Background work above) | renderer-session |
+| `session/agents/AgentsTab` | `{ conversationId: string; account?: (AccountLike & Partial<Pick<Account, 'models'>>) \| null; chosenModel?: string; runningModel?: string }` (the Agents tab's shell: Graph · Office · List; the Office view is the lazy `office/OfficeView` with `OfficeViewProps`, see Background work above) | renderer-session |
 | `panels/RightPanel` | `{ conversationId: string }` | renderer-panels |
 | `terminal/TerminalView` | `{ conversationId: string; kind: 'shell' \| 'claude'; variant: 'dock' \| 'tab' }` | renderer-panels |
 | `switcher/AccountSwitcher` | `{ open; onOpenChange(o); conversationId?: string }` | renderer-switching |
@@ -7592,8 +7861,11 @@ back to its default; `model` is passed to `conversations.create` unless it is th
 The account switcher marks accounts whose list lacks the session's model ("No Fable"), and the handoff screen names the model from the
 source account's list. `UsageMini {details}` adds a tooltip with every window ("Fable weekly 23% · resets Thu 9:00 PM") and
 `ModelUsageMini` lists the model-scoped windows ("Fable 23%") under the Accounts view's usage column. The mock (`mock/data.ts`) carries
-the CLI 2.1.273 lineup, the Team account (claude-work) has no Fable, "Availability sync fix" runs on Fable, and claude has a Fable weekly
-window.
+the fake CLI's lineup, the CLI 2.1.284 one but for Fable (Opus 5.5 on `default` / `opus`, Sonnet 5.5 on `sonnet`, each with its
+`resolvedModel`; Fable keeps 2.1.280's `claude-fable-5-1[1m]` value, which many tests pin, where 2.1.284 lists `claude-fable-5-1` and a
+subscriber seven older rows besides, TF 5.6 and §7; two inbox sessions keep a stored `opus[1m]`, named "Opus"), the Team account
+(claude-work) has no Fable (so a model one account lacks has a screen; a real 2.1.284 Team seat lists Fable, TF 5.6), "Availability sync
+fix" runs on Fable, and claude has a Fable weekly window.
 
 Mock fidelity (gate): `usage.rankFor` is the shared `rankAccounts` (one candidate per account, the current one last), tasks are
 `tasksFromItems`, window labels follow `windowLabel` ("Session", "Weekly"), `conversations.previewRemove` lists the session's transcripts and
@@ -7815,10 +8087,13 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
 
 ## 7. Fake CLI for tests (`tests/fixtures/fake-claude.mjs`)
 
-This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of CLI 2.1.273 MuxCode uses.
-Its header comment is the full reference (every env var and control file). It still reports `2.1.273` and the 2.1.273 model lineup after the
-pin moved to 2.1.280 — nothing MuxCode does reads the version string, and the lineup's `value`s did not change (TF 5.6) — while the
-behaviours it emulates track the pinned binary (the effort/ultracode coupling below was re-verified on 2.1.280). Summary:
+This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of the pinned CLI, 2.1.284, MuxCode
+uses; most shapes were first taken from 2.1.273 and re-checked since (TF header). Its header comment is the full reference (every env var
+and control file). It reports `2.1.284` (`--version`, `system/init.claude_code_version`, the transcript's `version`) and returns the 2.1.284
+model lineup, and the behaviours it emulates track the pinned binary: the model lineup and what each model runs with (below), the
+effort/ultracode coupling (run beside the real binary through TF 5.10's matrix, step for step the same), local-command output, unknown
+commands and the `focus` built-in (TF 5.6). One known gap: it emits `session_state_changed`
+unconditionally, which the real CLI does only with an env opt-in MuxCode does not set (TF 5.3). Summary:
 - **Profile resolution** as TF 1.1: `CLAUDE_CONFIG_DIR` (non-empty) else `$HOME/.claude`; global config `<dir>/.config.json` if present, else
   `$HOME/.claude.json` (default) or `<dir>/.claude.json` (custom). "Logged in" = `oauthAccount` present and no `<dir>/.fake-logged-out` marker.
 - **Safety guard:** exits 3 before touching anything if the profile dir or global config resolves to the real `~/.claude*` or `~/.claude.json`
@@ -7857,15 +8132,21 @@ behaviours it emulates track the pinned binary (the effort/ultracode coupling be
   does. **The fake computer helper** (`tests/fixtures/fake-computer-helper.mjs`, §5.21) answers the whole wire from a world file re-read on
   every request (`FAKE_HELPER_WORLD`: displays, apps, installed apps, windows, `tcc`, the sealed `policy`, `keyWatch`, `overlaySharing`,
   `emitNow` events, crashes and hangs) and logs every request (`FAKE_HELPER_LOG`); main spawns it for `MUXCODE_COMPUTER_HELPER=fake:<path>`
-  in unpackaged builds only. It refuses a never-listed app in `screenshot` like the real helper.
+  in unpackaged builds only. It refuses a never-listed app in `screenshot` like the real helper. In a file manager it reads a drag's
+  start before its drop, as the real helper's steps 3b and 3c go (`finderItemsAt`), and knows the window's own chrome
+  (`finderChromeAt`, 'title' for the title; `finderChromeUnmoved`: what a drag from other chrome pressed didn't follow the pointer), so
+  the chrome rules of the fourth to sixth reviews can be tested through main (the sixth review).
   `FAKE_CLAUDE_INIT_DELAY_MS` delays the
   `initialize` answer. `FAKE_CLAUDE_PERMISSIONS_LOG=<file>`: one JSON line per permission answer the host sent. Also `FAKE_CLAUDE_LIMIT_TYPE`,
-  `FAKE_CLAUDE_LIMIT_TEXT`, `FAKE_CLAUDE_HANG=<subtypes>` (never answer those control requests), `FAKE_CLAUDE_EXIT_ON_START`, `FAKE_CLAUDE_DELAY_MS`,
+  `FAKE_CLAUDE_LIMIT_TEXT`, `FAKE_CLAUDE_HANG=<subtypes>` (never answer those control requests), `FAKE_CLAUDE_EXIT_ON_START`,
+  `FAKE_CLAUDE_STARTUP_FAILURE=<reason>` (a stream-json start fails as 2.1.284's does — stderr, exit 1, no initialize answer — and writes the
+  zeroed result naming the reason first only when the env sets `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`: the kill switch's five stderr lines,
+  the `HTTPS_PROXY` text with its value, else `FAKE_CLAUDE_STARTUP_FAILURE_TEXT`; TF 5.15), `FAKE_CLAUDE_DELAY_MS`,
   `FAKE_CLAUDE_AI_TITLE` (an `ai-title` record after a process's first ok reply),
   `FAKE_USAGE_JSON` / `.fake-usage.json`, `FAKE_MODELS_JSON` / `.fake-models.json`, `.fake-subscription`.
 - **`FAKE_CLAUDE_LOG`:** one JSON line per invocation: `{argv, cwd, CLAUDE_CONFIG_DIR (null = unset), CLAUDE_CODE_ENTRYPOINT, hasUser, hasHome, leakedKeys, pid}`.
   `leakedKeys` lists every `CLAUDE*`/`ANTHROPIC_*` key except the ones the TF 1.5 recipe sets (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_ENTRYPOINT`,
-  `CLAUDE_AGENT_SDK_CLIENT_APP`), plus `AI_AGENT`, `NODE_OPTIONS` and `DEBUG` (§0 rule 3). Integration tests should assert it is `[]` and that `CLAUDE_CODE_ENTRYPOINT` is `sdk-ts`.
+  `CLAUDE_AGENT_SDK_CLIENT_APP`, `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`), plus `AI_AGENT`, `NODE_OPTIONS` and `DEBUG` (§0 rule 3). Integration tests should assert it is `[]` and that `CLAUDE_CODE_ENTRYPOINT` is `sdk-ts`.
 - **`auth status [--text]`** (TF 1.6): the signed-out/signed-in JSON shapes, exit 0/1. `ANTHROPIC_API_KEY` adds `apiKeySource` and nulls
   `subscriptionType`; token env vars give `authMethod: oauth_token`.
 - **`auth login [--claudeai|--console] [--email] [--sso]`** (TF 1.8): a real `127.0.0.1` `/callback` listener (404 elsewhere; 400 + exit 1 for a
@@ -7880,12 +8161,37 @@ behaviours it emulates track the pinned binary (the effort/ultracode coupling be
   `description` (else the first body line without "# ", 100 chars), `argument-hint`; `user-invocable` other than `true` hides one; the first of
   a name wins. Not emulated: plugins, managed folders, the worktree fallback.
 - **Stream-json mode** (TF 5.6): `initialize` → `account {email, organization, subscriptionType: "Claude Max"…, apiProvider}` + models (default:
-  the CLI 2.1.273 lineup `default` "Default (recommended)", `opus[1m]` "Opus (1M context)", `claude-fable-5-1[1m]` "Fable", `sonnet`, `haiku`
-  with the real descriptions; `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. a Team profile without Fable);
-  `get_usage` → TF 4.3 shape (writes `cachedUsageUtilization` at most every 5 min); `apply_flag_settings` + `get_settings` carry the session's
-  effort and ultracode with the **coupling the real CLI has** (TF 5.10, verified on 2.1.280): `{ ultracode: true }` forces `applied.effort`
-  to `'xhigh'`, `{ ultracode: null|false }` turns it off keeping the level, `{ effortLevel: X }` for any valid X but `'xhigh'` — `null`
-  included — turns ultracode off, an unknown level changes neither, and ultracode wins when one request carries both. `interrupt`,
+  the CLI 2.1.284 lineup — `default` "Default (recommended)" and `opus` "Opus" (Opus 5.5, resolvedModel `claude-opus-5-5`; `opus` is the
+  row 2.1.283 renamed from `opus[1m]`), `claude-fable-5-1[1m]` "Fable", `sonnet` "Sonnet" ("Sonnet 5.5 · Efficient for routine tasks",
+  resolvedModel `claude-sonnet-5-5`) and `haiku`, each with `resolvedModel`; Fable keeps the `[1m]` value real accounts listed on
+  2.1.280. On 2.1.284 a subscriber lists Fable as `claude-fable-5-1` and seven older rows besides (TF 5.6, recorded 2026-09-30), which this
+  default does not carry yet, since many tests pin it. `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. the e2e harness's Team
+  seat, the 12 rows a real one lists (`TEAM_MODELS`), or the integration tests' seat without Fable). **A session runs the resolved id**, as the CLI does: `--model` / `set_model` `sonnet` runs `claude-sonnet-5-5`, `opus[1m]` runs
+  `claude-opus-5-5[1m]`, no model (or `default`) runs `claude-opus-5-5`, and `system/init.model`, `get_settings.applied.model` and the
+  transcript's assistant records say so; a value no row resolves runs as given (`sonnet-5-5` is no alias). Each id has its own window and
+  default effort (`MODEL_CATALOG`): 1M and `medium` for Opus 5.5 and Sonnet 5.5, 1M and `high` for Sonnet 5 and Fable, 200k and none for
+  Haiku, 200k and `high` for an unknown id, 1M for any `[1m]` id;
+  `get_usage` → TF 4.3 shape (writes `cachedUsageUtilization` at most every 5 min); `get_settings.errors` names the profile's
+  `settings.json` when it would be skipped (invalid JSON or not an object → path `''`, a `cleanupPeriodDays` that is not a number → that
+  key; its `model` then does not apply), else no `errors` key, as the CLI answers (TF 5.6); `apply_flag_settings` + `get_settings` carry the session's
+  effort and ultracode with the **coupling the real CLI has** (TF 5.10, 2.1.284): `{ ultracode: true }` requests it and keeps the level,
+  `{ ultracode: null|false }` turns it off keeping the level, a request carrying both keys applies both, `{ effortLevel: X }` without an
+  `ultracode` key turns ultracode off when X moves the session's level (`null` included) and leaves it when X is the current level, an
+  unknown level changes neither, and `{ effortLevel: 'ultracode' }` turns it on at xhigh; the profile's `settings.json` `"ultracode": true`
+  starts a session with it on at the session's own level, and `set_model` keeps the level and the flag (TF 5.10's `set_model` rows, which
+  the smoke test runs against it). `get_settings.applied` carries `ultracode`
+  (requested and available), `ultracodeRequested` and `ultracodeAvailable` (workflows on and a model row listing `'xhigh'`).
+  `FAKE_CLAUDE_ULTRACODE_UNAVAILABLE` makes ultracode unavailable (success, stays off, as 2.1.284); `=reject` instead refuses it with the
+  Remote Control bridge's "ultracode is not available" text and drops the availability keys, for the host's lenient fallback. A local
+  command (`/context`, `/usage` and its aliases) answers with the `<synthetic>` assistant frame carrying `local_command_source` and
+  `local_command_run` (uuid = the output record's) and a `num_turns: 0` result, and writes the typed line as 2.1.284 does over stream-json,
+  an isMeta `<local-command-caveat>` user record and a `<command-name>` user record, then the output as a `system/local_command` record
+  with `commandRun` (TF 5.6); an unknown `/x` is an ordinary prompt, or, with
+  `FAKE_CLAUDE_UNKNOWN_COMMAND=reply` (2.1.284's server kill switch), "Unknown command: /x[. Did you mean /y?]" as such a frame with
+  `local_command_outcome: {kind: 'unknown', suggestion}`; the unlisted terminal-only `/theme` answers "/theme isn't available in this
+  environment." with `{kind: 'unavailable_headless'}`; both of those write the typed line and the output as `system/local_command`
+  records, as 2.1.284 does (TF 5.6); the built-ins list
+  `focus` (2.1.284). `interrupt`,
   `set_model`, `set_permission_mode`,
   `get_context_usage`, `rename_session` (writes `custom-title`), `list_models`, `mcp_status` → success; unknown subtype →
   `Unsupported control request subtype: <x>` and the process keeps running. `sessions/<pid>.json` is written at startup and removed on
@@ -7894,6 +8200,12 @@ behaviours it emulates track the pinned binary (the effort/ultracode coupling be
     `rate_limit_event` (TF 4.2 units: fractions, epoch s), `stream_event` deltas with `--include-partial-messages`, one `assistant` frame per
     block, optional `tool_use` + `can_use_tool` (scenario `permission`; auto-denied without `--permission-prompt-tool stdio`), `result`, `idle`.
     The ok reply is `Echo: <prompt>`; a "codeword" question answers from the earliest user record in the loaded chain.
+  - Hooks (`.fake-hooks.json` / `FAKE_CLAUDE_HOOKS`, as 2.1.284 reports them, TF 5.3): a UserPromptSubmit `block` answers the prompt with
+    `system/informational` (`warning`, `prevent_continuation`, "…blocked by hook:\n<reason>\n\nOriginal prompt: <prompt>") and its system
+    record, no user record, and a `num_turns: 0` result carrying that text; its `systemMessage` sends a `notice` ("UserPromptSubmit says: …")
+    with its `hook_system_message` attachment. A Stop `block` (ok scenario) sends the synthetic "Stop hook feedback:\n<reason>" user frame
+    (its `isMeta` record shares the uuid) and `system/notification` `stop-hook-error`, then a second reply; Stop `continue: false` ends the
+    turn with `terminal_reason: 'stop_hook_prevented'` and names its stopReason only in a `hook_stopped_continuation` attachment.
   - Limit scenarios: `rate_limit_event` `rejected`, a synthetic `assistant` frame with `error:"rate_limit"` (no `quotaLimits` on the wire),
     `result {subtype:"success", is_error:true, api_error_status:429}`, and a JSONL record with `isApiErrorMessage`, `apiErrorStatus` and `quotaLimits`
     (the Fable variant carries `errorDetails` instead).
@@ -7918,7 +8230,8 @@ npm run build        electron-vite build
 npm run typecheck    tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json
 npm test             vitest run (unit + integration with fake CLI)
 npm run test:e2e     playwright test (Electron, fake HOME + fake CLI + fake computer helper)
-npm run test:live    MUXCODE_LIVE=1 vitest run tests/live   (real accounts; haiku; scratch cwd)
+npm run test:live    MUXCODE_LIVE=1 vitest run tests/live   (real accounts; haiku; scratch cwd; MUXCODE_LIVE_SONNET=1 adds two Sonnet 5.5 turns;
+                     the visible-Chrome test runs only with MUXCODE_LIVE_HEADFUL=1 as well, on its own, the owner at the Mac)
 npm run dist         electron-builder --mac dmg --arm64   (predist builds the computer helper; sign.cjs signs it, then packages it as a payload, §5.21)
 npm run build:helper node scripts/build-computer-helper.mjs   (the release helper, unsigned; MUXCODE_SKIP_HELPER=1 skips it)
 npm run helper:dev   node scripts/build-computer-helper.mjs --dev   (the dev helper, pinned to this checkout's Electron, signed)
@@ -8500,7 +8813,7 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   the renderer: after the owner picked a tab, a click on the old tab's dimmed picture switched the view back, so a ⌘W right after closed
   the wrong tab (pointer input now waits for the picked tab's first frame).
 - **Open:** visible-window behaviour (a hidden tab's screencast, an override larger than the window, injected ⌘-combos, right-click menus)
-  is unmeasured — `tests/live/browserHeadful.test.ts` records it with the owner present; the native-menu path of ⌘W / ⌘R / ⌘C / ⌘V and a
+  is unmeasured — `tests/live/browserHeadful.test.ts` (`MUXCODE_LIVE_HEADFUL=1`) records it with the owner present; the native-menu path of ⌘W / ⌘R / ⌘C / ⌘V and a
   non-US layout are checked by hand in a built app. Tests: `tests/unit/shared/browser.test.ts`, `tests/unit/main/browser/{AgentBrowser,
   keys,clipboard,favicons,noFocusTheft,chrome}.test.ts`, `tests/integration/browser/interactive.test.ts` (real headless Chrome), `tests/unit/renderer/
   session/browser/*`, and E2E journeys 13 and 20 (`20-browser-interactive.spec.ts`).
@@ -9405,10 +9718,13 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   guard (`DRAG_PATH_EDGE` for a way along one), and the instructions name the screen's very edges.
 - Left as it is (TF 5.17 "to verify live", checklist C8.12–C8.14): whether Accessibility at a drag's start or drop answers through
   the drag's own image (a Finder take-back then fails closed into "may have been moved"); whether a Finder window's toolbar and title
-  answer the window itself (then it still drags by them) or a control (then refused); a page element that is no control by its role
+  answer the window itself (then it still drags by them) or a control (then refused) — the fourth review lets the toolbar's own area
+  and the title go as the window's chrome (§9.43); a page element that is no control by its role
   but listens for clicks itself (a `<div>` with a click handler), which a take-back's or a stop's release at the start still clicks, since
   its role says nothing of the handler (the final verification); a web page's drag handle that is a `<button>`,
-  now refused; whether the Dock's and a full-screen menu bar's reveal zone lies within 2 pt.
+  now refused — and, as the fourth review found, not only a handle: dnd-kit makes the whole sortable card or block a `role="button"`,
+  so every reorder in such a page was refused, until the fourth review let a page's button that says it is dragged go (§9.43);
+  whether the Dock's and a full-screen menu bar's reveal zone lies within 2 pt.
 - Tests: Swift `FinderRulesTests` (no item and the window itself on a second read, the starts refused), `InputRunTests` (a whole
   take-back through Finder's rules: folder G, then its empty area → `dropCovered` 'other'; Finder itself → 'unreadable'),
   `ControlRulesTests`, `ClickMethodsTests` (the edges, the shared ones, a way along an outer edge between two stacked displays) and
@@ -9429,7 +9745,943 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   fuses read back as set, and the payload, unzipped to a temp folder, verified with the hardened runtime and no entitlements, its cdhash
   and size equal to the manifest's and its version equal to MuxCode's.
 
-### 9.42 Session windows: a session in a macOS window of its own, and back
+### 9.42 The in-app browser on Chrome 154: what a detach does to a size, and a primed frame after a size is set again
+
+- **Measured again on Chrome 154** (2026-09-29, 154.0.8037.58; the installed Chrome had updated from 153.0.8010.53 at 02:36 that
+  day). A DevTools session's detach now drops the size that session set, where 153 kept it on the tab. It drops the page's size
+  whoever set that, but only when the detaching session still has a size set. The rest of what the sizing rests on held: a clear from
+  a session that never set a size does nothing; set-then-clear resets; the last set wins; and either live session's clear resets
+  (TF 5.14 **Overrides and their sessions**).
+- **Nothing in MuxCode depended on the old fact.** Every driver clears its size before its session detaches, and after that clear a
+  154 detach changes nothing. The heal on attach still undoes a size another session left: one still attached on either version, or
+  one that detached on 153. No other MuxCode session sets a size (Playwright's own, with `viewport: null`, never does), so none can
+  drop one. What failed was the spec (`interactive.test.ts` C3), which pinned the 153 fact: "expected 1280 to be 1000".
+  - Journey 20, whose step 12c times how fast the page is laid out at the stage's size, passed on 154 before any change when run alone:
+    22 of 22 (ten returns and six handovers, each within 500 ms: 103–412 ms).
+  - Its one miss came in a run beside another worktree's full unit run (a return that took 1,000 ms), and it did not recur.
+- **The spec asserts behaviour** (C2–C4), on either Chrome:
+  - a size left by a session still attached is healed by the next watch (a plain clear would leave it);
+  - a size whose session detached without clearing it ends, after the next watch, at Chrome's own size (the spec prints which way this
+    Chrome went);
+  - while watched, another session's size set and dropped is caught once the page paints.
+- **Found by that last check and fixed:**
+  - *A size set again from the frames now primes a frame.* After another session's detach dropped the size, Chrome 154 sent no cast
+    frame of a still page once the driver set the size again (12 of 12 in a raw probe; TF 5.14 **Cast frames around a drop**). The
+    surface kept the frame at Chrome's own size. The driver now primes a frame once Chrome answers that set, as it does for every other
+    new size.
+  - *The prime counts frames that went out, instead of comparing timestamps.* A frame dropped as stale, or as the layout from before a
+    size landed, stamped its time in the same millisecond as the prime it asked for, and that cancelled the prime. On a still page the
+    frame of the old layout then stayed until the page next painted. A frame drawn in the same millisecond as a prime was asked for also
+    counted as a frame since.
+  - Each fix was broken on purpose, and a unit test failed:
+    - without the prime after the set: "expected [ '1280x813' ] to deeply equal [ '1280x813', '1000x700' ]", every run;
+    - with the timestamp check back: the stale-frame test failed 3 of 3, and the set-again test 1 of 3 (the same-millisecond race).
+  - With the frames' set turned off, the installed-Chrome spec failed 3 of 3, the page left at 1280 × 813.
+  - After both fixes, journeys 13, 20 and 21 passed, 30 of 30. Step 12c's returns took 18–154 ms and its handovers 51–64 ms, one run
+    each way. That fits frames dropped as the layout from before a size landed now bringing their prime [I: not measured frame by
+    frame].
+- §5.19a **Layout size** and **Frames**, TF 5.14, and the TabDriver comments now say what each Chrome does.
+
+### 9.43 Computer control, Phase C: the fourth review (of the re-check's review's fixes)
+
+Three lenses read acce734..HEAD again (targeting, rails, contract), and three skeptics judged each finding: eleven were upheld by two
+or three of them, three of those found twice (by two lenses), so eight defects. Each is fixed below, in the order of its commit.
+
+- **A web page's button that says it is dragged starts a drag, and a link outside a web page never does** (`ControlRules`; three
+  findings): dnd-kit's useDraggable and useSortable put `role="button"` and `aria-roledescription` "draggable" / "sortable" on the
+  whole item they drag, and react-beautiful-dnd and its forks `role="button"` and lift instructions on the handle, which Chrome and
+  WebKit read as `AXButton`: every card or block reorder in such a page or Electron app was refused `DRAG_FROM_CONTROL`, a wider scope
+  than the "drag handle that is a `<button>`" §9.41 wrote down. A button whose `AXRoleDescription`, `AXHelp` or `AXDescription` holds
+  "drag" or "sortable" is now no control once the walk, going on up to 160 steps, finds a web area above it; a page's plain button and
+  a native button whatever it says still are. And `AXLink` was no control at all, though a press and a release on a link open it — a
+  Stop in the 80 ms between a drag's press and its first move releases there unmoved, and a take-back releases there too: a link
+  outside a web page (a text view's, a SwiftUI Link, which open in the default browser) is now refused the same way; a web page's
+  link is left as it is and written down (a board's card or an issue's row is often a link, and a link the page lets drag starts a
+  drag session). `DRAG_FROM_CONTROL` and `drag`'s description name links; `AX.startControl` reads a button's role description, help
+  and description too.
+- **The control rule reads a web page's element served by another process** (`AX.startControl`): it took only an element of the
+  expected app's own process, and answered "no control" for any other. In WebKit2 a page's elements are served by the WebContent
+  process (the UI process registers it for remote accessibility), so they very likely answer its pid, not Safari's [I: not read live]:
+  the rule never applied in Safari, Mail's message view or any WKWebView app, where a drag from a page's `<button>`, taken back or
+  stopped, clicks it — what d163c1e set out to close. An element of another process is now read, as `pageRefusal` does, unless it is
+  MuxCode's, the helper's or a never-listed app's (TF 5.17, checklist C8.13: which pid Safari's page answers).
+- **The control at a drag's start is read again right before its press** (two findings): step 3d read it before any event, while the
+  pointer was elsewhere, and `InputPlan.drag` then moved to `from`, waited 30 ms and pressed; the press's look re-ran only the window
+  list. A control the move revealed — a tab's close button, a mail row's Archive icon, Reminders' (i) button, a card's edit pencil —
+  took the press, and a take-back's or a stop's release after it clicked it (the tab closed, the mail archived), answered "taken back".
+  `InputChecks` now marks a drag's press `startsDrag`, and its look reads the control first (`AX.startControl`: a few reads, more
+  past a link or a dragged button): found there, the drag is refused `control` before the press. Left as it is: a control revealed later than the 30 ms settle
+  and that read (a slow page's hover) [TF 5.17, to verify live].
+- **A Finder window's own chrome starts a drag again** (`FinderRules.startRefusal`): §9.41 refused every start with no address that
+  wasn't a view's empty area, and its own test held the toolbar's own area and the title refused — and a scroll bar's knob, a split
+  view's divider and the status bar's icon-size slider read the same way. "Put these two Finder windows side by side" had no drag that
+  moves a Finder window, and in a file manager that names no address a drag from its toolbar or scroll bar was refused too. The
+  window's own chrome carries no file: the toolbar's own area, the title straight under the window, a scroll bar or its knob, a
+  divider, a slider, with only layout between it and the window and outside any view (`FinderRead.chrome`), now starts a drag, held
+  to the window alone where it lets go (`heldAtStart`: a second read there is `unknown` every time, so a take-back would wait half a
+  second and say it may have dropped). A toolbar's button (`ControlRules` refuses it too), a toolbar item's label or group, a tab, a
+  sidebar row and anything inside a view with no address stay refused, and so does a drop or a double-click on chrome (which still
+  refused the window moved along its toolbar, the knob along its bar: the fifth review, §9.44, lets such a drag's drop on chrome go).
+  `dragStartUnreadable` names the toolbar's empty area. In another file manager that names no address, every drag from an item
+  still is refused (its rows lie inside a view); its chrome goes.
+- **A drop onto the empty area of the view the drag started in goes** (`FinderRules.lookAgain`, `ownView`): the re-check's review
+  took a drop back when no item was where its first read found one, which caught the commonest Finder drag too — A.txt onto folder G
+  in the same window, where the approach (and the drop's own look, up to 300 ms) set off the autoscroll and a gap between icons came
+  under the drop point. Before, that drop went into the folder A.txt was already in: nothing moved. Taken back, it was let go where it
+  started, where the same autoscroll had brought another icon: held there half a second (a folder spring-loads) and released onto it
+  all the same, the file moved into an unrelated folder or opened with an app, answered `dragLetGoOverItem`. Now the start's read
+  names the scroll area holding it (`FinderRead.area`, walking on past the item's address; the view inside it moves as it scrolls, the
+  scroll area doesn't), the drop's two second reads name theirs, and no item in that very scroll area where it was is `ownView`: the
+  drop goes. Another view's empty area — another window, another column — is still taken back. Left as it is: an autoscroll that
+  brings another folder under the drop point, which then spring-loads within the drop's short rest there, takes the file into it,
+  answered "Dragged" [TF 5.17]; and a view still moving under the drop point (`moved`) is taken back as before, into the same scroll.
+- **Main's mapping of the helper's `edge` has a test that fails without it** (two findings): `click.test.ts`'s edge case is refused
+  by main's own guard (its hitTest) before the helper is asked, and `DRAG_PATH_EDGE` appeared only in `messages.test.ts`'s strings —
+  with `case 'edge'` deleted from `inputError` the suites stayed green, and a drag along an outer edge would have answered the helper's
+  raw sentence as an error. A new case drives the fake helper with two stacked displays (as `ClickMethodsTests`): a drag whose ends
+  main lets through and whose way runs along display 1's bottom where nothing lies below it is `DRAG_PATH_EDGE` (audited
+  `DISPLAY_EDGE`, its owner's row "the drag ran along the very edge of the screen"); from the middle it goes; and with the display
+  below unplugged after main's look, the helper's own `edge` at the end is `DISPLAY_EDGE`. Deleting the line, dropping its path
+  branch, or leaving the point's `edge` unmapped each fails it.
+- **wire.ts and `dragLetGoOverItem` say what the no-item outcomes are**: after the re-check's review a Finder drop with no item where
+  its first read found one came back `stale` and taken back, a let-go over no item where the drag started on one came back
+  `droppedOnItem: 'other'`, and Finder's own window or application there 'unreadable' — but wire.ts's contract still said only
+  "another item" for both, and the model's text, "another item had come under that point… moved into it", named an item where a
+  spring-loaded folder's empty area lay (the file went into the folder shown). wire.ts now names each outcome (and the fourth review's
+  own: the start's view, the window's chrome, the press's read, links), and `dragLetGoOverItem` says "another item…, or none was
+  there any more (the view moved or a folder opened…)… moved into that item or the folder shown"; `messages.test.ts` pins it.
+- Left as it is (TF 5.17 "to verify live", checklist C8.12–C8.13): which pid a Safari page's element answers, and whether Chrome and
+  Safari answer a dnd-kit card's role description and a react-beautiful-dnd handle's lift instructions as their sources say; a web
+  page's link that the page doesn't let drag, or pressed and released by a Stop before the drag's first move, still followed; a
+  page's button that says it is dragged but acts on a click of its own; a control the move reveals later than the 30 ms settle and
+  the read; whether Finder's toolbar area and title answer `AXToolbar` and an `AXStaticText` straight under the window (else they are
+  refused, as before); whether a Finder view's `AXScrollArea` keeps its frame while the view inside it scrolls (else a gap of the
+  start's own view is taken back, as before); an autoscroll that brings another folder under the drop point, which spring-loads
+  within the drop's short rest there, taking the file into it.
+- Tests: Swift `ControlRulesTests` (dnd-kit's card, react-beautiful-dnd's handle, a page's plain button, a native button saying
+  "draggable", links in a text view, a popover and a page, the walk cut short or run out), `InputRunTests` (a control only at the
+  press; a same-view drag and another view's gap, through Finder's rules), `FinderRulesTests` (chrome starts and the starts still
+  refused; the start's view, another column, reads past an address) and `SourceRulesTests` (the reads, the relaxed gate, the press's
+  read, the start's hold and view); `click.test.ts` (the helper's `edge` along a way between stacked displays, and at an end once the
+  display below is unplugged) and `messages.test.ts`. Each fix was broken on purpose and a test failed: AXLink dropped, the dragged
+  exemption dropped or let outside a page; the old gate put back; the press's mark or its read dropped; chrome refused, a title
+  anywhere, chrome held; `ownView` never answered or taken back, no area past an address; `case 'edge'` deleted, its path branch
+  dropped, the point's `edge` unmapped.
+- Results (2026-09-29): `npm run test:helper` 203 tests; `npm run helper:dev` built and signed the dev helper (the only warning
+  Windows.swift's, untouched); `npm run helper:probe -- --negative` answered as before (TF 5.17): Accessibility and Screen Recording
+  denied, `click`, `drag`, `scroll`, `elementAt`, `focused`, `menuList` and `menuChoose` all `no_accessibility`, a stranger refused, a
+  helper started the wrong way not used. Typecheck passed; the desktop unit tests passed, 4,686 of 4,686 (325 files, the
+  installed-Chrome spec included); journeys 20–27: 49 of 57 passed in the run beside another worktree's full unit run, where journey
+  20's step 12c missed its 500 ms once (a return in 698 ms, as §9.42 saw beside such a run; no browser code changed here) and its 7
+  later steps did not run; journey 20 alone then passed, 22 of 22; `npm run check:privacy` clean.
+
+### 9.44 Computer control, Phase C: the fifth review (of the fourth review's fixes)
+
+Three lenses read the fourth review's fixes (55f7deb..4f979fe) again, and three skeptics judged each finding: eight were upheld by two
+or three of them, four defects in all (three findings named the same one, and two pairs named one each). Each is fixed below, in the
+order of its commit.
+
+- **A drag from a Finder window's own chrome may end on chrome** (`FinderRules.refusal`'s `from`; three findings): the fourth review
+  let a drag start on the toolbar's own area, the title, a scroll bar or its knob, a divider or a slider, but every drag's `to` was
+  still read as a file's drop before anything moved, and the window's chrome there names no address: `opens_item` 'unreadable'
+  (`FINDER_UNREADABLE`, "couldn't read the item at that point… didn't double-click or drop there"), its own test asserting it ("a drop
+  there"). So "put these two Finder windows side by side" — a drag along the toolbar, sideways at the same height — was refused right
+  after `dragStartUnreadable` told the model to start on the toolbar, and so was every knob dragged along its bar and the icon-size
+  slider along its track: only a drag whose end happened to lie on a view's empty area or an allowed item went. Now the start is read
+  first (Input.swift's steps 3b and 3c swapped), and a drag from chrome, which carries no file, may end on the window's chrome
+  (`FinderRead.chrome` at both ends); anything else at its drop is judged as any drop's before the first event and read again at the
+  drop — an app's icon, a program, a never-listed app's document, a toolbar's button or an item with no address is refused as before,
+  since a press on the title may yet take the window's own folder as a file (Finder shows its proxy icon there under the pointer; TF
+  5.17, to verify live) and a drop onto such an icon or button would open it. A file or a view's empty area dropped on chrome, and a
+  double-click there, stay refused. `dragStartUnreadable` now says such a drag ends "on a toolbar or an empty spot".
+- **A drag's start is looked at for its window before its control is read** (`ControlRules.startLook`; two findings): a299656 put
+  `AX.startControl` first in the drag's press's look, and 55f7deb had it read another process's element (a web page's, served by
+  WebKit's WebContent process) on the word of step 3's window check. At the press that word was old: Finder's reads (up to half a
+  second each), step 3d's walk, the owner's rail, the move and the 30 ms settle lay between. Another app's window raised over `from`
+  meanwhile — Messages, a floating panel of an app the session has no grant for — had its element chain read (role, subrole, role
+  description, help, description), and a button there answered `control`: `DRAG_FROM_CONTROL`, "to press the control, click it", for a
+  control in a window the model may not use, where the window check after it would have said `covered`; step 3d had the same gap in a
+  file manager. Now both go through `ControlRules.startLook`: the window at `from` first, alone (`ControlRules.startWindow`: step 3's
+  door, the window the shot showed in front there, its menu and its page), and the control only once that passes — a window refused is
+  the answer, the element never read. The press's window list for both ends stays its last look.
+- **A stop during a Finder drop's look that found the drag's own view lets go at the drop** (`InputRun`'s `dropInOwnView`,
+  `letGoAtDrop`; one finding): d44a565 let a drop onto an empty spot of the view the drag started in go (`ownView`), since a take-back
+  of that commonest drag — A.txt onto folder G in the same window, the approach and the drop's own look (up to 300 ms) setting off the
+  autoscroll — went back to the start, where the same autoscroll had brought another icon, and let go on it. But a stop that came
+  during that very look (the owner's Stop, plan mode, main's timeout, the dead-man switch) still went back there: `letGo` held the
+  button half a second over the new icon (a folder spring-loads) and released onto it all the same, the file moved into an unrelated
+  folder or opened with an app, answered `stopped` `{dropCovered, droppedOnItem}` — at the moment the helper had just found a place
+  where letting go does nothing. Now such a stop lets go right at the drop point, at once and with no modifiers (an option-drag's
+  copy never made): `{dragReturned: false, letGoAtDrop: true}`, audited "let go where it was to end, on an empty spot of the view it
+  started in", answered `ACTION_CUT_SHORT` (or `STOPPED`, after the owner's Stop). A stop during any other drop's look — the aimed
+  item still there, another app's drop, what can't be told — still lets go at the start, and the drop never goes. Left as it is: the
+  empty spot may be a folder spring-loaded in place (G opened in the same window, its scroll area where the view's was), and then the
+  file goes into G, where the start, showing G's items by then, would have taken it too; in icon view the file may take the spot it
+  was let go on; a stop earlier in the drag, before any look at the drop, still lets go at the start, and cancelling Finder's drag
+  session instead (Escape) would be a key event, which the helper never posts [TF 5.17].
+- **The owner's row and log say "or the folder shown there" where a Finder let-go found no item** (`computerNotice`, `LET_GO_ITEM`;
+  two findings): 4f979fe widened the model's text, `dragLetGoOverItem`, to "another item had come under that point, or none was there
+  any more… moved into that item or the folder shown", and wire.ts's 'other' to no item where the drag started on one — a folder that
+  spring-loaded while the helper waited over it shows its own empty area there. But the owner's row under the tool call still read
+  "the drag was let go over another item in Finder, which had come under where it started", and the audit "let go where it started,
+  over another item in Finder": only the row's pattern still matched, not its words, and the owner was told an item was there when the
+  file may have gone into the folder shown. The row now reads "the drag was let go where it started in Finder, over another item or
+  the folder shown there", and 'other' in the log "another item or the folder shown there".
+- Left as it is (TF 5.17 "to verify live", checklist C8.12–C8.13): whether Finder's title answers an `AXStaticText` straight under the
+  window and whether its proxy icon is an element of its own (a press on the title may take the window's folder, and its drop on
+  chrome goes — onto another window's proxy icon it may move that folder into that window's, as a drop onto a folder does [I]); a drag
+  from chrome whose drop, before the window moves, lies over an app's icon, a program, a toolbar button or an item with no address,
+  refused as any drop there (changed by the sixth review, §9.45, for chrome other than the title: held to the chrome at the drop
+  instead); a window raised over a drag's start in the moment between the start's window look and its control's read (the press's
+  window list after it still refuses it, but the element was read); a stop during a Finder drop's look that found a folder
+  spring-loaded in place lets the file into it, and in icon view the file may take the spot it was let go on; a stop earlier in a drag,
+  before any look at its drop, lets go at the start as before.
+- Tests: Swift `FinderRulesTests` (the whole of Finder's rules for a drag: toolbar to toolbar, title to toolbar, a knob along its bar,
+  the slider's knob, a divider, another file manager's chrome; the ends still refused), `ControlRulesTests` (`startLook`: a covering
+  window or a raised window of the app answers as the window check does and the control is never read), `InputRunTests` (a stop during
+  a drop's look, through Finder's rules: a gap of the drag's own view lets go at the drop, the aimed folder at the start) and
+  `SourceRulesTests` (the start read first and handed to the drop's, `startLook` at step 3d and the press and `AX.startControl` nowhere
+  else, the own-view flag fresh at every look); `click.test.ts` (the fake helper's `stopLetsGoAtDrop` through a cancel and the owner's
+  Stop; the 'other' row and log) and `messages.test.ts` (the row). Each fix was broken on purpose and a test failed: the chrome rule
+  dropped (FinderRulesTests, 10 assertions), no start read handed to the drop (SourceRulesTests); the control read before the window
+  in `startLook` (ControlRulesTests and SourceRulesTests, 7), the press reading `AX.startControl` directly again (SourceRulesTests);
+  the own-view branch disabled (InputRunTests, 7), main's note dropped (click.test.ts); the old row (messages.test.ts, click.test.ts),
+  the old log word (click.test.ts).
+- Results (2026-09-29): `npm run test:helper` 206 tests; `npm run helper:dev` built and signed the dev helper after each Swift commit
+  (the only warning Windows.swift's, untouched); `npm run helper:probe -- --negative` answered as before where it asked, and skipped its
+  input half since the dev helper now holds Accessibility, granted outside this work (TF 5.17): nothing was sent, no prompt came.
+  Typecheck passed; the desktop unit tests, 4,686 of 4,687 (325 files): the installed-Chrome spec's "a cast restarted just before its
+  background tab navigates" missed once ("the Browser tab's return restarted no cast"; no browser code changed here) and then passed
+  alone, 18 of 18; the computer unit and integration tests, 502 of 502 in three of four runs (one run had a failure that did not come
+  back); journeys 20–27: 54 of 57 passed, journey 23's stalled-shutdown quit exited with no code once (its 2 later steps did not run),
+  then journey 23 alone passed, 3 of 3; `npm run check:privacy` clean.
+
+### 9.45 Computer control, Phase C: the sixth review (of the fifth review's fixes)
+
+Three lenses read the fifth review's fixes (cbb40b2..8ac4d9d) again, and three skeptics judged each finding: five were upheld by two
+or three of them, five defects in all. Each is fixed below, in the order of its commit.
+
+- **A stop during the look at a drop aimed at a gap of the drag's own view lets go there too** (`FinderRules.lookAgain`, `ownView`; one
+  finding): 929332b lets a stop during a drop's look go at the drop point when that look found an empty spot of the very view the drag
+  started in (`ownView`). But `lookAgain` answered `same` whenever the drop's first read found no item, before it compared any scroll
+  area, so `ownView` came only for a drop aimed at an item. A drop aimed at an empty spot of the same window near its bottom edge — A.txt
+  moved down its own icon view, the autoscroll set off by the approach — still went back to `from` when stopped during that look, where
+  the same autoscroll had brought Tempo.app or folder G: half a second over it and released onto it all the same, answered `stopped`
+  `{dropCovered, droppedOnItem}`, the harm 929332b set out to prevent. Now no item at the drop, both second reads in the scroll area the
+  drag started in, is `ownView` whether or not the first read found one. `lookAgainRefusal` answers `ownView` at a drop as it answers
+  `same`, so a drop goes as before; only such a stop changes. A gap of another view, or no start view known, is still `same`.
+- **A drag from Finder chrome other than the title follows what it pressed** (`FinderRules.chromeHold`, `FinderRead.title`,
+  `FinderLookAgain.unmoved`; one finding): cbb40b2 let a drag from the window's chrome go only when its end was chrome too, and judged
+  every other end as a file's drop before anything moved, because a press on the title may take the window's folder through its proxy
+  icon. That reason covers the title alone. A press on the toolbar's empty area, a scroll bar or its knob, a divider or a slider
+  carries nothing, and what it pressed moves with the pointer, so the point read at `to` before the move is not what the release will
+  be over. A window moved 200 pt sideways along its toolbar — the drag `dragStartUnreadable` tells the model to make — ended, before
+  the move, over the view switcher or the search field (an AXButton or an AXTextField under the AXToolbar: no address, no chrome) and
+  was refused `FINDER_UNREADABLE`; moved left it usually met back and forward; and the sidebar divider dragged 150 pt right in
+  /Applications ended over Tempo.app's icon, `OPENS_ITEM`, "that would open an app… ask the user". Now the start's read says whether its
+  chrome is the title (`FinderRead.title`: an AXStaticText straight under the window), and from other chrome `refusal` refuses only a
+  read that isn't complete. What a drop there would be refused as — an app's icon, a program, a never-listed app's document, a
+  toolbar's button, an item with no address — is held to the drop's look (`chromeHold`, `lookAgain`'s `heldToChrome`): both second
+  reads must find the window's own chrome under the pointer (the window followed along its toolbar, the divider with the pointer),
+  else `unmoved`, and the drop is taken back with that refusal named (`opens_item`, `partial`: `DRAG_TAKEN_BACK`). So a divider
+  stopped at the end of its travel, a window the screen held back, or a press that took the window's folder after all (Accessibility
+  answering the proxy icon as the toolbar: TF 5.17 "to verify live") never lets go over the refused item: the plain look would have
+  read that same icon `same` and let the drop go onto it. A drop from such chrome onto a folder, a document or a view's empty area is
+  not held, and is looked at as any drop is. A drag from the title is judged as before. `dragStartUnreadable` no longer tells the
+  model where such a drag ends.
+- **The fake helper reads a Finder drag's start before its drop, and knows the window's chrome** (`fake-computer-helper.mjs`; one
+  finding): cbb40b2 swapped Input.swift's steps 3b and 3c, but the fake, which answers "like the real helper", still checked
+  `finderItemsAt` at the drop before the start, and could not mark a start as chrome. A world with an unreadable start and an app's
+  icon at the drop got `opens_item` 'app' from the fake (`OPENS_ITEM`, an error telling the model to ask the user), where the real
+  helper answers `{item: 'unreadable', at: 'start'}` (`FINDER_UNREADABLE`, `dragStartUnreadable`); and no main or integration test
+  could cover the chrome rules end to end. Now the fake reads the start first, and a `finderChromeAt {"x,y": 'chrome' | 'title'}` world
+  key marks the window's own chrome: a drag starts there whatever `finderItemsAt` says and lets go there held to the window alone; a
+  drag from chrome may end on chrome; chrome is 'unreadable' for a double click or a drop from anything else; from 'chrome' a drop
+  point `finderItemsAt` marks goes, held to the chrome, and with `finderChromeUnmoved` (or `finderChangesAt` there) is taken back
+  `opens_item` with `{partial, dragReturned, item}`; from 'title' it is refused before the move.
+- **Main's own timeout takes the helper's answer to the action it cut short** (`HelperClient` `request`'s `lateMs`,
+  `HelperRequestError.late`, `HELPER_LATE_ANSWER_MS`; one finding): 929332b and §9.44 name main's 5 s timeout among the stops whose
+  let-go main audits, and `act`'s own comment said the helper's answer is waited for. But `HelperClient.timedOut` deleted the pending
+  request and rejected it with a bare `timeout`, and `inbound` dropped any answer to an id no longer pending. A Finder drag whose
+  pre-checks ran close to the budget (each Accessibility read may take half a second) was told to stop at 5 s; the helper, in the middle
+  of the drop's look, let go at the drop (`{letGoAtDrop}`) or went back to the start and let go over what the autoscroll had brought
+  there after its half-second wait (`{dropCovered, droppedOnItem}`), and answered — to no one. The audit read `ACTION_CUT_SHORT · drag
+  (x, y) → (x, y)` with no word of where, and the model got `ACTION_CUT_SHORT`, never `dragLetGoOverItem` ("…may have been moved into
+  that item or the folder shown… tell the user"). And `act` returned once the stop was answered, while the helper might still post
+  its let-go: the session let go of the Mac early. Now a request sent with `lateMs` keeps taking its answer that long after its
+  timeout, handed over as the error's `late`, and `act` waits for it (2 s: the helper's worst let-go after a stop is about 1.5 s) and
+  hands the caller that answer instead, audited and answered as any; none by then (a helper stuck, or gone), `ACTION_CUT_SHORT` as
+  before. A late done is the action's own done.
+- **The wire's list of `e.data` shapes names a stopped drag's `{letGoAtDrop}`, and TF 5.17 says the press looks at the window first**
+  (one finding; the contract alone): 929332b added `{dragReturned: false, letGoAtDrop: true}` to wire.ts, HelperClient and step 5, but
+  not to the Phase C `CLICK_FEATURES` list of `e.data` shapes, which still gave a stopped drag's as `{dragReturned}` or `{dropCovered,
+  droppedOn | droppedOnItem}`; it now names that one, and the sixth review's held drop too. And TF 5.17 still said the drag's press
+  "reads the control at the start first in its look": since 3d20e1c it looks at the window at the start again first and reads the
+  control only once that is the expected app's (`ControlRules.startLook`), both before Finder's read and the window list.
+- Left as it is (TF 5.17 "to verify live", checklist C8.12): whether Accessibility, read at the drop point right after the moves,
+  answers the moved window's toolbar (or the divider) under the pointer — if it answers what lay there before the move, a drag from
+  chrome whose drop point would be refused is taken back, the safe way; whether Finder's proxy icon is an element of its own — if it
+  answers as the toolbar's own area, a press there that takes the window's folder counts as chrome, and its drop onto a folder, which
+  is not held, moves that folder into it as a file dragged there would be (onto what a drop would be refused on, the folder and not the
+  window followed the pointer, and the drop is taken back); a drop aimed at a gap of the drag's own view whose folder spring-loads in
+  place takes the file into it, and a stop earlier in a drag lets go at the start, as §9.44 says; the fake helper takes every point it
+  marks as a complete read, so a drop refused only because its read was cut short is covered by the Swift tests alone; main takes the
+  helper's late answer for `HELPER_LATE_ANSWER_MS` only — a helper that answers later still gets `ACTION_CUT_SHORT`, and the session
+  gives up the Mac while that helper may yet let a drag go (a stop lets one go within about 1.5 s).
+- Tests: Swift `FinderRulesTests` (a drop aimed at a gap of the start's own view is `ownView`; another view's gap, no start view or
+  reads that disagree on the area `same`; `testADragFromChromeOtherThanTheTitleFollowsIt`: the toolbar's area to a toolbar button, the
+  search field or an app's icon, a divider to an app's icon or a sidebar row, a knob past its bar, each going with the chrome under the
+  pointer at the drop and taken back, named, without it; the title still refused before the move; `chromeHold` nil from the title or a
+  file, and for chrome, a folder, a document, a view's empty area or a read cut short), `InputRunTests` (a stop during the look at a
+  gap of the drag's own view lets go at the drop, never back over the app's icon at the start; at another view's gap, at the start) and
+  `SourceRulesTests` (the hold computed in step 3c and handed to the drop's look alone); `click.test.ts` (the fake reads a drag's start
+  before its drop; `finderChromeAt` and `finderChromeUnmoved` through main; main's timeout taking the helper's late `{letGoAtDrop}`,
+  its late let-go over an app at the start as `dragLetGoOverItem`, and a late done as done), `helperClient.test.ts` (`lateMs`: a late
+  result and a late refusal as `late`; none when not asked for, later than the wait, or the helper gone, settled at once) and
+  `contracts.test.ts` (the option and the types). Each fix was broken on purpose and a test failed: the own-view line put back
+  (FinderRulesTests 1, InputRunTests 6), the old chrome refusal (FinderRulesTests, 20), the hold ignored in `lookAgain` (15) or not
+  computed in Input.swift (SourceRulesTests, 2), the old fake (click.test.ts), `act` ignoring `late` (click.test.ts), HelperClient
+  dropping late answers (helperClient.test.ts).
+- Results (2026-09-29 and 30, the fixes): `npm run test:helper` 206 tests, then 207; `npm run helper:dev` built and signed the dev
+  helper after each Swift commit (the only warning Windows.swift's, untouched); `npm run helper:probe -- --negative` answered as before
+  where it asked and skipped its input half, the dev helper holding Accessibility (TF 5.17): nothing was sent, no prompt came. The
+  computer unit and integration tests, 528 of 528.
+- The final verification (2026-09-30): the five findings are fixed; with the fourth and fifth reviews' (§9.43, §9.44), every finding
+  of these three reviews is fixed, or mitigated with its residual written down. No code changed. It broke six of the fixes again, and
+  a test failed each time: the own-view line put back (7 assertions), `chromeHold` answering nil (FinderRulesTests, 16), the old chrome
+  refusal (20), `act` ignoring `late` (click.test.ts, at the audit), HelperClient keeping no late answer (helperClient.test.ts), the
+  fake no longer refusing an unreadable start first (click.test.ts). Results: typecheck passed; the desktop unit tests, 4,690 of 4,690
+  (325 files), the installed-Chrome spec among them, and alone again 18 of 18 (Chrome 154.0.8037.92: a size whose session detached
+  without clearing it "dropped"); `packages/protocol` 279 of 279, `apps/mobile` 417 of 417; `npm run check:privacy` clean; `npm run
+  test:helper` 207 tests; `npm run helper:dev` built and signed the dev helper; `npm run helper:probe -- --negative` as above (TF 5.17);
+  E2E 157 of 157 on the first run; `npm run dist` built the DMG, and on the built app, never launched: `codesign --verify --deep
+  --strict` passed, the fuses read back as `build/fuses.cjs` expects them (RunAsNode, NODE_OPTIONS and the inspect flags off; cookie
+  encryption, asar integrity and app.asar only on), and the helper payload, unzipped to a temp folder, verified with the hardened
+  runtime and no entitlements, its identifier, cdhash and size equal to the manifest's and its version, 0.1.0, MuxCode's.
+
+### 9.46 Computer control, Phase C: a grant given while the helper runs, and which window made a picture stale
+
+Two defects seen on the owner's Mac (TF 5.17, 2026-09-29), each fixed below in the order of its commit.
+
+- **A grant given while the helper runs reaches clicking at once** (`GrantHistory`, `status.relaunch`, the `tcc` event's `relaunch`,
+  `HelperClient.relaunch`, `relaunchForGrant`, `OverlayManager.helperReconnected`): the owner switched the running release helper on
+  under Accessibility; tccd's log shows it read Accessibility again and never PostEvent or ListenEvent, so `status.postEvents` stayed
+  denied, `ComputerState.click` stayed `accessibility`, setup read "Waiting for you", and every click would have been refused
+  `no_accessibility` — until a manual relaunch, when the new process read all four granted. macOS answers a process's posting and
+  listening preflights from its first reading; only a new process reads them as a fresh one does. Now the helper takes its own
+  Accessibility reading at launch, before the server listens, notes every later one, and says `relaunch: true` (in `status` and the `tcc`
+  event) once Accessibility is granted and it read it denied at any look since its launch; main relaunches it — `quit`, the old process
+  gone, the start loop through LaunchServices, `starting` → `ready` and no failure — audited, one at a time and never again within
+  `GRANT_RELAUNCH_GAP_MS` (a helper that asked again at once is left as it is: no loop), reads its status at once and sends the state,
+  and a click that found `relaunch` in its check waits for it and goes on the new helper. A relaunched helper, granted from its launch
+  on, never asks. Any helper that comes back (this relaunch, a crash) is asked again for its watches — the outlines' windows, the owner
+  and its mouse tap, the Esc key — and now for the overlays' layout too, which main had sent only when it changed: a helper that didn't
+  know them counted the overlays as MuxCode's own windows over every point, and the Stop pill as nothing. Nothing on this path asks
+  macOS for anything.
+  Tests: Swift `GrantRulesTests` (the live case; a helper granted from its launch never asks, so no loop; taken away and given back
+  asks; never granted never asks) and `SourceRulesTests` (the launch reading before the server listens; every reading through Preflight
+  noted; `status` and the `tcc` event carry it); `helperClient.test.ts` (a relaunch quits the old helper, is `starting` then `ready` and
+  never `off`, counts no failure, fails what was in flight `restarted`; a real helper's old process is gone before LaunchServices is
+  asked again, with the fake's new `exitDelayMs`); `click.test.ts` over the fake's new `grantsAtLaunch` world (posting as the process
+  read it at launch, the owner tap made only with the grant, `status.relaunch`, and the TccWatch's `tcc` events; `tccWatch: false` none):
+  the grant alone makes clicking ready, the UI told, the audit written, the old helper quit, the watches, the Esc key and the overlays
+  asked of the new one, a click posted by it with its owner tap; a click whose check reads the grant before the tcc event waits for the
+  relaunch and goes; a helper that asks again at once is not relaunched until the gap has passed; a helper that crashed is sent the
+  unchanged overlays; journey 27 grants Accessibility with the fake holding its launch reading, and clicking is ready with no button
+  pressed, one new helper process, nothing more asked of macOS. Each rule was broken on purpose and a test failed: no relaunch (three
+  click tests), no gap (one), no layout sent again (one), no wait for the old process (one), `GrantHistory` or the status field (Swift).
+- **Every STALE_SHOT says which window changed, and a passing window no longer makes a picture stale** (`shotChange`, `passing`,
+  `staleRefusal`, `staleShot`, `staleNote`; HelperCore `StaleChange`, `Targeting.judge`, `e.data.change`; the shot's windows' `layer`):
+  a click right after the owner typed into TextEdit was refused `STALE_SHOT` with nothing more in the audit, nothing visibly moved, the
+  title "Untitled — Edited". The answer named no window, so which check refused, and which window, can't be told now; a completion list,
+  a correction bubble or a tooltip of TextEdit's that came and went is the likely one (TF 5.17). Now main's look at the picture, its hit
+  test and the helper's own `stale` all name the app and how its window changed — closed or left the screen, moved, changed size, one the
+  picture didn't show on top at the point, one raised over the window it showed there (both apps named), no longer at the point, and the
+  helper's 'changing' and 'slow' — in the model's answer (the owner's row in plain words: `computerNotice`) and in the audit note, which
+  adds at the point or elsewhere, the size and the layer; never a title or anything in the window. And from the code: a shot lists every
+  window of its apps at an app content layer (0–19, 101), so such a window is among the picture's windows, and `shotStale` refused when
+  any of them was not where the picture had it, before a point was looked at — though at the points main and the helper require the
+  very window the picture showed in front, with its id and frame, so a window at none of them decides nothing about the click. A
+  passing window — at none of the action's points, where the picture showed it or where it is now (within 1 pt), and small (each side
+  at most 400 pt) or above the normal layer — no longer counts; the checks at the points are unchanged, and a document window counts
+  wherever it is. Residual (TF 5.17): such a window's coming or going can change what the target shows at the point with no window
+  moving, as any change inside a window can; a small document window moving away from the points no longer makes the picture old; a
+  window between a drag's ends is not looked at; an older helper's `stale` has no `change` and reads as before.
+  Tests: Swift `ClickMethodsTests` (`testAStaleRefusalSaysWhatChangedThere`: moved, resized, moved and resized, a pop-up that appeared,
+  raised; none for `covered`; `refusal(at:)` the same verdict), `MenuRulesTests` ('changing' and 'slow') and `SourceRulesTests` (the
+  change into `e.data`, the shot's layers); `geometry.test.ts` (what changed and how; passing windows closed or moved away leave the
+  picture standing; at a point, where it was or is now, within 1 pt, and at either end of a drag, they count; a bigger window at the
+  normal layer counts anywhere; no points, everything counts), `guard.test.ts` (each of judgePoint's answers and notes),
+  `messages.test.ts` (the wording, and each answer in the owner's words), `click.test.ts` over the fake, which now sends `change` and the
+  shot's layers (a passing window gone or moved away: the click goes, checked at its point; at the point: refused, named, nothing
+  posted; one come up at the point since; the helper's own moved and raised answers; the audit lines), `menu.test.ts` and journey 27
+  (the moved window's row). Broken on purpose, a test failed each time: nothing passing (3), the now-frame not looked at (1), size and
+  layer ignored (2), the helper's change not named (2).
+- Results (2026-09-30, before the last commit): typecheck passed; the desktop unit tests 4,705 of 4,705 (325 files), `packages/protocol`
+  279 of 279, `apps/mobile` 417 of 417; `npm run check:privacy` clean; `npm run test:helper` 214 tests; `npm run helper:dev` built and
+  signed the dev helper (the only warning Windows.swift's); E2E `journeys/2[0-7]` 57 of 57. `npm run helper:probe` was not run (the dev
+  helper holds Accessibility; nothing here needed a live helper). Left open: the live checks — C1.2 (the relaunch after a grant, with
+  tccd's reads) and C2.5 (which window TextEdit's typing brings up, its size and layer) — in the owner's checklist.
+
+### 9.47 Computer control, Phase C: the review of §9.46's two fixes
+
+Ten findings, each re-checked against the code and fixed below; each rule was broken on purpose and a test failed (22 breaks in all).
+
+- **"Reopen the helper" pressed during the grant relaunch left the helper off** (`HelperClient.start`, `track`): the relaunch set the
+  client's running loop; `restart`'s `stop` bumped the generation, and `start` handed back that loop's promise, which then saw the new
+  generation and ended `off` — the helper stayed off and setup's step 2 unreachable. Now a running loop carries its generation: `start`
+  joins only a loop of the current one, and an older loop that ends never clears a newer one's place. Tests: `helperClient.test.ts` (a
+  restart during a relaunch ends ready, and stays ready once the relaunch has ended; a start while the newer loop runs joins it, with the
+  launch seam holding both loops at their launch), `click.test.ts` (`restartHelper` during the grant relaunch ends ready, clicking
+  ready). Broken on purpose: `start` joining any loop (2 tests), the older loop clearing the newer one (1).
+- **A planned relaunch pushed Screen Recording and Accessibility as `unknown`** (`ensureClient`'s `state` handler, `grantRelaunchRuns`,
+  `readStatus`, `refreshPostEvents`): the handler cleared the permission reading for any phase but `ready`, so the moment the owner
+  granted Accessibility setup's Screen Recording card read Off (or "Waiting for you", with "Reopen the helper", which led to the finding
+  above), its "Set up." note went and Finish was disabled until the new helper's status came. Now, while relaunchForGrant's relaunch runs
+  (`starting`), the reading stands until the new helper's status replaces it; the old process's own `status` (its `postEvents`) goes, a
+  status answer of a helper that has gone since — one in flight when the relaunch began — is not taken, and the check before a click
+  reads a new helper's status before its first click (the kept reading makes `click` ready a moment before that status comes). Tests:
+  `click.test.ts` (no state pushed during the relaunch reads Screen Recording or Accessibility `unknown`, none of them carries the old
+  `postEvents`; two reads in flight, the second landing after the relaunch began, is not taken; a click right after the relaunch waits
+  for a status read of the new helper's own). Broken on purpose: the reading cleared (1), either answer taken from a gone helper (1 each),
+  no read before the first click (1). The waits on "clicking ready" in the relaunch tests and journey 27 now wait for the new helper's
+  `postEvents` too.
+- **An ask the 10 s gap refused was dropped, and the relaunch ended the owner's status poll** (`relaunchForGrant`,
+  `retryGrantRelaunch`, `helperReadDenied`, `pollTcc`): the owner grants (relaunch 1), switches it off while the helper relaunches — the
+  new process reads it denied at launch — and on again within 10 s: the helper's `tcc` event asked once, the gap refused, and its
+  `tcc` event comes only on a change, so nothing read its status again; and a poll tick landing in the relaunch's `starting` had ended
+  the poll. Now a refused ask is asked again once the gap has passed (the status read every `TCC_POLL_MS` from then until it is) when
+  main saw this helper read Accessibility not granted since it started; a helper that asks with nothing of the kind seen is a fault and
+  is left alone, so this never loops. The poll skips a tick while the helper is coming back and ends only when it is off or failed.
+  Tests: `click.test.ts` (the gap test now waits for the relaunch with no status read by hand; a faulty helper, the fake's new
+  `relaunch: true`, is not relaunched after the gap; after the owner's Grant the status is still read every second through a relaunch
+  whose new helper says hello 1.3 s late). Broken on purpose: no retry (1), a retry for any helper (1), the flag never reset for a new
+  helper (1), the poll ending on `starting` (1).
+- **A relaunch asked for while `stop` waited for `quit` brought the helper back after it** (`HelperClient.stopping`, `relaunch`,
+  `closed`; `relaunchForGrant`'s `disposed` and `offForThisRun`): `stop` bumped the generation but kept the phase `ready` while it
+  waited, so a relaunch then took the bumped generation and launched a helper once the stop had set `off` — at MuxCode's quit, Remove,
+  or the inspector's switch-off. Now a stop under way is counted: `relaunch` does nothing then, nor on a helper that is not ready (it
+  started one before), and the helper going away while the stop waits is no crash — found on the way: a helper that exited on `quit`
+  without answering ran the crash path and was launched again after the stop. relaunchForGrant also does nothing while MuxCode quits or
+  control is off for the run. Tests: `helperClient.test.ts` (asked for during and after a stop: off, one helper ever; `crashOn: 'quit#1'`:
+  off, no failure counted, no second helper), `click.test.ts` (dispose while the grant lands: no relaunch audited, one helper),
+  `computerService.test.ts` (the inspector's switch-off while the grant lands: nothing relaunched). Broken on purpose: each of the five
+  checks (1 test each).
+- **The helper's 'changing' named whatever app was at the point after its second look, and said nothing over the desktop**
+  (`inputError`): `Targeting.pointsRefusal` sends as `hit` what is at the point after it read the menu or the page, so a context menu
+  that closed over the desktop gave the bare `STALE_SHOT` again, and MuxCode's window there gave "in MuxCode". Now 'changing' and
+  'slow' name the app acted on (its menu or page is what changed), whatever `hit` is; the other changes need `hit`'s window as before.
+  Tests: `click.test.ts` over the fake's new `changesWhileChecked` (the desktop behind, MuxCode's window there, 'slow': the answer, the
+  owner's row and the audit note each name Preview). Broken on purpose: named by `hit` (1).
+- **Main's handling of the helper's 'appeared', 'resized', 'changing' and 'slow' was untested** (`STALE_KINDS`, the size of a resize,
+  `staleNote`): `click.test.ts` now drives each through the helper's own answer, the world changed after main's own look (a pop-up come
+  up at the point: its size and layer; a resize: the size the picture showed, not the new one), and `messages.test.ts` pins `staleNote`
+  and `staleShot` for 'changing'. Broken on purpose: the kinds cut to moved and raised (3 tests), the new size for a resize (1), the
+  'changing' note reworded (1).
+- **The owner's rail checking passing windows only against the action's points had no test** (`framesStand`, now `framesChanged`:
+  §9.48; `hold.ts`'s doc comment, which still said every window): `click.test.ts` now holds a click in a picture of Preview and Notes
+  while a small window of Notes away from the point goes (the click goes, "nothing changed"), and while it moves onto the point (not
+  done, the windows changed, a new screenshot). The passing window is another app's: the fake's patch then hashed every window of the
+  target's, so one of the target's would have changed it there — not so the real helper's, which draws only the 96 pt square around the
+  point (Capture.capturePatch; corrected, and that case tested, in §9.48). Broken on purpose: `framesStand` with no points (1).
+- **click.test's "moved away instead" passed without the passing rule** (the step's new picture was taken with the passing window
+  already gone, so it never looked at it): the step now takes its picture with the window there, then moves it away. Broken on purpose:
+  a moved passing window counting (1).
+- **DESIGN §6.19's example of a stale picture was only what an older helper gives**: it now shows the named rows, lists them, and keeps
+  the unnamed wording for an older helper.
+- **"a Obsidian window"** (`computerNotice`): the owner's rows put the article straight before the app's name. They now read "a window of
+  <app> …" as the model's answer does ("another window of <app>", "the window of <app> that…"), whatever the name or the fallback
+  ("another app"). Tests: `messages.test.ts` (Obsidian, Activity Monitor, iA Writer over Arc, "another app"), `click.test.ts`, journey 27.
+  Broken on purpose: one row back to "a <app> window" (1).
+- Results (2026-09-30): typecheck passed; the desktop unit tests 4,722 of 4,722 (325 files), `packages/protocol` 279 of 279,
+  `apps/mobile` 417 of 417; `npm run check:privacy` clean; `npm run test:helper` 214 tests (no Swift changed); `npm run helper:dev`
+  built and signed the dev helper; E2E `journeys/2[0-7]` 57 of 57 (a first run beside another workflow's E2E failed two specs, 22 and
+  27, which then passed alone and in a second full run). `npm run helper:probe` was not run (the dev helper holds Accessibility; nothing
+  here needed a live helper). Left open as before: the live checks C1.2 and C2.5 in the owner's checklist.
+
+### 9.48 Computer control, Phase C: the review of §9.47's fixes
+
+Nine findings (two of them the same comment), each re-checked against the code and fixed below; each rule was broken on purpose and a
+test failed (14 breaks in all).
+
+- **The grant's relaunch asked the old helper for the Esc watch just before quitting it** (`setTcc`'s `relaunch`, `grantRelaunchBar`,
+  `setEscArmed`'s `helperEpoch`, `ensureClient`'s `state` handler): with a session looking as the owner granted Accessibility, the
+  helper's `tcc` event reached `setTcc`, which saw Accessibility change and sent `keyWatch {escape: true}` to the running helper, and
+  `relaunchForGrant` quit it in the same tick. The old helper answered `available: true` once main's relaunch had begun (`starting`,
+  `escAvailable` cleared); the answer was taken, and the overlay read `{reconnecting, esc: true}` — "esc esc" on the Stop pill while no
+  helper watched Esc (a double Esc then stopped nothing; the Stop button did) —, for good when the relaunch ended failed, since the
+  overlay was sent again only for `ready` and `starting`. The old process, reading Accessibility granted, would also have made a keyboard
+  tap with its launch's listening reading. Now the Esc watch is not asked of a helper that asks to be relaunched — unless the gap leaves
+  it running, when it is asked as ever —, only the running helper's `keyWatch` answer is taken, and the overlay is sent again at every
+  change of the helper's phase. Tests: `click.test.ts` (a session looking as the grant lands: no `keyWatch` to the old helper after it,
+  one to the new, never `{reconnecting, esc: true}`; the old helper's answer made late with the fake's `delay`: not taken; given back
+  within the gap: the running helper asked again, "esc esc" back; a relaunch that ends failed: the overlay `viewing`, no `esc`). Broken
+  on purpose: the watch asked of any helper (1), of none within the gap (1), no epoch check (1), the overlay sent only for `ready` and
+  `starting` (1).
+- **Switched off and on while the helper relaunched, the new helper's ask was dropped** (`relaunchForGrant`, `refusedByGap`,
+  `status.deniedSinceLaunch`; the helper's `Grants.deniedSinceLaunch`, Server.swift): the new process read Accessibility denied at its
+  launch and granted by its hello, so its tcc watch, whose first reading was granted, said nothing; main's first status read found
+  `relaunch: true`, which relaunchForGrant ignored while its own relaunch ran, and main had never seen that helper read it off, so
+  nothing asked again: clicking stayed `accessibility` until a click, the Grant poll or "Reopen the helper". Now the helper's `status`
+  carries `deniedSinceLaunch` (its own `GrantHistory`), the relaunch's first status read that asks is refused by the gap as any ask is,
+  and a refused ask is asked again once the gap has passed on main's own reading or the helper's — a helper that asks though it read the
+  grant from its launch on (the fake's faulty `relaunch: true`) is still left alone, at its first status as later. Tests: Swift
+  `GrantRulesTests` (a process launched in the gap) and `SourceRulesTests` (the status field); `click.test.ts` over the fake, whose
+  status now says `deniedSinceLaunch` (off during the relaunch and on again before the new helper's hello: relaunched after the gap with
+  nothing read by hand; a faulty helper asking from its first status on: not relaunched after the gap). Broken on purpose: the first
+  status's ask ignored (1), the helper's reading not taken (1), the fake without the field (1), any first-status ask trusted (1), the
+  Swift field left out (1).
+- **A held click refused for its windows never said which** (`hold.ts` `framesChanged`, `HoldOutcome.shot`): `framesStand` threw the
+  change away, and the audit read only "not done: the windows changed while it waited". Now the hold carries what changed, and the held
+  line adds a STALE_SHOT's note — "· a window of Notes moved, at the point · 200 × 120 pt" —, never a title. Tests: `hold.test.ts` (the
+  change carried), `click.test.ts` (a window moved onto the point; a list of Preview's at layer 101 closed at the point: named with its
+  size and layer). Broken on purpose: the note left out (2 tests), the outcome without the change (1).
+- **TF 5.17 and §9.47 stated false facts about the hold, and the fake's patch could not test the target's own passing window**:
+  typing into the target ends a hold `target` whatever the windows did, so a hold's passing rule matters only while the owner is in
+  another app (and the 12:05:31 refusal was never held); the real patch draws only the 96 pt square around each point with the target's
+  windows (Capture.capturePatch), while the fake hashed every window of the target's. Both texts are corrected; the fake's patch now
+  hashes only the scope's on-screen windows that reach into its square. Tests: `click.test.ts` (a list of Preview's own, away from the
+  point, goes while the owner types into Notes: the click goes, "nothing changed"). Broken on purpose: the fake hashing every window (1).
+- **The wire's `stale` comment (wire.ts) and HelperCore `StaleChange`'s doc still said every change is named with `e.data.hit`'s app**
+  (two findings): 'appeared', 'moved', 'resized' and 'raised' are; 'changing' and 'slow' name the app acted on, whatever `hit` is.
+- **The owner's checklist** (local, git-ignored) still expected "a TextEdit window moved / closed" in C2.3 and C2.5: it reads "a window
+  of TextEdit …" now; C2.5 gains the held line and C1.2 the pill with no "esc esc" while it reconnects.
+- **"Reopen the helper" or Remove pressed as a grant landed audited a relaunch that never ran** (`HelperClient.stopping()`,
+  `grantRelaunchBar`): relaunchForGrant looked only at `disposed`, `offForThisRun` and the phase, which reads `ready` while a stop waits
+  for `quit`, so it wrote "relaunched the helper…", set the gap and called `relaunch`, which did nothing. Now a stop under way bars it
+  as the others do. Tests: `click.test.ts` (`restartHelper` with a slow `quit` as the grant lands: no relaunch audited, the restart's new
+  helper ready), `helperClient.test.ts` (`stopping()` true while the stop waits, false after). Broken on purpose: the bar without it (1),
+  `stopping()` always false (1).
+- **DESIGN §6.19 gave an older helper the row "another window came in front after Claude’s screenshot"**: that row is `STALE_ORDER`'s,
+  the words of main's own check before 2026-09-29 — an older helper's `stale`, with no `change`, was always the bare `STALE_SHOT`. DESIGN
+  and messages.ts's comment now say it appears only in a transcript an older MuxCode recorded.
+- Results (2026-09-30): typecheck passed; the desktop unit tests 4,731 of 4,731 (325 files; a first full run timed one in-app
+  browser test out at 120 s, which passed alone, its file 18 of 18, and in a second full run); `npm run check:privacy` clean; `npm run
+  test:helper` 215 tests; `npm run helper:dev` built and signed the dev helper; E2E `journeys/2[0-7]` 57 of 57. `npm run helper:probe`
+  was not run (the dev helper holds Accessibility; nothing here needed a live helper). Left open as before: the live checks C1.2 (now
+  with the pill's "esc esc" while it reconnects) and C2.5 (now with the held line) in the owner's checklist.
+- The final verification (2026-09-30): the two defects of §9.46 and every finding of §9.47 and §9.48 are fixed, or mitigated with its
+  residual written down (§9.46, TF 5.17). Left open: the live checks C1.2 and C2.5, which need the owner at the Mac and a new build
+  installed (the installed release build has neither fix). No code changed. It broke fifteen of the fixes again, and a test failed each
+  time: `start` joining any loop (3 tests), `relaunch` run during a stop (1), `grantRelaunchBar` without `stopping()` (1), the Esc watch
+  asked of a helper about to be quit (1), `setEscArmed` taking a gone helper's answer (1), the gap's retry without the helper's own
+  `deniedSinceLaunch` (1), a retry for any helper (2), the reading cleared during the relaunch (2), a close during a stop taken as a
+  crash (1), the hold's change dropped (3), 'changing' and 'slow' named by `hit` (1), "a <app> window" back in one row (1), the fake's
+  patch hashing every window (1), the passing rule without the window's frame now (2), and Server.swift's `status` without
+  `deniedSinceLaunch` (SourceRulesTests, 1). Results: typecheck passed; the desktop unit tests 4,731 of 4,731 (325 files, none skipped,
+  the installed-Chrome spec among them); `packages/protocol` 279 of 279, `apps/mobile` 417 of 417; the click, helperClient and
+  computerService tests again five times, 182 of 182 each (the one unexplained failure of the grant test seen while §9.46 was fixed did
+  not come back); `npm run check:privacy` clean; `npm run test:helper` 215 tests; `npm run helper:dev` built and signed the dev helper
+  (incremental, no warning); `npm run helper:probe -- --negative` answered as before where it asked, its `status` now with `relaunch`
+  and `deniedSinceLaunch` both false, and skipped its input half, the dev helper holding Accessibility (TF 5.17); E2E 156 of 157 on the
+  full run — journey 22's Stop-pill case, untouched by this work, waited 30 s for the pill in the overlay page `overlayPage` took — and
+  that spec alone 2 of 2, six times in a row (`overlayPage` takes the first overlay window, one per display, and this Mac had three
+  displays; whether that is the cause is not known: the re-run cleared the trace; §9.47's first run failed journey 22 once too); `npm
+  run dist` built the DMG (the release helper's build warned only in Windows.swift), and on the built app, never launched: `codesign
+  --verify --deep --strict` passed, the fuses read back as `build/fuses.cjs` expects them (RunAsNode, NODE_OPTIONS and the inspect flags
+  off; cookie encryption, asar integrity and app.asar only on), and the helper payload, unzipped to a temp folder, verified with the
+  hardened runtime and no entitlements, its identifier, cdhash and byte count equal to the manifest's and its version, 0.1.0, MuxCode's.
+
+### 9.49 The CLI pin moves to 2.1.284 for Sonnet 5.5: ultracode no longer moves the level, and three wire facts corrected
+
+- **The pinned CLI moves 2.1.280 → 2.1.284** (`@anthropic-ai/claude-agent-sdk` 0.3.280 → 0.3.284, exact, with its darwin-arm64 binary
+  package; sha256 and size match the SDK's manifest). 0.3.284 is the first release whose CLI knows Sonnet 5.5: the `sonnet` row resolves to
+  `claude-sonnet-5-5` (1M window, default effort `medium`), so, like Opus 5.5 before it, it arrives as content on an existing model row (TF
+  5.6; `sonnet-5-5` is not an alias). §1 the version line. No exported SDK type was removed or narrowed; the 17 types `shared/protocol.ts`
+  re-exports and the contract test's SDK assertions typecheck unchanged (TF 5.18). technical-findings.md re-verifies each section for
+  2.1.284 offline — the header's table says which held, which changed and which was corrected on both versions; real accounts come next
+  (`npm run test:live`).
+- **Ultracode ON is one request carrying both keys** (§5.8, TF 5.10). 2.1.284 turned ultracode into a flag of its own: a bare
+  `{ ultracode: true }` keeps the session's level (2.1.280 forced xhigh), a request with both keys applies both, and an `effortLevel`
+  without an `ultracode` key turns it off when it moves the level. Left alone, a bare `conversations:setUltracode(true)` (its own channel and
+  a REMOTE.md `allow` entry) and the re-apply on every spawn would have left the store and the picker saying xhigh while the CLI ran the
+  old level with ultracode, and a later `setEffort('xhigh')` would then have turned it off. `syncUltracode` now sends `{ ultracode: true,
+  effortLevel: 'xhigh' }` — the request that yields xhigh + ultracode on either CLI — so the stored and live `'xhigh'` it records are true
+  rather than assumed. `syncEffort`'s rule ("a level other than xhigh turns it off") stays, now derived: MuxCode keeps the pair together, so
+  while ultracode is on the level is xhigh and any other level moves it.
+- **Ultracode's availability comes from `get_settings`** (§5.8, TF 5.10). Over stream-json the CLI never refused an unavailable ultracode
+  — the "ultracode is not available" rejection MuxCode waited for exists only in the Remote Control bridge, on both versions. 2.1.284
+  reports `applied.ultracodeRequested` and `applied.ultracodeAvailable` (§4b `GetSettingsResponse`), so `syncUltracode` reads availability
+  before turning it on: unavailable sends nothing, an explicit toggle reverts with the warn notice, and a spawn keeps the preference
+  inactive. The text match stays as a lenient fallback.
+- **`/focus` is neither offered nor sent** (§6 composer, TF 5.6). 2.1.284 adds the built-in, which tells the model the user sees only each
+  turn's final message; MuxCode's transcript shows the whole turn, on the Mac and the phone. `shared/slashCommands` hides it and
+  `nativeSlashAction` refuses it with `FOCUS_REFUSAL`, so both clients agree (REMOTE.md §7).
+- **A local command's output shows once** (§3, TF 5.6; a correction that holds on 2.1.280 too). The CLI sends it as a `<synthetic>`
+  `assistant` frame carrying `local_command_source` — not the replayed user frame TF 5.6 described — so the reducer drew it twice, as
+  Claude's reply and again as the result's note. The frame is now read as the output note, keyed by the uuid its transcript record shares,
+  and the result adds nothing. An unknown `/x` is no command either: the CLI sends it to the model (unless a server kill switch is on;
+  §9.51).
+- **The fake CLI follows 2.1.284** (§7): the ultracode coupling and availability keys (checked step for step against the binary on Fable
+  and Haiku), the local-command frame, unknown commands as prompts, and `focus` among the built-ins. Still open: it emits
+  `session_state_changed` although the real CLI does so only with an env opt-in MuxCode does not set (TF 5.3), so a turn really ends on
+  `result` in the app.
+- **Tests that fail without these rules:** `integration/sessions/ultracode.test.ts` (five of its cases: the both-keys wire shape, the
+  unavailable read that sends nothing, the spawn that sends nothing, a bare ON at low ending applied at xhigh, and xhigh keeping ultracode);
+  `unit/shared/transcript/reducer.localCommands.test.ts` (the `<synthetic>` frame as one note, and the record sharing its uuid);
+  `unit/renderer/foundation/slashCommands.test.ts` (`/focus` never ranked, and refused) and the phone's `composerParsing.test.ts`. Journey
+  09 checks the "/" menu never shows the probe's `focus`, and `fake-claude.smoke.mjs` pins the fake's 2.1.284 coupling and both
+  unavailable forms.
+
+### 9.50 Sonnet 5.5 where models are named, and the four adoptions queued with the bump
+
+- **Each model row says which model it runs** (§2 `AccountModel.resolvedModel`, §5.5, §6 `lib/models`, TF 5.6). On 2.1.284 Sonnet 5.5 is
+  the content of the existing `sonnet` row (`resolvedModel` `claude-sonnet-5-5`, "Sonnet 5.5 · Efficient for routine tasks"), and a live
+  session's `system/init` names that id, which no row's `value` equals. The probe keeps `resolvedModel`; `findModelInfo` matches a running
+  id by it before the family rule. The naming rules move to `@shared/modelNames` (`modelLabel`, `selectedModelValue`, `listedModelValue`,
+  `modelOptionName`), which the Mac's pill and picker and the phone's chip and Model sheet share (REMOTE.md §7, DESIGN §6.17): the phone no
+  longer names a Sonnet 5.5 session "claude-sonnet-5-5" or checks no row. A stored `opus[1m]` (renamed `opus` by 2.1.283) names and checks
+  the `opus` row when the list lacks `opus[1m]`; display only. No effort level claims to be "the usual default" (Opus 5.5 and Sonnet 5.5
+  default to medium). The fake, the mock, the e2e harness and the gallery carry the 2.1.284 lineup, and the fake runs the resolved id with
+  that model's window and default effort (§7).
+- **Hooks reach the transcript** (§3, TF 5.3): `system/informational` (a UserPromptSubmit block, a hook's `systemMessage`, the CLI's own
+  warnings) and its record, a Stop hook's feedback (a synthetic user frame / `isMeta` record), and a hook's `continue: false`
+  (`terminal_reason` live, the `hook_stopped_continuation` attachment on reload) are notes; before, a blocked prompt showed as the result's
+  neutral note and vanished on reload, and the rest never showed. The same path carries whatever else the CLI warns the user about in an
+  informational frame.
+- **Start-up failures in plain words** (§5.2, §5.5, §5.8, TF 5.15): `buildChildEnv` sets `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`; the result a
+  refused start writes is kept out of the reducer (its `errors[]` echo the environment) and `startupFailureMessage` says the reason — the
+  remote kill switch as "MuxCode's built-in Claude Code (X) is too old … Update MuxCode" rather than a stderr tail ending on `claude update`.
+  `CLI_ONLY_KEYS` is the one list git, the computer helper and the terminals drop.
+- **A skipped settings file is a warning** (§5.8, TF 5.6, 8.1): `get_settings.errors` names it and the key that failed; nothing else does.
+- **Tests that fail without these rules:** `unit/renderer/foundation/models.test.ts`, the phone's `modelSheet.test.ts`,
+  `unit/main/claude/probe.test.ts` and `unit/shared/effortChoice.test.ts` (the models; journey 02's Sonnet 5.5 steps are not among them —
+  they pin the fake's 2.1.284 lineup and the pill's "Running claude-sonnet-5-5" tooltip, and pass with the pre-bump app code; its stored
+  `opus[1m]` step, added in §9.51, is);
+  `unit/shared/transcript/reducer.hooks.test.ts` and `integration/sessions/hooks.test.ts` (the hooks); `integration/sessions/sessionManager.test.ts`,
+  `integration/claude/fakeCli.test.ts`, `unit/main/sessions/handoff.test.ts` and `unit/main/claude/childEnv.test.ts` (start-up failures);
+  `integration/sessions/sessionManager.test.ts` (the settings warning). `startupFailure.test.ts` and `settingsErrors.test.ts` pin the texts.
+- **Still open:** the subscriber lineup (whether `sonnet[1m]` or `opus[1m]` rows appear, and the Fable value) waits for
+  `npm run test:live`, whose diagnostics list each row's value and `resolvedModel`; a real Sonnet 5.5 turn and whether its thinking
+  survives a switch to another organisation's account (`org_locked_thinking`, TF 3.4; its warning would arrive as an informational frame,
+  now shown) wait for `MUXCODE_LIVE_SONNET=1 npm run test:live` — test:live alone runs haiku only (§9.51). A conversation stored as
+  `sonnet` now runs Sonnet 5.5 at its default effort (medium, was Sonnet 5 at high) and nothing announces it beyond the row's description
+  and "The model's default (Medium)".
+
+### 9.51 After the bump: a catalog per CLI version, the settings file's ultracode, the refused claude's words, and the bump's review
+
+- **A model catalog records the CLI that listed it** (§2 `Account.modelsCliVersion`, §5.5 `modelsForInitialize`, §5.8, §5.10). After the
+  update, accounts.json still held each account's 2.1.280 catalog and a live `initialize` merged it, so a stale `opus[1m]` row sat beside
+  2.1.284's `opus` and named a stored `opus[1m]`. A catalog is now stamped with the `BinaryInfo.version` of the claude that listed it, and
+  `modelsForInitialize` merges the known catalog only when that version is the running binary's; any other (unstamped included) is replaced.
+- **The routine dialog names a stored `opus[1m]` as the Opus row** (§6 `lib/models`, DESIGN §6.11): its Model select goes through
+  `listedModelValue`, and the stored string is kept unless another row is picked.
+- **Ultracode the owner's settings turn on runs at xhigh** (§5.8 `alignSettingsUltracode`, TF 5.10). 2.1.284 starts it at the session's
+  own level (medium on Sonnet 5.5); the spawn pairs it with `{ ultracode: true, effortLevel: 'xhigh' }` and stores nothing, and `syncEffort`
+  reads `applied.ultracode` back whenever the last readback had it on. **The pairing now survives a model change** (the review): it is
+  marked on the live entry (`Live.settingsUltracode`) and `setModel` re-clamps its xhigh, not the conversation's null level — which went
+  out as a bare `{ effortLevel: null }` and turned ultracode off, so Opus to Sonnet 5.5 ended at medium with ultracode off. A model without
+  xhigh takes it off for now, the next one with xhigh pairs it again, and an explicit pick or the next start clears the mark.
+- **A refused start names the claude that was refused** (§5.5, §5.8, §5.16, TF 5.15, 8.1): `startupFailureMessage(failure, env, binary)`
+  says "Update MuxCode" for the bundled claude only; a system or custom claude is named by its path with `claude update` or Bundled, and
+  `MUXCODE_CLAUDE_BIN` by its path. `probeAccount`, `probeCommands` and `RegenerateOptions` take the `binarySource`.
+- **An unknown `/x` reaches the model only while a server kill switch is off** (§3, §7, TF 5.6). With `tengu_polished_quill_killswitch`
+  on, 2.1.284 answers "Unknown command: /x[. Did you mean /y?]" itself (`local_command_outcome {kind: 'unknown'}`): one info note, no model
+  turn; `FAKE_CLAUDE_UNKNOWN_COMMAND=reply` stands in for it. **Corrected by the review:** a command that did not run writes no user
+  record. The typed line is a plain `/x[ args]` `system/local_command` record and the output another with `commandOutcome` — seen for
+  `/theme` on the pinned binary, whose unknown-name branch uses the same builder. The fake now writes that (and answers the terminal-only
+  `/theme` so), and the reducer shows the plain typed line as the owner's user item, so a reload agrees with the live view; before, a
+  reload against the real CLI dropped it, and only the fake's user records hid that.
+- **The phone's Model sheet ignores a tap on its checked row** (REMOTE.md §7, DESIGN §6.17, `modelSheetPick`), as the Mac's picker does: a
+  stored `opus[1m]` checks the Opus row, and re-sending `opus` replaced the stored string and restarted the model on a live process.
+- **The lead names its model as the pill does** (§6 `AgentsTab {chosenModel, runningModel}`, DESIGN §6.1, REMOTE.md §7 `leadModelName`):
+  the Graph's lead node and the phone's lead tile and page printed `live.model ?? conversation.model` as is — "claude-sonnet-5-5" or
+  "opus[1m]" beside a pill and a chip that said "Sonnet" or "Opus".
+- **TF says what is unverified for Sonnet 5.5** (TF header, summary item 5, §3.4, §3.5, §8.3): its catalog entry is `org_locked_thinking`,
+  and 2.1.284 records `credential_org` on the first subscriber turn and again whenever the organisation changes (corrected in §9.52: not
+  each turn) and can warn "Claude can't use thinking from another organization" (behind `tengu_lexical_glade`, off by default), so the
+  cross-profile fork has held for its mechanics and is unverified for Sonnet 5.5's thinking.
+  `npm run test:live` now checks that an account's `sonnet` row resolves to `claude-sonnet-5-5` and logs every row's `resolvedModel`;
+  `MUXCODE_LIVE_SONNET=1` adds a Sonnet 5.5 turn on the alias profile and a full-history fork onto the default one, and records the
+  `credential_org`, `thinking_stripped` and warning it sees in diagnostics.json (§8, BUILD-NOTES, CONTRIBUTING, README).
+- **Tests that fail without these rules:** `integration/main/handlers.test.ts` and `unit/main/claude/probe.test.ts` (the catalog's version);
+  `unit/renderer/home/routineDialog.test.tsx` (the routine dialog); `integration/sessions/ultracode.test.ts` (the settings file's ultracode:
+  paired at a spawn, a bare level read back, nothing sent at xhigh already; and across a model change — kept, taken off and paired again,
+  not brought back after an explicit level pick or ultracode off); `integration/sessions/sessionManager.test.ts`,
+  `integration/claude/fakeCli.test.ts` and `unit/main/sessions/handoff.test.ts` (the refused claude's words, which
+  `startupFailure.test.ts` pins); `unit/shared/transcript/reducer.localCommands.test.ts` and `integration/sessions/sessionManager.test.ts`
+  (a command that did not run, after a reload); the phone's `modelSheet.test.ts` (the checked row); `unit/renderer/session/agentsGraph.test.tsx`
+  and the phone's `agentsWall.test.ts` (the lead's model); journey 02 (a stored `opus[1m]` named and checked as Opus, and kept when its
+  checked row is clicked).
+- **Still open:** the kill switch's unknown-name shape is read from the binary, not seen (the switch could not be turned on offline; its
+  sibling `/theme` was seen). The subscriber lineup, a real Sonnet 5.5 turn and its thinking across organisations wait for
+  `npm run test:live` (`MUXCODE_LIVE_SONNET=1` for the Sonnet 5.5 case).
+
+### 9.52 The bump's second review: the settings file's ultracode across every model change, and what TF, the fake and the tests claimed
+
+- **A model change reads `applied.ultracode` back and pairs what it turned on** (§5.8 `syncEffort`'s `model`, `alignSettingsUltracode`;
+  TF 5.10's `set_model` rows, §8.4 item 7). 2.1.284's `set_model` keeps the session's level and ultracode flag while `applied.ultracode`
+  follows the model, so a session that started on Haiku with the settings file's ultracode (requested, not available, so nothing was
+  paired) ran it at medium after a switch to Sonnet 5.5, with nothing sent: `syncEffort` sent no level (the conversation has none) and
+  read back only the effort, so the pill and the phone's chip showed Medium without Ultracode. The other way, a switch to Haiku that sent
+  no level kept showing ultracode applied. `setModel` now reads the flag in the same `get_settings` and runs `alignSettingsUltracode`,
+  which pairs it with `{ ultracode: true, effortLevel: 'xhigh' }` and marks it; ultracode turned off by hand, or by a level that moved the
+  level, is not requested any more and is not brought back. TF 5.10 records the rows the code rests on, measured offline on 2.1.284, and
+  the fake is held to them.
+- **A start already at xhigh is marked as paired** (§5.8 `alignSettingsUltracode`). With the settings file's ultracode and a stored
+  `'xhigh'`, the spawn had nothing to send and returned before marking, so Opus to Haiku to Sonnet 5.5 sent Sonnet 5.5 a bare
+  `{ effortLevel: 'xhigh' }` — which moves Haiku's level and leaves ultracode off (TF 5.10) — where a start with no stored level got the
+  pairing back. The mark is now set whenever the CLI runs ultracode MuxCode did not send and the level is xhigh or has just been paired
+  there; a refused pairing is not marked.
+- **TF's Sonnet 5.5 caveat says what the binary says** (TF header, summary item 5, §3.4). The organisation warning is a title line and a
+  body joined by a newline, not by " — " as §3.4 quoted it "in full", so a match on more than the title line would never have matched;
+  `credential_org` is written on the first subscriber turn and again whenever the organisation changes (`if(s===void 0||s===b)return[]`),
+  not on every turn as the header's table, summary item 5 and §9.51 said; and summary item 5 now names the gate, so one `credential_org`
+  per transcript, or no warning, is not read as a missed record or as thinking that carried over. Docs only.
+- **The live Sonnet 5.5 case records the forked turn's own thinking** (§8, `tests/live/transcriptDiag.ts`). `forkHasThinking` scanned
+  every assistant record of the fork's transcript, and a full-history fork starts with the source chain copied with its uuids, thinking
+  included (TF 3.4), so it was true whenever the source had thinking, whatever the turn after the switch did. `diag.sonnet` now has
+  `sourceThinking` and `forkTurnThinking` — the blocks of the fork's assistant records whose uuid is not in the source — beside
+  `thinkingStripped` and the warning.
+- **The fake writes a command that ran as 2.1.284 does over stream-json** (§7, TF 5.6). b4500f7's fake and its doc said 2.1.284 records
+  the typed line of every local command as a `system/local_command` record; for a command that ran it writes an isMeta
+  `<local-command-caveat>` user record and a `<command-name>` user record (seen for `/context`, `/effort low` and `/cost`), and only an
+  interactive terminal session writes the `system/local_command` `<command-name>` form. So the integration test's reload only ever read the
+  fake's shape. The fake now writes the user records, and the reducer test names the terminal's form as the terminal's and pins the
+  stream-json one beside it; both reload to the same two notes.
+- **The lead's model has a test where its bug lived** (§6 `AgentsTab {chosenModel, runningModel}`). f48e1be's defect was SessionView's
+  prop, `live?.model ?? conversation?.model`, and its tests rendered AgentsTab directly: putting the prop back, or swapping the two, left
+  every test green (both are `string | undefined`). SessionView's own test now opens the Agents tab of a live `sonnet` session running
+  `claude-sonnet-5-5` and reads the lead's "claude-work" / "Sonnet". The phone's lead page passes the whole summary to the tested
+  `leadModelName`, so it has no pair to swap.
+- **Tests that fail without these rules:** `integration/sessions/ultracode.test.ts` (a Haiku start paired by the switch to Sonnet 5.5; a
+  model change that sends no level still reads ultracode back, which also fails when a refused pairing is marked; a stored xhigh start
+  paired again after Haiku); `tests/fixtures/fake-claude.smoke.mjs` (the fake's `set_model` keeps the level and the flag: it fails with a
+  fake that resets either); `unit/live/transcriptDiag.test.ts` (a fork whose copied chain has thinking and whose own turn has none counts
+  0: it fails when the whole fork is counted); `integration/sessions/sessionManager.test.ts` (a command that ran is written as the two
+  user records and a `system/local_command` output, then reloaded: it fails with the old fake); `unit/renderer/session/sessionView.test.tsx`
+  (the Agents tab's lead reads "Sonnet": it fails with the old prop and with the two swapped).
+- **Verified (2026-09-30):** typecheck; desktop unit and integration 330 files, 4,750 tests; mobile 428; protocol 279; the fake's smoke
+  test 22 of 22; E2E journeys 02, 09, 18 and 24 on the rebuilt app, 28 of 28; `check:privacy` clean. The `set_model` rows and the
+  local-command records were measured offline on the pinned 2.1.284 (scratch `HOME` and `CLAUDE_CONFIG_DIR`, fake `security`, `open` and
+  `osascript` first on `PATH`, no credentials, no model call).
+- **Still open:** the live Sonnet 5.5 case's new counts, like the rest of test:live, wait for the Verify phase. A conversation's own stored
+  ultracode that a spawn on Haiku kept but could not apply (§5.8's stored-preference rule) is applied at the next start, not by a switch to
+  a model that can run it; unchanged here. The phone has no screen-rendering harness, so its lead page's wiring is covered only through
+  `leadModelName`.
+
+### 9.53 The bump's third review: ultracode across a model change on both clients, and what the live Sonnet 5.5 case records
+
+- **A model change reads `get_settings` before it sends a level** (§5.8 `syncEffort`'s `model`, `alignSettingsUltracode`; TF 5.10's
+  `set_model` rows). 080dbc3 read `applied.ultracode` back only after the conversation's level, re-clamped for the new model, had gone
+  out. A profile whose settings file turns ultracode on and a conversation that stores `'high'` or `'xhigh'` (picked on Sonnet 5.5, then
+  moved to Haiku and started again there): Haiku takes no level, so the spawn sent no `--effort` and nothing was paired; `set_model
+  sonnet` turned the file's ultracode on at medium; then the bare `{ effortLevel: 'high' }` or `{ effortLevel: 'xhigh' }` moved the level,
+  which turned the flag off (TF 5.10), and the readback found nothing to pair. The pill and the phone's chip read High or Extra high until
+  the next start, where a start on Sonnet 5.5 with the same record is paired. `syncEffort` now reads the CLI first on a model change:
+  ultracode MuxCode did not send is paired and marked as at a spawn and nothing else is sent; otherwise the level goes out as before, and
+  when nothing is sent that first read is the readback. The ultracode test block's Haiku row is now the one `modelsFromList` makes of
+  2.1.284's list (`supportsEffort: false`), so its Haiku steps send `{ effortLevel: null }` as the app does; with the old row the harness
+  spawned Haiku with `--effort high` and never met this case.
+- **The owner's own Ultracode comes back on the first model that can run it** (§5.8 `syncEffort`). An explicit pick clears the settings
+  file's mark, and a model change paired only that mark, so Ultracode picked on Opus, then Haiku (whose level turns the flag off), then
+  Sonnet 5.5 or Opus got a bare `{ effortLevel: 'xhigh' }`: that moves Haiku's level and leaves ultracode off, while
+  `Conversation.ultracode` stayed true. The pill read Extra high, and the next start brought Ultracode back unasked; the same trip with
+  only the settings file's ultracode ended paired. A model change now sends the pair for the conversation's own ultracode too, when
+  `get_settings` says the new model can run it (`ultracodeAvailable`); an account where it cannot run anywhere gets the level alone. This
+  also closes §9.52's still-open case: a stored Ultracode a Haiku start kept but could not apply is applied by the switch to Sonnet 5.5,
+  not only at the next start. A CLI that refuses the pair outright (the Remote Control bridge's "ultracode is not available", which
+  2.1.284 over stream-json does not send) gets the re-clamped level alone, as before the pair, with the preference marked inactive as on
+  a spawn; the refusal is not left to fail the model change's level.
+- **The phone plans a Thinking pick against the ultracode it shows** (REMOTE.md §3.2, DESIGN §6.17, `session/controls.ultracodeNow`). The
+  sheet's checked row followed the applied flag while `effortPickSteps` planned against the stored `Conversation.ultracode`, and the chip
+  read the stored values only. After this review's model-change pairing, Extra high under the settings file's Ultracode sent a lone
+  `setEffort('xhigh')` that left the CLI on Ultracode (while ending the pairing's mark), and Ultracode after a model change took the
+  owner's off sent the same and left it off. The chip, the checked row, the rows' channel gating and the calls — tapped or typed — now read
+  one value, the applied flag when the Mac reports it, else the stored one, as the Mac's `setEffortChoice` does.
+- **The live Sonnet 5.5 case counts only the fork's own attachment records** (`tests/live/transcriptDiag.ts forkTurnAttachments`; TF 3.4,
+  3.5). 7b0dc20 stopped counting the copied chain's thinking as the forked turn's, and left `credentialOrg.fork` and `thinkingStripped`
+  counting the whole fork file. The fork carries the source's `credential_org` with its uuid, and 2.1.284 writes a new one only when the
+  organisation differs from the last one in the loaded chain, so a fork in the same organisation recorded `fork: 1` for a turn that wrote
+  nothing. `diag.sonnet.credentialOrg` and `diag.sonnet.thinkingStripped` are now `{ source, forkTurn }`, `forkTurn` counting the fork's
+  records whose uuid is not in the source.
+- **The live Sonnet 5.5 case records the level and ultracode each turn ran at** (`tests/live/sessionDiag.ts`; TF 3.5). The case creates its
+  conversation with no level and read neither `live.effort` nor `live.ultracode`. On a profile whose settings file turns ultracode on,
+  every spawn is paired with xhigh (§5.8) after the first message has gone out, so its turns ran with standing orchestration at the
+  file's level, then xhigh, and the thinking counts TF 3.4 is to be settled by came without the configuration that produced them.
+  `diag.sonnet.sourceRun` and `forkRun` record the conversation's level, `live.effort`, `live.ultracode` and whose ultracode it was
+  (`'conversation'`, `'settings'` or none), and a shape-only line is logged when a turn ran with ultracode. The case stays as it is
+  rather than turning ultracode off first: there is no way to start a process without its first message, so the pairing's race cannot be
+  closed from the test, and the header, CONTRIBUTING, README and BUILD-NOTES say that such a profile runs the turns dearer.
+- **Tests that fail without these rules:** `integration/sessions/ultracode.test.ts` (a Haiku start with a stored `'high'` and with
+  `'xhigh'` paired by the switch to Sonnet 5.5 and again after Haiku: they fail when the pairing runs after the level; the owner's
+  Ultracode brought back by Opus → Haiku → Sonnet 5.5 and a stored one a Haiku start could not apply: they fail without the
+  conversation's pairing; an account that cannot run ultracode sends the level alone: it fails without the availability check; a CLI
+  that refuses the pair still gets the level: it fails when the refusal propagates); the
+  phone's `effortChoices.test.ts` (the calls, the rows' gating and the chip read the applied flag: they fail with the stored-only plan);
+  `unit/live/transcriptDiag.test.ts` (a copied `credential_org` counts 0 for the fork's turn: it fails when the whole fork is counted);
+  `unit/live/sessionDiag.test.ts` (whose ultracode a turn ran with: it fails when that is not worked out).
+- **Verified (2026-09-30):** typecheck; desktop unit and integration 331 files, 4,761 tests (one computer-helper socket test was refused
+  under the load of other runs and passed alone, 29 of 29; an earlier full run had the same with an in-app browser test, 18 of 18 alone);
+  mobile 431; protocol 279; the fake's smoke test 22 of 22; E2E journeys 02, 04, 05, 09
+  and 15 on the rebuilt app, 31 of 31; `check:privacy` clean. The `credential_org` copy was seen offline on the pinned 2.1.284 (TF 3.4).
+- **Still open:** the live Sonnet 5.5 case's counts and the level its turns ran at wait for the Verify phase, like the rest of
+  test:live. The phone's screens still have no rendering harness, so the chip's and sheet's wiring of the applied state is covered through
+  `effortChipLabel` and `effortPickSteps`, not a rendered screen.
+
+### 9.54 After the SDK bump's merge into computer control: the leftover to-dos
+
+The merge (`git merge --no-ff sdk-bump`) numbered the bump's five entries §9.49–§9.53, after computer control's §9.45–§9.48, which
+both branches had begun at §9.45. What each branch left open for after it is done here, one commit each.
+
+- **Journey 22's Stop-pill case finds the pill in the window that draws it** (`tests/e2e/support/harness.ts` `overlayPageWith`).
+  `overlayPage` takes the first overlay window Playwright lists — one per display, in the order their pages attached — and the pill is
+  drawn by one of them only (the latest target's display, else the main display; §5.21 `stopPillRect`). On this Mac, with three
+  displays, the case's click waited 30 s for a pill another window drew (§9.48's one E2E failure). The case now waits for Claude's
+  screenshot (the pill sits on the main display before it, on the picture's display after), measures the pill in whichever one window
+  draws it once it sits where main last told the helper, and clicks it there; journeys 26 and 27 read the pill the same way. Broken on
+  purpose: with `overlayPage` taking the last window instead of the first, the old case failed as §9.48 saw it (30 s waiting for
+  `overlay-stop`) and the new one passed. **Corrected by §9.55:** this Mac's main display is display 1, the one the fake's pictures are
+  of, so the pill never left it: in §9.48's run the first window Playwright listed was, most likely, another display's (its trace is
+  gone), and the order is not the displays'. Journeys 26's and 27's outlines and held marker, which only the main display's window
+  draws, were left reading the first window on the ground that it had been the main display's in every run here; §9.48's run says
+  otherwise, and they read the main display's window since (§9.55).
+- **`npm run test:live` never puts a visible Chrome on the screen** (`tests/live/browserHeadful.test.ts`, §0 rule 8, §8). The
+  headful test ran under `MUXCODE_LIVE=1` alone, so the real-account run the owner may start while working also opened a visible
+  Chrome on a throwaway profile, whose recorded dialogs bring it to the front. Its suite — its Chrome lookup and page server included —
+  now runs only with `MUXCODE_LIVE_HEADFUL=1` as well, on its own (`MUXCODE_LIVE=1 MUXCODE_LIVE_HEADFUL=1 npx vitest run
+  tests/live/browserHeadful.test.ts` in `apps/desktop`; it uses no account); CLAUDE.md, CONTRIBUTING, BUILD-NOTES and TF 5.14 say so.
+  Checked without running the file: the same gate (`describe.runIf` over the env switch, the hooks inside it) in a throwaway unit test
+  skipped its test and ran neither hook without the switch, and ran all three with it.
+- **The 2.1.284 real-account checks are recorded** (TF header, 4.3, 5.6, 8.4; BUILD-NOTES; CLAUDE.md now names 2.1.284). On 2026-09-30
+  `tests/live/realSetup.test.ts`, test:live's real-account file, passed its 6 haiku cases across two organisations (a Max account and a
+  Team seat), its Sonnet 5.5 case (f) skipped; and one Sonnet 5.5 turn, sent apart from the suite through a throwaway spec on the same
+  harness, replied "ok" with `modelUsage` naming `claude-sonnet-5-5`. (This said the turn came from `MUXCODE_LIVE_SONNET=1`, and 6 of 6
+  from `npm run test:live`: corrected by §9.55, and in TF 4.3, TF 5.6 and BUILD-NOTES by §9.56.) That settles what §9.50 and §9.51
+  left open of the subscriber lineup: both accounts list the same 12 rows — `default`, `opus`, `claude-fable-5-1`, `sonnet` (resolving to
+  `claude-sonnet-5-5`), `haiku`, and seven rows whose value is the id they run (`claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`,
+  `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6`) — with no `sonnet[1m]`, `opus[1m]` or other `[1m]` row,
+  and Fable's value is `claude-fable-5-1`. What a switch to another organisation does to Sonnet 5.5's thinking is not part of that
+  record. Docs only.
+- **The e2e harness's Team seat lists what a real one does** (`tests/e2e/support/harness.ts` `TEAM_MODELS`, §7). It said a Team seat
+  has no Fable; on 2.1.284 a real one lists the same 12 rows as a Max account. `TEAM_MODELS` now carries them: the recorded values and
+  `resolvedModel`s, Fable as `claude-fable-5-1`, and placeholder names ("Sonnet 5", "Opus 4.8", …) for the seven older rows, whose names
+  the live diagnostics do not keep; no effort fields, as before. Journey 02 now picks the `sonnet` row by its Sonnet 5.5 description,
+  since "Sonnet 5" and "Sonnet 4.6" also begin with "Sonnet" (with its old `/^Sonnet\b/` it failed on three matches, which shows the
+  claude-work session reads this lineup). Left as they are, because their tests need an account that lacks a model the other one lists:
+  the integration test's own Team fixture (`handlers.test.ts`: the handoff preview's "model not available", the live initialize's
+  lineup), the renderer mock's Team account (the new-session picker's fallback and `modelAvailableOn`), whose comments now say so; and
+  the fake CLI's default lineup, which still lists 2.1.280's `claude-fable-5-1[1m]` among five rows and which many tests pin.
+- **`get_settings` has no `errors` key when every settings file loaded** (TF 5.6, §4b `GetSettingsResponse`, §7). TF 5.6 said the key
+  was `null` then; the same offline lab on 2.1.280 and 2.1.284 (a scratch `HOME`, a fake `security`, `open` and `osascript` first on
+  `PATH`, no credentials, no model call; 2026-09-30) answered `{effective, sources, applied}` with no settings file and with one that
+  loads, and added `errors` only for `cleanupPeriodDays: "soon"`, as the SDK types it (`errors?: SDKSettingsParseError[]`). TF 5.6 is
+  corrected, `GetSettingsResponse.errors` drops its `| null` (the reader still takes anything that is not an array as none), and the
+  fake CLI omits the key instead of sending `null`. `integration/claude/fakeCli.test.ts` holds the fake to it (no file, a file that
+  loads, a skipped one): it fails against the old fake.
+- **Verified (2026-09-30), after the merge and the five items above:** `npm run typecheck` passed; the desktop unit and integration tests
+  4,807 of 4,807 (331 files, the installed-Chrome spec among them — at the merge, under a load average near 350 from other work on this
+  Mac, its "a cast restarted just before its background tab navigates" had missed its viewport, in the full run and alone; nothing here
+  touches the browser); `apps/mobile` 431 of 431; `packages/protocol` 279 of 279; the fake CLI's smoke test 22 of 22; `npm run
+  check:privacy` clean; `npm run test:helper` 215 tests; E2E journeys 01, 02, 17 and 22–27 (27b included) 49 of 49 on a fresh build.
+  `npm install` for the merged lockfile removed the lazily downloaded Electron dist, which `node_modules/electron/install.js` put back
+  from its cache (44.4.1); the postinstall rebuilt node-pty, and `npm run check:native` loads it under Electron and runs a pty. Not run:
+  `tests/live` (the bump's branch ran it; nothing here needs a real account) and `npm run helper:probe` (no helper code changed; the dev
+  helper holds Accessibility, so its `--negative` run would skip its input half anyway).
+
+### 9.55 The merge's review: which overlay window journeys 26 and 27 read, what sent the live Sonnet 5.5 turn, and three stale comments
+
+Four findings, each re-checked against the code and the record and fixed below.
+
+- **Journeys 26 and 27 read the outlines and the held marker in the main display's overlay window** (`tests/e2e/support/harness.ts`
+  `mainDisplayOverlayPage`; §5.21's overlays). A page draws only the outlines and the held marker that fall on its own display
+  (`OverlayPage`'s `onDisplay`), and the fake helper's windows and the "Continue" point are on the main display, at 0,0; yet journey 26's
+  outline count and level, and journey 27's outline level, held marker, ring and label and its two overlay pictures (05, 09), were read
+  from `overlayPage`'s first window, whichever page attached first. §9.54 left them there because Playwright had listed the main display's
+  window first in every run here. But this Mac's main display is display 1 (CoreGraphics' active display list, read with no permission: 1
+  at 0,0, 2 and 3 beside it), the display the fake's pictures are of, so the Stop pill never left it, and §9.48's 30 s wait for it in the
+  first window means that window was, most likely, another display's. `mainDisplayOverlayPage` waits for the one overlay window whose
+  bounds' centre lies on Electron's primary display and returns its page. The Stop pill is still found with `overlayPageWith`, and the
+  reads of the phase, the same in every window, keep `overlayPage`. Journey 22's comment and §9.54 now say this. Broken on purpose, on
+  this Mac's three displays: with `overlayPages` listing the windows last-attached first, the new reads passed (10 of 10) and the old ones
+  failed (26: `overlay-outline` counted 0, not 1; 27: no `overlay-outline` to read the level of; 27 with only the held case back on
+  `overlayPage`: no `overlay-held`); with `mainDisplayOverlayPage` taking a window that is not on the main display, 26 and 27 failed on
+  the outlines again.
+- **The 2.1.284 live record names what sent its Sonnet 5.5 turn** (TF header, TF 8.4, §9.54). d330599, its message included, credited
+  `MUXCODE_LIVE_SONNET=1` with one Sonnet 5.5 turn that replied "ok" with `modelUsage` naming `claude-sonnet-5-5`. The only case that
+  switch turns on is `realSetup.test.ts`'s case f, which asks for 17 × 23 as a number, then forks a second turn onto the other profile,
+  records no `modelUsage`, and makes the file seven cases, not six. The run's own logs say what ran: `realSetup.test.ts` on its own (the
+  headful browser test then ran under `MUXCODE_LIVE=1` too), 6 passed and case f skipped; and a throwaway spec on the same harness,
+  removed after its run and never committed, that sent `claude-sonnet-5-5` "Reply with the word ok" on the Team seat, 1 of 1. The three
+  places now say so, and that case f has not run: §9.53's open item — the live Sonnet 5.5 case's counts and the level its turns ran at —
+  stays open, and so does what a switch to another organisation does to Sonnet 5.5's thinking (TF 3.4). Docs only.
+- **Two comments no longer give Fable on a Team seat as the model a target lacks** (`SessionManager.continueOn`,
+  `TerminalManager.switchAccount`). 39f7701 changed §5.8's example once TF 5.6 found that a 2.1.284 Team seat lists Fable; both comments
+  now read as §5.8 does, "Fable on an account that does not list it". Comments only: `modelOffered` reads the target's `Account.models`.
+- **The fake computer helper's env comment names `CLI_ONLY_KEYS`** (`tests/fixtures/fake-computer-helper.mjs`, §5.21). It said
+  `helperChildEnv()` is `buildChildEnv()` without "the CLI's own two keys"; since the bump there are three
+  (`CLAUDE_CODE_STARTUP_FAILURE_RESULTS` joined them), and the merge carried the old words over. TF 5.17's A3, a dated record, keeps its
+  "two keys" with a note. Comment only: the fake's `leakedKeys` takes every `CLAUDE*` key, and `helperPaths.test.ts` finds none in
+  `helperChildEnv()`'s env, the third included.
+- **Verified (2026-09-30), after the four items above:** `npm run typecheck` passed; the desktop unit and integration tests 4,807 of
+  4,807 (331 files); `apps/mobile` 431 of 431; `packages/protocol` 279 of 279; `npm run check:privacy` clean; E2E journeys 22, 26, 27
+  and 27b 14 of 14 on a fresh build. Not run: `tests/live` (the bump's branch ran what it ran; nothing here needs a real account, and
+  case f stays open) and `npm run helper:probe` (no helper code changed; the dev helper holds Accessibility, so its `--negative` run
+  would skip its input half anyway).
+
+### 9.56 The merge's second review: what TF says ran of the 2.1.284 real-account record, and a lineup the fake calls 2.1.284's
+
+Three findings, each re-checked against the docs, the code and the run's record and fixed below.
+
+- **TF 3.4 and TF 3.5 say what ran of the 2.1.284 real-account fork** (TF 3.4's thinking-signatures row, TF 3.5). 584d16f rewrote the
+  TF header and TF 8.4 and left two sentences behind them: TF 3.5 said a real-account fork on 2.1.284 and its cache figure waited for
+  `npm run test:live`, and TF 3.4 that `npm run test:live` records a Sonnet 5.5 turn forked onto the other profile. The 2026-09-30 run's
+  case d forked a haiku session begun on the Team seat onto the Max account in the other organisation with full history (the cross-org
+  guard rejected it until acknowledged, the source stayed append-only, the fork kept the source's codeword prompt under its uuid, and its
+  first turn recalled the codeword). TF 3.5 now says so, with the fork's first-turn cache-creation tokens, 14,791, read from that run's
+  diagnostics (`turn2.cacheCreationTokens`, that number only). TF 3.4 now says that only case f records the Sonnet 5.5 fork, that it runs
+  only under `MUXCODE_LIVE_SONNET=1` as well, so a plain `npm run test:live` skips it, and that it has not run. Docs only.
+- **TF 4.3, TF 5.6 and BUILD-NOTES name the run the 2026-09-30 data came from** (and `TEAM_MODELS`' comment in
+  `tests/e2e/support/harness.ts`). §9.55 corrected the TF header, TF 8.4 and §9.54: `realSetup.test.ts` ran on its own under
+  `MUXCODE_LIVE=1`, not as `npm run test:live`, which runs all of `tests/live`. The other places §9.54 lists as holding that record — the
+  `get_usage` windows on real profiles (TF 4.3), a subscriber's lineup (TF 5.6, BUILD-NOTES) — and the e2e harness's Team seat, which
+  copies that lineup, still credited `npm run test:live`. They now name the file and how it ran, as the header does, and §9.54's
+  correction note names this entry. The data is unchanged. Docs and a comment only.
+- **The fake CLI, the renderer mock and their tests call their lineup 2.1.284's but for Fable** (`tests/fixtures/fake-claude.mjs`'s
+  header and `loadModels`, `mock/data.ts`, §6.1, BUILD-NOTES, and the titles of `models.test.ts`' and `fake-claude.smoke.mjs`' lineup
+  cases). TF 5.6 records that 2.1.284 lists Fable as `claude-fable-5-1`, signed out and for a subscriber, and no `[1m]` row; §7 and §9.54
+  already said the fake's `claude-fable-5-1[1m]` row is 2.1.280's, kept because many tests pin it. Those places still called the five
+  rows 2.1.284's lineup, and BUILD-NOTES gave `claude-fable-5-1[1m]` as 2.1.284's Fable and the e2e harness as returning it. They now say
+  the lineup is 2.1.284's but for Fable, which keeps 2.1.280's value; the rows are unchanged. `models.test.ts` gains the case the mock's
+  row cannot show: on the 12 rows a 2.1.284 subscriber lists, `claude-fable-5-1` and `claude-fable-5` find their own rows, and a
+  conversation stored on 2.1.280's `claude-fable-5-1[1m]` finds, names ("Fable"), checks and counts as available the `claude-fable-5-1`
+  row. Broken on purpose: with `listedModelValue` leaving a Fable `[1m]` value as it is, only the new case failed (it checked
+  `claude-fable-5-1[1m]`, not `claude-fable-5-1`); with `findModelInfo` dropping its first-of-the-family fallback, it failed as well,
+  beside the existing `claude-opus-5-5[1m]` assertion.
+- **Verified (2026-09-30), after the three items above:** `npm run typecheck` passed; the desktop unit and integration tests 4,808 of
+  4,808 (331 files; the new Fable case is the one more); `apps/mobile` 431 of 431; `packages/protocol` 279 of 279; the fake CLI's smoke
+  test 22 of 22; `npm run check:privacy` clean; E2E journeys 02 (`TEAM_MODELS` and the fake's lineup) and 05 (the handoff's model
+  check) 11 of 11 on a fresh build. Not run: `tests/live` (nothing here needs a real account; case f stays open) and `npm run
+  helper:probe` (no helper code changed; the dev helper holds Accessibility, so its `--negative` run would skip its input half anyway).
+
+### 9.57 The merge's final verification
+
+The SDK bump's merge (9120f98), its leftover to-dos (§9.54) and its two reviews' fixes (§9.55, §9.56), checked together on one tree; the
+final verification changed no code. What the merge left open for after it: the journeys 26 and 27 item is closed by §9.55 (they read the
+main display's overlay window); the rest stays open as written — the fake CLI's default lineup keeps 2.1.280's `claude-fable-5-1[1m]`
+among five rows (§6.1, §9.56), the integration test's `TEAM_MODELS` (`handlers.test.ts`) and the renderer mock's Team account lack
+Fable on purpose (§9.54), the installed-Chrome case "a cast restarted just before its background tab navigates" may miss its viewport
+under heavy load (§9.54; it passed here), realSetup's case f (Sonnet 5.5 forked across organisations, so what the switch does to its
+thinking; TF 3.4) has not run, and the seven older rows' names in the e2e `TEAM_MODELS` are placeholders.
+
+- **Verified (2026-09-30):** `npm run typecheck` passed; the desktop unit and integration tests 4,808 of 4,808 (331 files, none skipped;
+  `--maxWorkers=4`); `packages/protocol` 279 of 279 (18 files); `apps/mobile` 431 of 431 (33 files); the fake CLI's smoke test 22 of 22;
+  `npm run check:privacy` clean; `npm run test:helper` 215 tests, no failure; `npm run helper:dev` built and signed the dev helper
+  (Developer ID, hardened runtime on the helper and peercheck; the compiler warned only in Windows.swift); `npm run helper:probe --
+  --negative` answered as §9.48's run did (TF 5.17) and skipped its input half, the dev helper holding Accessibility; E2E 158 of 158 in one
+  full run on a fresh build, none re-run. `npm run dist` built the DMG (the release helper incremental, no warning), and on the built app,
+  never launched: `codesign --verify --deep --strict` passed; the fuses read back as `build/fuses.cjs` expects them, by its `checkFuses`
+  and by `@electron/fuses read` (RunAsNode, NODE_OPTIONS and the inspect flags off; cookie encryption, asar integrity and app.asar only
+  on), and app.asar's header matches Info.plist's `ElectronAsarIntegrity`; the helper payload, unzipped to a temp folder, verified
+  (`--strict`, and `--deep`), identifier `app.muxcode.computer`, hardened runtime, no entitlements, a designated requirement of identifier
+  and team, the app's team, its cdhash and its 1,558,328 bytes equal to the manifest's and its version, 0.1.0, MuxCode's; peercheck in
+  `Contents/Helpers` verified with the runtime, and no app beside it; the embedded CLI
+  (`app.asar.unpacked/…/claude-agent-sdk-darwin-arm64/claude`, package 0.3.284) is byte for byte the pinned package's binary (`cmp`;
+  226,563,088 bytes, its SHA-256 the SDK manifest's darwin-arm64 checksum) and, run only with `--version` under `env -i`, a scratch `HOME`
+  and a scratch `CLAUDE_CONFIG_DIR`, printed `2.1.284 (Claude Code)`. Not run: `tests/live` (the bump's branch ran what it ran; nothing
+  here needs a real account). Not installed.
+
+### 9.58 Session windows: a session in a macOS window of its own, and back
 
 - **Why:** the owner asked to take a whole session out of the main window — chat, files, git, tasks, agents, terminal, browser — so
   different pieces of work can live on different desktops, by dragging it out or with right-click › Open in New Window, with closing the
@@ -9513,9 +10765,9 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   the Stop pill in the first overlay window attached, not the one drawing it, on a Mac with three displays; fixed, then 3 of 3 alone),
   162 of 162 on the second; journeys 22 and 28 never saw MuxCode as the frontmost app.
 
-### 9.43 Session windows: the review's findings
+### 9.59 Session windows: the review's findings
 
-The session-windows build (§9.42) was reviewed by three skeptics; 22 findings were upheld by at least two (some named the same defect
+The session-windows build (§9.58) was reviewed by three skeptics; 22 findings were upheld by at least two (some named the same defect
 twice, so 17 distinct fixes). Each fix is its own commit on `session-windows`, with its docs and a test broken on purpose until it failed:
 
 - **A quit called off by a session window kept nothing of the main window's terminals** (high). A clean main window agrees and closes
@@ -9552,9 +10804,9 @@ twice, so 17 distinct fixes). Each fix is its own commit on `session-windows`, w
   test frontmost in 7 samples of its out-and-back case while the frontmost app changed four times (someone at the Mac); that case alone
   then passed 4 of 4 with none, and the three journeys together 11 of 11.
 
-### 9.44 Session windows: the second review's findings
+### 9.60 Session windows: the second review's findings
 
-A second round of three skeptics reviewed the fixes of §9.43; 15 findings were upheld by at least two, several naming the same defect,
+A second round of three skeptics reviewed the fixes of §9.59; 15 findings were upheld by at least two, several naming the same defect,
 so 7 distinct fixes. Each is its own commit on `session-windows`, with its docs and a test broken on purpose until it failed:
 
 - **A quit called off by a session window re-created the main window empty** (medium). Asked all at once, a clean main window agreed and
@@ -9584,9 +10836,9 @@ so 7 distinct fixes. Each is its own commit on `session-windows`, with its docs 
   `interactive.test.ts` C2–C4, as on the branch point; once a `remote/calls.test.ts` 501 under load, which passed alone); protocol 283;
   check:privacy clean. E2E journeys 22, 23 and 28: 11 of 11.
 
-### 9.45 Session windows: the third review's findings
+### 9.61 Session windows: the third review's findings
 
-A third round of three skeptics reviewed the fixes of §9.44; 7 findings were upheld by at least two, two pairs naming the same defect,
+A third round of three skeptics reviewed the fixes of §9.60; 7 findings were upheld by at least two, two pairs naming the same defect,
 so 5 distinct fixes. Each is its own commit on `session-windows`, with its docs and a test broken on purpose until it failed:
 
 - **A session archived from a phone while out still offered [Move back here] in the main window** (low; two findings). The main
@@ -9619,9 +10871,9 @@ so 5 distinct fixes. Each is its own commit on `session-windows`, with its docs 
   `interactive.test.ts` C2–C4, as on the branch point); protocol 283; mobile 417 (after the event was added); check:privacy clean. E2E
   journeys 22, 23 and 28: 11 of 11.
 
-### 9.46 Session windows: the final verification
+### 9.62 Session windows: the final verification
 
-The whole `session-windows` branch (§9.42–§9.45) checked on one tree, from P1's contracts to the third review's fixes, against the plan's
+The whole `session-windows` branch (§9.58–§9.61) checked on one tree, from P1's contracts to the third review's fixes, against the plan's
 OWNER DECISIONS (Direction B · Explicit; a popped row's click shows the card; nothing reopens at launch; the plan's defaults otherwise).
 It changed one thing, found in the evidence: the tear-off hint at the bottom of the sidebar broke after "its" at the default 248 px,
 leaving "own" alone on a second line; it now balances its two lines (`text-wrap: balance`, DESIGN §6.20). A no-break space inside the

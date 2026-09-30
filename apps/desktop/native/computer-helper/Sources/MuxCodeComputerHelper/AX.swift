@@ -21,9 +21,12 @@
 //              finding 14) —; and again, within 300 ms, right before the press or release that opens it (a double click's second
 //              press, a drag's drop: FinderRules.lookAgain; the final review), as two reads 20 ms apart, so a view still moving
 //              under the point is told from a settled one (the final review's re-check).
-//   the control a drag's start is on (Input.swift, before the first event): the element there and its parents' roles and subroles,
-//              a few steps up — ControlRules refuses a drag that starts on a button, a checkbox, a pop-up…, which a take-back or a stop,
-//              letting go there, would press (the re-check's review).
+//   the control a drag's start is on (Input.swift, before the first event): the element there — another process's too (a web page's,
+//              served by WebKit's WebContent process), never MuxCode's, the helper's or a never-listed app's — and its parents' roles and subroles,
+//              a few steps up, and a button's role description, help and description (whether it says it is dragged), on past a link
+//              or such a button up to a web page or the window — ControlRules refuses a drag that starts on a button, a checkbox, a
+//              pop-up, a link outside a web page…, which a take-back or a stop, letting go there, would press (the re-check's review;
+//              the fourth review).
 // They need Accessibility; the gate answers `no_accessibility` without it, and each read checks the preflight again first. An
 // unresponsive app is given half a second (the messaging timeout), and the reads run on their own queue, never the server's.
 
@@ -149,8 +152,9 @@ enum AX {
   /// AXSize: the item's place); FinderRules.readPoint walks. nil: no grant, nothing there, or another process's element there. `within`: the seconds the whole read may take (the second read, right
   /// before the press or release that opens: each read gets what is left as its messaging timeout, and one past it fails, ending the
   /// walk incomplete); nil, each read has the messaging timeout. `knownLayout`: Finder's (FinderRules.knowsLayout); in another file
-  /// manager a group is an item wherever it is.
-  static func finderRead(at point: CGPoint, pid: pid_t, knownLayout: Bool, within seconds: Double? = nil) -> FinderRead? {
+  /// manager a group is an item wherever it is. `area`: the scroll area holding the point too (FinderRead.area: a drag's start, and its
+  /// drop's second read; the fourth review).
+  static func finderRead(at point: CGPoint, pid: pid_t, knownLayout: Bool, area: Bool = false, within seconds: Double? = nil) -> FinderRead? {
     guard AXIsProcessTrusted() else { return nil }
     let deadline = seconds.map { ProcessInfo.processInfo.systemUptime + $0 }
     let timeout = { () -> Float? in
@@ -171,7 +175,7 @@ enum AX {
     guard AXUIElementCopyElementAtPosition(wide, Float(point.x), Float(point.y), &found) == .success, let start = found,
           self.pid(of: start) == pid else { return nil }
     return FinderRules.readPoint(
-      from: start, knownLayout: knownLayout,
+      from: start, knownLayout: knownLayout, area: area,
       role: { timed($0) { readString($0, kAXRoleAttribute) } },
       url: { timed($0) { read($0, kAXURLAttribute) { ($0 as? URL)?.absoluteString ?? ($0 as? String) } } },
       frame: { element in
@@ -188,32 +192,52 @@ enum AX {
 
   /// Why a double-click or a drag's drop in Finder is refused (Input.swift; the review's finding 14): FinderRules.refusal over the walk
   /// (`finderRead`), with Launch Services' word on that address alone (Opening.describe: never the file). Nothing read — another
-  /// process's element there, nothing readable — or a read that failed on the way up is refused (failing closed).
-  static func finderRefusal(_ read: FinderRead?, policy: Policy) -> FinderRefusal? {
+  /// process's element there, nothing readable — or a read that failed on the way up is refused (failing closed). `from`: a drag's
+  /// start, read first — from the window's own chrome, its drop on chrome is no item (the fifth review).
+  static func finderRefusal(_ read: FinderRead?, from start: FinderRead?, policy: Policy) -> FinderRefusal? {
     guard let read else { return .unreadable }
-    return FinderRules.refusal(read, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
+    return FinderRules.refusal(read, from: start, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
+  }
+
+  /// What the drop of a drag from the window's own chrome other than its title holds to its look (Input.swift; the sixth review):
+  /// FinderRules.chromeHold over the drop's first read, with Launch Services' word on its address alone. nil: nothing held.
+  static func finderChromeHold(_ read: FinderRead?, from start: FinderRead?, policy: Policy) -> FinderRefusal? {
+    guard let read else { return nil }
+    return FinderRules.chromeHold(read, from: start, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
   }
 
   /// The item at an action's opening point in Finder read again right before the press or release that opens it (a double click's
   /// second press, a drag's drop; the final review), against the first read: FinderRules.lookAgain. Two reads `FinderRules.settleMs`
   /// apart, both within `seconds` (the final review's re-check: one read can't tell a view still moving from a settled one).
-  static func finderLookAgain(_ first: FinderRead, at point: CGPoint, pid: pid_t, knownLayout: Bool, policy: Policy,
-                              within seconds: Double) -> FinderLookAgain {
+  /// `startArea`: at a drop, the scroll area the drag started in — both reads read theirs, and no item there in that very one is
+  /// `ownView` (the fourth review). `heldToChrome`: at the drop of a drag from the window's own chrome other than its title, why its
+  /// point would be refused (`finderChromeHold`): both reads must find the window's chrome under the pointer (the sixth review).
+  static func finderLookAgain(_ first: FinderRead, at point: CGPoint, pid: pid_t, knownLayout: Bool, policy: Policy, startArea: CGRect?,
+                              heldToChrome: FinderRefusal?, within seconds: Double) -> FinderLookAgain {
     let deadline = ProcessInfo.processInfo.systemUptime + seconds
-    let now = finderRead(at: point, pid: pid, knownLayout: knownLayout, within: seconds)
+    let area = startArea != nil
+    let now = finderRead(at: point, pid: pid, knownLayout: knownLayout, area: area, within: seconds)
     usleep(useconds_t(FinderRules.settleMs * 1000))
-    let after = finderRead(at: point, pid: pid, knownLayout: knownLayout, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))
-    return FinderRules.lookAgain(first: first, now: now, after: after, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
+    let after = finderRead(at: point, pid: pid, knownLayout: knownLayout, area: area, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))
+    return FinderRules.lookAgain(first: first, now: now, after: after, startArea: startArea, heldToChrome: heldToChrome,
+                                 describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })
   }
 
   /// The control a drag's start is on, if any (Input.swift, before the first event; the re-check's review): the element under the
-  /// point, the expected app's only, and its parents a few steps up — their roles and subroles alone; HelperCore ControlRules walks and
-  /// decides. Nothing read, another process's element, or a read that failed: nil (what can't be read goes as before: ControlRules).
-  static func startControl(at point: CGPoint, pid: pid_t) -> String? {
+  /// point and its parents a few steps up — their roles and subroles, and a button's role description, help and description (whether it
+  /// says it is dragged; the fourth review) —, on past a link or such a button to learn whether a web page holds it; HelperCore
+  /// ControlRules walks and decides. The element may be another process's (the fourth review): the window list, looked at right before
+  /// this read (ControlRules.startLook; the fifth review — step 3's look alone left Finder's reads, the move and the settle between it
+  /// and the press's read, and another app's window raised over the start meanwhile had its button read), found the start on the
+  /// expected app's window, and a web page there in Safari or an app showing one in a WKWebView is served by WebKit's WebContent
+  /// process, as pageRefusal allows for — never MuxCode's, the helper's or a never-listed app's (nil: not read). Nothing read, or a
+  /// read that failed: nil (what can't be read goes as before: ControlRules).
+  static func startControl(at point: CGPoint, pid: pid_t, peerPid: pid_t, policy: Policy) -> String? {
     guard AXIsProcessTrusted() else { return nil }
     var found: AXUIElement?
     guard AXUIElementCopyElementAtPosition(systemWide(), Float(point.x), Float(point.y), &found) == .success, let start = found,
-          self.pid(of: start) == pid else { return nil }
+          let owner = self.pid(of: start) else { return nil }
+    if owner != pid, owner == peerPid || owner == getpid() || Targets.owner(pid: owner, policy: policy).0.never != nil { return nil }
     return ControlRules.startControl(
       from: start,
       role: { element in
@@ -221,7 +245,11 @@ enum AX {
         return readString(element, kAXRoleAttribute)
       },
       subrole: { readString($0, kAXSubroleAttribute) },
-      parent: { readElement($0, kAXParentAttribute) })
+      parent: { readElement($0, kAXParentAttribute) },
+      dragged: {
+        ControlRules.saysDragged(roleDescription: readString($0, kAXRoleDescriptionAttribute), help: readString($0, kAXHelpAttribute),
+                                 description: readString($0, kAXDescriptionAttribute))
+      })
   }
 
   /// `elementAt`: `{pid, role, subrole?, label?}`, or nil.

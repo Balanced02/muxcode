@@ -14,6 +14,7 @@
 // helper (HELPER_RESTARTED). ComputerService looks at the lock and the grant again right before the action goes (stillAllowed). Pure but for what it is handed: ComputerService passes the helper's
 // requests, and the unit test drives it with fake timers.
 
+import type { ShotChange } from './geometry';
 import type { HelperOwnerActivity } from './wire';
 
 /** The owner counts as idle after this long without an event of theirs. */
@@ -53,8 +54,13 @@ export interface HoldDeps {
   activity(): Promise<HoldReading>;
   /** The hash of the square around every point of the action now (the helper's `patch`, one per point: a drag's two ends). */
   patch(): Promise<string>;
-  /** Whether every window of the latest screenshot is still on screen where it saw it. */
-  framesStand(): Promise<boolean>;
+  /**
+   * What no longer stands of the latest screenshot for the action (geometry.ts ShotChange: which app's window, and how), or undefined
+   * when it stands: every window of it on screen where it saw it — but a passing one (a completion list, a tooltip, a pop-up:
+   * geometry.ts `passing`) at none of the action's points, which may come and go while it waits. The outcome carries it, so the owner's
+   * log says which window it was (the review of ARCHITECTURE §9.47: a held click refused for its windows named none).
+   */
+  framesChanged(): Promise<ShotChange | undefined>;
   /**
    * The app acted on, by bundle id: in front at any reading of the hold at which the owner was active (the first, every poll), the owner
    * was using it while the action waited — keys and clicks go to the app in front —, and the action is not done (`target`). The pointer
@@ -74,8 +80,8 @@ export type HoldOutcome =
   | { kind: 'clear' }
   /** Held, then the owner went idle and nothing changed: act now. */
   | { kind: 'resumed'; heldMs: number }
-  /** Held, and something changed meanwhile: not done, a new screenshot. */
-  | { kind: 'changed'; what: 'windows' | 'front' | 'target' | 'patch'; heldMs: number }
+  /** Held, and something changed meanwhile: not done, a new screenshot. `shot`: the picture's window that changed (`framesChanged`). */
+  | { kind: 'changed'; what: 'windows' | 'front' | 'target' | 'patch'; heldMs: number; shot?: ShotChange }
   /** The owner was still active after the longest hold: not done. */
   | { kind: 'stillActive'; heldMs: number }
   /** The helper restarted while the action waited: not done, nothing replayed. */
@@ -110,7 +116,8 @@ export async function holdForOwner(d: HoldDeps): Promise<HoldOutcome> {
     }
     const heldMs = d.now() - start;
     // Checked again before anything is sent, cheapest first; the patch last, as close to the action as it can be.
-    if (!(await d.framesStand())) return { kind: 'changed', what: 'windows', heldMs };
+    const shot = await d.framesChanged();
+    if (shot) return { kind: 'changed', what: 'windows', heldMs, shot };
     if ((latest.front?.bundleId ?? null) !== front) return { kind: 'changed', what: 'front', heldMs };
     if (usedTarget) return { kind: 'changed', what: 'target', heldMs };
     if (d.appWindows && (await d.appWindows()) !== windowsBefore) return { kind: 'changed', what: 'windows', heldMs };

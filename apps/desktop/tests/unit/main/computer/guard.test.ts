@@ -11,7 +11,7 @@ import {
 } from '../../../../src/main/computer/guard';
 import {
   APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
-  DISPLAY_CORNER, NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP,
+  DISPLAY_CORNER, NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, SYSTEM_ON_TOP,
   appBackground, appNever,
   ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
 } from '../../../../src/main/computer/messages';
@@ -273,13 +273,17 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
     ({ id, pid, bundleId, name, frame, layer: 0 });
   const hit = (o: Partial<HelperHit>): HelperHit => ({ kind: 'window', displayId: 1, window: null, muxcode: false, never: null, ...o });
   const AT = { x: 300, y: 200 };   // Preview in the picture
-  const rows: [string, HelperHit, { x: number; y: number }, { code: string; text: string; isError: boolean } | { pid: number; bundleId: string; windowId: number }][] = [
+  const RESHOOT = 'Take a new screenshot and use its coordinates.';
+  const rows: [string, HelperHit, { x: number; y: number }, { code: string; text: string; isError: boolean; note?: string } | { pid: number; bundleId: string; windowId: number }][] = [
     ['the window the picture showed, where it showed it: its owner is the target', hit({ window: win(201, 'com.apple.Preview', 'Preview') }), AT,
       { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 }],
     ['on no display now', hit({ kind: 'offDisplay', displayId: null }), AT, { code: 'OFF_DISPLAY', text: OFF_DISPLAY, isError: false }],
     ['in a display’s corner (a hot corner; the re-review)', hit({ kind: 'corner', displayId: 1 }), AT, { code: 'DISPLAY_CORNER', text: DISPLAY_CORNER, isError: false }],
     ["on MuxCode's Stop pill", hit({ kind: 'stopBar' }), AT, { code: 'OVER_STOP_BAR', text: OVER_STOP_BAR, isError: false }],
-    ['only the desktop where the picture showed a window: it is old', hit({ kind: 'none' }), AT, { code: 'STALE_SHOT', text: STALE_SHOT, isError: false }],
+    // Which window made the picture old, and how, named for the model and the owner's log (TF 5.17, 2026-09-29): never a title.
+    ['only the desktop where the picture showed a window: it is old', hit({ kind: 'none' }), AT, { code: 'STALE_SHOT',
+      text: `Not done: the window of Preview your latest screenshot showed at that point is no longer there. ${RESHOOT}`, isError: false,
+      note: 'a window of Preview is no longer at the point · 900 × 640 pt' }],
     ['only the desktop where the picture showed nothing either', hit({ kind: 'none' }), { x: 50, y: 900 }, { code: 'NOTHING_THERE', text: NOTHING_THERE, isError: false }],
     ["MuxCode's own window on top", hit({ window: win(900, 'app.muxcode', 'MuxCode', undefined, 90), muxcode: true, never: 'muxcode' }), AT,
       { code: 'COVERED', text: covered('MuxCode', 'Preview'), isError: false }],
@@ -303,9 +307,15 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
     ['a never-listed app on top is named, never targeted', hit({ window: win(311, 'com.1password.1password', '1Password', { x: 250, y: 150, w: 200, h: 200 }, 4300), never: 'passwords' }),
       AT, { code: 'COVERED', text: covered('1Password', 'Preview'), isError: false }],
     ['a window of the same app the picture did not show (a sheet, a menu): the picture is old', hit({ window: win(205, 'com.apple.Preview', 'Preview', { x: 200, y: 150, w: 300, h: 200 }) }),
-      AT, { code: 'STALE_SHOT', text: STALE_SHOT, isError: false }],
+      AT, { code: 'STALE_SHOT', isError: false,
+        text: `Not done: at that point a window of Preview that your latest screenshot didn't show is on top now (a new window, a sheet, a menu or a pop-up). ${RESHOOT}`,
+        note: 'a window of Preview not in the picture is on top at the point · 300 × 200 pt' }],
     ['the window moved since the picture', hit({ window: win(201, 'com.apple.Preview', 'Preview', { x: 130, y: 90, w: 900, h: 640 }) }), AT,
-      { code: 'STALE_SHOT', text: STALE_SHOT, isError: false }],
+      { code: 'STALE_SHOT', text: `Not done: a window of Preview in your latest screenshot has moved since. ${RESHOOT}`, isError: false,
+        note: 'a window of Preview moved, at the point · 900 × 640 pt' }],
+    ['the window changed size since the picture', hit({ window: win(201, 'com.apple.Preview', 'Preview', { x: 120, y: 90, w: 700, h: 640 }) }), AT,
+      { code: 'STALE_SHOT', text: `Not done: a window of Preview in your latest screenshot has changed size since. ${RESHOOT}`, isError: false,
+        note: 'a window of Preview changed size, at the point · 900 × 640 pt' }],
     ['within half a point it has not moved', hit({ window: win(201, 'com.apple.Preview', 'Preview', { x: 120.4, y: 90, w: 900, h: 640 }) }), AT,
       { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 }],
     ['a point the picture showed black (no allowed app there), another app on top', hit({ window: win(320, 'com.apple.TextEdit', 'TextEdit', { x: 0, y: 800, w: 400, h: 150 }, 4200) }),
@@ -313,7 +323,9 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
     // Z-order (the review): where the picture showed Notes in front of Preview, Preview has been raised since — by Claude's own click on
     // a part only it covered, or the owner's. No frame changed, both apps may be clicked, but the model never saw Preview at this pixel.
     ['a window of the picture raised over the one it showed in front at the point', hit({ window: win(201, 'com.apple.Preview', 'Preview') }),
-      { x: 900, y: 300 }, { code: 'STALE_SHOT', text: STALE_ORDER, isError: false }],
+      { x: 900, y: 300 }, { code: 'STALE_SHOT', isError: false,
+        text: `Not done: at that point a window of Preview has come in front of the window of Notes your latest screenshot showed there. ${RESHOOT}`,
+        note: 'a window of Preview came in front of Notes’s at the point · 900 × 640 pt' }],
     ['where the picture showed it in front, that window takes it', hit({ window: win(202, 'com.apple.Notes', 'Notes', { x: 700, y: 200, w: 600, h: 500 }, 4103) }),
       { x: 900, y: 300 }, { pid: 4103, bundleId: 'com.apple.Notes', windowId: 202 }],
   ];
@@ -331,8 +343,10 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
     const at = { x: 500, y: 300 };                         // inside both
     expect(judgePoint(hit({ window: win(201, 'com.apple.Preview', 'Preview') }), shot, at, nameOf))
       .toEqual({ ok: true, target: { pid: 4102, bundleId: 'com.apple.Preview', windowId: 201 } });
-    expect(judgePoint(hit({ window: win(210, 'com.apple.Preview', 'Preview', report.frame) }), shot, at, nameOf))
-      .toEqual({ ok: false, code: 'STALE_SHOT', text: STALE_ORDER, isError: false });
+    expect(judgePoint(hit({ window: win(210, 'com.apple.Preview', 'Preview', report.frame) }), shot, at, nameOf)).toEqual({
+      ok: false, code: 'STALE_SHOT', isError: false,
+      text: 'Not done: at that point another window of Preview has come in front of the one your latest screenshot showed there. Take a new screenshot and use its coordinates.',
+      note: 'a window of Preview came in front of another of its windows at the point · 700 × 500 pt' });
     // Where only 210 was (the picture showed it in front there), it is the target.
     expect(judgePoint(hit({ window: win(210, 'com.apple.Preview', 'Preview', report.frame) }), shot, { x: 1050, y: 600 }, nameOf))
       .toEqual({ ok: true, target: { pid: 4102, bundleId: 'com.apple.Preview', windowId: 210 } });
@@ -342,7 +356,10 @@ describe('step 4: the point an input tool acts at (judgePoint)', () => {
     const menu = { ...win(260, 'com.apple.Preview', 'Preview', { x: 250, y: 150, w: 220, h: 180 }), layer: 101 };
     const shown = { windows: [{ id: 260, bundleId: 'com.apple.Preview', frame: { x: 250, y: 150, w: 220, h: 180 } }, ...SHOT.windows] };
     expect(judgePoint(hit({ window: menu }), shown, AT, nameOf)).toEqual({ ok: true, target: { pid: 4102, bundleId: 'com.apple.Preview', windowId: 260 } });
-    expect(judgePoint(hit({ window: menu }), SHOT, AT, nameOf)).toEqual({ ok: false, code: 'STALE_SHOT', text: STALE_SHOT, isError: false });
+    expect(judgePoint(hit({ window: menu }), SHOT, AT, nameOf)).toEqual({
+      ok: false, code: 'STALE_SHOT', isError: false,
+      text: "Not done: at that point a window of Preview that your latest screenshot didn't show is on top now (a new window, a sheet, a menu or a pop-up). Take a new screenshot and use its coordinates.",
+      note: 'a window of Preview not in the picture is on top at the point · 220 × 180 pt, layer 101' });
     expect(MENU_BAR_LAYERS.has(101)).toBe(false);
     expect([...MENU_BAR_LAYERS].sort()).toEqual([24, 25]);
   });

@@ -42,7 +42,7 @@ export interface TranscriptInternals {
   orphans: Map<string, BlockState[]>;                             // parent key -> streamed blocks closed without a committed frame
   turn: number;                                                   // result frames seen
   retry?: { turn: number; id: string };                           // the api_retry note of the current turn
-  localOutput?: number;                                           // the turn whose local command output is already a note (result fallback skips it)
+  localOutput?: number;                                           // the turn whose num_turns 0 text is already a note (local command output, a hook's block): the result adds none
   seq: number;                                                    // fallback id counter
   lastTs: number;                                                 // newest record timestamp (records without one reuse it)
   results: Map<string, string[]>;                                 // user frame/record uuid -> tool_use ids it carried results for
@@ -70,8 +70,10 @@ export function createTranscriptState(o: { images?: ToolImageSink } = {}): Trans
 /**
  * Live stream-json frames (TF 5.3). `stream_event` deltas upsert `streaming: true` items (id `${message.id}:${blockIndex}`) that the
  * committed per-block `assistant` frame replaces in place; `user` tool_result blocks attach to their tool_use item;
- * `system/permission_denied`, `system/compact_boundary`, `system/api_retry` (one warn note per turn), `system/local_command_output`
- * and `result` are mapped; everything else (init, status, rate_limit_event, control frames, …) is ignored. Returns the changed items.
+ * `system/permission_denied`, `system/compact_boundary`, `system/api_retry` (one warn note per turn), `system/local_command_output`,
+ * `system/informational` (a hook's block or message, a CLI warning: informationalNote) and `result` are mapped, an `assistant` frame
+ * carrying `local_command_source` is a local command's output note, not a reply, and a synthetic "Stop hook feedback:" user frame is a
+ * warn note; everything else (init, status, notification, rate_limit_event, control frames, …) is ignored. Returns the changed items.
  */
 export function applyFrame(s: TranscriptState, frame: unknown, ctx: { segmentIndex: number; now: number }): ChatItem[] {
   if (!isObj(frame)) return [];
@@ -90,8 +92,9 @@ export function applyFrame(s: TranscriptState, frame: unknown, ctx: { segmentInd
 
 /**
  * Parsed JSONL transcript records (TF 3.1). Chain records only: metadata records (no uuid: last-prompt, custom-title, ai-title,
- * mode, queue-operation, file-history-*, …), `isMeta` records, compact summaries, attachments (except a human prompt queued
- * mid-turn), and sidechain records without a parent tool id are skipped. Item ids are the record uuid (`${uuid}:${i}` for
+ * mode, queue-operation, file-history-*, …), `isMeta` records (except the continuation prompt and a Stop hook's feedback), compact
+ * summaries, attachments (except a human prompt queued mid-turn and a hook's message or stop, TF 5.3), and sidechain records without a
+ * parent tool id are skipped. Item ids are the record uuid (`${uuid}:${i}` for
  * multi-block assistant records). Re-applying a record is a no-op apart from returning the same items again.
  */
 export function applyRecord(s: TranscriptState, record: unknown, ctx: { segmentIndex: number }): ChatItem[] {
@@ -116,22 +119,32 @@ export function applyRecord(s: TranscriptState, record: unknown, ctx: { segmentI
       const meta = isObj(record.compactMetadata) ? record.compactMetadata : isObj(record.compact_metadata) ? record.compact_metadata : {};
       compactBoundary(s, I, tx, uuid, num(meta.preTokens) ?? num(meta.pre_tokens), c);
     } else if (record.subtype === 'local_command' && !parent) {
+      // A command that ran is recorded as its `<command-name>` wrapper (a note) and its output (a note). One that did not run — a
+      // terminal-only one (`/theme`) or, with 2.1.284's server kill switch on, an unknown name — keeps the typed line as a plain `/x args`
+      // record (TF 5.6): what the owner typed, the user item drawn live when it was sent, so a reload shows it too.
       const content = str(record.content);
-      if (content !== undefined) userText(s, I, tx, content, 0, uuid, c, { notesOnly: true });
+      if (content !== undefined) userText(s, I, tx, content, 0, uuid, c, { notesOnly: !TYPED_COMMAND_RE.test(content) });
     } else if (record.subtype === 'model_refusal_fallback') {
       refusalFallback(s, I, tx, record, uuid, c);
+    } else if (record.subtype === 'informational' && !parent && record.isMeta !== true) {
+      // The record of a live system/informational, same uuid (a UserPromptSubmit block has no user record of its own: this is all
+      // that is left of the prompt, so its "Original prompt:" tail stays).
+      informationalNote(s, I, tx, { content: record.content, level: record.level, preventContinuation: record.preventContinuation === true }, uuid, c, { live: false });
     }
     return [...tx.values()];
   }
-  // The CLI writes its own API-error-tail continuation prompt as an isMeta record (TF 3.4); §3 keeps it as a synthetic user item.
+  // The CLI writes its own API-error-tail continuation prompt as an isMeta record (TF 3.4); §3 keeps it as a synthetic user item. A Stop
+  // hook's feedback to Claude is an isMeta record too (the live frame is a synthetic user frame with its uuid): a warn note.
   if (record.isMeta === true && !(type === 'user' && !parent && isObj(record.message)
-    && extractUserText(record.message.content).text.trim() === CONTINUE_PROMPT)) return [];
+    && isKeptMetaText(extractUserText(record.message.content).text))) return [];
   if (type === 'attachment') {
     const a = record.attachment;
     // A prompt typed while a turn was running is stored only as a queued_command attachment.
     if (!parent && isObj(a) && a.type === 'queued_command' && a.commandMode === 'prompt' && a.isMeta !== true && originIsHuman(a.origin)) {
       const { text, images } = extractUserText(a.prompt);
       userText(s, I, tx, text, images, uuid, tsParsed === undefined ? { ...c, ts: parseTs(a.timestamp) ?? c.ts } : c);
+    } else if (!parent && isObj(a)) {
+      hookAttachment(s, I, tx, a, uuid, c);
     }
     return [...tx.values()];
   }
@@ -140,7 +153,7 @@ export function applyRecord(s: TranscriptState, record: unknown, ctx: { segmentI
   if (type === 'user') {
     if (record.isCompactSummary === true || record.isVisibleInTranscriptOnly === true) return [];
     onUserContent(s, I, tx, {
-      content: message.content, parent, uuid, structured: record.toolUseResult, isSynthetic: false, origin: record.origin,
+      content: message.content, parent, uuid, structured: record.toolUseResult, isSynthetic: record.isMeta === true, origin: record.origin,
       deniedHint: typeof record.toolDenialKind === 'string',
     }, c);
     return [...tx.values()];
@@ -557,6 +570,13 @@ function onAssistantFrame(s: TranscriptState, I: TranscriptInternals, tx: Tx, fr
   const uuid = str(frame.uuid);
   const blocks = contentBlocks(message.content);
   const c: Ctx = { segmentIndex: ctx.segmentIndex, ts: ctx.now };
+  if (!parent && typeof frame.local_command_source === 'string') {
+    // A local slash command's output, as CLI 2.1.280 and 2.1.284 send it live (TF 5.6): an assistant frame of model `<synthetic>` whose
+    // `local_command_source` is the `<local-command-stdout>` wrapper and whose uuid is the transcript's system/local_command record. It
+    // is the note that record makes on reload — not a reply from Claude — and the num_turns 0 result after it must not add it again.
+    userText(s, I, tx, frame.local_command_source, 0, uuid, c, { notesOnly: true });
+    return;
+  }
   const messageId = str(message.id) ?? uuid ?? fallbackId(I, 'msg', c);
   if (frame.error !== undefined && frame.error !== null) {
     // API error / usage limit (TF 4.2): a synthetic message whose text is the error. Subagent errors surface via their tool result.
@@ -745,8 +765,27 @@ function onUserContent(s: TranscriptState, I: TranscriptInternals, tx: Tx, u: Us
   if (u.parent) return;                         // subagent prompts
   if (!originIsHuman(u.origin)) return;         // task notifications, peer/channel messages
   const { text, images } = extractUserText(u.content);
+  if (u.isSynthetic && isStopHookFeedback(text)) {
+    // A Stop hook blocked the stop (exit 2 or {decision:'block'}): its reason goes back to Claude, which carries on (TF 5.3). The live
+    // frame (isSynthetic) and the transcript's isMeta record share a uuid, so both are this one note. The system/notification beside it
+    // ("Stop hook error occurred · ctrl+o to see") is the TUI's pointer to it and stays unshown.
+    const id = u.uuid ?? fallbackId(I, 'note', c);
+    const existing = get(s, id);
+    put(s, tx, { kind: 'system_note', id, level: 'warn', text: truncate(text.trim(), MAX_TOOL_RESULT_CHARS).text, ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
+    return;
+  }
   if (u.isSynthetic && text.trim() !== CONTINUE_PROMPT) return;
   userText(s, I, tx, text, images, u.uuid, c);
+}
+
+/** The text a Stop hook's block sends back to Claude (TF 5.3; the CLI's own English prefix, pinned by the reducer tests). */
+function isStopHookFeedback(text: string): boolean {
+  return text.trimStart().startsWith('Stop hook feedback:');
+}
+
+/** isMeta user text the transcript keeps: the continuation prompt (TF 3.4) and a Stop hook's feedback. */
+function isKeptMetaText(text: string): boolean {
+  return text.trim() === CONTINUE_PROMPT || isStopHookFeedback(text);
 }
 
 /** Human text (or a command wrapper) -> user item / compact note / nothing. `notesOnly`: content that is never human text. */
@@ -787,6 +826,9 @@ function extractUserText(content: unknown): { text: string; images: number } {
   return { text: parts.join('\n'), images };
 }
 
+/** A system/local_command record's plain typed line (`/theme dark`), as 2.1.284 writes it for a command that did not run (TF 5.6). */
+const TYPED_COMMAND_RE = /^\/[^\s/<]/;
+
 const COMMAND_ARGS_MAX = 200;
 /** Wrappers the CLI stores in user content that are not human text (never shown). */
 const SKIPPED_WRAPPERS = [
@@ -796,8 +838,9 @@ const SKIPPED_WRAPPERS = [
 
 function classifyUserText(text: string): { kind: 'human' } | { kind: 'note'; text: string; output?: boolean } | { kind: 'skip' } {
   const t = text.trimStart();
-  // A local slash command's output (/context, /usage, "Unknown command: /x"): the CLI echoes it as a user message (a replayed frame live, a
-  // record in the transcript; TF 5.6). Shown as a note, without terminal colour codes.
+  // A local slash command's output (/context, /usage, "/theme isn't available in this environment."): the transcript's system/local_command
+  // record, and live the `local_command_source` of a `<synthetic>` assistant frame (TF 5.6; a replayed user frame from an older CLI too).
+  // Shown as a note, without terminal colour codes.
   for (const tag of ['local-command-stdout', 'local-command-stderr']) {
     if (!t.startsWith(`<${tag}>`)) continue;
     const out = stripAnsi(tagContent(t, tag) ?? '').trim();
@@ -1002,12 +1045,22 @@ function onResult(s: TranscriptState, I: TranscriptInternals, tx: Tx, frame: Obj
     const existing = get(s, noteId);
     put(s, tx, { kind: 'system_note', id: noteId, level: 'error', text: errors.join('\n'), ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
   }
-  // A local slash command ends with num_turns 0 and its output as `result` (TF 5.6): when no replayed output frame showed it, the result does.
+  // A local slash command ends with num_turns 0 and its output as `result` (TF 5.6): when no output frame showed it (the `<synthetic>`
+  // assistant frame's local_command_source, an older CLI's replayed user frame or system/local_command_output), the result does.
   const output = typeof frame.result === 'string' ? stripAnsi(frame.result).trim() : '';
   if (frame.num_turns === 0 && !isError && output && I.localOutput !== I.turn) {
     const noteId = `${id}:output`;
     const existingNote = get(s, noteId);
     put(s, tx, { kind: 'system_note', id: noteId, level: 'info', text: truncate(output, MAX_TOOL_RESULT_CHARS).text, ts: existingNote?.ts ?? c.ts, segmentIndex: existingNote?.segmentIndex ?? c.segmentIndex, markdown: true } satisfies NoteItem);
+  }
+  // A hook's `continue: false` ended the turn (TF 5.3): the wire says only that, in terminal_reason; the hook's stopReason is in the
+  // transcript alone (hookAttachment names it on reload).
+  const stoppedBy = frame.terminal_reason === 'hook_stopped' ? 'A hook stopped Claude.'
+    : frame.terminal_reason === 'stop_hook_prevented' ? 'A Stop hook stopped Claude from continuing.' : undefined;
+  if (stoppedBy) {
+    const noteId = `${id}:stopped`;
+    const existingNote = get(s, noteId);
+    put(s, tx, { kind: 'system_note', id: noteId, level: frame.terminal_reason === 'hook_stopped' ? 'warn' : 'info', text: stoppedBy, ts: existingNote?.ts ?? c.ts, segmentIndex: existingNote?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
   }
   const existing = get(s, id);
   const item: Extract<ChatItem, { kind: 'turn_result' }> = { kind: 'turn_result', id, isError, ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex };
@@ -1060,9 +1113,66 @@ function onSystemFrame(s: TranscriptState, I: TranscriptInternals, tx: Tx, frame
     case 'model_refusal_fallback':
       refusalFallback(s, I, tx, frame, uuid, c);
       return;
+    case 'informational':
+      if (str(frame.parent_tool_use_id)) return;
+      informationalNote(s, I, tx, { content: frame.content, level: frame.level, preventContinuation: frame.prevent_continuation === true }, uuid, c, { live: true });
+      return;
     default:
       return;
   }
+}
+
+/** "\n\nOriginal prompt: <prompt>": the tail a UserPromptSubmit block's text ends with (TF 5.3). */
+const ORIGINAL_PROMPT_TAIL = /\n+Original prompt: [\s\S]*$/;
+
+/**
+ * `system/informational` (TF 5.3), live or its transcript record (same uuid): what the CLI tells the user rather than Claude. A
+ * UserPromptSubmit hook's block ("UserPromptSubmit operation blocked by hook:\n<reason>", `prevent_continuation`), a hook's
+ * `systemMessage` ("<Event>[:<Tool>] says: <message>", level `notice`), and CLI warnings such as a working directory that vanished
+ * mid-session (2.1.284) or thinking another organisation's account cannot use. `warning` and `suggestion` are a warn note, `notice` an info
+ * note, `info` is not shown. A blocked prompt ends its turn with a num_turns 0 result carrying the same text: that result adds no second
+ * note. Live, the prompt is on screen already (the user item MuxCode drew when it sent it), so the "Original prompt:" tail is cut; the
+ * transcript has no record of the prompt, so on reload the tail stays.
+ */
+function informationalNote(s: TranscriptState, I: TranscriptInternals, tx: Tx, f: { content: unknown; level: unknown; preventContinuation: boolean },
+  uuid: string | undefined, c: Ctx, o: { live: boolean }): void {
+  if (f.level === 'info') return;
+  let text = stripAnsi(str(f.content) ?? '');
+  if (o.live && f.preventContinuation) text = text.replace(ORIGINAL_PROMPT_TAIL, '');
+  text = text.trim();
+  if (!text) return;
+  const id = uuid ?? fallbackId(I, 'note', c);
+  const existing = get(s, id);
+  const level = f.level === 'warning' || f.level === 'suggestion' ? 'warn' : 'info';
+  put(s, tx, { kind: 'system_note', id, level, text: truncate(text, MAX_TOOL_RESULT_CHARS).text, ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
+  if (f.preventContinuation) I.localOutput = I.turn;
+}
+
+/**
+ * Hook attachments a transcript keeps (TF 5.3), for a reload to show what the live session showed. `hook_system_message` is the record of
+ * a live informational notice (same uuid; "<hookName> says: <content>"). `hook_stopped_continuation` names what a hook's `continue:
+ * false` said (its `message`, the stopReason), which the live wire never carried: live, the result's terminal_reason made a note of its
+ * own. A Stop hook's is an info note, any other hook's a warn note (it cut the turn short).
+ */
+function hookAttachment(s: TranscriptState, I: TranscriptInternals, tx: Tx, a: Obj, uuid: string | undefined, c: Ctx): void {
+  const hook = str(a.hookName)?.trim() || str(a.hookEvent)?.trim() || 'A';
+  let text: string;
+  let level: NoteItem['level'];
+  if (a.type === 'hook_system_message') {
+    const content = str(a.content)?.trim();
+    if (!content) return;
+    text = `${hook} says: ${content}`;
+    level = 'info';
+  } else if (a.type === 'hook_stopped_continuation') {
+    const message = str(a.message)?.trim();
+    text = `${hook} hook stopped Claude${message ? `: ${message}` : '.'}`;
+    level = a.hookEvent === 'Stop' || hook === 'Stop' ? 'info' : 'warn';
+  } else {
+    return;
+  }
+  const id = uuid ?? fallbackId(I, 'note', c);
+  const existing = get(s, id);
+  put(s, tx, { kind: 'system_note', id, level, text: truncate(stripAnsi(text), MAX_TOOL_RESULT_CHARS).text, ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
 }
 
 /**

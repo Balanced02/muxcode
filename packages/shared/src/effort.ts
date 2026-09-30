@@ -22,7 +22,9 @@ const LABELS: Readonly<Record<EffortLevel, string>> = {
 const DESCRIPTIONS: Readonly<Record<EffortLevel, string>> = {
   low: 'Minimal thinking, fastest replies',
   medium: 'Moderate thinking for everyday work',
-  high: 'Deep reasoning (the usual default)',
+  // No "(the usual default)": a model's default is its own — medium for Opus 5.5 and Sonnet 5.5 on CLI 2.1.284, high for Fable (TF 5.6)
+  // — and the picker names the applied one ("The model's default (Medium)").
+  high: 'Deep reasoning for complex work',
   xhigh: 'Deeper than high for hard problems',
   max: 'Maximum reasoning; slowest, uses the most allowance',
 };
@@ -69,8 +71,9 @@ export function effortChoiceDescription(choice: EffortChoice): string {
 }
 
 /**
- * What a pick stores. Ultracode → `{ effort: 'xhigh', ultracode: true }`: the CLI runs ultracode at xhigh (TF 5.10), so the stored level
- * agrees with it and turning ultracode off later leaves a sensible one. Anything else → that level (or the model's default) with
+ * What a pick stores. Ultracode → `{ effort: 'xhigh', ultracode: true }`: MuxCode runs ultracode at xhigh (§5.8 — main sends the level
+ * beside the flag, as CLI 2.1.284 no longer raises it itself, TF 5.10), so the stored level agrees with it and turning ultracode off later
+ * leaves a sensible one. Anything else → that level (or the model's default) with
  * ultracode off.
  */
 export function effortChoiceState(choice: EffortChoice): { effort: EffortLevel | null; ultracode: boolean } {
@@ -128,16 +131,21 @@ const has1m = (value: string) => /\[1m\]$/i.test(value);
 export const DEFAULT_MODEL_VALUE = 'default';
 
 /**
- * The list entry a model string refers to: the same value, else (for a resolved id such as `claude-opus-5[1m]` from system/init)
- * an entry of the same family with the same `[1m]` suffix, else one of the same family. `default` only matches itself.
+ * The list entry a model string refers to: the same value; else, for a resolved id from system/init, the entry that says it runs that id
+ * (`resolvedModel`; `claude-sonnet-5-5` is the `sonnet` row on 2.1.284, TF 5.6), the plan default aside; else an entry of the same family
+ * with the same `[1m]` suffix, else one of the same family — an explicit `claude-sonnet-5` still takes the Sonnet row's effort levels,
+ * which are the same. `default` only matches itself.
  */
 export function findModelInfo<M extends AccountModel>(models: readonly M[] | undefined, value: string | undefined): M | undefined {
   if (!models?.length || !value) return undefined;
   const exact = models.find((m) => m.value === value);
   if (exact || value === DEFAULT_MODEL_VALUE) return exact;
+  const rows = models.filter((m) => m.value !== DEFAULT_MODEL_VALUE);
+  const resolved = rows.find((m) => m.resolvedModel === value);
+  if (resolved) return resolved;
   const family = modelFamily(value);
   if (!family) return undefined;
-  const same = models.filter((m) => m.value !== DEFAULT_MODEL_VALUE && modelFamily(m.value) === family);
+  const same = rows.filter((m) => modelFamily(m.value) === family);
   return same.find((m) => has1m(m.value) === has1m(value)) ?? same[0];
 }
 

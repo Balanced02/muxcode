@@ -3,13 +3,14 @@
 // (probeArgs); stdin is closed afterwards and the process is given 3 s to exit before it is killed. Never throws: every failure, including a
 // bad configDir, is `ok: false`. A ProbeTracker lets the quit end the probes still running (ARCHITECTURE §5.10).
 
-import type { AccountModel, SlashCommandInfo } from '@shared/models';
+import type { AccountModel, BinaryInfo, SlashCommandInfo } from '@shared/models';
 import { EFFORT_LEVELS } from '@shared/effort';
 import type { GetUsageResponse, InitializeResponse } from '@shared/protocol';
 import { buildChildEnv } from '../env/childEnv';
 import { commandsProbeArgs, probeArgs } from './args';
 import { ClaudeProcess, MAX_TIMER_MS } from './ClaudeProcess';
 import { redactForUi, stderrForUi } from './stderrForUi';
+import { startupFailureMessage, startupFailureOf, type StartupFailure } from './startupFailure';
 
 export const DEFAULT_PROBE_TIMEOUT_MS = 20_000;
 export const PROBE_EXIT_GRACE_MS = 3_000;
@@ -94,7 +95,8 @@ export function accountFromInitialize(init: InitializeResponse | undefined): Pro
 
 /**
  * Maps a CLI model list — `initialize.models[]` or a `list_models` response's `models[]` (the same shape, per the SDK) — to
- * {value, displayName?, description?, supportsEffort?, supportedEffortLevels?, supportsAdaptiveThinking?}; a non-array is `undefined`,
+ * {value, resolvedModel?, displayName?, description?, supportsEffort?, supportedEffortLevels?, supportsAdaptiveThinking?} (resolvedModel:
+ * the id an alias row runs today, e.g. `sonnet` → `claude-sonnet-5-5` on 2.1.284, TF 5.6); a non-array is `undefined`,
  * entries without a string value are skipped, unknown effort levels dropped. CLI 2.1.273 omits the effort fields on a model without
  * effort (Haiku), so when any entry describes effort, an entry that does not gets `supportsEffort: false`; a list where none does (an
  * older CLI) leaves them unknown. Shared by the probe and SessionManager.listModels so both map identically.
@@ -109,6 +111,7 @@ export function modelsFromList(models: unknown): ProbeModel[] | undefined {
     const value = str(r.value);
     if (!value) continue;
     const model: ProbeModel = { value };
+    const resolvedModel = str(r.resolvedModel)?.trim(); if (resolvedModel) model.resolvedModel = resolvedModel;
     const displayName = str(r.displayName); if (displayName !== undefined) model.displayName = displayName;
     const description = str(r.description); if (description !== undefined) model.description = description;
     if (typeof r.supportsEffort === 'boolean') model.supportsEffort = r.supportsEffort;
@@ -167,6 +170,20 @@ export function mergeModels(base: ProbeModel[] | undefined, extra: ProbeModel[] 
   return out;
 }
 
+/**
+ * The models a live session's `initialize` gives its account (services.ts `onInitialize`; an account active before its first probe is
+ * never polled, TF 4.7): the initialize list with the known catalog merged in (mergeModels, so the last probe's list_models-only rows
+ * stay), but only a catalog the same CLI version listed (`Account.modelsCliVersion`). A catalog another version listed — persisted before
+ * an update, or before Settings › Claude Code › Binary changed — is replaced whole: merging it would keep every row that version had and
+ * this one renamed or dropped, 2.1.280's `opus[1m]` "Opus (1M context)" beside 2.1.284's `opus` (TF 5.6), for as long as the account stays
+ * active. An unknown version on either side counts as another version.
+ */
+export function modelsForInitialize(init: InitializeResponse | undefined, known: { models?: ProbeModel[]; modelsCliVersion?: string } | undefined,
+  cliVersion: string | null | undefined): ProbeModel[] | undefined {
+  const same = !!cliVersion && known?.modelsCliVersion === cliVersion;
+  return mergeModels(modelsFromInitialize(init), same ? known?.models : undefined);
+}
+
 /** The last stderr line for ProbeResult.error: no stdout echoes, secrets redacted (§0 rule 1), at most 300 characters. */
 function lastLine(text: string, env: Record<string, string | undefined>): string {
   const line = stderrForUi(text, 1, env);
@@ -177,11 +194,12 @@ function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-type ProbeTarget = { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>; cwd: string; timeoutMs?: number;
-  tracker?: ProbeTracker };
+/** `binarySource`: where `binary` came from (BinaryInfo.source), for a start-up failure's advice; default the built-in one. */
+type ProbeTarget = { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null; baseEnv: Record<string, string | undefined>;
+  cwd: string; timeoutMs?: number; tracker?: ProbeTracker };
 
-export async function probeAccount(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
-  cwd: string; usage: boolean; timeoutMs?: number; tracker?: ProbeTracker }): Promise<ProbeResult> {
+export async function probeAccount(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+  baseEnv: Record<string, string | undefined>; cwd: string; usage: boolean; timeoutMs?: number; tracker?: ProbeTracker }): Promise<ProbeResult> {
   // spawn(probeArgs) -> initialize -> list_models (best effort) -> (get_usage {skip_behaviors:true}) -> closeInput -> wait exit (kill after 3 s)
   const result: ProbeResult = { ok: false, durationMs: 0 };
   return runProbe(o, probeArgs(), result, async (p) => {
@@ -213,8 +231,8 @@ export async function probeAccount(o: { binary: string; configDir: string | null
  * hooks off (commandsProbeArgs), so neither the project's settings, hooks, plugins and MCP servers nor the profile's hooks run.
  * initialize only. `commands` is set when initialize lists them; ok: false as for probeAccount.
  */
-export async function probeCommands(o: { binary: string; configDir: string | null; baseEnv: Record<string, string | undefined>;
-  cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: ProbeTracker }): Promise<CommandsProbeResult> {
+export async function probeCommands(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+  baseEnv: Record<string, string | undefined>; cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: ProbeTracker }): Promise<CommandsProbeResult> {
   // spawn(commandsProbeArgs) -> initialize -> closeInput -> wait exit (kill after 3 s)
   const result: CommandsProbeResult = { ok: false, durationMs: 0 };
   return runProbe(o, commandsProbeArgs({ addDirs: o.addDirs }), result, async (p) => {
@@ -242,9 +260,11 @@ async function runProbe<R extends { ok: boolean; durationMs: number; error?: str
     return result;
   }
 
+  // A start-up failure the CLI names before it exits (TF 5.15; buildChildEnv asks for it) is the probe's error, in plain words.
+  let failure: StartupFailure | undefined;
   try {
     env = buildChildEnv(o.baseEnv, { configDir: o.configDir });
-    proc = ClaudeProcess.spawn({ binary: o.binary, cwd: o.cwd, env, args, onFrame: () => { /* nothing to render */ } });
+    proc = ClaudeProcess.spawn({ binary: o.binary, cwd: o.cwd, env, args, onFrame: (frame) => { failure = startupFailureOf(frame) ?? failure; } });
     const p = proc;
     o.tracker?.add(p);
 
@@ -268,7 +288,8 @@ async function runProbe<R extends { ok: boolean; durationMs: number; error?: str
     result.ok = false;
     const tail = proc ? lastLine(proc.stderrTail(), env) : '';
     const why = redactForUi(describe(e), env);   // a control error can carry CLI text too
-    result.error = tail && !why.includes(tail) ? `${why} — ${tail}` : why;
+    result.error = failure ? startupFailureMessage(failure, env, { source: o.binarySource ?? 'bundled', path: o.binary })
+      : tail && !why.includes(tail) ? `${why} — ${tail}` : why;
     if (proc && !proc.exited) {
       proc.closeInput();
       proc.kill('SIGTERM');

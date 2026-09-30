@@ -1,6 +1,10 @@
 // Live check of the in-app browser against a VISIBLE Chrome window (ARCHITECTURE §5.19a, TF 5.14, Step S of the interactive-browser plan).
-// Runs only with MUXCODE_LIVE=1 (`npm run test:live`) and only when the owner is at the Mac: it opens a real, visible Chrome window on a
-// throwaway profile folder (mock keychain: no sign-ins, nothing of the owner's). It never touches the owner's own Chrome profiles.
+// Runs only with MUXCODE_LIVE=1 and MUXCODE_LIVE_HEADFUL=1, and only when the owner is at the Mac: it opens a real, visible Chrome window
+// on a throwaway profile folder (mock keychain: no sign-ins, nothing of the owner's), and the dialogs it records bring that Chrome to the
+// front. So `npm run test:live` alone (real accounts, which the owner may run while working) skips it and never takes the focus; run it
+// on its own, from apps/desktop:
+//   MUXCODE_LIVE=1 MUXCODE_LIVE_HEADFUL=1 npx vitest run tests/live/browserHeadful.test.ts
+// It uses no Claude account. It never touches the owner's own Chrome profiles.
 //
 // What it records (as [live] lines, numbers and app names only — never a URL of the owner's):
 // - No focus theft: `lsappinfo front` before and after each owner action (watch, a click, typing, a new tab, navigate, close, a file
@@ -90,23 +94,27 @@ async function restoreFront(app: FrontApp, why: string): Promise<boolean> {
   return after.asn === app.asn;
 }
 
-beforeAll(async () => {
-  chrome = await findChrome({ home: os.homedir() });
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'muxcode-live-headful-'));
-  server = http.createServer((req, res) => {
-    res.setHeader('content-type', 'text/html; charset=utf-8');
-    res.end(req.url === '/tides' ? '<!doctype html><title>Tides</title><h1>Tides</h1>' : PAGE);
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-}, 30_000);
+/** The owner's own switch for this file (see the header): a visible Chrome raised by a dialog takes the focus. */
+const HEADFUL = process.env.MUXCODE_LIVE_HEADFUL === '1';
 
-afterAll(async () => {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  if (root) fs.rmSync(root, { recursive: true, force: true });
-}, 60_000);
+describe.runIf(HEADFUL)('the in-app browser on a VISIBLE Chrome (live)', () => {
+  // Inside the gated suite, so that without MUXCODE_LIVE_HEADFUL=1 not even Chrome is looked for or a server started.
+  beforeAll(async () => {
+    chrome = await findChrome({ home: os.homedir() });
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'muxcode-live-headful-'));
+    server = http.createServer((req, res) => {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end(req.url === '/tides' ? '<!doctype html><title>Tides</title><h1>Tides</h1>' : PAGE);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }, 30_000);
 
-describe('the in-app browser on a VISIBLE Chrome (live)', () => {
+  afterAll(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (root) fs.rmSync(root, { recursive: true, force: true });
+  }, 60_000);
+
   it('never takes the owner\'s focus on its own, and records Step S1–S3 and the dialog that does', async (ctx) => {
     if (!chrome.found || chrome.tooOld) ctx.skip();
     const profiles = new BrowserProfiles({

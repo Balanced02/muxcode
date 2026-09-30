@@ -12,13 +12,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { computerNotice, computerPolicyDocument, type ComputerAccessRequest, type OverlayDisplay, type OverlayView, type FuseState } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
 import { ComputerAudit } from '../../../src/main/computer/audit';
-import { ComputerService, WARNING_SENTENCE, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
+import { ComputerService, GRANT_RELAUNCH_GAP_MS, WARNING_SENTENCE, type ComputerServiceOptions } from '../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/computer/computerTools';
 import {
-  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DISPLAY_EDGE, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_FROM_CONTROL, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, itemUnreadable, FUSES_OPEN, HELPER_BAD_REQUEST, opensItem, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
+  ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, CANCELLED, CHANGED_MIDWAY, DISPLAY_CORNER, DISPLAY_EDGE, DONE_BEFORE_CANCEL, DRAG_PATH_CORNER, DRAG_PATH_EDGE, DRAG_FROM_CONTROL, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, itemUnreadable, FUSES_OPEN, HELPER_BAD_REQUEST, opensItem, HELPER_REFUSED_INPUT, HELPER_RESTARTED, LOCK_HELD,
   NOTHING_THERE, NO_ACCESSIBILITY, NO_SCREENSHOT, PAGE_UNREADABLE, PASSWORD_MANAGER, PLAN_MODE, SHOT_TOO_LARGE, accessTakenBack,
-  OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
-  levelTooLow, notAllowed, outOfShot, scrolled, stopped,
+  OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_SHOT, SYSTEM_ON_TOP, clicked, covered, dragAcross, dragged, heldChanged, heldUsedApp,
+  levelTooLow, notAllowed, outOfShot, scrolled, staleShot, stopped,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
 import { ComputerRules } from '../../../src/main/computer/rules';
@@ -263,10 +263,11 @@ describe('refused before anything is sent', () => {
     const s = await make();
     const { c } = ctx();
     await readyToClick(s, c);
-    // The window moved since the picture.
+    // The window moved since the picture: which one, and how, is said (TF 5.17, 2026-09-29).
     h.setWorld({ ...WORLD, windows: WINDOWS.map((w) => (w.id === 201 ? { ...w, frame: { ...w.frame, x: 160 } } : w)) });
     const stale = await s.call(c, 'click', { x: 686, y: 491 });
-    expect([textOf(stale), stale.isError]).toEqual([STALE_SHOT, undefined]);
+    expect([textOf(stale), stale.isError]).toEqual([staleShot({ kind: 'moved', app: 'Preview', atPoint: true }), undefined]);
+    expect(textOf(stale)).toBe('Not done: a window of Preview in your latest screenshot has moved since. Take a new screenshot and use its coordinates.');
     // Another app's window lies over the point now.
     h.setWorld({ ...WORLD, covered: { bundleId: 'com.apple.TextEdit', name: 'TextEdit', pid: 4999 } });
     expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toBe(covered('TextEdit', 'Preview'));
@@ -285,7 +286,9 @@ describe('refused before anything is sent', () => {
     expect(textOf(await s.call(c, 'click', { x: 2, y: 2 }))).toBe(NOTHING_THERE);
     expect(posted()).toEqual([]);
     const refusals = s.auditLog(20).filter((e) => e.outcome === 'refused' && e.tool === 'click').map((e) => e.detail);
-    expect(refusals).toEqual(expect.arrayContaining(['STALE_SHOT · click (686, 491)', 'COVERED · click (686, 491)', 'NOTHING_THERE · click (2, 2)']));
+    expect(refusals).toEqual(expect.arrayContaining([
+      'STALE_SHOT · click (686, 491) · a window of Preview moved, at the point · 900 × 640 pt', 'COVERED · click (686, 491)', 'NOTHING_THERE · click (2, 2)',
+    ]));
   });
 
   it('a display’s corner (the re-review): refused before anything moves there, the owner’s hot corner never set off', async () => {
@@ -333,12 +336,14 @@ describe('refused before anything is sent', () => {
     await s.call(c, 'screenshot', {});
     const both = { origin: { x: 112, y: 82 }, scale: 1372 / 1196 };
     const px = { x: Math.round((300 - 112) * both.scale), y: Math.round((300 - 82) * both.scale) };   // Preview alone
-    // Notes closed: where the model saw Notes, something else may be now — the whole picture is old.
+    // Notes closed: where the model saw Notes, something else may be now — the whole picture is old (a document window, not a passing
+    // one: geometry.ts passing), and the answer says which.
     h.setWorld({ ...WORLD, windows: WINDOWS.map((w) => (w.id === 202 ? { ...w, onScreen: false } : w)) });
-    expect(textOf(await s.call(c, 'click', px))).toBe(STALE_SHOT);
+    expect(textOf(await s.call(c, 'click', px))).toBe(staleShot({ kind: 'closed', app: 'Notes', atPoint: false }));
+    expect(s.auditLog(1)[0]).toMatchObject({ detail: `STALE_SHOT · click (${px.x}, ${px.y}) · a window of Notes closed or left the screen, elsewhere in the picture · 600 × 500 pt` });
     // Notes moved.
     h.setWorld({ ...WORLD, windows: WINDOWS.map((w) => (w.id === 202 ? { ...w, frame: { ...w.frame, y: 260 } } : w)) });
-    expect(textOf(await s.call(c, 'click', px))).toBe(STALE_SHOT);
+    expect(textOf(await s.call(c, 'click', px))).toBe(staleShot({ kind: 'moved', app: 'Notes', atPoint: false }));
     expect(h.requests('hitTest')).toEqual([]);
     expect(posted()).toEqual([]);
     h.setWorld(WORLD);
@@ -357,14 +362,140 @@ describe('refused before anything is sent', () => {
     // Notes raised (the owner clicked it, or Claude did where only Notes was): no frame changed, and both apps may be clicked.
     h.setWorld({ ...WORLD, windows: [WINDOWS[1]!, WINDOWS[0]!, ...WINDOWS.slice(2)] });
     const r = await s.call(c, 'click', px);
-    expect([textOf(r), r.isError]).toEqual([STALE_ORDER, undefined]);
+    expect([textOf(r), r.isError]).toEqual([staleShot({ kind: 'raised', app: 'Notes', over: 'Preview', atPoint: true }), undefined]);
+    expect(textOf(r)).toBe('Not done: at that point a window of Notes has come in front of the window of Preview your latest screenshot showed there. Take a new screenshot and use its coordinates.');
+    expect(computerNotice(textOf(r))).toBe('Not done: a window of Notes came in front of Preview after Claude’s screenshot');
     expect(h.requests('hitTest')).toHaveLength(1);
     expect(posted()).toEqual([]);
-    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', outcome: 'refused', detail: `STALE_SHOT · click (${px.x}, ${px.y})` });
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', outcome: 'refused',
+      detail: `STALE_SHOT · click (${px.x}, ${px.y}) · a window of Notes came in front of Preview’s at the point · 600 × 500 pt` });
     // Where the picture showed Notes alone, Notes is still the target.
     const notesOnly = { x: Math.round((1200 - 112) * both.scale), y: Math.round((300 - 82) * both.scale) };
     expect(textOf(await s.call(c, 'click', notesOnly))).toMatch(/^Clicked in Notes\./);
     expect(posted().map((l) => l.expect?.front)).toEqual([[202]]);
+  });
+
+  describe('which window made the picture stale, and a passing one (TF 5.17, the owner’s Mac, 2026-09-29)', () => {
+    // A completion list of Preview's, as TextEdit showed one while the owner typed: small, at the normal layer; and a pop-up at 101.
+    const COMPLETION = { id: 230, bundleId: 'com.apple.Preview', frame: { x: 300, y: 200, w: 220, h: 180 }, displayId: 1 };
+    const POPUP = { id: 231, bundleId: 'com.apple.Preview', frame: { x: 700, y: 500, w: 160, h: 90 }, displayId: 1, layer: 101 };
+    const withPassing: FakeWorld = { ...WORLD, windows: [COMPLETION, POPUP, ...WINDOWS] };
+
+    it('a passing window that came and went away from the point leaves the picture standing: the click goes, checked at its point as ever', async () => {
+      h.setWorld(withPassing);
+      const s = await make();
+      const { c } = ctx();
+      await readyToClick(s, c);
+      h.setWorld(WORLD);   // both gone
+      const r = await s.call(c, 'click', { x: 686, y: 491 });   // (599.11, 430.65): Preview's window, clear of both
+      expect(textOf(r)).toBe(clicked('Preview', { label: 'Continue' }));
+      // The helper was still told exactly what the picture showed in front at the point, and checked it.
+      expect(posted().map((l) => l.expect?.front)).toEqual([[201]]);
+      // Moved away instead, clear of the point where the picture showed it and where it is now: the same. (A new picture that shows it
+      // first: one that doesn't never looks at it — the re-review.)
+      await new Promise((r2) => setTimeout(r2, 150));
+      h.setWorld(withPassing);
+      await s.call(c, 'screenshot', { app: 'Preview' });
+      h.setWorld({ ...WORLD, windows: [{ ...COMPLETION, frame: { ...COMPLETION.frame, y: 100 } }, POPUP, ...WINDOWS] });
+      expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+      expect(posted()).toHaveLength(2);
+    });
+
+    it('at the point it counts: the picture showed it in front there, and it closed — named, and nothing posted', async () => {
+      h.setWorld(withPassing);
+      const s = await make();
+      const { c } = ctx();
+      await readyToClick(s, c);
+      h.setWorld(WORLD);
+      const px = { x: Math.round((400 - PREVIEW_SHOT.origin.x) * PREVIEW_SHOT.scale), y: Math.round((300 - PREVIEW_SHOT.origin.y) * PREVIEW_SHOT.scale) };
+      const r = await s.call(c, 'click', px);   // on the completion list, as the picture showed it
+      expect([textOf(r), r.isError]).toEqual([staleShot({ kind: 'closed', app: 'Preview', atPoint: true }), undefined]);
+      expect(computerNotice(textOf(r))).toBe('Not done: a window of Preview closed after Claude’s screenshot');
+      expect(s.auditLog(1)[0]).toMatchObject({ outcome: 'refused',
+        detail: `STALE_SHOT · click (${px.x}, ${px.y}) · a window of Preview closed or left the screen, at the point · 220 × 180 pt` });
+      expect(posted()).toEqual([]);
+      expect(h.requests('hitTest')).toEqual([]);
+    });
+
+    it('a passing window that came up at the point since: the hit test refuses it, named', async () => {
+      const s = await make();
+      const { c } = ctx();
+      await readyToClick(s, c);
+      h.setWorld({ ...WORLD, windows: [{ ...POPUP, frame: { x: 560, y: 400, w: 160, h: 90 } }, ...WINDOWS] });
+      const r = await s.call(c, 'click', { x: 686, y: 491 });
+      expect(textOf(r)).toBe(staleShot({ kind: 'appeared', app: 'Preview', atPoint: true }));
+      expect(s.auditLog(1)[0]).toMatchObject({ detail: 'STALE_SHOT · click (686, 491) · a window of Preview not in the picture is on top at the point · 160 × 90 pt, layer 101' });
+      expect(posted()).toEqual([]);
+    });
+
+    it('the helper’s own stale answer names what changed there too: moved after main looked, before it posts', async () => {
+      const world: FakeWorld = { ...WORLD, delay: { activity: 400 } };
+      h.setWorld(world);
+      const s = await make();
+      const { c } = ctx();
+      await readyToClick(s, c);
+      const pending = s.call(c, 'click', { x: 686, y: 491 });
+      await waitFor(() => h.requests('activity').length === 1, 'the owner rail to ask the helper');
+      h.setWorld({ ...world, windows: WINDOWS.map((w) => (w.id === 201 ? { ...w, frame: { ...w.frame, x: 125 } } : w)) });
+      const r = await pending;
+      expect([textOf(r), r.isError]).toEqual([staleShot({ kind: 'moved', app: 'Preview', atPoint: true }), undefined]);
+      expect(h.requests('click')).toHaveLength(1);
+      expect(s.auditLog(1)[0]).toMatchObject({ detail: 'STALE_SHOT · click (686, 491) · a window of Preview moved, at the point · 900 × 640 pt' });
+      expect(posted()).toEqual([]);
+    });
+
+    /** A click whose world changes after main's own look (its hit test passed) and before the helper's check: the helper's answer. */
+    async function helperAnswer(after: (world: FakeWorld) => FakeWorld) {
+      const world: FakeWorld = { ...WORLD, delay: { activity: 400 } };
+      h.setWorld(world);
+      const s = await make();
+      const { c } = ctx();
+      await readyToClick(s, c);
+      const pending = s.call(c, 'click', { x: 686, y: 491 });
+      await waitFor(() => h.requests('activity').length === 1, 'the owner rail to ask the helper');
+      h.setWorld(after(world));
+      const r = await pending;
+      expect(h.requests('click')).toHaveLength(1);
+      expect(posted()).toEqual([]);
+      return { r, note: s.auditLog(1)[0]!.detail };
+    }
+
+    it('the helper’s own `appeared`: a window of Preview the picture didn’t show came up at the point after main looked — named, with its size and layer', async () => {
+      const { r, note } = await helperAnswer((w) => ({ ...w, windows: [{ ...POPUP, frame: { x: 560, y: 400, w: 160, h: 90 } }, ...WINDOWS] }));
+      expect([textOf(r), r.isError]).toEqual([staleShot({ kind: 'appeared', app: 'Preview', atPoint: true }), undefined]);
+      expect(note).toBe('STALE_SHOT · click (686, 491) · a window of Preview not in the picture is on top at the point · 160 × 90 pt, layer 101');
+    });
+
+    it('the helper’s own `resized`: the note gives the size the picture showed, not the new one', async () => {
+      const { r, note } = await helperAnswer((w) => ({ ...w, windows: WINDOWS.map((x) => (x.id === 201 ? { ...x, frame: { ...x.frame, w: 950 } } : x)) }));
+      expect([textOf(r), r.isError]).toEqual([staleShot({ kind: 'resized', app: 'Preview', atPoint: true }), undefined]);
+      expect(note).toBe('STALE_SHOT · click (686, 491) · a window of Preview changed size, at the point · 900 × 640 pt');
+    });
+
+    it('the helper’s own `changing` and `slow` name the app acted on, whatever is at the point after its look — only the desktop, or another app', async () => {
+      const s = await make();
+      const { c } = ctx();
+      await readyToClick(s, c);
+      const at = 'STALE_SHOT · click (686, 491) · ';
+      // What Preview showed there (its open menu) went while the helper read it, and only the desktop is behind it: never a bare STALE_SHOT.
+      h.setWorld({ ...WORLD, changesWhileChecked: { change: 'changing', hit: 'none' } });
+      let r = await s.call(c, 'click', { x: 686, y: 491 });
+      expect([textOf(r), r.isError]).toEqual([staleShot({ kind: 'changing', app: 'Preview', atPoint: true }), undefined]);
+      expect(textOf(r)).not.toBe(STALE_SHOT);
+      expect(s.auditLog(1)[0]).toMatchObject({ outcome: 'refused', detail: `${at}what Preview shows at the point changed while the helper checked it` });
+      // Another app's window is at the point after the look (MuxCode's): still Preview's change, never "in MuxCode".
+      h.setWorld({ ...WORLD, changesWhileChecked: { change: 'changing', hit: { bundleId: 'app.muxcode', name: 'MuxCode', pid: 900 } } });
+      r = await s.call(c, 'click', { x: 686, y: 491 });
+      expect(textOf(r)).toBe(staleShot({ kind: 'changing', app: 'Preview', atPoint: true }));
+      expect(computerNotice(textOf(r))).toBe('Not done: what was there in Preview changed while MuxCode checked it');
+      expect(s.auditLog(1)[0]).toMatchObject({ detail: `${at}what Preview shows at the point changed while the helper checked it` });
+      h.setWorld({ ...WORLD, changesWhileChecked: { change: 'slow', hit: 'none' } });
+      r = await s.call(c, 'click', { x: 686, y: 491 });
+      expect([textOf(r), r.isError]).toEqual([staleShot({ kind: 'slow', app: 'Preview', atPoint: true }), undefined]);
+      expect(s.auditLog(1)[0]).toMatchObject({ detail: `${at}what Preview shows at the point: the helper took too long to check it` });
+      expect(h.requests('click')).toHaveLength(3);
+      expect(posted()).toEqual([]);
+    });
   });
 
   it('two windows of one app swap places after main looked and before the helper posts: the helper refuses (expect.front)', async () => {
@@ -378,7 +509,10 @@ describe('refused before anything is sent', () => {
     await waitFor(() => h.requests('activity').length === 1, 'the owner rail to ask the helper');
     h.setWorld({ ...world, windows: [second, WINDOWS[0]!, ...WINDOWS.slice(1)] });   // 210 raised: one grant covers both
     const r = await pending;
-    expect([textOf(r), r.isError]).toEqual([STALE_SHOT, undefined]);
+    // The helper's own `stale` says what changed (e.data.change), named with the app of what is there now.
+    expect([textOf(r), r.isError]).toEqual([staleShot({ kind: 'raised', app: 'Preview', over: 'Preview', atPoint: true }), undefined]);
+    expect(s.auditLog(1)[0]).toMatchObject({ outcome: 'refused',
+      detail: 'STALE_SHOT · click (686, 491) · a window of Preview came in front of another of its windows at the point · 500 × 400 pt' });
     expect(h.requests('click').map((l) => (l.p?.expect as { front?: number[] }).front)).toEqual([[201]]);
     expect(posted()).toEqual([]);
   });
@@ -407,6 +541,54 @@ describe('refused before anything is sent', () => {
     // A few points in, it goes.
     expect(textOf(await s.call(c, 'click', { x: 700, y: hgt! - 5 }))).toMatch(/^Clicked/);
     expect(posted()).toHaveLength(1);
+  });
+
+  it('the helper’s own `edge` (the fourth review): a drag whose way runs along an outer edge is DRAG_PATH_EDGE, and a point main let through that is at the edge when the helper looks is DISPLAY_EDGE', async () => {
+    // Preview full screen on display 1, with a display below its right-hand part (as ClickMethodsTests' stacked displays): display 1's
+    // bottom is an outer edge where nothing lies below it (x < 500), and no edge above display 2.
+    const full = { x: 0, y: 0, w: 1512, h: 982 };
+    const displays = [
+      { id: 1, frame: full, visibleFrame: { x: 0, y: 33, w: 1512, h: 890 }, scale: 2, main: true },
+      { id: 2, frame: { x: 500, y: 982, w: 1920, h: 1080 }, visibleFrame: { x: 500, y: 982, w: 1920, h: 1080 }, scale: 1, main: false },
+    ];
+    const world: FakeWorld = { ...WORLD, displays, windows: [{ id: 201, bundleId: 'com.apple.Preview', frame: full, displayId: 1, title: 'Report.pdf' }] };
+    h.setWorld(world);
+    const s = await make();
+    const { c } = ctx();
+    await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'To move a page.' });
+    const shot = textOf(await s.call(c, 'screenshot', { app: 'Preview' }));
+    const [, w, hgt] = /· (\d+) × (\d+) px/.exec(shot)!.map(Number);
+    const yOf = (py: number) => (py * full.h) / hgt!;
+    // The start in the lowest row two points or more above the bottom, near the left; the end in the last row just right of x = 500,
+    // where display 2 lies below: main's guard (the helper's hitTest) lets both ends through. The straight line between them runs
+    // within 2 pt of display 1's bottom where nothing lies below it, just left of x = 500: the helper's path check refuses it.
+    let fromY = hgt! - 1;
+    while (yOf(fromY) > full.h - 2) fromY -= 1;
+    const [fromX, toX, toY] = [Math.round((20 * w!) / full.w), Math.round((520 * w!) / full.w), hgt! - 1];
+    const along = await s.call(c, 'drag', { from_x: fromX, from_y: fromY, to_x: toX, to_y: toY });
+    expect([textOf(along), along.isError]).toEqual([DRAG_PATH_EDGE, undefined]);
+    expect(h.requests('hitTest').length).toBeGreaterThanOrEqual(2);
+    expect(h.requests('drag')).toHaveLength(1);
+    expect(posted()).toEqual([]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'refused', detail: `DISPLAY_EDGE · drag (${fromX}, ${fromY}) → (${toX}, ${toY})` });
+    expect(computerNotice(textOf(along))).toBe('Not done: the drag ran along the very edge of the screen (the Dock or the menu bar)');
+    // The same end, from the middle of the screen: the way stays clear, and it goes.
+    await new Promise((r) => setTimeout(r, 1_000));   // at most 8 actions a second
+    const middle = { from_x: Math.round(w! / 2), from_y: Math.round(hgt! / 2), to_x: toX, to_y: toY };
+    expect(textOf(await s.call(c, 'drag', middle))).toMatch(/^Dragged/);
+    expect(posted()).toHaveLength(1);
+    // Display 2 unplugged after main's guard looked (its hitTest) and before the helper does: the end is at an outer edge now, and the
+    // helper's own `edge` (no path) is DISPLAY_EDGE, never its raw sentence.
+    h.setWorld({ ...world, delay: { activity: 400 } });
+    const asked = h.requests('activity').length;
+    const pending = s.call(c, 'drag', middle);
+    await waitFor(() => h.requests('activity').length > asked, 'the owner rail to ask the helper');
+    h.setWorld({ ...world, displays: [displays[0]!], delay: { activity: 400 } });
+    const unplugged = await pending;
+    expect([textOf(unplugged), unplugged.isError]).toEqual([DISPLAY_EDGE, undefined]);
+    expect(h.requests('drag')).toHaveLength(3);
+    expect(posted()).toHaveLength(1);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'refused', detail: `DISPLAY_EDGE · drag (${middle.from_x}, ${middle.from_y}) → (${toX}, ${toY})` });
   });
 
   it("the Stop pill in the corner: never clicked, whatever is under it", async () => {
@@ -547,6 +729,342 @@ describe('Accessibility is the helper’s, asked for only on the owner’s click
     expect(posted()).toEqual([]);
   });
 
+  describe('granted while the helper runs (TF 5.17, the owner’s Mac, 2026-09-29): macOS answers its posting preflight from its first reading', () => {
+    const DENIED: FakeWorld = { ...WORLD, tcc: { screenRecording: 'granted', accessibility: 'denied' }, grantsAtLaunch: true };
+    const GRANTED: FakeWorld = { ...DENIED, tcc: { screenRecording: 'granted', accessibility: 'granted' } };
+    const starts = () => h.log().filter((l) => l.event === 'start').map((l) => l.pid);
+    const pidNow = (s: ComputerService) => s.helper()!.state().pid!;
+    /** Clicking ready on the new helper's own status (the reading kept through the relaunch reads ready a moment before it). */
+    const clickReady = (s: ComputerService) => s.getState().click === 'ready' && s.getState().postEvents === 'granted';
+
+    it('the helper asks, main relaunches it, and clicking is ready at once — its watches, the Esc key and the overlays asked for again', async () => {
+      h.setWorld(DENIED);
+      const ui = fakeUi();
+      const s = await make({ ui: ui.ui });
+      const { c } = ctx();
+      expect(textOf(await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' }))).toContain(ACCESSIBILITY_PENDING_NOTE);
+      await s.call(c, 'screenshot', { app: 'Preview' });
+      const first = pidNow(s);
+      await waitFor(() => h.requests('setOverlays').some((l) => l.pid === first), 'the overlays named to the helper');
+      expect(s.getState()).toMatchObject({ accessibility: 'denied', postEvents: 'denied', click: 'accessibility' });
+      const pushed: ReturnType<ComputerService['getState']>[] = [];
+      s.on('state', (st: ReturnType<ComputerService['getState']>) => pushed.push(st));
+      // The owner switches the helper on in System Settings. The running helper's own posting reading is its launch's, so it still
+      // couldn't click; its tcc event says so (`relaunch`), and main relaunches it — no button, no prompt.
+      h.setWorld(GRANTED);
+      await waitFor(() => clickReady(s), 'clicking ready without a manual relaunch');
+      const second = pidNow(s);
+      expect(second).not.toBe(first);
+      expect(s.getState()).toMatchObject({ accessibility: 'granted', postEvents: 'granted', click: 'ready', helper: { phase: 'ready' } });
+      expect(pushed.at(-1)).toMatchObject({ click: 'ready', postEvents: 'granted' });   // the UI is told at once
+      expect(h.requests('quit').map((l) => l.pid)).toEqual([first]);
+      expect(h.requests('requestPermission')).toEqual([]);
+      expect(s.auditLog(5).map((e) => e.detail)).toContain('relaunched the helper: Accessibility was granted while it ran');
+      // The new helper is told what the old one knew: the overlays (click-through for it, and the Stop pill), the apps' windows, the Esc key.
+      const of = (m: string) => h.requests(m).filter((l) => l.pid === second);
+      await waitFor(() => of('setOverlays').length > 0 && of('watch').length > 0 && of('keyWatch').length > 0, 'the watches asked for again');
+      // The overlays' window numbers as the old helper had them, and the Stop pill (wider once the Esc watch is on: the new helper holds
+      // Accessibility, and the old one may have said so too before it quit).
+      const before = h.requests('setOverlays').filter((l) => l.pid === first).at(-1)!.p as { windowIds: number[]; stopBar: { y: number; h: number } };
+      expect(of('setOverlays')[0]!.p).toMatchObject({ windowIds: before.windowIds, stopBar: { y: before.stopBar.y, h: before.stopBar.h } });
+      expect(of('keyWatch').at(-1)!.p).toEqual({ escape: true });
+      await waitFor(() => ui.last()?.esc === true, 'the double Esc on');
+      // A click goes, and the new helper times the owner's mouse with its tap.
+      expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+      expect(posted().map((l) => l.pid)).toEqual([second]);
+      await waitFor(() => of('watch').at(-1)?.p?.owner === true, 'the owner watch on the new helper');
+      expect((await s.helper()!.request('activity', {})).source).toBe('tap');
+      // Once: the new helper, granted from its launch, never asks.
+      expect((await s.helper()!.request('status', {})).relaunch).toBe(false);
+      expect(starts()).toEqual([first, second]);
+    });
+
+    it('a click right after the relaunch, before main has the new helper’s status: its check reads it first', async () => {
+      h.setWorld(DENIED);
+      const s = await make();
+      const { c } = ctx();
+      await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+      await s.call(c, 'screenshot', { app: 'Preview' });
+      const first = pidNow(s);
+      h.setWorld({ ...GRANTED, delay: { status: 400 } });   // the new helper answers status late
+      await waitFor(() => s.helper()!.state().phase === 'ready' && pidNow(s) !== first, 'the new helper');
+      expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+      const second = pidNow(s);
+      const of = (m: string) => h.requests(m).filter((l) => l.pid === second);
+      // The click reached the new helper only after a status read of its own had been answered.
+      expect(of('click')[0]!.t - of('status').at(-1)!.t).toBeGreaterThanOrEqual(350);
+    });
+
+    it('the check before a click reads the grant first (the helper’s poll hasn’t ticked): the click waits for the new helper, and goes', async () => {
+      h.setWorld({ ...DENIED, tccWatch: false });
+      const s = await make();
+      const { c } = ctx();
+      await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+      await s.call(c, 'screenshot', { app: 'Preview' });
+      const first = pidNow(s);
+      h.setWorld({ ...GRANTED, tccWatch: false });
+      expect(textOf(await s.call(c, 'click', { x: 686, y: 491 }))).toMatch(/^Clicked/);
+      expect(pidNow(s)).not.toBe(first);
+      expect(posted().map((l) => l.pid)).toEqual([pidNow(s)]);
+      expect(h.requests('click').map((l) => l.pid)).toEqual([pidNow(s)]);   // never sent to the helper that couldn't post
+    });
+
+    it('any helper that comes back is told the overlays again, though they haven’t changed (here a crash): else it counts them as MuxCode’s windows', async () => {
+      h.setWorld({ ...WORLD, keyWatch: false });   // no Esc cap: the Stop pill keeps its size through the restart
+      const ui = fakeUi();
+      const s = await make({ ui: ui.ui });
+      const { c } = ctx();
+      await readyToClick(s, c);
+      const first = pidNow(s);
+      await waitFor(() => h.requests('setOverlays').some((l) => l.pid === first), 'the overlays named to the helper');
+      const named = h.requests('setOverlays').filter((l) => l.pid === first).at(-1)!.p;
+      process.kill(first, 'SIGKILL');   // the fake helper, our own child
+      await waitFor(() => s.helper()!.state().phase === 'ready' && pidNow(s) !== first, 'a new helper');
+      await waitFor(() => h.requests('setOverlays').some((l) => l.pid === pidNow(s)), 'the overlays named to the new helper');
+      expect(h.requests('setOverlays').filter((l) => l.pid === pidNow(s)).at(-1)!.p).toEqual(named);
+    });
+
+    it('asked again at once — Accessibility taken away and given back — it is not relaunched in a loop; after GRANT_RELAUNCH_GAP_MS it is', async () => {
+      let skew = 0;
+      h.setWorld(DENIED);
+      const s = await make({ now: () => Date.now() + skew });
+      await s.startHelper();
+      h.setWorld(GRANTED);
+      await waitFor(() => clickReady(s), 'the first relaunch');
+      const second = pidNow(s);
+      h.setWorld(DENIED);
+      await waitFor(() => s.getState().accessibility === 'denied', 'taken away');
+      h.setWorld(GRANTED);
+      await waitFor(() => s.getState().accessibility === 'granted', 'given back');
+      // The second helper read it denied since its launch, so it asks too; within the gap it is left as it is.
+      expect((await s.helper()!.request('status', {})).relaunch).toBe(true);
+      await s.refreshStatus();
+      expect([pidNow(s), starts().length]).toEqual([second, 2]);
+      // Once the gap has passed it is relaunched, with nothing reading its status by hand: its tcc event came only once, and main saw it
+      // read Accessibility off since it started, so the ask was asked again (the re-review: it was dropped until a click or Grant).
+      skew = GRANT_RELAUNCH_GAP_MS + 1;
+      await waitFor(() => starts().length === 3 && clickReady(s), 'relaunched once the gap has passed', 5_000);
+      expect(pidNow(s)).not.toBe(second);
+      expect(s.getState()).toMatchObject({ click: 'ready', postEvents: 'granted' });
+    });
+
+    it('a helper that asks again at once though main saw it read Accessibility granted all along is a fault: not asked again after the gap', async () => {
+      let skew = 0;
+      h.setWorld(DENIED);
+      const s = await make({ now: () => Date.now() + skew });
+      await s.startHelper();
+      h.setWorld(GRANTED);
+      await waitFor(() => clickReady(s), 'the first relaunch');
+      const second = pidNow(s);
+      h.setWorld({ ...GRANTED, relaunch: true });
+      expect(await s.refreshStatus()).toMatchObject({ accessibility: 'granted', click: 'ready' });
+      skew = GRANT_RELAUNCH_GAP_MS + 1;
+      await new Promise((r) => setTimeout(r, 1_800));
+      expect([pidNow(s), starts().length]).toEqual([second, 2]);
+    });
+
+    it('a faulty helper that asks from its first status on, though it read Accessibility granted from its launch: not asked again after the gap', async () => {
+      let skew = 0;
+      h.setWorld(DENIED);
+      const s = await make({ now: () => Date.now() + skew });
+      await s.startHelper();
+      h.setWorld({ ...GRANTED, relaunch: true });
+      await waitFor(() => clickReady(s), 'the first relaunch');
+      const second = pidNow(s);
+      // Its ask right after the relaunch is refused by the gap; its own reading says it never read Accessibility off, so no retry.
+      expect(await s.helper()!.request('status', {})).toMatchObject({ relaunch: true, deniedSinceLaunch: false });
+      skew = GRANT_RELAUNCH_GAP_MS + 1;
+      await new Promise((r) => setTimeout(r, 1_800));
+      expect([pidNow(s), starts().length]).toEqual([second, 2]);
+    });
+
+    it('the owner pressed Grant: main follows the status every second through the relaunch the grant brings, and after it', async () => {
+      h.setWorld(DENIED);
+      const s = await make();
+      await s.startHelper();
+      await s.requestPermission('accessibility');
+      const first = pidNow(s);
+      // The new helper takes its time to say hello: the relaunch spans a tick of the poll, which skips it and goes on.
+      h.setWorld({ ...GRANTED, delay: { hello: 1_300 } });
+      await waitFor(() => clickReady(s) && pidNow(s) !== first, 'relaunched', 8_000);
+      const reads = h.requests('status').length;
+      await waitFor(() => h.requests('status').length >= reads + 2, 'the status still read every second', 4_000);
+      expect(starts()).toEqual([first, pidNow(s)]);
+    });
+
+    it('the relaunch keeps the permission reading until the new helper’s status: setup never reads Screen Recording off meanwhile', async () => {
+      h.setWorld(DENIED);
+      const s = await make();
+      await s.startHelper();
+      const pushed: ReturnType<ComputerService['getState']>[] = [];
+      s.on('state', (st: ReturnType<ComputerService['getState']>) => pushed.push(st));
+      h.setWorld({ ...GRANTED, exitDelayMs: 300 });
+      await waitFor(() => clickReady(s), 'relaunched');
+      const during = pushed.filter((st) => st.helper.phase === 'starting');
+      expect(during.length).toBeGreaterThan(0);
+      expect([...new Set(pushed.map((st) => st.screenRecording))]).toEqual(['granted']);
+      expect(pushed.filter((st) => st.accessibility === 'unknown')).toEqual([]);
+      // What the old process read of its own posting is not carried into the new one's.
+      expect(during.filter((st) => st.postEvents !== undefined)).toEqual([]);
+      expect(s.getState()).toMatchObject({ screenRecording: 'granted', accessibility: 'granted', postEvents: 'granted' });
+    });
+
+    it('a status answer of the old helper that lands once the relaunch has begun is not taken as the new one’s reading', async () => {
+      h.setWorld({ ...DENIED, tccWatch: false });
+      const s = await make();
+      await s.startHelper();
+      const pushed: ReturnType<ComputerService['getState']>[] = [];
+      s.on('state', (st: ReturnType<ComputerService['getState']>) => pushed.push(st));
+      h.setWorld({ ...GRANTED, tccWatch: false, exitDelayMs: 300 });
+      // Two reads in flight: the first answer asks for the relaunch, and the second lands once it has begun.
+      await Promise.all([s.refreshStatus(), s.refreshStatus()]);
+      await waitFor(() => clickReady(s), 'relaunched');
+      expect(pushed.filter((st) => st.helper.phase === 'starting')).not.toEqual([]);
+      expect(pushed.filter((st) => st.helper.phase === 'starting' && st.postEvents !== undefined)).toEqual([]);
+    });
+
+    it('"Reopen the helper" pressed while the relaunch runs: the helper ends ready, not off', async () => {
+      h.setWorld(DENIED);
+      const s = await make();
+      await s.startHelper();
+      h.setWorld({ ...GRANTED, exitDelayMs: 300 });
+      await waitFor(() => s.getState().helper.phase === 'starting', 'the relaunch began');
+      const after = await s.restartHelper();
+      expect(after).toMatchObject({ helper: { phase: 'ready' }, accessibility: 'granted', click: 'ready' });
+      await new Promise((r) => setTimeout(r, 500));
+      expect(s.getState().helper.phase).toBe('ready');
+    });
+
+    it('MuxCode quitting as the grant lands: the helper being stopped is not relaunched', async () => {
+      h.setWorld({ ...DENIED, delay: { stop: 600 } });
+      const s = await make();
+      await s.startHelper();
+      const first = pidNow(s);
+      const disposing = s.dispose();
+      await waitFor(() => h.requests('stop').length === 1, 'the helper told to stop');
+      h.setWorld({ ...GRANTED, delay: { stop: 600 } });   // its tcc event says relaunch while dispose waits for the answer
+      await disposing;
+      await new Promise((r) => setTimeout(r, 300));
+      expect(s.auditLog(5).map((e) => e.detail)).not.toContain('relaunched the helper: Accessibility was granted while it ran');
+      expect(starts()).toEqual([first]);
+      expect(s.helper()!.state().phase).toBe('off');
+    });
+
+    // The review of §9.47.
+    it('"Reopen the helper" as the grant lands: the stop under way means no relaunch, so none is audited — the restart brings the new helper', async () => {
+      h.setWorld({ ...DENIED, delay: { quit: 600 } });
+      const s = await make();
+      await s.startHelper();
+      const first = pidNow(s);
+      const restarting = s.restartHelper();
+      await waitFor(() => h.requests('quit').length === 1, 'the helper told to quit');
+      h.setWorld({ ...GRANTED, delay: { quit: 600 } });   // its tcc event asks for the relaunch while the stop waits for `quit`
+      await waitFor(() => h.log().some((l) => l.pid === first && l.m === 'status' && l.t > h.requests('quit')[0]!.t), 'the old helper read after the grant');
+      expect(await restarting).toMatchObject({ helper: { phase: 'ready' }, accessibility: 'granted', click: 'ready' });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(s.auditLog(10).map((e) => e.detail)).not.toContain('relaunched the helper: Accessibility was granted while it ran');
+      expect(starts()).toEqual([first, pidNow(s)]);
+    });
+
+    it('switched off and on while it relaunches, on again before main reads the new helper: its own reading asks again after the gap', async () => {
+      let skew = 0;
+      h.setWorld(DENIED);
+      const s = await make({ now: () => Date.now() + skew });
+      await s.startHelper();
+      // The old helper takes a moment to quit and the new one to say hello: the owner's two switches land in between.
+      const slow = { delay: { quit: 300, hello: 700 } };
+      h.setWorld({ ...GRANTED, ...slow });
+      await waitFor(() => s.helper()!.state().phase === 'starting', 'the relaunch began');
+      h.setWorld({ ...DENIED, ...slow });   // off: the new process reads it denied at its launch
+      await waitFor(() => starts().length === 2, 'the new process launched');
+      h.setWorld({ ...GRANTED, ...slow });  // on again before its hello: its tcc watch starts granted, and sends nothing
+      await waitFor(() => s.helper()!.state().phase === 'ready' && s.getState().postEvents !== undefined, 'the new helper read');
+      expect(s.getState()).toMatchObject({ accessibility: 'granted', postEvents: 'denied', click: 'accessibility' });
+      expect(await s.helper()!.request('status', {})).toMatchObject({ relaunch: true, deniedSinceLaunch: true });
+      // Once the gap has passed it is relaunched with nothing read by hand (it was dropped: main never saw it read Accessibility off).
+      skew = GRANT_RELAUNCH_GAP_MS + 1;
+      await waitFor(() => starts().length === 3 && clickReady(s), 'relaunched once the gap has passed', 5_000);
+      expect(s.getState()).toMatchObject({ click: 'ready', postEvents: 'granted' });
+    });
+
+    it('a session looking as the grant lands: the Esc watch is asked of the new helper only, and "esc esc" never shows while it comes back', async () => {
+      h.setWorld(DENIED);
+      const ui = fakeUi();
+      const s = await make({ ui: ui.ui });
+      const { c } = ctx();
+      await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+      await s.call(c, 'screenshot', { app: 'Preview' });
+      const first = pidNow(s);
+      await waitFor(() => h.requests('keyWatch').some((l) => l.pid === first), 'the Esc watch asked for');
+      await new Promise((r) => setTimeout(r, 100));
+      const asked = h.requests('keyWatch').filter((l) => l.pid === first).length;
+      const n = ui.views.length;
+      h.setWorld({ ...GRANTED, delay: { hello: 800 } });   // the new helper takes its time: the overlay reads "Reconnecting…" meanwhile
+      await waitFor(() => clickReady(s) && pidNow(s) !== first, 'relaunched');
+      await waitFor(() => ui.last()?.esc === true, 'the double Esc on, from the new helper');
+      // The helper about to be quit was asked for no keyboard tap (its answer would have come after the relaunch began).
+      expect(h.requests('keyWatch').filter((l) => l.pid === first)).toHaveLength(asked);
+      expect(h.requests('keyWatch').filter((l) => l.pid === pidNow(s)).map((l) => l.p)).toEqual([{ escape: true }]);
+      const models = ui.views.slice(n).map((v) => v.model);
+      expect(models.some((m) => m.phase === 'reconnecting')).toBe(true);
+      expect(models.filter((m) => m.phase === 'reconnecting' && m.esc)).toEqual([]);
+    });
+
+    it('given back within the gap while a session looks: the helper the gap leaves running is asked for the Esc watch again, as ever', async () => {
+      h.setWorld(DENIED);
+      const ui = fakeUi();
+      const s = await make({ ui: ui.ui });
+      const { c } = ctx();
+      await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+      await s.call(c, 'screenshot', { app: 'Preview' });
+      h.setWorld(GRANTED);
+      await waitFor(() => clickReady(s), 'the first relaunch');
+      await waitFor(() => ui.last()?.esc === true, 'the double Esc on');
+      const second = pidNow(s);
+      h.setWorld(DENIED);
+      await waitFor(() => s.getState().accessibility === 'denied' && ui.last()?.esc === false, 'taken away: no double Esc');
+      const asked = h.requests('keyWatch').filter((l) => l.pid === second).length;
+      h.setWorld(GRANTED);   // it asks to be relaunched, and the gap leaves it running
+      await waitFor(() => ui.last()?.esc === true, 'the double Esc again');
+      expect(pidNow(s)).toBe(second);
+      expect(h.requests('keyWatch').filter((l) => l.pid === second)).toHaveLength(asked + 1);
+    });
+
+    it('an Esc watch answer of the old helper that lands once the relaunch has begun is not taken: the double Esc waits for the new helper', async () => {
+      // The watch is asked for as the session starts looking, and answered late; the grant lands before that answer.
+      const slow = { delay: { keyWatch: 500, quit: 900, hello: 800 } };
+      h.setWorld({ ...DENIED, ...slow });
+      const ui = fakeUi();
+      const s = await make({ ui: ui.ui });
+      const { c } = ctx();
+      await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+      await s.call(c, 'screenshot', { app: 'Preview' });
+      const first = pidNow(s);
+      await waitFor(() => h.requests('keyWatch').some((l) => l.pid === first), 'the Esc watch asked for');
+      const n = ui.views.length;
+      h.setWorld({ ...GRANTED, ...slow });   // the old helper answers the watch granted — after main began to relaunch it
+      await waitFor(() => clickReady(s) && pidNow(s) !== first, 'relaunched', 8_000);
+      await waitFor(() => ui.last()?.esc === true, 'the double Esc on, from the new helper');
+      const models = ui.views.slice(n).map((v) => v.model);
+      expect(models.some((m) => m.phase === 'reconnecting')).toBe(true);
+      expect(models.filter((m) => m.phase === 'reconnecting' && m.esc)).toEqual([]);
+    });
+
+    it('a relaunch that ends failed: the overlay no longer reads "Reconnecting…", nor offers the double Esc', async () => {
+      h.setWorld(DENIED);
+      const ui = fakeUi();
+      const s = await make({ ui: ui.ui });
+      const { c } = ctx();
+      await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+      await s.call(c, 'screenshot', { app: 'Preview' });
+      await waitFor(() => ui.last()?.phase === 'viewing', 'the overlay viewing');
+      h.setWorld({ ...GRANTED, protocol: 99 });   // every new helper speaks another protocol
+      await waitFor(() => s.getState().helper.phase === 'error', 'the relaunch failed', 8_000);
+      await waitFor(() => ui.last()?.phase !== 'reconnecting', 'the overlay told');
+      expect(ui.last()).toMatchObject({ phase: 'viewing', esc: false });
+    });
+  });
+
   it('a helper that cannot click is never asked for Accessibility, and says so', async () => {
     h.setWorld({ ...WORLD, features: ['ping', 'quit', 'status', 'displays', 'apps', 'resolveApp', 'icon', 'windows', 'watch', 'unwatch', 'setOverlays', 'screenshot', 'requestPermission', 'keyWatch', 'stop'] });
     const s = await make();
@@ -651,6 +1169,87 @@ describe('the owner’s rail: held while the owner uses the Mac', () => {
     const held = s.auditLog(10).filter((e) => e.outcome === 'held').map((e) => e.detail);
     expect(held).toEqual(expect.arrayContaining([expect.stringMatching(/^click \(686, 491\): held while the user was using the Mac \(Notes\)$/),
       expect.stringMatching(/^click \(686, 491\): went after .* s, nothing changed$/)]));
+  });
+
+  describe('a passing window that comes or goes while the click is held (the owner types: a completion list, a tooltip; TF 5.17)', () => {
+    // A small window of Notes, which Claude may only see, in the picture of both apps, far from the click's point (Preview alone there).
+    const TIP = { id: 240, bundleId: 'com.apple.Notes', frame: { x: 1050, y: 560, w: 200, h: 120 }, displayId: 1 };
+    const both = { origin: { x: 112, y: 82 }, scale: 1372 / 1196 };
+    const px = { x: Math.round((300 - 112) * both.scale), y: Math.round((300 - 82) * both.scale) };
+
+    async function heldWithTip(s: ComputerService) {
+      const { c } = ctx();
+      h.setWorld({ ...WORLD, windows: [TIP, ...WINDOWS] });
+      await s.call(c, 'request_access', { app: 'Preview', level: 'click', reason: 'r' });
+      await s.call(c, 'request_access', { app: 'Notes', level: 'see', reason: 'r' });
+      expect(textOf(await s.call(c, 'screenshot', {}))).toMatch(/· 1372 × /);
+      h.setWorld({ ...WORLD, windows: [TIP, ...WINDOWS], owner: { active: true, front: OWNER } });
+      const pending = s.call(c, 'click', px);
+      await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+      return { pending };
+    }
+
+    it('gone away from the point while it waited: the owner’s rail looks with the action’s points, and the click goes', async () => {
+      const s = await make();
+      const { pending } = await heldWithTip(s);
+      h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });   // the tip goes while the owner types
+      await new Promise((r) => setTimeout(r, 150));
+      h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+      expect(textOf(await pending)).toMatch(/^Clicked in Preview\./);
+      expect(posted()).toHaveLength(1);
+      const held = s.auditLog(10).filter((e) => e.outcome === 'held').map((e) => e.detail);
+      expect(held).toEqual(expect.arrayContaining([expect.stringMatching(/: went after .* s, nothing changed$/)]));
+      expect(held.some((d) => /windows changed while it waited/.test(d))).toBe(false);
+    });
+
+    it('moved onto the point while it waited: it counts, not done, and a new screenshot comes with the answer', async () => {
+      const s = await make();
+      const { pending } = await heldWithTip(s);
+      const onPoint = { ...TIP, frame: { x: 250, y: 250, w: 200, h: 120 } };
+      h.setWorld({ ...WORLD, windows: [onPoint, ...WINDOWS], owner: { active: false, front: OWNER } });
+      const r = await pending;
+      expect(r.content[0]).toEqual({ type: 'text', text: heldChanged('click') });
+      expect(posted()).toEqual([]);
+      // Which window, as a STALE_SHOT's note says it (the review of §9.47: the held line named none); never a title.
+      expect(s.auditLog(10).filter((e) => e.outcome === 'held').map((e) => e.detail)).toContain(
+        `click (${px.x}, ${px.y}): not done: the windows changed while it waited · a window of Notes moved, at the point · 200 × 120 pt`);
+    });
+
+    it('closed at the point while it waited: the audit line names it, with its size and layer', async () => {
+      const s = await make();
+      const { c } = ctx();
+      const LIST = { id: 241, bundleId: 'com.apple.Preview', frame: { x: 280, y: 280, w: 180, h: 24 }, displayId: 1, layer: 101 };
+      h.setWorld({ ...WORLD, windows: [LIST, ...WINDOWS] });
+      await readyToClick(s, c);
+      h.setWorld({ ...WORLD, windows: [LIST, ...WINDOWS], owner: { active: true, front: OWNER } });
+      const at = { x: Math.round((300 - PREVIEW_SHOT.origin.x) * PREVIEW_SHOT.scale), y: Math.round((290 - PREVIEW_SHOT.origin.y) * PREVIEW_SHOT.scale) };
+      const pending = s.call(c, 'click', at);   // on the list, which the picture showed in front there
+      await waitFor(() => s.sessionState('c1').phase === 'paused', 'the session paused');
+      h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });   // it went while the owner used Notes
+      expect((await pending).content[0]).toEqual({ type: 'text', text: heldChanged('click') });
+      expect(posted()).toEqual([]);
+      expect(s.auditLog(10).filter((e) => e.outcome === 'held').map((e) => e.detail)).toContain(
+        `click (${at.x}, ${at.y}): not done: the windows changed while it waited · a window of Preview closed or left the screen, at the point · 180 × 24 pt, layer 101`);
+    });
+
+    it('a passing window of the target’s own going away from the point, the owner in another app: the click goes — the patch is only its square', async () => {
+      // As Capture.capturePatch draws it (the review of §9.47: the fake hashed every window of Preview's, so this could not be tested).
+      const LIST = { id: 241, bundleId: 'com.apple.Preview', frame: { x: 800, y: 600, w: 150, h: 80 }, displayId: 1 };
+      h.setWorld({ ...WORLD, windows: [LIST, ...WINDOWS] });
+      const s = await make();
+      const { c } = ctx();
+      await readyToClick(s, c);
+      h.setWorld({ ...WORLD, windows: [LIST, ...WINDOWS], owner: { active: true, front: OWNER } });
+      const pending = s.call(c, 'click', { x: 686, y: 491 });   // (599.11, 430.65): its 96 pt square is clear of the list
+      await waitFor(() => h.requests('patch').length === 1, 'the hold to hash the point');
+      h.setWorld({ ...WORLD, owner: { active: true, front: OWNER } });   // the list goes while the owner types into Notes
+      await new Promise((r) => setTimeout(r, 150));
+      h.setWorld({ ...WORLD, owner: { active: false, front: OWNER } });
+      expect(textOf(await pending)).toBe(clicked('Preview', { label: 'Continue' }));
+      expect(posted()).toHaveLength(1);
+      expect(s.auditLog(10).filter((e) => e.outcome === 'held').map((e) => e.detail))
+        .toEqual(expect.arrayContaining([expect.stringMatching(/^click \(686, 491\): went after .* s, nothing changed$/)]));
+    });
   });
 
   it('the owner’s pointer on the Stop pill holds every action, and the helper refuses all of the open card (the review’s finding 7)', async () => {
@@ -994,11 +1593,15 @@ describe('the helper looks again before every press, a drop and each scroll even
     expect(s.auditLog(1)[0]).toMatchObject({
       tool: 'drag', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it started, over an app in Finder',
     });
-    expect(computerNotice(textOf(r))).toBe('Not done: the drag was let go over another item in Finder, which had come under where it started');
-    // Taken back from a window over the drop point, a folder under the start: the same words, the item named in the log.
+    expect(computerNotice(textOf(r))).toBe('Not done: the drag was let go where it started in Finder, over another item or the folder shown there');
+    // Taken back from a window over the drop point, a folder under the start — or none any more, the folder spring-loaded and its
+    // own empty spot there, 'other' too: the same words, and the log names both (the fifth review: it said "another item").
     h.setWorld(world({ changesMidAction: true, finderStartChangesAt: { [`${start.x},${start.y}`]: 'other' } }));
-    expect(textOf(await s.call(c, 'drag', drag))).toBe(dragLetGoOverItem('Finder'));
-    expect(s.auditLog(1)[0]!.detail).toBe('ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it started, over another item in Finder');
+    const other = await s.call(c, 'drag', drag);
+    expect(textOf(other)).toBe(dragLetGoOverItem('Finder'));
+    expect(computerNotice(textOf(other))).toBe('Not done: the drag was let go where it started in Finder, over another item or the folder shown there');
+    expect(s.auditLog(1)[0]!.detail)
+      .toBe('ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it started, over another item or the folder shown there in Finder');
     // Nothing came under the start: taken back, as before.
     h.setWorld(world({ finderChangesAt: { [`${icon.x},${icon.y}`]: 'other' } }));
     expect(textOf(await s.call(c, 'drag', drag))).toBe(DRAG_TAKEN_BACK);
@@ -1014,6 +1617,53 @@ describe('the helper looks again before every press, a drop and each scroll even
     expect(posted().map((l) => [l.m, l.partial ?? false])).toEqual([['drag', true], ['drag', true], ['drag', true], ['drag', false]]);
   });
 
+  it('the fake reads a Finder drag’s start before its drop, and a drag from the window’s chrome as the real helper does (the fourth to sixth reviews)', async () => {
+    const FINDER = { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4110, category: null, signed: true, platform: true };
+    const start = globalOf(300, 300), end = globalOf(686, 491);
+    const at = (p: { x: number; y: number }) => `${p.x},${p.y}`;
+    const world = (extra: Partial<FakeWorld> = {}): FakeWorld => ({
+      ...WORLD, apps: [...APPS, FINDER], windows: [{ id: 210, bundleId: 'com.apple.finder', frame: PREVIEW_FRAME, displayId: 1, title: 'Downloads' }, ...WINDOWS],
+      ...extra,
+    });
+    h.setWorld(world());
+    const s = await make();
+    const { c } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Finder', level: 'click', reason: 'To tidy the window.' }))).toMatch(/^Allowed: Finder/);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Finder' }))).toMatch(/^Screenshot \d+ of Finder/);
+    const drag = { from_x: 300, from_y: 300, to_x: 686, to_y: 491 };
+    // A start it can't read and an app's icon at the drop: the start is read first (Input.swift's step 3b), so it is the start's answer.
+    h.setWorld(world({ finderItemsAt: { [at(start)]: 'unreadable', [at(end)]: 'app' } }));
+    const both = await s.call(c, 'drag', drag);
+    expect([textOf(both), both.isError]).toEqual([dragStartUnreadable('Finder'), undefined]);
+    // The window moved along its toolbar, the end on its toolbar too: it goes (the fifth review), whatever an item there would be.
+    h.setWorld(world({ finderChromeAt: { [at(start)]: 'chrome', [at(end)]: 'chrome' }, finderItemsAt: { [at(start)]: 'unreadable', [at(end)]: 'unreadable' } }));
+    expect(textOf(await s.call(c, 'drag', drag))).toMatch(/^Dragged in Finder/);
+    // From the toolbar's empty area, the end over a toolbar button before the move: the window follows the pointer, and it goes (the
+    // sixth review). What it pressed not following it (finderChromeUnmoved), the drop is taken back, the button never let go over.
+    h.setWorld(world({ finderChromeAt: { [at(start)]: 'chrome' }, finderItemsAt: { [at(end)]: 'unreadable' } }));
+    expect(textOf(await s.call(c, 'drag', drag))).toMatch(/^Dragged in Finder/);
+    h.setWorld(world({ finderChromeAt: { [at(start)]: 'chrome' }, finderItemsAt: { [at(end)]: 'app' }, finderChromeUnmoved: true,
+      finderStartChangesAt: { [at(start)]: 'app' } }));
+    const unmoved = await s.call(c, 'drag', drag);
+    expect([textOf(unmoved), unmoved.isError]).toEqual([DRAG_TAKEN_BACK, undefined]);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · drag (300, 300) → (686, 491)' });
+    // From the title, a drop over an app's icon or a toolbar button is refused before anything moves, as any drop there; onto the
+    // window's chrome it goes.
+    h.setWorld(world({ finderChromeAt: { [at(start)]: 'title' }, finderItemsAt: { [at(end)]: 'app' } }));
+    const title = await s.call(c, 'drag', drag);
+    expect([textOf(title), title.isError]).toEqual([opensItem('Finder'), true]);
+    h.setWorld(world({ finderChromeAt: { [at(start)]: 'title' }, finderItemsAt: { [at(end)]: 'unreadable' } }));
+    expect(textOf(await s.call(c, 'drag', drag))).toBe(itemUnreadable('Finder'));
+    h.setWorld(world({ finderChromeAt: { [at(start)]: 'title', [at(end)]: 'chrome' } }));
+    expect(textOf(await s.call(c, 'drag', drag))).toMatch(/^Dragged in Finder/);
+    await new Promise((r) => setTimeout(r, 1_000));   // at most 8 actions a second
+    // The window's chrome is no item for a file dropped there, nor for a double click: refused, what it couldn't read.
+    h.setWorld(world({ finderChromeAt: { [at(end)]: 'chrome' } }));
+    expect(textOf(await s.call(c, 'drag', drag))).toBe(itemUnreadable('Finder'));
+    expect(textOf(await s.call(c, 'double_click', { x: 686, y: 491 }))).toBe(itemUnreadable('Finder'));
+    expect(posted().map((l) => [l.m, l.partial ?? false])).toEqual([['drag', false], ['drag', false], ['drag', true], ['drag', false]]);
+  });
+
   it('a drag never starts on a button or another control that tracks the mouse (the re-check’s review): letting go there, as a take-back or a stop does, would press it', async () => {
     const s = await make();
     const { c } = ctx();
@@ -1025,7 +1675,7 @@ describe('the helper looks again before every press, a drop and each scroll even
     expect(posted()).toEqual([]);
     expect(h.requests('drag')).toHaveLength(1);
     expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'refused', detail: 'DRAG_FROM_CONTROL · drag (300, 300) → (686, 491)' });
-    expect(computerNotice(textOf(r))).toBe('Not done: the drag would have started on a button or another control');
+    expect(computerNotice(textOf(r))).toBe('Not done: the drag would have started on a button, a link or another control');
     // Clicking the control goes as ever, and so does a drag from anywhere else, onto it included.
     expect(textOf(await s.call(c, 'click', { x: 300, y: 300 }))).toMatch(/^Clicked/);
     expect(textOf(await s.call(c, 'drag', { from_x: 686, from_y: 491, to_x: 300, to_y: 300 }))).toMatch(/^Dragged/);
@@ -1359,6 +2009,40 @@ describe('a call aborted while the helper has its click (the review): the helper
     });
   });
 
+  it('a drag in Finder stopped while its drop was looked at, on an empty spot of its own view (the fifth review): let go there, and the log says so', async () => {
+    const FINDER = { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4110, category: null, signed: true, platform: true };
+    const start = globalOf(300, 300);
+    const world = (extra: Partial<FakeWorld> = {}): FakeWorld => ({
+      ...WORLD, apps: [...APPS, FINDER], windows: [{ id: 210, bundleId: 'com.apple.finder', frame: PREVIEW_FRAME, displayId: 1, title: 'Downloads' }, ...WINDOWS],
+      ...extra,
+    });
+    h.setWorld(world());
+    const s = await make();
+    const { c, cancel } = cancellable();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Finder', level: 'click', reason: 'To file the report.' }))).toMatch(/^Allowed: Finder/);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Finder' }))).toMatch(/^Screenshot \d+ of Finder/);
+    // The same autoscroll brought an app's icon under the start: the helper let go at the drop point instead, never there.
+    h.setWorld(world({ delay: { drag: 400 }, stopLetsGoAtDrop: true, finderStartChangesAt: { [`${start.x},${start.y}`]: 'app' } }));
+    const pending = s.call(c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 });
+    await waitFor(() => h.requests('drag').length === 1, 'the drag to reach the helper');
+    cancel.abort();
+    const r = await pending;
+    expect([textOf(r), r.isError]).toEqual([ACTION_CUT_SHORT, undefined]);
+    expect(computerNotice(textOf(r))).toBe('Not done: it was cut short before it finished');
+    expect(s.auditLog(1)[0]).toMatchObject({
+      tool: 'drag', outcome: 'stopped',
+      detail: 'ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it was to end, on an empty spot of the view it started in, in Finder',
+    });
+    // The owner's Stop answers STOPPED; the log still says where the drag was let go.
+    h.setWorld(world({ delay: { drag: 400 }, stopLetsGoAtDrop: true }));
+    const next = s.call(ctx().c, 'drag', { from_x: 300, from_y: 300, to_x: 686, to_y: 491 });
+    await waitFor(() => h.requests('drag').length === 2, 'the second drag to reach the helper');
+    await s.stop('c1', 'chip');
+    expect(textOf(await next)).toBe(stopped('the Stop button'));
+    expect(s.auditLog(5).map((e) => e.detail))
+      .toContain('ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it was to end, on an empty spot of the view it started in, in Finder');
+  });
+
   it('the helper had already done it when the cancel came: the answer and the audit say it was done', async () => {
     const s = await make();
     const { c, cancel } = cancellable();
@@ -1421,6 +2105,43 @@ describe('a call aborted while the helper has its click (the review): the helper
     expect(h.requests('stop')).toHaveLength(1);
     expect(s.auditLog(1)[0]).toMatchObject({ tool: 'click', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · click (686, 491)' });
   }, 15_000);
+
+  it("main's own timeout still takes the helper's answer, which says where a drag was let go (the sixth review: it was dropped, and the audit said only cut short)", async () => {
+    const FINDER = { bundleId: 'com.apple.finder', name: 'Finder', teamId: null, pid: 4110, category: null, signed: true, platform: true };
+    const start = globalOf(300, 300);
+    const world = (extra: Partial<FakeWorld> = {}): FakeWorld => ({
+      ...WORLD, apps: [...APPS, FINDER], windows: [{ id: 210, bundleId: 'com.apple.finder', frame: PREVIEW_FRAME, displayId: 1, title: 'Downloads' }, ...WINDOWS],
+      ...extra,
+    });
+    h.setWorld(world());
+    const s = await make();
+    const { c } = ctx();
+    expect(textOf(await s.call(c, 'request_access', { app: 'Finder', level: 'click', reason: 'To file the report.' }))).toMatch(/^Allowed: Finder/);
+    expect(textOf(await s.call(c, 'screenshot', { app: 'Finder' }))).toMatch(/^Screenshot \d+ of Finder/);
+    const drag = { from_x: 300, from_y: 300, to_x: 686, to_y: 491 };
+    // The helper's pre-checks ran long (slow Accessibility answers), main gave up at 5 s and told it to stop, and the stop came during
+    // the drop's look, which found an empty spot of the drag's own view: the helper let go there, and says so 0.3 s later.
+    h.setWorld(world({ delay: { drag: 5_300 }, stopLetsGoAtDrop: true }));
+    const atDrop = await s.call(c, 'drag', drag);
+    expect([textOf(atDrop), atDrop.isError]).toEqual([ACTION_CUT_SHORT, undefined]);
+    expect(h.requests('stop')).toHaveLength(1);
+    expect(s.auditLog(1)[0]).toMatchObject({
+      tool: 'drag', outcome: 'stopped',
+      detail: 'ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it was to end, on an empty spot of the view it started in, in Finder',
+    });
+    // Or it went back to the start, where an app's icon had come: the model is told the file may have gone into it or opened.
+    h.setWorld(world({ delay: { drag: 5_300 }, finderStartChangesAt: { [`${start.x},${start.y}`]: 'app' } }));
+    const overItem = await s.call(c, 'drag', drag);
+    expect([textOf(overItem), overItem.isError]).toEqual([dragLetGoOverItem('Finder'), undefined]);
+    expect(s.auditLog(1)[0]).toMatchObject({
+      tool: 'drag', outcome: 'stopped', detail: 'ACTION_CUT_SHORT · drag (300, 300) → (686, 491) · let go where it started, over an app in Finder',
+    });
+    // Done before the stop reached it: the action's own answer.
+    h.setWorld(world({ lateAnswer: { drag: 5_300 } }));
+    expect(textOf(await s.call(c, 'drag', drag))).toMatch(/^Dragged in Finder/);
+    expect(s.auditLog(1)[0]).toMatchObject({ tool: 'drag', outcome: 'done' });
+    expect(h.requests('stop')).toHaveLength(3);
+  }, 40_000);
 });
 
 describe('the lock stays with a session that only looks after its click (the review’s finding 5)', () => {

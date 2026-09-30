@@ -66,6 +66,10 @@ func userTempDirectory() -> String {
   return String(decoding: bytes, as: UTF8.self)
 }
 
+// The launch's own Accessibility reading, before anything else reads a grant: a grant that comes after it is one this process's posting
+// and listening readings never see, and main relaunches the helper for it (Permissions.swift Grants; TF 5.17, 2026-09-29).
+_ = Preflight.accessibilityGranted()
+
 let verifier = PeerVerifier(policy: PeerVerifier.forThisHelper(bundle: bundle, build: build))
 if case .refuseAll(let reason) = verifier.policy {
   log.error("every peer will be refused: \(reason, privacy: .public)")

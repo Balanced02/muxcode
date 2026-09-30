@@ -37,7 +37,7 @@ describe('env and exec', () => {
     expect(calls[0].cwd).toBe('/Users/alex/Projects/harbor/src');
     const env = calls[0].env;
     for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_CEILING_DIRECTORIES', 'CLAUDE_CONFIG_DIR', 'ANTHROPIC_API_KEY',
-      'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP']) {
+      'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP', 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS']) {
       expect(env, key).not.toHaveProperty(key);
     }
     expect(env.GIT_OPTIONAL_LOCKS).toBe('0');

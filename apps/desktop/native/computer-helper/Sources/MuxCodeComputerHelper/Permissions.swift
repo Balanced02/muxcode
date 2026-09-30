@@ -12,10 +12,16 @@ import ApplicationServices
 import Carbon
 import CoreGraphics
 import Foundation
+import HelperCore
 
 enum Preflight {
   static func screenRecordingGranted() -> Bool { CGPreflightScreenCaptureAccess() }
-  static func accessibilityGranted() -> Bool { AXIsProcessTrusted() }
+  /// Every reading is noted (Grants): the first one is main.swift's, at launch.
+  static func accessibilityGranted() -> Bool {
+    let granted = AXIsProcessTrusted()
+    Grants.note(accessibility: granted)
+    return granted
+  }
   /// Whether macOS lets this process post events (the Accessibility list grants it; to confirm live, TF 5.17 C-items).
   static func postEventsGranted() -> Bool { CGPreflightPostEventAccess() }
   static func screenRecording() -> String { screenRecordingGranted() ? "granted" : "denied" }
@@ -23,6 +29,37 @@ enum Preflight {
   static func postEvents() -> String { postEventsGranted() ? "granted" : "denied" }
   /// Another app has a password field focused (macOS secure input); no grant needed.
   static func secureInput() -> Bool { IsSecureEventInputEnabled() }
+  /// Accessibility came to this process after it started, so its own posting and listening readings predate the grant: main relaunches
+  /// it (`status.relaunch`, the `tcc` event's; HelperCore GrantHistory; TF 5.17, 2026-09-29). Reads Accessibility now.
+  static func relaunchForGrant() -> Bool { Grants.needsRelaunch(accessibilityNow: accessibilityGranted()) }
+  /// This process has read Accessibility denied at some look since it started (`status.deniedSinceLaunch`): main asks a refused relaunch
+  /// again on it once its gap has passed — a new helper that read it denied at launch and granted by its hello sends no `tcc` event, and
+  /// main never saw it read denied (the review of ARCHITECTURE §9.47). Reads nothing new.
+  static func deniedSinceLaunch() -> Bool { Grants.deniedSinceLaunch() }
+}
+
+/// This process's Accessibility readings (HelperCore GrantHistory), from any queue: the first is taken at launch.
+enum Grants {
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var history: GrantHistory?
+
+  static func note(accessibility: Bool) {
+    lock.lock()
+    defer { lock.unlock() }
+    if history == nil { history = GrantHistory(accessibilityAtLaunch: accessibility) } else { history?.note(accessibility: accessibility) }
+  }
+
+  static func needsRelaunch(accessibilityNow: Bool) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return history?.needsRelaunch(accessibilityNow: accessibilityNow) ?? false
+  }
+
+  static func deniedSinceLaunch() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return history?.deniedSinceLaunch ?? false
+  }
 }
 
 enum PermissionRequest {
@@ -52,13 +89,14 @@ enum PermissionRequest {
 }
 
 /// While a controller is connected: the two preflights once a second, and a `tcc` event when either changes, so main sees a grant
-/// land (or be taken back) without asking. Touched on the server's queue only.
+/// land (or be taken back) without asking — with `relaunch` when Accessibility came after this process started (Preflight
+/// .relaunchForGrant: main relaunches the helper for its posting and listening readings to follow). Touched on the server's queue only.
 final class TccWatch: @unchecked Sendable {
   static let interval = 1.0
   private var timer: DispatchSourceTimer?
   private var last: (String, String)?
 
-  func start(queue: DispatchQueue, emit: @escaping @Sendable (_ screenRecording: String, _ accessibility: String) -> Void) {
+  func start(queue: DispatchQueue, emit: @escaping @Sendable (_ screenRecording: String, _ accessibility: String, _ relaunch: Bool) -> Void) {
     stop()
     last = (Preflight.screenRecording(), Preflight.accessibility())   // main reads the starting state with `status`
     let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -68,7 +106,7 @@ final class TccWatch: @unchecked Sendable {
       let now = (Preflight.screenRecording(), Preflight.accessibility())
       if let last = self.last, last == now { return }
       self.last = now
-      emit(now.0, now.1)
+      emit(now.0, now.1, Preflight.relaunchForGrant())
     }
     timer.resume()
     self.timer = timer

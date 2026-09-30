@@ -61,6 +61,11 @@ test('the "/" menu lists the project\'s commands and skills before the session h
   await expect(menu.getByRole('option').filter({ hasText: '/berth-report' })).toContainText('<week>');
   await expect(menu.getByRole('option').filter({ hasText: '/ship-it' })).toContainText('Deploy the app (project)');
   await expect(menu.getByRole('option').filter({ hasText: '/compact' })).toBeVisible();
+  // The probe's list carries CLI 2.1.284's `focus` built-in (TF 5.6); the menu never offers it — MuxCode shows the whole turn, so the
+  // model must not be told the owner sees only its final message. "/fo" still matches /berth-report's description ("for a week").
+  await composer(page).fill('/fo');
+  await expect(menu.getByRole('option').filter({ hasText: '/berth-report' })).toBeVisible();
+  await expect(menu.getByRole('option').filter({ hasText: '/focus' })).toHaveCount(0);
   await composer(page).fill('/fe');
   await expect(menu.getByRole('option').first()).toContainText('/fe:build');
   await expect(menu.getByRole('option').first()).toContainText('Build the front end (project)');

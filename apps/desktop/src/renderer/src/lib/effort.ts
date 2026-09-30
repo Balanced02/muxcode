@@ -55,8 +55,8 @@ export interface UltracodeView {
 }
 
 /**
- * The ultracode state of a session (or a new session: no live state) on `model` of an account's model list. Ultracode is "xhigh effort +
- * workflow orchestration" (SDK `Settings.ultracode`); it needs an xhigh-capable model, so `supported` mirrors the effort control's own
+ * The ultracode state of a session (or a new session: no live state) on `model` of an account's model list. In MuxCode ultracode is
+ * "xhigh effort + workflow orchestration" (§5.8; SDK `Settings.ultracode` is the orchestration half); it needs an xhigh-capable model, so `supported` mirrors the effort control's own
  * gate (`supportedLevelsFor` includes 'xhigh'). `on` reflects reality without fighting the user: the applied state, else what was sent,
  * else the optimistic stored request.
  */

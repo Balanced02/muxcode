@@ -1,7 +1,10 @@
 // Where a click lands (ARCHITECTURE §5.21, plan §5.2 "Coordinates"): the model's pixels of its latest screenshot → CoreGraphics global
 // points, over several displays, Retina and fitted scales, crops and negative origins; and when that picture no longer stands.
 import { describe, expect, it } from 'vitest';
-import { FRAME_TOLERANCE_PT, sameFrame, shotStale, shotToGlobal, shotWindowAt, visualTokens, type ShotGeometry } from '../../../../src/main/computer/geometry';
+import {
+  AT_POINT_MARGIN_PT, FRAME_TOLERANCE_PT, PASSING_MAX_SIDE_PT, passing, sameFrame, shotChange, shotStale, shotToGlobal, shotWindowAt, visualTokens,
+  type ShotGeometry,
+} from '../../../../src/main/computer/geometry';
 
 const shot = (o: Partial<ShotGeometry>): ShotGeometry => ({ origin: { x: 0, y: 0 }, scale: 1, width: 100, height: 100, windows: [], ...o });
 
@@ -76,6 +79,68 @@ describe('whether the picture still stands', () => {
     expect(shotStale({ windows: WINDOWS }, [WINDOWS[1]!])).toBe(true);
     expect(shotStale({ windows: WINDOWS }, [WINDOWS[0]!, { ...WINDOWS[1]!, onScreen: false }])).toBe(true);
   });
+  it('says which window made it old, and how (never a title): the first of the picture’s, front to back', () => {
+    expect(shotChange({ windows: WINDOWS }, WINDOWS)).toBeUndefined();
+    expect(shotChange({ windows: WINDOWS }, [WINDOWS[0]!, { ...WINDOWS[1]!, frame: { ...WINDOWS[1]!.frame, x: 121 } }]))
+      .toEqual({ kind: 'moved', bundleId: 'com.apple.Preview', size: { w: 900, h: 640 }, atPoint: false });
+    expect(shotChange({ windows: WINDOWS }, [WINDOWS[0]!, { ...WINDOWS[1]!, frame: { ...WINDOWS[1]!.frame, x: 140, h: 600 } }], [{ x: 300, y: 300 }]))
+      .toEqual({ kind: 'resized', bundleId: 'com.apple.Preview', size: { w: 900, h: 640 }, atPoint: true });
+    expect(shotChange({ windows: WINDOWS }, [WINDOWS[1]!])).toEqual({ kind: 'closed', bundleId: 'com.apple.Notes', size: { w: 600, h: 500 }, atPoint: false });
+    expect(shotChange({ windows: [{ ...WINDOWS[0]!, layer: 3 }] }, [{ ...WINDOWS[0]!, onScreen: false }]))
+      .toEqual({ kind: 'closed', bundleId: 'com.apple.Notes', size: { w: 600, h: 500 }, layer: 3, atPoint: false });
+  });
+
+  // TF 5.17, the owner's Mac, 2026-09-29: a click right after the owner typed into TextEdit was refused STALE_SHOT with nothing visibly
+  // moved — a completion list, a correction bubble or a tooltip of TextEdit's had come and gone. Such a passing window, away from the
+  // action's points, no longer makes the picture old; at a point it always does, and every check at the points is made regardless.
+  describe('a passing window: small, or above the normal layer, at none of the action’s points', () => {
+    const DOC = { id: 401, bundleId: 'com.apple.TextEdit', frame: { x: 100, y: 100, w: 800, h: 600 } };
+    const COMPLETION = { id: 402, bundleId: 'com.apple.TextEdit', frame: { x: 300, y: 260, w: 220, h: 180 }, layer: 0 };
+    const TOOLTIP = { id: 403, bundleId: 'com.apple.TextEdit', frame: { x: 500, y: 120, w: 160, h: 22 }, layer: 0 };
+    const MENU = { id: 404, bundleId: 'com.apple.TextEdit', frame: { x: 600, y: 200, w: 240, h: 500 }, layer: 101 };
+    const PANEL = { id: 405, bundleId: 'com.apple.TextEdit', frame: { x: 950, y: 100, w: 450, h: 700 }, layer: 3 };
+    const SHOT = { windows: [COMPLETION, TOOLTIP, MENU, PANEL, DOC] };
+    const CLICK = [{ x: 200, y: 600 }];   // in the document, far from them all
+
+    it('closed or moved away from the points, it leaves the picture standing', () => {
+      for (const gone of [COMPLETION, TOOLTIP, MENU, PANEL]) {
+        const now = SHOT.windows.filter((w) => w.id !== gone.id);
+        expect(shotChange(SHOT, now, CLICK), `${gone.id} closed`).toBeUndefined();
+        const moved = SHOT.windows.map((w) => (w.id === gone.id ? { ...w, frame: { ...w.frame, y: w.frame.y + 20 } } : w));
+        expect(shotChange(SHOT, moved, CLICK), `${gone.id} moved`).toBeUndefined();
+      }
+      // Without points (none known), every window counts, as before.
+      expect(shotChange(SHOT, SHOT.windows.filter((w) => w.id !== TOOLTIP.id))).toMatchObject({ kind: 'closed', bundleId: 'com.apple.TextEdit' });
+    });
+
+    it('at a point — where the picture showed it, or where it is now — it always counts', () => {
+      const onCompletion = [{ x: 400, y: 300 }];
+      expect(shotChange(SHOT, SHOT.windows.filter((w) => w.id !== COMPLETION.id), onCompletion))
+        .toEqual({ kind: 'closed', bundleId: 'com.apple.TextEdit', size: { w: 220, h: 180 }, layer: 0, atPoint: true });
+      // Moved onto the point.
+      const onto = SHOT.windows.map((w) => (w.id === TOOLTIP.id ? { ...w, frame: { ...w.frame, x: 190, y: 590 } } : w));
+      expect(shotChange(SHOT, onto, CLICK)).toMatchObject({ kind: 'moved', atPoint: true });
+      // A drag: either end counts.
+      expect(shotChange(SHOT, SHOT.windows.filter((w) => w.id !== MENU.id), [{ x: 200, y: 600 }, { x: 700, y: 400 }])).toMatchObject({ kind: 'closed', atPoint: true });
+      // Within a point of its edge counts as at it.
+      expect(AT_POINT_MARGIN_PT).toBe(1);
+      expect(shotChange(SHOT, SHOT.windows.filter((w) => w.id !== TOOLTIP.id), [{ x: 499.5, y: 130 }])).toMatchObject({ kind: 'closed', atPoint: true });
+    });
+
+    it('a document window at the normal layer, bigger than a passing one, counts wherever it is', () => {
+      expect(PASSING_MAX_SIDE_PT).toBe(400);
+      const small = { id: 406, bundleId: 'com.apple.TextEdit', frame: { x: 1000, y: 700, w: 400, h: 400 } };
+      const big = { id: 407, bundleId: 'com.apple.TextEdit', frame: { x: 1000, y: 700, w: 401, h: 250 } };
+      expect(passing(small, undefined, CLICK)).toBe(true);
+      expect(passing(big, undefined, CLICK)).toBe(false);
+      expect(passing({ ...big, layer: 3 }, undefined, CLICK)).toBe(true);
+      expect(shotChange({ windows: [big, DOC] }, [DOC], CLICK)).toEqual({ kind: 'closed', bundleId: 'com.apple.TextEdit', size: { w: 401, h: 250 }, atPoint: false });
+      expect(shotChange({ windows: [DOC] }, [{ ...DOC, frame: { ...DOC.frame, x: 110 } }], CLICK)).toMatchObject({ kind: 'moved', atPoint: true });
+      // The picture's other apps alike: Notes, big, moved away from the point, still makes it old.
+      expect(shotStale({ windows: WINDOWS }, [WINDOWS[1]!], [{ x: 300, y: 300 }])).toBe(true);
+    });
+  });
+
   it('finds the frontmost window of the picture at a point', () => {
     expect(shotWindowAt({ windows: WINDOWS }, { x: 800, y: 300 })?.id).toBe(202);
     expect(shotWindowAt({ windows: WINDOWS }, { x: 300, y: 300 })?.id).toBe(201);

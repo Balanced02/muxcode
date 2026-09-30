@@ -1,8 +1,9 @@
 // The in-app browser against the installed Google Chrome (ARCHITECTURE §5.19a, TF 5.14), headless at display scale 2, on a throwaway
 // profile folder with a mock keychain and pages from a local HTTP server. It pins the measured facts TF 5.14 cites (layout by emulation
-// with deviceScaleFactor 0, the scale from the launch flag, an override outliving its session's detach, Playwright's screenshots leaving
-// it alone, drag-select needing `button` on moves, <select> popups, editing commands, IME, synthetic clipboard events, wheel deltas) and
-// measures input → frame latency and fps. Nothing goes to the network; skipped when Chrome isn't installed.
+// with deviceScaleFactor 0, the scale from the launch flag, Playwright's screenshots leaving it alone, drag-select needing `button` on
+// moves, <select> popups, editing commands, IME, synthetic clipboard events, wheel deltas) and measures input → frame latency and fps.
+// Where Chrome versions differ — whether an override outlives its session's detach (153 yes, 154 no) — it asserts what the app does on
+// either and records what this Chrome did. Nothing goes to the network; skipped when Chrome isn't installed.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -231,7 +232,7 @@ const typeText = (r: Rig, text: string) => {
 const skip = process.env.MUXCODE_SKIP_CHROME === '1';
 
 describe.skipIf(skip)('the in-app browser on the installed Chrome (headless, display scale 2)', () => {
-  it('lays tabs out at the surface size with Chrome\'s own scale, keeps it through Playwright screenshots, and clears it on unwatch (C2–C4)', async (ctx) => {
+  it('lays tabs out at the surface size with Chrome\'s own scale, keeps it through Playwright screenshots, clears it on unwatch, and never keeps a size another session left or put once the page paints (C2–C4)', async (ctx) => {
     if (!chrome.found || chrome.tooOld) ctx.skip();
     const r = await rig('Harbor viewport');
     try {
@@ -277,14 +278,46 @@ describe.skipIf(skip)('the in-app browser on the installed Chrome (headless, dis
       await r.browser.unwatch(r.conv);
       expect(await page.evaluate('[innerWidth, devicePixelRatio]')).toEqual([1280, 2]);
 
-      // An override survives its session's detach (C3): a raw session setting one and detaching leaves it; the next watch heals it.
-      const raw = await page.context().newCDPSession(page);
-      await raw.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 700, deviceScaleFactor: 0, mobile: false });
-      await raw.detach();
+      // A size another session left on the tab is undone by the next watch nobody sizes (C3), on any Chrome. A session still attached keeps
+      // its size on every version, and a clear from a session that never set one does nothing: the watch's heal sets the page's own size and
+      // then clears it (TF 5.14 [E]). A plain clear would leave the tab at 1000.
+      const other = await page.context().newCDPSession(page);
+      await other.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 700, deviceScaleFactor: 0, mobile: false });
       expect(await page.evaluate('innerWidth')).toBe(1000);
-      await r.browser.watch(r.conv);   // nobody sizes the session: one clear on attach
+      await r.browser.watch(r.conv);
       expect(await page.evaluate('innerWidth')).toBe(1280);
       await r.browser.unwatch(r.conv);
+      // …and a size whose session went without clearing it: Chrome 153 kept it on the tab, Chrome 154 drops it with the session (TF 5.14
+      // [E]). Recorded, not asserted: what the app must do is the same either way — the next watch ends at Chrome's own size.
+      await other.send('Emulation.setDeviceMetricsOverride', { width: 1000, height: 700, deviceScaleFactor: 0, mobile: false });
+      await other.detach();
+      const afterDetach = await page.evaluate('innerWidth') as number;
+      console.log(`[measure] Chrome ${chrome.version}: a size whose session detached without clearing it is ${afterDetach === 1000 ? 'kept' : 'dropped'} (innerWidth ${afterDetach})`);
+      expect([1000, 1280]).toContain(afterDetach);
+      await r.browser.watch(r.conv);
+      expect(await page.evaluate('innerWidth')).toBe(1280);
+      await r.browser.unwatch(r.conv);
+
+      // While watched, another session's size, set and gone, does not stick once the page paints (C3). Nothing in MuxCode but a tab's
+      // driver sets a size, so this checks the safety net. Chrome 153 leaves the tab at that size. Chrome 154 drops the page's size with
+      // that session, whoever set it, and may send no cast frame of the drop (TF 5.14 [E]), so the page paints once. The frame at the
+      // other size makes the driver set its size again, and a screenshot is primed in case no cast frame follows. In a raw probe none
+      // did; that prime is pinned by the unit tests (AgentBrowser.test.ts).
+      r.browser.setViewport(r.conv, 'surface-1', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+      const settled = r.frames.length;
+      await r.browser.watch(r.conv);
+      expect(await page.evaluate('[innerWidth, innerHeight]')).toEqual([1000, 700]);
+      // Settled first: a screenshot of the driver's still in flight (the watch's prime) would put its size back by itself (TF 5.14 [E]).
+      await frameAfter(r, settled);
+      await sleep(500);
+      const passing = await page.context().newCDPSession(page);
+      await passing.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 600, deviceScaleFactor: 0, mobile: false });
+      await passing.detach();
+      await page.evaluate("document.querySelector('#word').textContent = 'Pontoon harbour berth, tide turning'");
+      await vi.waitFor(async () => expect(await page.evaluate('[innerWidth, innerHeight]')).toEqual([1000, 700]), { timeout: 3_000 });
+      await vi.waitFor(() => expect(r.frames.at(-1)).toMatchObject({ viewportWidth: 1000, viewportHeight: 700 }), { timeout: 3_000 });
+      await r.browser.unwatch(r.conv);
+      expect(await page.evaluate('innerWidth')).toBe(1280);
     } finally {
       await r.dispose();
     }

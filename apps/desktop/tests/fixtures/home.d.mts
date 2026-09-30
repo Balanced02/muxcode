@@ -65,6 +65,7 @@ export declare function setScenario(profileDir: string, scenario: FakeScenario |
 export declare function setUsage(profileDir: string, usage: unknown | null): void;
 export declare function setSubscription(profileDir: string, subscriptionType: string | null): void;
 export declare function setModels(profileDir: string, models: unknown[] | null): void;
+export declare function setHooks(profileDir: string, hooks: Record<string, unknown> | null): void;
 export declare function setLoggedOut(profileDir: string, loggedOut: boolean): void;
 
 export declare function isoPy(ms: number): string;
@@ -116,7 +117,8 @@ export interface InvocationLogLine {
   CLAUDE_CODE_ENTRYPOINT: string | null;
   hasUser: boolean;
   hasHome: boolean;
-  // Keys matching ^CLAUDE or ^ANTHROPIC_ other than CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENTRYPOINT, CLAUDE_AGENT_SDK_CLIENT_APP;
+  // Keys matching ^CLAUDE or ^ANTHROPIC_ other than CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENTRYPOINT, CLAUDE_AGENT_SDK_CLIENT_APP and
+  // CLAUDE_CODE_STARTUP_FAILURE_RESULTS;
   // plus AI_AGENT, NODE_OPTIONS, DEBUG (ARCHITECTURE §0 rule 3).
   leakedKeys: string[];
   pid: number;

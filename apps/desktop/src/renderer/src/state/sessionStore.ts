@@ -389,7 +389,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
 
     /**
      * Ultracode is one of the effort choices in the UI but two flags underneath (§5.8): a pick always ends with both stored. Ultracode
-     * → effort xhigh first, then ultracode on (the CLI runs it at xhigh anyway, TF 5.10); a level → ultracode off first (its
+     * → effort xhigh first, then ultracode on (whose request carries xhigh again, §5.8 / TF 5.10); a level → ultracode off first (its
      * `apply_flag_settings { ultracode: null }` keeps the current effort), then the level. Ultracode is only touched when it changes.
      */
     async setEffortChoice(conversationId, choice) {

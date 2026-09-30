@@ -9,7 +9,10 @@
 // taken back instead: dragged back to where the drag started (InputPlan.dragBack; unchecked, and still stoppable) and let go there,
 // then answered with its refusal and `partial`. A stop is asked about again once a look has passed, right before its step goes: a look
 // can take up to 300 ms (in Finder the item read again, then the window list), and a stop that came meanwhile stops that step — a drop
-// or a double click's second press — rather than the next one (the final review's re-check). The helper never leaves a button down.
+// or a double click's second press — rather than the next one (the final review's re-check); a drop whose look found a gap of the
+// very view the drag started in is let go there instead, as the helper's own release (`dropInOwnView`, `letGoAtDrop`; the fifth
+// review: the change under the drop point has most likely brought another item under the start). The helper never leaves a button
+// down.
 //
 // A drag is only ever let go at its drop point, once that is looked at again (the drop), or where it started (the re-review of the
 // review's fixes: a stop used to let go wherever the pointer was on the straight path between the two ends, which nothing checks — over
@@ -38,7 +41,8 @@ public struct InputRunResult {
 
   public let kind: Kind
   /// A refusal's `e.data`: what the check found (`hit`), and `partial` / `dragReturned` / `dropCovered` + `droppedOn` when part of the
-  /// action went; a stopped drag's: `dragReturned`, or `dropCovered` + `droppedOn`.
+  /// action went; a stopped drag's: `dragReturned`, or `dropCovered` + `droppedOn` / `droppedOnItem`, or `letGoAtDrop` (let go at its
+  /// drop point, a gap of the view it started in: `dropInOwnView`; the fifth review).
   public let data: [String: Any]?
 
   public init(kind: Kind, data: [String: Any]? = nil) {
@@ -52,9 +56,15 @@ public enum InputRun {
   /// of a step InputChecks names (nil: they are still the expected app's); `send` posts one step — `release` true for a step the
   /// helper makes on its own (a stop's, a refusal's, a drag let go where it started), which carries none of the action's modifiers;
   /// `pause` sleeps; `clock` is a monotonic clock in milliseconds (the wait over a covered start is bounded by it).
+  /// `dropInOwnView`: asked when a stop came during a drop's look that passed — whether that look found no item at the drop point, in
+  /// the very view the drag started in (in Finder, `FinderLookAgain.ownView`: the file is already in the folder that view shows). A
+  /// stop then lets go right there, at once, as the helper's own release (`letGoAtDrop`), not where the drag started (the fifth
+  /// review): the view changed under the drop point while the drag stayed in it — it scrolled, or a folder spring-loaded in place —,
+  /// and the same change has most likely brought another item under the start, where a release moves the file into it or opens it.
   public static func run(steps: [InputStep], points: [CGPoint], stopped: () -> Bool,
                          check: (StepCheck) -> (HelperFailure, [String: Any]?)?,
-                         send: (_ step: InputStep, _ release: Bool) -> Void, pause: (Int) -> Void, clock: () -> Double) -> InputRunResult {
+                         send: (_ step: InputStep, _ release: Bool) -> Void, pause: (Int) -> Void, clock: () -> Double,
+                         dropInOwnView: () -> Bool = { false }) -> InputRunResult {
     let checks = InputChecks.checks(steps, points: points)
     var plan: [(check: StepCheck?, step: InputStep)] = steps.enumerated().map { (checks[$0.offset], $0.element) }
     var held: (button: MouseButton, at: CGPoint)?
@@ -96,8 +106,15 @@ public enum InputRun {
       }
       // A check can take a while (in Finder the item read again, up to 300 ms, then the window list): a stop that came meanwhile stops
       // the step it was for — a drop is let go where the drag started instead, a double click's second press never goes (the final
-      // review's re-check).
-      if named != nil, stopped() { return stop() }
+      // review's re-check) —, but a drop whose look found a gap of the very view the drag started in is let go right there: the
+      // file stays in its folder, where the start most likely shows another item by now (`dropInOwnView`; the fifth review).
+      if let named, stopped() {
+        if named.drop, !named.start, dragging, let drag = held, case .up(_, let at, _) = step, dropInOwnView() {
+          send(.up(drag.button, at, clickState: 1), true)
+          return InputRunResult(kind: .stopped, data: ["dragReturned": false, "letGoAtDrop": true])
+        }
+        return stop()
+      }
       switch step {
       case .down(let button, let p, _):
         held = (button, p)

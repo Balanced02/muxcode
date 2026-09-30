@@ -243,6 +243,11 @@ final class Server: @unchecked Sendable {
           "screenRecording": Preflight.screenRecording(),
           "accessibility": Preflight.accessibility(),
           "postEvents": Preflight.postEvents(),
+          // Accessibility came after this process started: its posting and listening readings are its first ones, and main relaunches
+          // it (HelperCore GrantHistory; TF 5.17, 2026-09-29).
+          "relaunch": Preflight.relaunchForGrant(),
+          // Whether it read Accessibility denied since it started: main's evidence for asking a relaunch its gap refused again.
+          "deniedSinceLaunch": Preflight.deniedSinceLaunch(),
           "secureInput": Preflight.secureInput(),
           "fuses": self.fuses(of: connection.peer).rawValue,
           "peerRefusals": self.peerRefusals,
@@ -524,9 +529,9 @@ final class Server: @unchecked Sendable {
   private var deadManFired = false
 
   private func startTccWatch(for connection: Connection) {
-    tccWatch.start(queue: queue) { [weak self, weak connection] screenRecording, accessibility in
+    tccWatch.start(queue: queue) { [weak self, weak connection] screenRecording, accessibility, relaunch in
       guard let self, let connection, self.controller === connection else { return }
-      connection.send(event("tcc", ["screenRecording": screenRecording, "accessibility": accessibility]))
+      connection.send(event("tcc", ["screenRecording": screenRecording, "accessibility": accessibility, "relaunch": relaunch]))
     }
   }
 

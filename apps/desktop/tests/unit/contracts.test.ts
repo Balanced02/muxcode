@@ -43,7 +43,7 @@ import type {
 } from '@shared/ipc';
 import { IPC_CHANNELS, splitChannel } from '@shared/ipc';
 import type { AttachmentUpload } from '@shared/ipc';
-import type { GetUsageResponse, HostControlRequest, InitializeResponse, SystemInitFrame } from '@shared/protocol';
+import type { GetSettingsResponse, GetUsageResponse, HostControlRequest, InitializeResponse, SystemInitFrame } from '@shared/protocol';
 
 import type * as SharedAccounts from '@shared/accounts';
 import type * as SharedRoutines from '@shared/routines';
@@ -122,6 +122,7 @@ import type * as HelperInstall from '../../src/main/computer/helperInstall';
 type Env = Record<string, string | undefined>;
 type ModelEntry = {
   value: string; displayName?: string; description?: string;
+  resolvedModel?: string;   // the id the row runs today (`sonnet` → claude-sonnet-5-5 on CLI 2.1.284, TF 5.6)
   supportsEffort?: boolean; supportedEffortLevels?: ('low' | 'medium' | 'high' | 'xhigh' | 'max')[]; supportsAdaptiveThinking?: boolean;
 };
 
@@ -312,6 +313,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<C['slashCommands']>().toEqualTypeOf<(id: string) => Promise<SlashCommandInfo[]>>();
     expectTypeOf<SlashCommandInfo>().toEqualTypeOf<{ name: string; description?: string; argumentHint?: string; aliases?: string[] }>();
     expectTypeOf<Account['slashCommands']>().toEqualTypeOf<SlashCommandInfo[] | undefined>();
+    expectTypeOf<Account['modelsCliVersion']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<LiveSessionState['queuedMessages']>().toEqualTypeOf<QueuedMessage[] | undefined>();
     expectTypeOf<QueuedMessage>().toEqualTypeOf<{ id: string; text: string; ts: number; interrupt?: boolean }>();
     expectTypeOf<ContinueOnOptions>().toEqualTypeOf<{ mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }>();
@@ -624,16 +626,16 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
       commands?: SlashCommandInfo[];
       usage?: GetUsageResponse }>();
     expectTypeOf<typeof Probe.commandsFromList>().toEqualTypeOf<(commands: unknown) => SlashCommandInfo[] | undefined>();
-    expectTypeOf<typeof Probe.probeAccount>().toEqualTypeOf<(o: { binary: string; configDir: string | null; baseEnv: Env;
-      cwd: string; usage: boolean; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.ProbeResult>>();
+    expectTypeOf<typeof Probe.probeAccount>().toEqualTypeOf<(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+      baseEnv: Env; cwd: string; usage: boolean; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.ProbeResult>>();
     expectTypeOf<Probe.ProbeTracker['closed']>().toEqualTypeOf<boolean>();
     expectTypeOf<Probe.ProbeTracker['size']>().toEqualTypeOf<number>();
     expectTypeOf<Probe.ProbeTracker['add']>().toEqualTypeOf<(p: P) => void>();
     expectTypeOf<Probe.ProbeTracker['delete']>().toEqualTypeOf<(p: P) => void>();
     expectTypeOf<Probe.ProbeTracker['close']>().toEqualTypeOf<(graceMs?: number) => Promise<void>>();
     expectTypeOf<Probe.CommandsProbeResult>().toEqualTypeOf<{ ok: boolean; durationMs: number; error?: string; commands?: SlashCommandInfo[] }>();
-    expectTypeOf<typeof Probe.probeCommands>().toEqualTypeOf<(o: { binary: string; configDir: string | null; baseEnv: Env;
-      cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.CommandsProbeResult>>();
+    expectTypeOf<typeof Probe.probeCommands>().toEqualTypeOf<(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+      baseEnv: Env; cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.CommandsProbeResult>>();
 
     expectTypeOf<ProjectCmds.CommandFolders>().toEqualTypeOf<{ dirs: string[]; mainCommands?: string }>();
     expectTypeOf<typeof ProjectCmds.commandFolders>().toEqualTypeOf<(cwd: string, home: string) => Promise<ProjectCmds.CommandFolders>>();
@@ -727,7 +729,8 @@ describe('ARCHITECTURE §5.6 accounts', () => {
   });
 });
 
-// Exact strings the SDK 0.3.273 ships (TF 4.2). `satisfies` fails the typecheck if they differ from sdk.d.ts.
+// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.284). `satisfies` fails the typecheck if they differ
+// from sdk.d.ts.
 const SDK_PREFIXES = [
   "You've hit your", "You've reached your", "You're out of usage credits", 'Your org is out of usage · add funds to continue',
   'Your org is out of usage · contact your admin', "Your seat type doesn't include usage credits", "Your seat type doesn't include usage",
@@ -1175,7 +1178,7 @@ describe('ARCHITECTURE §5.14 shell alias + MCP / §5.15 activity / §5.16 hando
     expectTypeOf<typeof Handoff.renderHandoffSummary>().toEqualTypeOf<(pkg: HandoffPackage, message?: string) => string>();
     expectTypeOf<typeof Handoff.transcriptExcerpt>().toEqualTypeOf<(items: ChatItem[], maxChars?: number) => string>();
     expectTypeOf<typeof Handoff.parseSectionsJson>().toEqualTypeOf<(text: string) => HandoffSections | null>();
-    expectTypeOf<Handoff.RegenerateOptions>().toEqualTypeOf<{ binary: string; account: { configDir: string | null }; baseEnv: Env; cwd: string;
+    expectTypeOf<Handoff.RegenerateOptions>().toEqualTypeOf<{ binary: string; binarySource?: BinaryInfo['source']; account: { configDir: string | null }; baseEnv: Env; cwd: string;
       package: HandoffPackage; excerpt: string; model?: string; timeoutMs?: number; spawn?: typeof Proc.ClaudeProcess.spawn; now?: () => number }>();
     expectTypeOf<typeof Handoff.regenerateWithClaude>().toEqualTypeOf<(o: Handoff.RegenerateOptions) => Promise<HandoffPackage>>();
   });
@@ -1325,7 +1328,8 @@ describe('ARCHITECTURE §5.21 computer control (Phases A, B and C: the helper, t
     expectTypeOf<HelperWire.HelloResult>().toEqualTypeOf<{ protocol: number; helperVersion: string; build: 'release' | 'dev'; pid: number;
       bundlePath: string; responsibleSelf: boolean | null; features: string[]; standalone?: boolean; peerScreen?: string | null }>();
     expectTypeOf<HelperWire.HelperStatus>().toEqualTypeOf<{ screenRecording: SharedComputer.TccState; accessibility: SharedComputer.TccState;
-      postEvents?: SharedComputer.TccState; secureInput: boolean; fuses: SharedComputer.FuseState; peerRefusals: number }>();
+      postEvents?: SharedComputer.TccState; relaunch?: boolean; deniedSinceLaunch?: boolean; secureInput: boolean; fuses: SharedComputer.FuseState;
+      peerRefusals: number }>();
     expectTypeOf<HelperWire.HelperRequest>().toEqualTypeOf<{ id: number; m: string; p?: Record<string, unknown> }>();
     expectTypeOf<HelperWire.HelperResponse>().toEqualTypeOf<
       { id: number; ok: true; r?: unknown } | { id: number; ok: false; e: { code: string; message: string; data?: Record<string, unknown> } }>();
@@ -1362,8 +1366,13 @@ describe('ARCHITECTURE §5.21 computer control (Phases A, B and C: the helper, t
     type HC = HelperClientMod.HelperClient;
     expectTypeOf<HC['start']>().toEqualTypeOf<() => Promise<HelperClientMod.HelperClientState>>();
     expectTypeOf<HC['stop']>().toEqualTypeOf<() => Promise<void>>();
+    // The review of §9.47: a stop under way, during which `relaunch` does nothing (relaunchForGrant audits none then).
+    expectTypeOf<HC['stopping']>().toEqualTypeOf<() => boolean>();
     expectTypeOf<HC['request']>().toEqualTypeOf<<M extends HelperWire.HelperMethod>(method: M, params: HelperWire.ParamsOf<M>,
-      opts?: { timeoutMs?: number }) => Promise<HelperWire.ResultOf<M>>>();
+      opts?: { timeoutMs?: number; lateMs?: number }) => Promise<HelperWire.ResultOf<M>>>();
+    // The sixth review: main's own timeout still takes the helper's answer a while after, as the error's `late`.
+    expectTypeOf<HelperClientMod.HelperRequestError['late']>().toEqualTypeOf<Promise<HelperClientMod.LateAnswer | undefined> | undefined>();
+    expectTypeOf<HelperClientMod.LateAnswer>().toEqualTypeOf<{ ok: true; result: unknown } | { ok: false; error: HelperClientMod.HelperRequestError }>();
     type CS = ComputerSvc.ComputerService;
     expectTypeOf<CS['getState']>().toEqualTypeOf<() => SharedComputer.ComputerState>();
     expectTypeOf<CS['startHelper']>().toEqualTypeOf<() => Promise<SharedComputer.ComputerState>>();
@@ -1431,6 +1440,16 @@ describe('ARCHITECTURE §4b protocol (v2 additions)', () => {
     expectTypeOf<Extract<HostControlRequest, { subtype: 'initialize' }>>().not.toHaveProperty('systemPrompt');
     expectTypeOf<SystemInitFrame>().toExtend<{ type: 'system'; subtype: 'init'; session_id: string; cwd: string; model?: string;
       permissionMode?: string; mcp_servers?: { name: string; status: string }[]; claude_code_version?: string; apiKeySource?: string }>();
+    expectTypeOf<SystemInitFrame['view_mode']>().toEqualTypeOf<string | undefined>();   // 2.1.284 (TF 5.3)
+    // get_settings `applied` (TF 5.10): 2.1.284 reports whether ultracode is requested and whether it can run, beside whether it does
+    type Applied = NonNullable<GetSettingsResponse['applied']>;
+    expectTypeOf<Applied['ultracode']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<Applied['ultracodeRequested']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<Applied['ultracodeAvailable']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<Applied['effort']>().toEqualTypeOf<string | null | undefined>();
+    // get_settings `errors` (TF 5.6): the settings files the CLI skipped whole (SDK SDKSettingsParseError); no key when every file loaded
+    expectTypeOf<NonNullable<GetSettingsResponse['errors']>[number]>().toEqualTypeOf<{ file?: string; path: string; message: string }>();
+    expectTypeOf<GetSettingsResponse['errors']>().toEqualTypeOf<{ file?: string; path: string; message: string }[] | undefined>();
   });
 });
 

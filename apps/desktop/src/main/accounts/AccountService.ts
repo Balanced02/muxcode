@@ -141,6 +141,7 @@ function normalizeAccount(raw: unknown, index: number, now: number): Account | u
   if (typeof raw.planLabel === 'string') a.planLabel = raw.planLabel;
   if (typeof raw.statusDetail === 'string') a.statusDetail = raw.statusDetail;
   if (Array.isArray(raw.models)) a.models = raw.models.filter((m) => isObject(m) && typeof m.value === 'string') as Account['models'];
+  if (typeof raw.modelsCliVersion === 'string' && raw.modelsCliVersion) a.modelsCliVersion = raw.modelsCliVersion;
   const commands = commandsFromList(raw.slashCommands);
   if (commands) a.slashCommands = commands;
   if (typeof raw.lastCheckedAt === 'number' && Number.isFinite(raw.lastCheckedAt)) a.lastCheckedAt = raw.lastCheckedAt;
@@ -409,7 +410,8 @@ export class AccountService extends EventEmitter {
 
   private async runProbe(configDir: string | null): Promise<ProbeResult> {
     const probe = this.o.probe ?? probeAccount;
-    return probe({ binary: this.o.binary().path, configDir, baseEnv: this.o.baseEnv(), cwd: this.o.probeCwd, usage: false })
+    const binary = this.o.binary();
+    return probe({ binary: binary.path, binarySource: binary.source, configDir, baseEnv: this.o.baseEnv(), cwd: this.o.probeCwd, usage: false })
       .catch((e: unknown) => ({ ok: false, durationMs: 0, error: errorMessage(e) }));
   }
 
@@ -420,7 +422,7 @@ export class AccountService extends EventEmitter {
       const sub = normalizeSubscription(probe.account.subscriptionType);
       if (sub) a.identity.subscriptionType = sub;
     }
-    if (probe?.ok && probe.models && probe.models.length > 0) a.models = probe.models.map((m) => ({ ...m }));
+    if (probe?.ok && probe.models && probe.models.length > 0) this.setModels(a, probe.models);
     a.flags = i.flags;
     a.kind = accountKind(a.identity);
     const plan = planLabel(a.identity);
@@ -465,12 +467,24 @@ export class AccountService extends EventEmitter {
     return structuredClone(current);
   }
 
+  /**
+   * Account.models, stamped with the version of the claude binary that listed them (`modelsCliVersion`, §2): services.ts merges the known
+   * catalog into a live session's initialize only when that session runs the same version, so a row an update renamed or dropped (2.1.280's
+   * `opus[1m]`, `opus` since 2.1.283) does not outlive the update. An unknown version (`--version` failed) stamps nothing.
+   */
+  private setModels(a: Account, models: NonNullable<ProbeResult['models']>): void {
+    a.models = models.map((m) => ({ ...m }));
+    const version = this.o.binary().version;
+    if (version) a.modelsCliVersion = version;
+    else delete a.modelsCliVersion;
+  }
+
   /** Merges identity/models from a probe run elsewhere (e.g. by UsageMonitor) without spawning another process. */
   applyProbeResult(id: AccountId, result: ProbeResult): void {
     const a = this.accounts.find((x) => x.id === id);
     if (!a || !result) return;
     const before = JSON.stringify(a);
-    if (Array.isArray(result.models) && result.models.length > 0) a.models = result.models.map((m) => ({ ...m }));
+    if (Array.isArray(result.models) && result.models.length > 0) this.setModels(a, result.models);
     // Only a probe carries commands: a live session's initialize (onInitialize) lists its project's commands too, which must not become
     // every session's fallback.
     if (Array.isArray(result.commands)) a.slashCommands = result.commands.map((c) => ({ ...c, ...(c.aliases ? { aliases: [...c.aliases] } : {}) }));

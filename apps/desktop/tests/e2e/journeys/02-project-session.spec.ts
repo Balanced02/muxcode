@@ -128,6 +128,39 @@ test('the sidebar lists the session under Harbor with the CW badge and the auto 
   await expect(page.getByTestId('titlebar-session')).toContainText('Remember the codeword PAPAYA-42');
 });
 
+test('the model menu shows Sonnet 5.5 on the `sonnet` row; picking it runs claude-sonnet-5-5 while the pill keeps the row\'s name; a stored opus[1m] is the Opus row', async () => {
+  const { page } = s;
+  // CLI 2.1.284 lists Sonnet 5.5 as the content of the existing `sonnet` row (TF 5.6), so its version is in the description.
+  await page.getByTestId('session-model').click();
+  const popover = page.getByTestId('model-effort-popover');
+  await expect(popover).toBeVisible();
+  const sonnet = popover.getByRole('radio', { name: /^Sonnet Sonnet 5\.5\b/ });   // the `sonnet` row, not the seat's Sonnet 5 or Sonnet 4.6
+  await expect(sonnet).toContainText('Sonnet 5.5 · Efficient for routine tasks');
+  await sonnet.click();
+  await expect(sonnet).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('session-model')).toHaveText(/^Sonnet/);
+  await sendMessage(page, 'Which model answers now?');
+  await expect(assistantReply(page, 'Echo: Which model answers now?')).toBeVisible({ timeout: 20_000 });
+  await waitIdle(page);
+  // system/init names the id the alias runs (the pill's tooltip); the pill and the stored choice keep the alias.
+  await expect(page.getByTestId('session-model')).toHaveAttribute('title', 'Running claude-sonnet-5-5');
+  await expect(page.getByTestId('session-model')).toHaveText(/^Sonnet/);
+  expect((await mux<{ conversation: { model?: string } }>(page, 'conversations.open', mainSession.id)).conversation.model).toBe('sonnet');
+
+  // A conversation stored as opus[1m] — the value CLI 2.1.283 renamed `opus` (TF 5.6), which this lineup no longer lists — is named and
+  // checked as the Opus row, never as the raw id, and a click on that checked row keeps the stored string.
+  await mux(page, 'conversations.setModel', mainSession.id, 'opus[1m]');
+  await expect(page.getByTestId('session-model')).toHaveText(/^Opus/);
+  await page.getByTestId('session-model').click();
+  const opus = popover.getByRole('radio', { name: /^Opus Opus 5\.5\b/ });   // the `opus` row, not the seat's Opus 5 or Opus 4.8
+  await expect(opus).toHaveAttribute('aria-checked', 'true');
+  await opus.click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('session-model')).toHaveText(/^Opus/);
+  expect((await mux<{ conversation: { model?: string } }>(page, 'conversations.open', mainSession.id)).conversation.model).toBe('opus[1m]');
+});
+
 test('a second session with a git worktree runs in its own worktree on session/<slug>', async () => {
   const { page } = s;
   const popover = await openNewSession({ account: 'claude-work', name: 'Berth availability', worktree: true });

@@ -7,27 +7,29 @@ import { useEffect, useState } from 'react';
 import { StyleSheet } from 'react-native';
 
 import type { MuxHandlers } from '@protocol/channels';
-import { DEFAULT_MODEL_VALUE } from '@shared/effort';
 import type { AccountModel } from '@shared/models';
 
 import { Text } from '../Text';
 import { CapabilityNote, OptionRow } from '../sheets/OptionRow';
 import { Sheet } from '../sheets/Sheet';
-import type { ControlState } from '../../session/controls';
+import { modelSheetPick, modelSheetRows, type ControlState } from '../../session/controls';
 
 export interface ModelSheetProps {
   open: boolean;
   onClose(): void;
   conversationId: string;
   api: MuxHandlers | null;
-  /** `LiveSessionState.model ?? Conversation.model`: what the session runs on now. */
-  current?: string;
+  /**
+   * `Conversation.model`: the model the session was set to, if any. The checked row follows it (none chosen: the plan default), as the
+   * Mac's picker does — never the running system/init id, which is a resolved id (`claude-sonnet-5-5`) no row's value equals.
+   */
+  chosen?: string;
   control: ControlState;
   onPick(model: string): Promise<void>;
   onNotice(message: string): void;
 }
 
-export function ModelSheet({ open, onClose, conversationId, api, current, control, onPick, onNotice }: ModelSheetProps) {
+export function ModelSheet({ open, onClose, conversationId, api, chosen, control, onPick, onNotice }: ModelSheetProps) {
   const [models, setModels] = useState<AccountModel[] | null>(null);
   const [error, setError] = useState<string | undefined>(undefined);
 
@@ -58,19 +60,21 @@ export function ModelSheet({ open, onClose, conversationId, api, current, contro
           This account has not reported a model list yet. Open the session on your Mac once, and it will.
         </Text>
       ) : (
-        models.map((m) => (
+        modelSheetRows(models, chosen).map((m) => (
           <OptionRow
             key={m.value}
-            title={m.displayName ?? m.value}
+            title={m.title}
             {...(m.description ? { description: m.description } : {})}
-            // The resolved id is worth showing: `claude-opus-5[1m]` and `claude-opus-5` are the same family and a different
-            // context window, and the display name does not always say which one a session is on.
-            {...(m.value !== DEFAULT_MODEL_VALUE ? { meta: m.value } : {})}
-            selected={m.value === current}
+            // The resolved id is worth showing: "Sonnet" runs claude-sonnet-5-5 on CLI 2.1.284, and neither the display name nor the
+            // value says which version, or which context window, a row is on.
+            {...(m.meta ? { meta: m.meta } : {})}
+            selected={m.selected}
             {...(control.enabled ? {} : { unavailable: control.reason ?? 'Not available from this phone.' })}
             onPress={() => {
               onClose();
-              onPick(m.value).catch((e: unknown) => onNotice(e instanceof Error ? e.message : 'The model did not change.'));
+              const model = modelSheetPick(m);
+              if (model === null) return;
+              onPick(model).catch((e: unknown) => onNotice(e instanceof Error ? e.message : 'The model did not change.'));
             }}
           />
         ))

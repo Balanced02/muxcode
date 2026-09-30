@@ -14,6 +14,7 @@ import {
 } from '@shared/agents/viewModel';
 import { formatElapsed, plural } from '@shared/format';
 import type { Account, PermissionRequest, Project, SessionSummary } from '@shared/models';
+import { modelLabel } from '@shared/modelNames';
 import { promptKind, requestTarget, requestVerb } from '@shared/permissionRequest';
 import type { Hunk } from '@shared/transcript/tools';
 
@@ -277,10 +278,21 @@ export function agentTile(n: AgentNode, now: number): AgentTile {
   };
 }
 
+/**
+ * The lead session's model, named as the model chip and the Mac's header pill name it (`modelLabel`, @shared/modelNames): "Sonnet" for a
+ * session running claude-sonnet-5-5, "Opus" for a stored opus[1m], never the raw id. Undefined when nothing names one.
+ */
+export function leadModelName(summary: SessionSummary | undefined, account: Account | undefined): string | undefined {
+  const chosen = summary?.conversation.model;
+  const running = summary?.live?.model;
+  if (!summary || (!chosen && !running && !account?.models?.length)) return undefined;
+  return modelLabel(chosen, running, account?.models);
+}
+
 /** The lead's own tile: waiting on the owner when the session has a request pending, else the run's own status. */
 export function leadTile(scope: AgentsScope, o: { summary?: SessionSummary; account?: Account }): LeadTile {
   const request: PermissionRequest | undefined = o.summary?.live?.pendingPermissions[0];
-  const model = o.summary?.live?.model ?? o.summary?.conversation.model;
+  const model = leadModelName(o.summary, o.account);
   const foot = [o.account?.alias, model].filter(Boolean).join(' · ') || scope.lead.agentsLabel;
   if (request) {
     const kind = promptKind(request);

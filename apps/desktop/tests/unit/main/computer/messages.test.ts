@@ -8,7 +8,7 @@ import { BROWSER_INSTRUCTIONS, browserToolList } from '../../../../src/main/brow
 import { MCP_TEXT_MAX } from '../../../../src/main/browser/mcpServer';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DISPLAY_CORNER, DISPLAY_EDGE, DRAG_PATH_CORNER, DRAG_PATH_EDGE, DRAG_FROM_CONTROL, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, itemUnreadable, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, opensItem, NOTHING_THERE,
-  NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked,
+  NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, staleNote, staleShot,
   covered, dragAcross, dragged, heldChanged, heldChangedNoShot, heldUsedApp, levelNotAvailable, outOfShot, scrolled, CANCELLED, HELPER_REFUSED_NEVER,
   HELPER_RESTARTED, LOCK_HELD, stopped, APPLE_MENU, MENU_BAR, MENU_UNREADABLE, MENU_UNTRUSTED, SERVICES_MENU, chose, heldChangedMenu, menuAppGone,
   PAGE_UNREADABLE, PASSWORD_MANAGER, SHOT_TOO_LARGE,
@@ -21,6 +21,21 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(NO_SCREENSHOT).toBe('Take a screenshot first: coordinates are read against your latest screenshot.');
     expect(outOfShot(1400, 20, 1372, 983)).toBe('(1400, 20) is outside your latest screenshot (1372 × 983).');
     expect(STALE_SHOT).toBe('Not done: a window in your latest screenshot moved, resized or closed. Take a new screenshot and use its coordinates.');
+    // Which window, and how (TF 5.17, 2026-09-29): the app, never a title; the owner's log adds where and its size.
+    expect(staleShot({ kind: 'closed', app: 'TextEdit', size: { w: 180, h: 24 }, layer: 101, atPoint: false }))
+      .toBe('Not done: a window of TextEdit in your latest screenshot has closed or left the screen since. Take a new screenshot and use its coordinates.');
+    expect(staleNote({ kind: 'closed', app: 'TextEdit', size: { w: 180.4, h: 24 }, layer: 101, atPoint: false }))
+      .toBe('a window of TextEdit closed or left the screen, elsewhere in the picture · 180 × 24 pt, layer 101');
+    expect(staleNote({ kind: 'moved', app: 'Preview', size: { w: 900, h: 640 }, layer: 0, atPoint: true })).toBe('a window of Preview moved, at the point · 900 × 640 pt');
+    expect(staleNote({ kind: 'raised', app: 'Notes', over: 'Preview', atPoint: true })).toBe('a window of Notes came in front of Preview’s at the point');
+    expect(staleNote({ kind: 'slow', app: 'Safari', atPoint: true })).toBe('what Safari shows at the point: the helper took too long to check it');
+    expect(staleShot({ kind: 'slow', app: 'Safari', atPoint: true }))
+      .toBe("Not done: MuxCode couldn't check what is at that point in Safari quickly enough to be sure of it. Take a new screenshot and try again.");
+    // The helper's 'changing': what the target showed there (its open menu, its page) changed while it was read; a size is never said.
+    expect(staleNote({ kind: 'changing', app: 'TextEdit', size: { w: 180, h: 24 }, layer: 101, atPoint: true }))
+      .toBe('what TextEdit shows at the point changed while the helper checked it');
+    expect(staleShot({ kind: 'changing', app: 'TextEdit', atPoint: true }))
+      .toBe('Not done: what is at that point in TextEdit changed while MuxCode checked it. Take a new screenshot and use its coordinates.');
     expect(STALE_ORDER).toBe('Not done: at that point another window has come in front of the one your latest screenshot showed there. Take a new screenshot and use its coordinates.');
     expect(covered('TextEdit', 'Preview')).toBe('Not done: at that point TextEdit is on top of Preview. Pick a point you can see, or ask the user to bring Preview forward.');
     expect(covered('TextEdit')).toBe('Not done: at that point TextEdit is on top. Pick a point you can see, or ask the user to bring the app forward.');
@@ -44,14 +59,14 @@ describe('the Phase C wording (tests pin it)', () => {
     expect(DRAG_PATH_CORNER).toBe("Not done: the drag's straight line from start to end passes through a corner of the screen, where moving the pointer can set off a hot corner. Pick points that keep the line further from the corner.");
     expect(dragLetGoCovered('Safari')).toBe('Not done: the drag was taken back to where it started, but Safari had come over that point too, so the helper let go over it: what was dragged may have been dropped there. Take a new screenshot to see what happened, and tell the user.');
     // The final review's re-check: in Finder, another item under where the drag started; a start the helper can't read.
-    expect(dragLetGoOverItem('Finder')).toBe("Not done: the drag was taken back to where it started, but in Finder another item had come under that point (the view moved, or what is there couldn't be read), so the helper let go over it: what was dragged may have been moved into it or opened with it. Take a new screenshot to see what happened, and tell the user.");
+    expect(dragLetGoOverItem('Finder')).toBe("Not done: the drag was taken back to where it started, but in Finder another item had come under that point, or none was there any more (the view moved or a folder opened, or what is there couldn't be read), so the helper let go there: what was dragged may have been moved into that item or the folder shown, or opened with it. Take a new screenshot to see what happened, and tell the user.");
     // The re-check's review: a display's outer edge, where the move brings up the Dock or a full-screen app's menu bar (a drag's
     // way along one only arises between two displays: the helper's own check, `edge` with e.data.path).
     expect(DISPLAY_EDGE).toBe("Not done: that point is at the very edge of the screen, where moving the pointer can bring up the Dock or the menu bar over it. Pick a point a little further in.");
     expect(DRAG_PATH_EDGE).toBe("Not done: the drag's straight line from start to end runs along the very edge of the screen, where moving the pointer can bring up the Dock or the menu bar. Pick points that keep the line further in.");
     // The re-check's review: a drag whose start is on a control that tracks the mouse, which a take-back or a stop would press.
-    expect(DRAG_FROM_CONTROL).toBe("Not done: the drag would start on a button or another control (a checkbox, a pop-up menu…), and letting go there, as the helper does when a drag is taken back or stopped, would press it. Start the drag on what you mean to move; to press the control, click it.");
-    expect(dragStartUnreadable('Finder')).toBe("Not done: MuxCode couldn't read the item the drag starts on in Finder, so it didn't drag it (in a file manager a drag starts on a file, a folder or an empty spot of a window's list, not on a toolbar, a tab or the sidebar). Take a new screenshot and try again, or ask the user.");
+    expect(DRAG_FROM_CONTROL).toBe("Not done: the drag would start on a button, a link or another control (a checkbox, a pop-up menu…), and letting go there, as the helper does when a drag is taken back or stopped, would press it. Start the drag on what you mean to move; to press the control, click it.");
+    expect(dragStartUnreadable('Finder')).toBe("Not done: MuxCode couldn't read the item the drag starts on in Finder, so it didn't drag it (in a file manager a drag starts on a file, a folder or an empty spot of a window's list, or on the toolbar's empty area to move the window; not on a toolbar button, a tab or the sidebar). Take a new screenshot and try again, or ask the user.");
     expect(RATE).toBe('Slow down: at most 8 actions a second.');
     expect(FUSES_OPEN).toBe("This MuxCode can't click or type: its Electron fuses aren't closed, so another program could pose as MuxCode. Screenshots still work. Tell the user; a packaged MuxCode from the build closes them.");
     expect(HELPER_REFUSED_INPUT).toBe('Not done: the computer helper refused to act for this MuxCode. Tell the user; Settings › Computer control says why.');
@@ -116,7 +131,7 @@ describe('the input tools and their arguments', () => {
       expect(text).toContain('An alias or a symbolic link (Finder draws a small arrow on its icon) opens what it points to, whatever its name says: never double-click one or drop anything onto one.');
     }
     // The re-check's review: a drag never starts on a control (it is refused: letting go there would press it).
-    expect(tools.drag!.description).toContain('Start on what you move, never on a button or another control (a checkbox, a pop-up menu): a drag taken back or stopped is let go where it started, which would press it, so such a drag is refused.');
+    expect(tools.drag!.description).toContain('Start on what you move, never on a button or another control (a checkbox, a pop-up menu, a link outside a web page): a drag taken back or stopped is let go where it started, which would press it, so such a drag is refused.');
     expect(opensItem('Finder')).toBe("Not done: in Finder that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.");
     expect(itemUnreadable('Finder')).toBe("Not done: MuxCode couldn't read the item at that point in Finder, so it didn't double-click or drop there. Take a new screenshot and try again, or ask the user.");
     expect(opensItem('ForkLift')).toBe("Not done: in ForkLift that would open an app, run a program, a script or an installer, or open the file in an app you may never use, which Claude never does. Ask the user to do this part.");
@@ -160,6 +175,22 @@ describe('every answer a click can get reads in the owner’s words under its to
     const cases: [string, string][] = [
       [STALE_SHOT, 'Not done: a window moved or closed after Claude’s screenshot'],
       [STALE_ORDER, 'Not done: another window came in front after Claude’s screenshot'],
+      // Which window made the screenshot old, and how (TF 5.17, 2026-09-29).
+      [staleShot({ kind: 'closed', app: 'TextEdit', atPoint: false }), 'Not done: a window of TextEdit closed after Claude’s screenshot'],
+      [staleShot({ kind: 'moved', app: 'Preview', atPoint: true }), 'Not done: a window of Preview moved after Claude’s screenshot'],
+      [staleShot({ kind: 'resized', app: 'Preview', atPoint: true }), 'Not done: a window of Preview changed size after Claude’s screenshot'],
+      [staleShot({ kind: 'appeared', app: 'TextEdit', atPoint: true }), 'Not done: a window of TextEdit that Claude’s screenshot didn’t show was on top there'],
+      [staleShot({ kind: 'left', app: 'Notes', atPoint: true }), 'Not done: the window of Notes that Claude’s screenshot showed there was gone'],
+      [staleShot({ kind: 'raised', app: 'Preview', over: 'Preview', atPoint: true }), 'Not done: another window of Preview came in front after Claude’s screenshot'],
+      [staleShot({ kind: 'raised', app: 'Preview', atPoint: true }), 'Not done: another window of Preview came in front after Claude’s screenshot'],
+      [staleShot({ kind: 'raised', app: 'Notes', over: 'Preview', atPoint: true }), 'Not done: a window of Notes came in front of Preview after Claude’s screenshot'],
+      // An app whose name starts with a vowel, and the name main falls back to: never "a Obsidian window" (the re-review).
+      [staleShot({ kind: 'moved', app: 'Obsidian', atPoint: true }), 'Not done: a window of Obsidian moved after Claude’s screenshot'],
+      [staleShot({ kind: 'appeared', app: 'Activity Monitor', atPoint: true }), 'Not done: a window of Activity Monitor that Claude’s screenshot didn’t show was on top there'],
+      [staleShot({ kind: 'raised', app: 'iA Writer', over: 'Arc', atPoint: true }), 'Not done: a window of iA Writer came in front of Arc after Claude’s screenshot'],
+      [staleShot({ kind: 'raised', app: 'another app', atPoint: true }), 'Not done: another window of another app came in front after Claude’s screenshot'],
+      [staleShot({ kind: 'changing', app: 'Safari', atPoint: true }), 'Not done: what was there in Safari changed while MuxCode checked it'],
+      [staleShot({ kind: 'slow', app: 'Safari', atPoint: true }), 'Not done: MuxCode couldn’t check that point in Safari in time'],
       [covered('TextEdit', 'Preview'), 'Not done: TextEdit was on top of Preview'],
       [covered('MuxCode', 'Preview'), 'Not done: MuxCode was on top of Preview'],
       [covered('TextEdit'), 'Not done: TextEdit was on top'],
@@ -185,11 +216,13 @@ describe('every answer a click can get reads in the owner’s words under its to
       [DRAG_TAKEN_BACK, 'Not done: where the drag was to end changed, so it was taken back'],
       [dragLetGoCovered('Safari'), 'Not done: the drag was let go over Safari, which had come over where it started'],
       [dragLetGoCovered(), 'Not done: the drag was let go over another window, which had come over where it started'],
-      [dragLetGoOverItem('Finder'), 'Not done: the drag was let go over another item in Finder, which had come under where it started'],
+      [dragLetGoOverItem('Finder'), 'Not done: the drag was let go where it started in Finder, over another item or the folder shown there'],
       [dragStartUnreadable('Finder'), 'Not done: MuxCode couldn’t read the item the drag starts on in Finder'],
       [DISPLAY_EDGE, 'Not done: that point is at the very edge of the screen (the Dock or the menu bar)'],
       [DRAG_PATH_EDGE, 'Not done: the drag ran along the very edge of the screen (the Dock or the menu bar)'],
-      [DRAG_FROM_CONTROL, 'Not done: the drag would have started on a button or another control'],
+      [DRAG_FROM_CONTROL, 'Not done: the drag would have started on a button, a link or another control'],
+      // The text before the fourth review, in an older transcript.
+      ["Not done: the drag would start on a button or another control (a checkbox, a pop-up menu…), and letting go there…", 'Not done: the drag would have started on a button, a link or another control'],
       [PASSWORD_MANAGER, 'Not done: that was a password manager or a browser extension’s page, which Claude never uses'],
       [PAGE_UNREADABLE, 'Not done: MuxCode couldn’t read that part of the browser'],
       [opensItem('Finder'), 'Not done: in Finder that would have opened an app or run a program'],

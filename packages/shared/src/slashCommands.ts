@@ -1,6 +1,6 @@
 // Composer slash commands (ARCHITECTURE §6 · DESIGN §4): matching for the "/" menu over the session's CLI command list
 // (initialize.commands, TF 5.6), and the few commands MuxCode runs itself because they change what it tracks (model, effort, title) or
-// would break its session bookkeeping (clear, exit). Pure TS: no node/electron imports.
+// would break its session bookkeeping (clear, exit) or its transcript (focus). Pure TS: no node/electron imports.
 //
 // Extracted out of the renderer so the phone's composer ranks and refuses exactly what the desktop's does (docs/REMOTE.md §7).
 // The one thing that cannot be shared is *where to go instead*: a Mac has ⌘⇧N and an esc key, a phone has neither. That is a
@@ -18,12 +18,14 @@ export function activeSlash(text: string, caret: number): { query: string; end: 
 }
 
 /**
- * Never offered: /exit ends the process, which MuxCode owns. Typed anyway, nativeSlashAction refuses it with a hint.
+ * Never offered: /exit ends the process, which MuxCode owns. /focus (new in CLI 2.1.284, TF 5.6) tells the model the user sees only each
+ * turn's final message — a view MuxCode's transcript does not have, since it shows the whole turn — so answers would drop the working
+ * the owner can in fact read. Typed anyway, nativeSlashAction refuses both with a hint.
  *
  * /clear (aliases reset, new) used to be here for a good reason — it starts a new CLI session inside the running process, which the
  * session record did not follow. MuxCode now implements it itself (§5.8d): the record follows, so it is offered like any other command.
  */
-const HIDDEN = new Set(['exit', 'quit']);
+const HIDDEN = new Set(['exit', 'quit', 'focus']);
 
 const isHidden = (c: SlashCommandInfo) => HIDDEN.has(c.name) || !!c.aliases?.some((a) => HIDDEN.has(a));
 
@@ -92,11 +94,14 @@ const DESKTOP_HINTS = {
   stopTurn: 'Press esc to stop the turn, or archive the session.',
 } as const satisfies Required<NativeSlashHints>;
 
+/** /focus refused (see HIDDEN): the same words on every client, since none of them has a focus view. */
+export const FOCUS_REFUSAL = "/focus isn't available in MuxCode: it would tell Claude you only see its final message, and MuxCode shows the whole turn.";
+
 /**
  * What MuxCode does itself instead of sending a typed command to the CLI (`undefined`: send it as typed). `/model <id>`, `/effort <choice>`
  * (a level, `ultracode`, or `default`/`auto` = the model's default) and `/rename <title>` go through MuxCode's own controls, so the header,
  * the stored session and the next spawn agree with the CLI. `/clear` (aliases `/reset`, `/new`) clears the session's Claude context in place
- * (§5.8d); `/exit` is refused with a hint. Without an argument /model, /effort and /rename are sent as typed.
+ * (§5.8d); `/exit` and `/focus` are refused with a hint. Without an argument /model, /effort and /rename are sent as typed.
  */
 export function nativeSlashAction(text: string, hints: NativeSlashHints = {}): NativeSlash | undefined {
   const m = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
@@ -124,6 +129,8 @@ export function nativeSlashAction(text: string, hints: NativeSlashHints = {}): N
     case 'exit':
     case 'quit':
       return { kind: 'refuse', message: `/${name} isn't available in MuxCode. ${hints.stopTurn ?? DESKTOP_HINTS.stopTurn}` };
+    case 'focus':
+      return { kind: 'refuse', message: FOCUS_REFUSAL };
     default:
       return undefined;
   }

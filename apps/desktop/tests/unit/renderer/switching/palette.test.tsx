@@ -291,7 +291,7 @@ describe('CommandPalette (mock backend)', () => {
       await ultra.run();
       await flush(2);
     });
-    expect(setEffort).toHaveBeenCalledWith('conv-carer-home', 'xhigh');   // the CLI runs ultracode at xhigh (TF 5.10)
+    expect(setEffort).toHaveBeenCalledWith('conv-carer-home', 'xhigh');   // MuxCode runs ultracode at xhigh (§5.8, TF 5.10)
     expect(setUltracode).toHaveBeenCalledWith('conv-carer-home', true);
   });
 

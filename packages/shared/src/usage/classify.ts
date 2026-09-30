@@ -7,7 +7,7 @@
 import type { LimitBlock, LimitWarning, UsageWindow, WindowKey } from '../models';
 import type { GetUsageResponse } from '../protocol';
 
-/** SDK `USAGE_LIMIT_ERROR_PREFIXES` for CLI 2.1.273 (TF 4.2). */
+/** SDK `USAGE_LIMIT_ERROR_PREFIXES` (TF 4.2): the same twelve strings from SDK 0.3.273 through 0.3.284 (CLI 2.1.284), checked by the contract test. */
 export const USAGE_LIMIT_ERROR_PREFIXES: string[] = [
   "You've hit your",
   "You've reached your",
@@ -314,7 +314,8 @@ function messageText(message: unknown): string {
 }
 
 /**
- * TF 4.5 `on jsonl assistant record` (also accepts a stream `assistant` frame carrying `error`, which has no `isApiErrorMessage`).
+ * TF 4.5 `on jsonl assistant record` (also accepts a stream `assistant` frame carrying `error`, which has no camelCase `isApiErrorMessage` —
+ * the wire's snake_case `is_api_error_message` is not read: `error` is what decides).
  * Only API error messages count; dedupe by uuid is the caller's job.
  * - text starts with "API Error:" -> `{}`, whatever `quotaLimits` says (TF 4.2 false positives, e.g. 1M-context credits)
  * - `quotaLimits.status == rejected` and not using overage -> block(rateLimitType, resetsAt epoch s -> ms); using overage -> `{}`

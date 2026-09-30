@@ -23,7 +23,7 @@ import {
 } from '../../../../src/main/browser/pageScripts';
 import { JsonStore } from '../../../../src/main/store/jsonStore';
 import {
-  BACKGROUND_AFTER_MS, CAST_COMMIT_RESTART_MS, CAST_WATCHDOG_MAX, CAST_WATCHDOG_MS, REASSERT_AFTER_MS, type CdpLike,
+  BACKGROUND_AFTER_MS, CAST_COMMIT_RESTART_MS, CAST_WATCHDOG_MAX, CAST_WATCHDOG_MS, PRIME_AFTER_MS, REASSERT_AFTER_MS, type CdpLike,
 } from '../../../../src/main/browser/TabDriver';
 import { makeTempDir } from '../../../fixtures/home.mjs';
 
@@ -1186,6 +1186,50 @@ describe('the in-app browser: a size change while a screenshot of the tab is in 
     cdp.frame({ deviceWidth: 1280, deviceHeight: 813 });   // well after the set: what the page shows is drawn (and the size set again)
     await until(() => expect(drawn()).toEqual(['1000x700', '1280x813']));
     await until(() => expect(sizeWire(cdp)).toEqual(['1000x700', '1000x700']), 400);
+  });
+
+  it('a size set again from the frames brings a frame at it, though Chrome sends no cast frame after the set (a still page)', async () => {
+    // Measured on Chrome 154 (TF 5.14 [E]): after another session's detach dropped the size, the driver set it again and a still page
+    // sent no cast frame of it (12 of 12 back to back), so the view kept showing the frame at Chrome's own size.
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    cdp.frame({ deviceWidth: 1000, deviceHeight: 700 });
+    await sleep(Math.max(REASSERT_AFTER_MS, PRIME_AFTER_MS) + 50);   // the watch settled: a frame came, so its prime had nothing to do
+    const before = r.frames.length;
+    const shots = cdp.of('Page.captureScreenshot').length;
+    const drawn = () => r.frames.slice(before).map((f) => `${f.viewportWidth}x${f.viewportHeight}`);
+    cdp.frame({ deviceWidth: 1280, deviceHeight: 813 });   // the size dropped by someone else, well after the set: drawn, and set again
+    await until(() => expect(sizeWire(cdp)).toEqual(['1000x700', '1000x700']), 200);
+    expect(drawn()).toEqual(['1280x813']);
+    // No cast frame follows. A screenshot, taken once Chrome answered the set, replaces the frame at the other size.
+    await until(() => expect(drawn()).toEqual(['1280x813', '1000x700']), PRIME_AFTER_MS + 300);
+    expect(cdp.of('Page.captureScreenshot')).toHaveLength(shots + 1);
+  });
+
+  it('a frame dropped for its stale shape is followed by a frame of the page, though the page paints nothing more (the prime)', async () => {
+    // Right after a resize Chrome can send one frame of the old layout labelled with the new size (TF 5.14 [E]): dropped, and the prime
+    // it asks for brings the real one. The prime compared timestamps, and the dropped frame's own, in the same millisecond, counted as a
+    // frame since: a still page then kept the frame from before, of the old layout, until it next painted.
+    const r = await inApp();
+    await r.run('open_tab', { url: 'https://harbor.example.com/' });
+    const page = r.context.opened[0]!;
+    r.browser.setViewport(r.conv, 'tab', { width: 1000, height: 700, zoom: 1, dpr: 2 });
+    await r.browser.watch(r.conv);
+    const cdp = r.cdpOf(page);
+    cdp.frame({ deviceWidth: 1000, deviceHeight: 700 });
+    await sleep(Math.max(REASSERT_AFTER_MS, PRIME_AFTER_MS) + 50);   // the watch settled: a frame came, so its prime had nothing to do
+    const before = r.frames.length;
+    const shots = cdp.of('Page.captureScreenshot').length;
+    cdp.frame({ deviceWidth: 1000, deviceHeight: 500 });   // a 10×7 picture labelled 1000×500: not its label's shape, so dropped
+    await sleep(20);
+    expect(r.frames.length).toBe(before);
+    await until(() => expect(r.frames.length).toBe(before + 1), PRIME_AFTER_MS + 300);
+    expect(cdp.of('Page.captureScreenshot')).toHaveLength(shots + 1);
+    expect(sizeWire(cdp)).toEqual(['1000x700']);   // a stale frame says nothing of the size: nothing set again
   });
 
   it('an agent screenshot waits for the viewer\'s own in flight, and the viewer takes none while the agent\'s runs (together they mis-size the page)', async () => {

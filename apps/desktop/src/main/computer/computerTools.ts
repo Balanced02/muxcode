@@ -153,7 +153,7 @@ const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
   drag: {
     description: 'Press the left button at (from_x, from_y), move, and release at (to_x, to_y), in pixels of your latest screenshot. Both '
       + 'ends must be in the same app, one this session may click. Start on what you move, never on a button or another control (a '
-      + 'checkbox, a pop-up menu): a drag taken back or stopped is let go where it started, which would press it, so such a drag is '
+      + 'checkbox, a pop-up menu, a link outside a web page): a drag taken back or stopped is let go where it started, which would press it, so such a drag is '
       + `refused. ${FILE_MANAGER_NOTE}`,
     inputSchema: {
       type: 'object',

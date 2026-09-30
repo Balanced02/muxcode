@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   HOLD_POLL_MS, MAX_HOLD_MS, OWNER_IDLE_MS, PATCH_PT, abortableSleep, holdForOwner, ownerActive, type HoldDeps,
 } from '../../../../src/main/computer/hold';
+import type { ShotChange } from '../../../../src/main/computer/geometry';
 import type { HelperOwnerActivity } from '../../../../src/main/computer/wire';
 
 const NOTES = { bundleId: 'com.apple.Notes', name: 'Notes' };
@@ -19,7 +20,7 @@ afterEach(() => {
 });
 
 /** A scripted world: `owner(t)` is what `activity` reads t ms after the hold began; patches and frames as the test sets them. */
-function world(o: { owner: (t: number) => HelperOwnerActivity; patches?: string[]; frames?: boolean; epoch?: () => number }) {
+function world(o: { owner: (t: number) => HelperOwnerActivity; patches?: string[]; frames?: ShotChange; epoch?: () => number }) {
   const start = Date.now();
   const calls = { activity: 0, patch: 0, frames: 0, paused: [] as (HelperOwnerActivity['front'])[] };
   const controller = new AbortController();
@@ -37,9 +38,9 @@ function world(o: { owner: (t: number) => HelperOwnerActivity; patches?: string[
       calls.patch += 1;
       return patches.shift() ?? 'p-end';
     },
-    framesStand: async () => {
+    framesChanged: async () => {
       calls.frames += 1;
-      return o.frames ?? true;
+      return o.frames;
     },
     sameHelper: () => (o.epoch?.() ?? 0) === epoch0,
     paused: (front) => void calls.paused.push(front),
@@ -90,11 +91,13 @@ describe('holdForOwner', () => {
     await expect(done).resolves.toMatchObject({ kind: 'changed', what: 'patch' });
   });
 
-  it('a window of the picture moved while it waited: not done (before the patch is even taken again)', async () => {
-    const w = world({ owner: (t) => (t < 1_000 ? active() : idle()), frames: false });
+  it('a window of the picture moved while it waited: not done (before the patch is even taken again), and which one is carried', async () => {
+    const moved: ShotChange = { kind: 'moved', bundleId: 'com.apple.TextEdit', size: { w: 180, h: 24 }, layer: 101, atPoint: true };
+    const w = world({ owner: (t) => (t < 1_000 ? active() : idle()), frames: moved });
     const done = holdForOwner(w.deps);
     await vi.advanceTimersByTimeAsync(2_000);
-    await expect(done).resolves.toMatchObject({ kind: 'changed', what: 'windows' });
+    // The review of ARCHITECTURE §9.47: the owner's log names the window (it said only "the windows changed").
+    await expect(done).resolves.toEqual({ kind: 'changed', what: 'windows', heldMs: expect.any(Number), shot: moved });
     expect(w.calls.patch).toBe(1);
   });
 

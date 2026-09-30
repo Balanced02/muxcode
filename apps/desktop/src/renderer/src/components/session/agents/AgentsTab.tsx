@@ -12,7 +12,8 @@
 
 import { Bot } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AgentsViewKind } from '@shared/models';
+import type { Account, AgentsViewKind } from '@shared/models';
+import { modelLabel } from '../../../lib/models';
 import { useAppStore } from '../../../state/appStore';
 import { useAgentsViewStore } from '../../../state/agentsViewStore';
 import { useBackgroundStore, useBackgroundTasks } from '../../../state/backgroundStore';
@@ -33,9 +34,14 @@ import { useMotionBudget } from './useMotionBudget';
 
 export interface AgentsTabProps {
   conversationId: string;
-  /** The session's account and model, for the Graph's lead node and the Office close-up. */
-  account?: AccountLike | null;
-  model?: string;
+  /** The session's account, for the Graph's lead node and the Office close-up; its models name the session's model. */
+  account?: (AccountLike & Partial<Pick<Account, 'models'>>) | null;
+  /**
+   * The session's chosen model (`Conversation.model`) and the id it runs (`LiveSessionState.model`). The lead names them as the header
+   * pill does (`modelLabel`): "Sonnet" for a session running claude-sonnet-5-5, "Opus" for a stored opus[1m] — never the raw id.
+   */
+  chosenModel?: string;
+  runningModel?: string;
 }
 
 /** Terminal / external sessions: how often the task list is re-read while one of their tasks is live. */
@@ -43,7 +49,8 @@ export const DISK_REFRESH_MS = 5_000;
 /** At most one announcement this often. */
 const ANNOUNCE_MS = 2_000;
 
-export function AgentsTab({ conversationId, account, model }: AgentsTabProps) {
+export function AgentsTab({ conversationId, account, chosenModel, runningModel }: AgentsTabProps) {
+  const model = chosenModel || runningModel || account?.models?.length ? modelLabel(chosenModel, runningModel, account?.models) : undefined;
   const ensure = useBackgroundStore((s) => s.ensure);
   const stop = useBackgroundStore((s) => s.stop);
   const tasks = useBackgroundTasks(conversationId);

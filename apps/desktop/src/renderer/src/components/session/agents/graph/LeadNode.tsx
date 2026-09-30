@@ -12,7 +12,7 @@ export interface LeadNodeProps {
   scope: AgentsScope;
   /** full 176 × 212 (rows + summary), standard 164 × 168 (three rows), compact 148 × 144 (two rows). */
   density: 'full' | 'standard' | 'compact';
-  /** The session's account alias and model (from SessionView). */
+  /** The session's account alias and model, the model named as the header pill names it (AgentsTab: modelLabel). */
   accountAlias?: string;
   model?: string;
   navId: string;
@@ -22,8 +22,8 @@ export interface LeadNodeProps {
 export function LeadNode({ scope, density, accountAlias, model, navId, tabIndex }: LeadNodeProps) {
   const lead = scope.lead;
   const compact = density === 'compact';
-  // The account and the model on two lines: "claude-work · opus[1m]" does not fit even the full lead, and the model is the part a
-  // single truncated line would cut off.
+  // The account and the model on two lines: an alias beside a model id typed as is ("claude-work · claude-sonnet-5") does not fit even
+  // the full lead, and the model is the part a single truncated line would cut off.
   const who = [accountAlias, model];
   const rows: [string, string][] = [
     ['Agents', lead.agentsLabel],

@@ -25,7 +25,7 @@ import type { LiveLock } from '../sessions/liveLock';
 import type { TranscriptIndex } from '../sessions/TranscriptIndex';
 import { projectSlug } from '../sessions/jsonl';
 import { readTailInfo } from '../sessions/history';
-import { buildChildEnv } from '../env/childEnv';
+import { buildChildEnv, CLI_ONLY_KEYS } from '../env/childEnv';
 import { terminalArgs } from '../claude/args';
 import { TranscriptTail } from './transcriptTail';
 import { nodePtySpawn } from './ptyFactory';
@@ -107,7 +107,7 @@ const TOMBSTONE_PRUNE_MS = 60_000;
 /** Removed from every terminal env on top of buildChildEnv's own drops. */
 export const TERMINAL_DROPPED_KEYS: readonly string[] = [
   // An interactive `claude` (typed in the shell, or the claude kind's TUI) must not identify as the SDK (TF 1.5, TF 8.3 q13).
-  'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP',
+  ...CLI_ONLY_KEYS,
   // Per-process values of whatever launched MuxCode; stale in a new terminal (COLUMNS/LINES would beat the pty size).
   'PWD', 'OLDPWD', 'SHLVL', '_', 'COLUMNS', 'LINES',
   // Identity of the terminal MuxCode was started from: the pty is xterm.js, whatever TUIs would detect otherwise.
@@ -462,7 +462,8 @@ export class TerminalManager extends EventEmitter {
         console.error('[terminal] could not end the source segment:', err);
       }
 
-      // A model the target's CLI model list lacks (e.g. Fable on a Team seat) is not forced on it: the target's default model runs.
+      // A model the target's CLI model list lacks (e.g. Fable on an account that does not list it) is not forced on it: the target's default
+      // model runs.
       const dropModel = modelOffered(target, sourceModel) === false;
       const model = dropModel ? undefined : sourceModel;
       // Like SessionManager.continueOn: the conversation's effort clamped to what that model accepts on the target (shared/effort.ts).

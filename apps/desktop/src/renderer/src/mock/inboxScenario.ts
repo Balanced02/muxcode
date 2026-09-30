@@ -101,6 +101,8 @@ export function applyInboxScenario(i: InboxScenarioInput): InboxScenarioOutput {
 
   const C = INBOX_CONVERSATION_IDS;
   const ask = { permissionMode: 'default' as const };
+  // Two sessions keep the model value they were stored with before CLI 2.1.283 renamed `opus[1m]` to `opus` (TF 5.6): the header names
+  // them "Opus" all the same (@shared/modelNames listedModelValue), and the stored value still goes to --model as it is.
   const conversations: Conversation[] = [
     i.conv(C.berth, A.harbor, 'Berth allocator overhaul', A.work, 6, { ...ask, worktree: W.berth, model: 'opus[1m]' }),
     i.conv(C.pontoon, A.harbor, 'Pontoon inspection form', A.claude, 3, { ...ask, worktree: W.pontoon, model: 'opus[1m]' }),

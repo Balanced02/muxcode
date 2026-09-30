@@ -176,7 +176,7 @@ await test('--version', async () => {
   const home = tempHome();
   const r = await run(['--version'], { env: fakeClaudeEnv(home) });
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, '2.1.273 (Claude Code)\n');
+  assert.equal(r.stdout, '2.1.284 (Claude Code)\n');
 });
 
 await test('auth status: signed out, signed in, custom dir, --text, logged-out marker', async () => {
@@ -377,10 +377,10 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   const sysInit = frames.find((f) => f.type === 'system' && f.subtype === 'init');
   assert.equal(sysInit.session_id, sid);
   assert.equal(sysInit.cwd, cwd);
-  assert.equal(sysInit.model, 'haiku');
+  assert.equal(sysInit.model, 'claude-haiku-4-5-20251001');   // the id the alias runs, as the real CLI names it (TF 5.6)
   assert.equal(sysInit.permissionMode, 'default');
   assert.equal(sysInit.apiKeySource, 'none');
-  assert.equal(sysInit.claude_code_version, '2.1.273');
+  assert.equal(sysInit.claude_code_version, '2.1.284');
   assert.equal(sysInit.memory_paths.auto, `${path.join(home, '.claude', 'projects', projectSlug(cwd), 'memory')}/`);
   assert.ok(t.includes('rate_limit_event'));
   const rle = frames.find((f) => f.type === 'rate_limit_event').rate_limit_info;
@@ -413,7 +413,7 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(asst.uuid, assistant[0].uuid);
   assert.equal(user.sessionId, sid);
   assert.equal(user.cwd, cwd);
-  assert.equal(user.version, '2.1.273');
+  assert.equal(user.version, '2.1.284');
   assert.equal(user.entrypoint, 'sdk-ts');
 
   const { code } = await p.closeAndWait();
@@ -646,6 +646,37 @@ await test('permission: allow -> tool_result success; deny -> permission_denied 
   assert.equal((await p.closeAndWait()).code, 0);
 });
 
+await test('models: the 2.1.284 lineup (Fable keeping 2.1.280\'s [1m] value), each alias running its resolved id with that model\'s window and default effort (TF 5.6)', async () => {
+  const home = tempHome();
+  writeDefaultProfile(home);
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd });
+  const init = await p.request('initialize');
+  assert.deepEqual(init.response.models.map((m) => [m.value, m.resolvedModel, m.displayName]), [
+    ['default', 'claude-opus-5-5', 'Default (recommended)'], ['opus', 'claude-opus-5-5', 'Opus'],
+    ['claude-fable-5-1[1m]', 'claude-fable-5-1[1m]', 'Fable'], ['sonnet', 'claude-sonnet-5-5', 'Sonnet'],
+    ['haiku', 'claude-haiku-4-5-20251001', 'Haiku'],
+  ]);
+  assert.equal(init.response.models[3].description, 'Sonnet 5.5 · Efficient for routine tasks');
+  /** What the session runs after set_model: get_settings' model and effort, get_context_usage's window. */
+  const runs = async (model) => {
+    assert.equal((await p.request('set_model', { model })).subtype, 'success');
+    const a = (await p.request('get_settings')).response.applied;
+    const c = (await p.request('get_context_usage', { detail: 'summary' })).response;
+    return [a.model, a.effort, c.maxTokens, c.autoCompactThreshold];
+  };
+  assert.deepEqual(await runs('default'), ['claude-opus-5-5', 'medium', 1_000_000, 967_000]);
+  assert.deepEqual(await runs('sonnet'), ['claude-sonnet-5-5', 'medium', 1_000_000, 967_000]);
+  assert.deepEqual(await runs('sonnet[1m]'), ['claude-sonnet-5-5[1m]', 'medium', 1_000_000, 967_000]);
+  assert.deepEqual(await runs('opus[1m]'), ['claude-opus-5-5[1m]', 'medium', 1_000_000, 967_000]);
+  assert.deepEqual(await runs('claude-sonnet-5'), ['claude-sonnet-5', 'high', 1_000_000, 967_000]);
+  assert.deepEqual(await runs('claude-fable-5-1[1m]'), ['claude-fable-5-1[1m]', 'high', 1_000_000, 967_000]);
+  assert.deepEqual(await runs('haiku'), ['claude-haiku-4-5-20251001', null, 200_000, 167_000]);
+  // `sonnet-5-5` is no alias: sent as the literal string, with the unknown-model defaults.
+  assert.deepEqual(await runs('sonnet-5-5'), ['sonnet-5-5', 'high', 200_000, 167_000]);
+  assert.equal((await p.closeAndWait()).code, 0);
+});
+
 await test('unknown control subtype -> error response, process keeps running; keep_alive/cancel ignored', async () => {
   const home = tempHome();
   writeDefaultProfile(home);
@@ -660,14 +691,14 @@ await test('unknown control subtype -> error response, process keeps running; ke
   assert.equal((await p.request('initialize')).subtype, 'error');
   assert.equal((await p.request('set_model', { model: 'opus' })).subtype, 'success');
   const f = await p.turn('model?');
-  assert.equal(f.find((x) => x.subtype === 'init').model, 'opus');
+  assert.equal(f.find((x) => x.subtype === 'init').model, 'claude-opus-5-5');
   assert.equal((await p.request('rename_session', { title: 'My title' })).subtype, 'success');
   const ctx = await p.request('get_context_usage');
   assert.ok(ctx.response.totalTokens > 0);
   assert.equal((await p.closeAndWait()).code, 0);
 });
 
-await test('apply_flag_settings: effortLevel and ultracode are coupled the way CLI 2.1.280 couples them', async () => {
+await test('apply_flag_settings: effortLevel and ultracode are coupled the way CLI 2.1.284 couples them (TF 5.10)', async () => {
   const home = tempHome();
   writeDefaultProfile(home);
   const cwd = project(home);
@@ -683,22 +714,99 @@ await test('apply_flag_settings: effortLevel and ultracode are coupled the way C
     return applied();
   };
 
-  // Enabling ultracode raises the session level to xhigh, whatever it was (ultracode IS xhigh plus orchestration).
+  // Enabling ultracode keeps the session's level (2.1.280 raised it to xhigh); the same level again keeps it on.
   assert.deepEqual(await set({ effortLevel: 'low' }), { effort: 'low', ultracode: false });
-  assert.deepEqual(await set({ ultracode: true }), { effort: 'xhigh', ultracode: true });
-  // Turning it off keeps the level; 'xhigh' leaves it on; an unknown level changes neither.
-  assert.deepEqual(await set({ ultracode: null }), { effort: 'xhigh', ultracode: false });
-  assert.deepEqual(await set({ ultracode: true }), { effort: 'xhigh', ultracode: true });
-  assert.deepEqual(await set({ effortLevel: 'xhigh' }), { effort: 'xhigh', ultracode: true });
+  assert.deepEqual(await set({ ultracode: true }), { effort: 'low', ultracode: true });
+  assert.deepEqual(await set({ effortLevel: 'low' }), { effort: 'low', ultracode: true });
+  // A level that moves the session's level turns it off — 'xhigh' included; an unknown level changes neither.
+  assert.deepEqual(await set({ effortLevel: 'xhigh' }), { effort: 'xhigh', ultracode: false });
+  assert.deepEqual(await set({ ultracode: true, effortLevel: 'xhigh' }), { effort: 'xhigh', ultracode: true });
   assert.deepEqual(await set({ effortLevel: 'nonsense' }), { effort: 'xhigh', ultracode: true });
-  // Any other valid level — including null, the model's default — turns ultracode off.
-  assert.deepEqual(await set({ effortLevel: 'high' }), { effort: 'high', ultracode: false });
-  assert.deepEqual(await set({ ultracode: true }), { effort: 'xhigh', ultracode: true });
-  assert.deepEqual(await set({ effortLevel: null }), { effort: 'high', ultracode: false });
-  // Both keys in one request: ultracode wins over the effortLevel beside it.
-  assert.deepEqual(await set({ ultracode: true, effortLevel: 'low' }), { effort: 'xhigh', ultracode: true });
+  // Turning it off keeps the level.
+  assert.deepEqual(await set({ ultracode: null }), { effort: 'xhigh', ultracode: false });
+  // Both keys in one request apply both (2.1.280: ultracode won and ran xhigh).
+  assert.deepEqual(await set({ ultracode: true, effortLevel: 'low' }), { effort: 'low', ultracode: true });
+  // null moves low to the model's default (medium: the session runs the plan default, Opus 5.5): off.
+  assert.deepEqual(await set({ effortLevel: null }), { effort: 'medium', ultracode: false });
+  // /effort ultracode: on at xhigh.
+  assert.deepEqual(await set({ effortLevel: 'ultracode' }), { effort: 'xhigh', ultracode: true });
   assert.deepEqual(await set({ ultracode: null, effortLevel: 'low' }), { effort: 'low', ultracode: false });
+  const a = (await p.request('get_settings')).response.applied;
+  assert.equal(a.ultracodeRequested, false);
+  assert.equal(a.ultracodeAvailable, true);
   assert.equal((await p.closeAndWait()).code, 0);
+});
+
+await test("set_model keeps the session's level and ultracode flag; applied.ultracode follows the model (TF 5.10's set_model rows)", async () => {
+  // The sequences run offline against the pinned 2.1.284 on 2026-09-30, with a settings.json of { "ultracode": true }.
+  const home = tempHome();
+  writeDefaultProfile(home, { settings: { ultracode: true } });
+  const cwd = project(home);
+  /** get_settings applied, narrowed to the model, the level and the three ultracode keys. */
+  const applied = async (p) => {
+    const a = (await p.request('get_settings')).response.applied;
+    return [a.model, a.effort, a.ultracode, a.ultracodeRequested, a.ultracodeAvailable];
+  };
+  const step = async (p, subtype, body) => {
+    assert.equal((await p.request(subtype, body)).subtype, 'success');
+    return applied(p);
+  };
+  const haiku = 'claude-haiku-4-5-20251001';
+
+  // A start on Haiku: requested, not available. The model alone turns it on at the session's own level, and off again.
+  const p = new Fake(sessionArgs('--model', 'haiku'), { env: fakeClaudeEnv(home), cwd });
+  assert.equal((await p.request('initialize')).subtype, 'success');
+  assert.deepEqual(await applied(p), [haiku, null, false, true, false]);
+  assert.deepEqual(await step(p, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'medium', true, true, true]);
+  assert.deepEqual(await step(p, 'set_model', { model: 'haiku' }), [haiku, null, false, true, false]);
+  // A level that does not move Haiku's (none) keeps the request; Sonnet 5.5 then runs it at medium.
+  assert.deepEqual(await step(p, 'apply_flag_settings', { settings: { effortLevel: null } }), [haiku, null, false, true, false]);
+  assert.deepEqual(await step(p, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'medium', true, true, true]);
+  assert.equal((await p.closeAndWait()).code, 0);
+
+  // A paired Opus start: set_model keeps xhigh and the flag; Haiku reports it off but still requested; a level that moves Haiku's clears
+  // the request, and Sonnet 5.5 after it keeps that level with ultracode off.
+  const q = new Fake(sessionArgs('--model', 'opus'), { env: fakeClaudeEnv(home), cwd });
+  assert.equal((await q.request('initialize')).subtype, 'success');
+  assert.deepEqual(await applied(q), ['claude-opus-5-5', 'medium', true, true, true]);
+  assert.deepEqual(await step(q, 'apply_flag_settings', { settings: { ultracode: true, effortLevel: 'xhigh' } }), ['claude-opus-5-5', 'xhigh', true, true, true]);
+  assert.deepEqual(await step(q, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'xhigh', true, true, true]);
+  assert.deepEqual(await step(q, 'set_model', { model: 'haiku' }), [haiku, null, false, true, false]);
+  assert.deepEqual(await step(q, 'apply_flag_settings', { settings: { effortLevel: 'high' } }), [haiku, null, false, false, false]);
+  assert.deepEqual(await step(q, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'high', false, false, true]);
+  assert.equal((await q.closeAndWait()).code, 0);
+
+  // Turned off by hand, no model change brings it back.
+  const r = new Fake(sessionArgs('--model', 'opus'), { env: fakeClaudeEnv(home), cwd });
+  assert.equal((await r.request('initialize')).subtype, 'success');
+  await step(r, 'apply_flag_settings', { settings: { ultracode: true, effortLevel: 'xhigh' } });
+  assert.deepEqual(await step(r, 'apply_flag_settings', { settings: { ultracode: null } }), ['claude-opus-5-5', 'xhigh', false, false, true]);
+  assert.deepEqual(await step(r, 'set_model', { model: 'haiku' }), [haiku, null, false, false, false]);
+  assert.deepEqual(await step(r, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'xhigh', false, false, true]);
+  assert.equal((await r.closeAndWait()).code, 0);
+});
+
+await test('apply_flag_settings: an unavailable ultracode answers success and stays off; `reject` refuses it instead (TF 5.10)', async () => {
+  const home = tempHome();
+  writeDefaultProfile(home);
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: { ...fakeClaudeEnv(home), FAKE_CLAUDE_ULTRACODE_UNAVAILABLE: '1' }, cwd });
+  assert.equal((await p.request('initialize')).subtype, 'success');
+  assert.equal((await p.request('apply_flag_settings', { settings: { ultracode: true } })).subtype, 'success');
+  const a = (await p.request('get_settings')).response.applied;
+  assert.deepEqual({ ultracode: a.ultracode, ultracodeRequested: a.ultracodeRequested, ultracodeAvailable: a.ultracodeAvailable },
+    { ultracode: false, ultracodeRequested: true, ultracodeAvailable: false });
+  assert.equal((await p.closeAndWait()).code, 0);
+
+  const q = new Fake(sessionArgs(), { env: { ...fakeClaudeEnv(home), FAKE_CLAUDE_ULTRACODE_UNAVAILABLE: 'reject' }, cwd });
+  assert.equal((await q.request('initialize')).subtype, 'success');
+  const r = await q.request('apply_flag_settings', { settings: { ultracode: true } });
+  assert.equal(r.subtype, 'error');
+  assert.match(r.error, /ultracode is not available/);
+  const b = (await q.request('get_settings')).response.applied;
+  assert.equal(b.ultracode, false);
+  assert.equal('ultracodeAvailable' in b, false);
+  assert.equal((await q.closeAndWait()).code, 0);
 });
 
 await test('not-found resume: stderr + stream-json error_during_execution result, exit 1', async () => {

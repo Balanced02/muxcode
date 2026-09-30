@@ -351,7 +351,7 @@ describe('continueOn hard rules', () => {
     expect(argAfter(resumed.argv, '--resume')).toBe(seg.claudeSessionId);
     expect(resumed.argv).not.toContain('--session-id');
     expect(resumed.argv).not.toContain('--fork-session');
-    expect(argAfter(resumed.argv, '--model')).toBe('claude-sonnet-4-6');
+    expect(argAfter(resumed.argv, '--model')).toBe('claude-opus-5-5');
   });
 
   it('live holders of the source session block every mode after the source stopped (TF 3.5 step 3.4)', async () => {

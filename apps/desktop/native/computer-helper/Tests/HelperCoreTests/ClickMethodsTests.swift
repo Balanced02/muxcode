@@ -681,6 +681,39 @@ final class ClickMethodsTests: XCTestCase {
     XCTAssertEqual(refusal(CGPoint(x: 300, y: 200), [sheet, preview], owner: owners)?.code, .stale)
   }
 
+  /// The live refusal of 2026-09-29 (TF 5.17) said nothing of which window made the shot stale: each `stale` now says what changed at
+  /// the point (`e.data.change`), which main names with the app of `e.data.hit` — never a title.
+  func testAStaleRefusalSaysWhatChangedThere() {
+    let point = CGPoint(x: 300, y: 200)
+    let judge = { (windows: [WindowEntry], expect: ExpectedTarget, front: UInt32?) in
+      let hit = Targeting.hit(point, windows: windows, context: self.context)
+      return Targeting.judge(at: point, hit: hit, owner: hit.window.flatMap(self.owners), expect: expect, context: self.context, front: front)
+    }
+    let moved = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 130, y: 95, width: 900, height: 640))
+    XCTAssertEqual(judge([moved], previewExpect, nil)?.change, .moved)
+    let resized = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 120, y: 90, width: 700, height: 640))
+    XCTAssertEqual(judge([resized], previewExpect, nil)?.change, .resized)
+    let movedAndResized = WindowEntry(id: 201, pid: 4102, layer: 0, frame: CGRect(x: 140, y: 90, width: 700, height: 600))
+    XCTAssertEqual(judge([movedAndResized], previewExpect, nil)?.change, .resized)
+    // A completion list or a pop-up of Preview's over the point, which the shot didn't show.
+    let popUp = WindowEntry(id: 250, pid: 4102, layer: 101, frame: CGRect(x: 280, y: 190, width: 180, height: 120))
+    XCTAssertEqual(judge([popUp, preview], previewExpect, nil)?.change, .appeared)
+    // Another of the shot's windows raised over the one it showed in front there.
+    let report = WindowEntry(id: 210, pid: 4102, layer: 0, frame: CGRect(x: 200, y: 150, width: 700, height: 500))
+    let both = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview", windows: [preview, report].map { ExpectedWindow(id: $0.id, frame: $0.frame) })
+    XCTAssertEqual(judge([report, preview], both, 201)?.change, .raised)
+    // Every other refusal says none, and `refusal(at:)` is the same verdict.
+    let other = WindowEntry(id: 202, pid: 4103, layer: 0, frame: CGRect(x: 250, y: 150, width: 600, height: 500))
+    XCTAssertEqual(judge([other, preview], previewExpect, nil)?.failure.code, .covered)
+    XCTAssertNil(judge([other, preview], previewExpect, nil)?.change)
+    XCTAssertNil(judge([preview], previewExpect, 201))
+    for windows in [[moved], [resized], [popUp, preview], [other, preview]] {
+      let hit = Targeting.hit(point, windows: windows, context: context)
+      XCTAssertEqual(Targeting.refusal(at: point, hit: hit, owner: hit.window.flatMap(owners), expect: previewExpect, context: context),
+                     judge(windows, previewExpect, nil)?.failure)
+    }
+  }
+
   func testTheOwnersPress() {
     XCTAssertNil(Targeting.ownerRefusal(buttonsDown: [false, false, false]))
     XCTAssertEqual(Targeting.ownerRefusal(buttonsDown: [true, false, false])?.code, .ownerActive)

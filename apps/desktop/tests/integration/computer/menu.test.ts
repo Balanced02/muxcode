@@ -19,7 +19,7 @@ import { COMPUTER_INSTRUCTIONS, computerToolList } from '../../../src/main/compu
 import {
   ACTION_CUT_SHORT, APPLE_MENU, DONE_BEFORE_CANCEL, FUSES_OPEN, HELPER_REFUSED_INPUT, accessTakenBack, HELPER_TOO_OLD, LOCK_HELD, MENU_BAR, MENU_UNREADABLE, NO_ACCESSIBILITY, OWNER_STILL_ACTIVE,
   PASSWORD_MANAGER,
-  PLAN_MODE, RATE, SERVICES_MENU, STALE_SHOT, appNever, chose, clicked, heldChangedMenu, heldUsedApp, levelTooLow, menuDisabled, menuIsSubmenu,
+  PLAN_MODE, RATE, SERVICES_MENU, appNever, chose, clicked, heldChangedMenu, heldUsedApp, levelTooLow, menuDisabled, menuIsSubmenu, staleShot,
   menuListed, menuNoAnswer, menuNoSubmenu, menuNotFound, notAllowed, stopped,
 } from '../../../src/main/computer/messages';
 import type { ComputerUiBindings, OverlayWindowHandle } from '../../../src/main/computer/overlay';
@@ -614,7 +614,10 @@ describe('pointer clicks and menus', () => {
       },
     });
     const old = await s.call(c, 'click', copy.px);
-    expect(textOf(old)).toBe(STALE_SHOT);   // the picture didn't show the menu
+    // The picture didn't show the menu: named, never by its items (TF 5.17, 2026-09-29).
+    expect(textOf(old)).toBe(staleShot({ kind: 'appeared', app: 'Preview', atPoint: true }));
+    expect(s.auditLog(1)[0]).toMatchObject({ outcome: 'refused',
+      detail: `STALE_SHOT · click (${copy.px.x}, ${copy.px.y}) · a window of Preview not in the picture is on top at the point · 220 × 180 pt, layer 101` });
     expect(textOf(await s.call(c, 'screenshot', { app: 'Preview' }))).toMatch(/^Screenshot 2 of Preview/);
     expect(textOf(await s.call(c, 'click', copy.px))).toBe(clicked('Preview', {}));
     expect(posted()).toEqual([expect.objectContaining({ m: 'click', at: copy.global,

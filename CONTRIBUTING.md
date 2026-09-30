@@ -110,7 +110,7 @@ Look at the existing integration and E2E tests for the helpers that set this up.
 
 **Never run `npm run test:live` unless you mean to use your real accounts.** The script sets `MUXCODE_LIVE=1` itself. It never
 signs in or out, but it runs real `haiku` turns on the accounts it finds on your Mac, in a scratch folder, and then deletes the
-session files those turns created in your profiles. Live tests belong in `apps/desktop/tests/live` and nowhere else.
+session files those turns created in your profiles. `MUXCODE_LIVE_SONNET=1` adds two small Sonnet 5.5 turns to the same run; a profile whose settings file turns ultracode on runs its turn at extra-high effort with workflow orchestration, which costs more. Live tests belong in `apps/desktop/tests/live` and nowhere else. The one that puts a visible Chrome on your screen (`tests/live/browserHeadful.test.ts`, no account; a page's dialog brings that Chrome to the front) is skipped unless you also set `MUXCODE_LIVE_HEADFUL=1`; run it on its own, at the Mac: `cd apps/desktop && MUXCODE_LIVE=1 MUXCODE_LIVE_HEADFUL=1 npx vitest run tests/live/browserHeadful.test.ts`.
 
 ### 3. Contracts live in the docs and change with the code
 

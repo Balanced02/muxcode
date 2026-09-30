@@ -11,20 +11,27 @@ import Shield from 'lucide-react-native/icons/shield';
 import type { ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
-import { effortChoiceLabel } from '@shared/effort';
 import { MODE_META } from '@shared/permissionModes';
 import type { AccountModel, EffortLevel, PermissionMode } from '@shared/models';
 
 import { useTheme } from '../../theme';
 import { Text } from '../Text';
-import { currentEffortChoice, type ControlState, type SessionControls as Controls } from '../../session/controls';
+import { effortChipLabel, modelChipLabel, type ControlState, type SessionControls as Controls } from '../../session/controls';
 
 export interface SessionControlsProps {
   controls: Controls;
   models?: readonly AccountModel[];
+  /** `LiveSessionState.model ?? Conversation.model`: what the effort choices are read against. */
   model?: string;
+  /** `Conversation.model` and `LiveSessionState.model`, which the chip is named from (`modelChipLabel`, the Mac's pill). */
+  chosenModel?: string;
+  runningModel?: string;
   effort?: EffortLevel | null;
+  /** `LiveSessionState.effort.applied`: the level the CLI reports, which the chip names as the sheet's checked row does. */
+  applied?: EffortLevel | null;
   ultracode?: boolean;
+  /** `LiveSessionState.ultracode.applied`: the ultracode the CLI reports, which beats the stored request when it is known. */
+  appliedUltracode?: boolean;
   permissionMode: PermissionMode;
   /** A mode change queued for the next idle boundary has not taken effect yet. */
   permissionModePending?: boolean;
@@ -34,15 +41,16 @@ export interface SessionControlsProps {
 }
 
 export function SessionControlsRow({
-  controls, models, model, effort, ultracode, permissionMode, permissionModePending, onOpenModel, onOpenEffort, onOpenMode,
+  controls, models, model, chosenModel, runningModel, effort, applied, ultracode, appliedUltracode, permissionMode, permissionModePending,
+  onOpenModel, onOpenEffort, onOpenMode,
 }: SessionControlsProps) {
   const theme = useTheme();
-  const modelName = models?.find((m) => m.value === model)?.displayName ?? model ?? 'Default model';
-  // The thinking chip reads whatever the sheet behind it would show as chosen — "Ultracode" when it is on *and* this session's
-  // model can run it, else the effective level — so a stored preference the model cannot honour never shows up as the value.
-  // "Default thinking" rather than the sheet's bare "Default": a chip is read on its own, without the sheet's title beside it.
-  const choice = currentEffortChoice({ models, model, effort, ultracode });
-  const thinking = choice === null ? 'Default thinking' : effortChoiceLabel(choice);
+  const modelName = modelChipLabel({
+    ...(models ? { models } : {}), ...(chosenModel ? { chosen: chosenModel } : {}), ...(runningModel ? { running: runningModel } : {}),
+  });
+  // The thinking chip reads whatever the sheet behind it would show as chosen — "Ultracode" when the CLI runs it *and* this session's
+  // model can, else the effective level — so a stored preference the model cannot honour never shows up as the value.
+  const thinking = effortChipLabel({ models, model, effort, applied, ultracode, appliedUltracode });
 
   return (
     <ScrollView

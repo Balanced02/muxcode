@@ -21,7 +21,7 @@ import { PromptHistory, type PromptHistoryFile } from './prompts/PromptHistory';
 import { RoutineService, type RoutinesFile } from './routines/RoutineService';
 import { resolveClaudeBinary } from './claude/binary';
 import { systemKeychain, type KeychainProbe } from './claude/keychain';
-import { accountFromInitialize, mergeModels, modelsFromInitialize, probeAccount, probeCommands, ProbeTracker } from './claude/probe';
+import { accountFromInitialize, modelsForInitialize, probeAccount, probeCommands, ProbeTracker } from './claude/probe';
 import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
 import { AttachmentStore } from './files/AttachmentStore';
@@ -534,7 +534,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     accounts: () => accounts.list(),
     settings,
     probe: async (a) => {
-      const r = await probeAccount({ binary: binaryInfo.path, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true, tracker: probes });
+      const r = await probeAccount({ binary: binaryInfo.path, binarySource: binaryInfo.source, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true, tracker: probes });
       try {
         accounts.applyProbeResult(a.id, r);
       } catch {
@@ -656,12 +656,12 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     mcpServers: (a, cwd) => accounts.mcpServers(a.id, cwd),
     projectCommands: (a, cwd) => projectCommands.list(a, cwd),
     // A running session's initialize carries the account's model list: an account active before its first probe gets it too (TF 4.7).
-    // It lacks what only list_models offers, so the known catalog is merged in (initialize wins) rather than replaced; the next probe
-    // replaces the whole catalog again.
+    // It lacks what only list_models offers, so a known catalog the same CLI version listed is merged in (initialize wins) rather than
+    // replaced; one another version listed is replaced (modelsForInitialize). The next probe replaces the whole catalog again.
     onInitialize: (accountId, init) => {
       try {
-        const known = accounts.list().find((a) => a.id === accountId)?.models;
-        accounts.applyProbeResult(accountId, { ok: true, durationMs: 0, account: accountFromInitialize(init), models: mergeModels(modelsFromInitialize(init), known) });
+        const known = accounts.list().find((a) => a.id === accountId);
+        accounts.applyProbeResult(accountId, { ok: true, durationMs: 0, account: accountFromInitialize(init), models: modelsForInitialize(init, known, binaryInfo.version) });
       } catch {
         /* the account was forgotten meanwhile */
       }

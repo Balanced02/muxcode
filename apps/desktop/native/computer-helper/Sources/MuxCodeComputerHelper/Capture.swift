@@ -26,6 +26,8 @@ private struct ShotWindow: Sendable {
   let id: UInt32
   let bundleId: String
   let frame: CGRect
+  /// Its window layer: main tells a pop-up, a panel or a tooltip (above the normal layer) from a document window by it.
+  let layer: Int
 }
 
 enum Capture {
@@ -121,7 +123,7 @@ enum Capture {
     let listed: [ShotWindow] = content.windows.compactMap { window in
       guard let owner = window.owningApplication, pids.contains(owner.processID), window.isOnScreen,
             Geometry.isAppContentLayer(window.windowLayer), Geometry.intersection(window.frame, display.frame) != nil else { return nil }
-      return ShotWindow(id: window.windowID, bundleId: owner.bundleIdentifier, frame: window.frame)
+      return ShotWindow(id: window.windowID, bundleId: owner.bundleIdentifier, frame: window.frame, layer: window.windowLayer)
     }
     // Front to back as the screen stacks them (CGWindowList's order; ScreenCaptureKit's is undocumented): main reads the first window
     // holding a point as what Claude saw there, and refuses a click where another has been raised since.
@@ -177,7 +179,7 @@ enum Capture {
       "displayId": Int(p.displayId),
       "origin": ["x": Double(plan.rect.origin.x), "y": Double(plan.rect.origin.y)],
       "scale": plan.rect.width > 0 ? Double(image.width) / Double(plan.rect.width) : plan.fit.scale,
-      "windows": windows.map { ["id": Int($0.id), "bundleId": $0.bundleId, "frame": Geometry.json($0.frame)] as [String: Any] },
+      "windows": windows.map { ["id": Int($0.id), "bundleId": $0.bundleId, "frame": Geometry.json($0.frame), "layer": $0.layer] as [String: Any] },
       "sha256": sha256Hex(data),
     ]
     if let quality { result["quality"] = quality }

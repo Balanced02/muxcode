@@ -6,12 +6,13 @@ import { describe, expect, it } from 'vitest';
 
 import { buildAgentsView, type AgentNode } from '@shared/agents/viewModel';
 import { formatClock } from '@shared/format';
+import type { AccountModel } from '@shared/models';
 import type { AgentActivity } from '@shared/transcript/agentActivity';
 import type { BackgroundTask } from '@shared/transcript/background';
 
 import { asActivity, asTasks } from '@mobile/agents/decode';
 import { leadPage, monitorPage, pagerCaption } from '@mobile/agents/monitor';
-import { TILE_LINES, leadTile, miniScreen, phaseStrip, readRange, tileDiffWindow, wallModel, webText } from '@mobile/agents/wall';
+import { TILE_LINES, leadModelName, leadTile, miniScreen, phaseStrip, readRange, tileDiffWindow, wallModel, webText } from '@mobile/agents/wall';
 
 import { ACCOUNTS, ACTIVITY, CARER, CW, NOW, PROJECTS, SEC, TASKS, WF_AGENTS, WORKFLOW } from './story';
 
@@ -57,6 +58,25 @@ describe('the wall', () => {
     const calm = leadTile(scope, { summary: { ...CARER, live: { ...CARER.live!, pendingPermissions: [] } }, account: CW });
     expect(calm).toMatchObject({ needsYou: false, pill: { label: 'Orchestrating', tone: 'active', dot: true } });
     expect(calm.screen).toMatchObject({ kind: 'text', title: 'Orchestrating Verify the release', detail: '5 agents so far' });
+  });
+
+  it("names the lead's model as the chip and the Mac's pill do: the chosen row's name, never the id it runs or a stored opus[1m]", () => {
+    // CLI 2.1.284's lineup: each row names the id it runs (TF 5.6).
+    const models: AccountModel[] = [
+      { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },
+      { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus' },
+      { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet' },
+    ];
+    const account = { ...CW, models };
+    const calm = { ...CARER, live: { ...CARER.live!, pendingPermissions: [] } };
+    const sonnet = { ...calm, conversation: { ...calm.conversation, model: 'sonnet' }, live: { ...calm.live, model: 'claude-sonnet-5-5' } };
+    expect(leadTile(scope, { summary: sonnet, account }).foot).toBe('claude-work · Sonnet');
+    const idle = { ...calm, conversation: { ...calm.conversation, model: 'opus[1m]' }, live: undefined };
+    expect(leadTile(scope, { summary: idle, account }).foot).toBe('claude-work · Opus');
+    expect(leadTile(scope, { summary: { ...calm, live: { ...calm.live, model: 'claude-opus-5-5' } }, account }).foot).toBe('claude-work · Default');
+    // The lead's page names it the same way.
+    expect(leadPage(scope, { accountAlias: 'claude-work', model: leadModelName(sonnet, account)! }).meta).toBe('claude-work · Sonnet · 4m 10s');
+    expect(leadModelName(undefined, account)).toBeUndefined();
   });
 
   it('each tile: its state pill, a mini screen of what it does now, and one honest line under it', () => {

@@ -190,13 +190,19 @@ public struct StepCheck: Equatable, Sendable {
   /// on, holding still, or on no item (the final review's re-check: a drag that scrolled the view, or a folder spring-loaded while it
   /// hovered, moves another item under the start too).
   public let start: Bool
+  /// A drag's press: the control at its start is read again right before it (Input.swift, AX.startControl; the fourth review). The
+  /// first read came before any event, while the pointer was elsewhere, and the move to the start can reveal a control there — a tab's
+  /// close button, a row's Archive and Delete icons, a card's edit pencil — which would take this press, and a take-back's or a stop's
+  /// release there after it (a click).
+  public let startsDrag: Bool
 
-  public init(points: [Int], anyFrame: Bool = false, drop: Bool = false, opens: Bool = false, start: Bool = false) {
+  public init(points: [Int], anyFrame: Bool = false, drop: Bool = false, opens: Bool = false, start: Bool = false, startsDrag: Bool = false) {
     self.points = points
     self.anyFrame = anyFrame
     self.drop = drop
     self.opens = opens
     self.start = start
+    self.startsDrag = startsDrag
   }
 
   /// Which release or press Finder's second read is for (FinderRules.lookAgainRefusal).
@@ -205,19 +211,24 @@ public struct StepCheck: Equatable, Sendable {
 
 public enum InputChecks {
   /// Which steps are checked right before they go, by index into `steps`, and against which of the action's `points`: every press
-  /// (all the points: a drag's press commits it to its drop, so both ends are looked at again then; a double click's second press is
-  /// the one that opens), each scroll event (its point), and a release after drags — the drop — (its point, the window in front there
-  /// whatever its frame, and it opens). Unchecked: the move (the whole check before the first event covered it), a click's release (it
-  /// goes to the window that took the press, whatever is there then), a drag's moves (the same).
+  /// (all the points: a drag's press commits it to its drop, so both ends are looked at again then, and the control at its start —
+  /// `startsDrag` —; a double click's second press is the one that opens), each scroll event (its point), and a release after drags —
+  /// the drop — (its point, the window in front there whatever its frame, and it opens). Unchecked: the move (the whole check before
+  /// the first event covered it), a click's release (it goes to the window that took the press, whatever is there then), a drag's
+  /// moves (the same).
   public static func checks(_ steps: [InputStep], points: [CGPoint]) -> [Int: StepCheck] {
     var out: [Int: StepCheck] = [:]
     var dragged = false
     let all = Array(points.indices)
     let at = { (p: CGPoint) in points.indices.filter { points[$0] == p } }
+    // A drag's plan: its press (the first one) starts it.
+    let drags = steps.contains { if case .dragged = $0 { return true } else { return false } }
+    var pressed = false
     for (i, step) in steps.enumerated() {
       switch step {
       case .down(_, _, let clickState):
-        out[i] = StepCheck(points: all, opens: clickState >= 2)
+        out[i] = StepCheck(points: all, opens: clickState >= 2, startsDrag: drags && !pressed)
+        pressed = true
       case .scroll(let p, _, _):
         out[i] = StepCheck(points: at(p))
       case .dragged:

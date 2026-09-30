@@ -52,7 +52,7 @@ enum Targets {
   /// it can't read), for any other point of a browser `page`'s (AX.pageRefusal: never a password manager's pop-up, an extension's page,
   /// a page of passwords; the review's finding 15), after which the list is read again (Targeting.pointsRefusal decides). With the
   /// refusal, what was found at the point (`{hit}`, for main's message, and `page` for a password manager's); nil when every point is
-  /// the expected app's, as Claude's screenshot showed it.
+  /// the expected app's, as Claude's screenshot showed it. A `stale` refusal says what changed there too (`change`: StaleChange).
   /// `dragImagesOf`: a drop's check (Input.swift) — the drag's own image is not what takes it (Targeting.isDragImage).
   static func refusal(points: [CGPoint], expect: ExpectedTarget, context: TargetContext, policy: Policy,
                       menu menuItem: (CGPoint, pid_t) -> MenuRefusal?, page: (CGPoint, pid_t) -> PageRefusal?,
@@ -70,6 +70,8 @@ enum Targets {
     let name = found.hit.window.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.localizedName }
     var data: [String: Any] = ["hit": Targeting.json(found.hit, owner: found.owner, name: name, context: context)]
     if let kind = found.page { data["page"] = kind.rawValue }
+    // What made a `stale` refusal (main names the app and the change, never a title).
+    if let change = found.change { data["change"] = change.rawValue }
     return (found.failure, data)
   }
 

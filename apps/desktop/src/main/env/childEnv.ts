@@ -3,7 +3,8 @@
 // Recipe (TF 1.5): start from the captured login-shell env, drop every ^CLAUDE / ^ANTHROPIC_ key plus AI_AGENT, NODE_OPTIONS
 // and DEBUG (and the OSC-8 hyperlink triggers for `auth login`, TF 1.8), keep the normal user vars, guarantee HOME and USER,
 // put /usr/bin first on PATH (the CLI runs `security` through PATH), set CLAUDE_CONFIG_DIR only for non-default accounts
-// (exact string, validated), then CLAUDE_CODE_ENTRYPOINT / CLAUDE_AGENT_SDK_CLIENT_APP, BROWSER, and caller extras last.
+// (exact string, validated), then CLAUDE_CODE_ENTRYPOINT / CLAUDE_AGENT_SDK_CLIENT_APP / CLAUDE_CODE_STARTUP_FAILURE_RESULTS, BROWSER,
+// and caller extras last.
 
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +19,18 @@ export const LOGIN_DROPPED_KEYS: readonly string[] = ['TERM_PROGRAM', 'LC_TERMIN
 
 /** `muxcode/<version>`: shows up in the CLI's User-Agent as client-app/… (TF 1.5). */
 export const CLIENT_APP = `muxcode/${APP_VERSION}`;
+
+/**
+ * TF 5.15: with it, a stream-json CLI that cannot start writes one `result` naming why (`startup_failure_reason`) before it exits, instead
+ * of stderr alone; claude/startupFailure.ts turns that into plain words. It changes nothing for a CLI that starts, nor outside stream-json.
+ */
+export const STARTUP_FAILURE_RESULTS_ENV = 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS';
+
+/**
+ * The keys buildChildEnv adds for a `claude` stream-json child. A child that is not one — git, the computer helper, a terminal's shell and
+ * the interactive `claude` typed in it — drops them (TF 1.5, TF 8.3 q13): they would make an interactive CLI identify as the SDK.
+ */
+export const CLI_ONLY_KEYS: readonly string[] = ['CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP', STARTUP_FAILURE_RESULTS_ENV];
 
 /** launchd's default PATH, used when the base env has none. */
 const LAUNCHD_PATH = ['/usr/bin', '/bin', '/usr/sbin', '/sbin'];
@@ -124,6 +137,7 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
   }
   env.CLAUDE_CODE_ENTRYPOINT = 'sdk-ts';
   env.CLAUDE_AGENT_SDK_CLIENT_APP = CLIENT_APP;
+  env[STARTUP_FAILURE_RESULTS_ENV] = '1';
   if (o.browserHelper !== undefined) env.BROWSER = o.browserHelper;
 
   if (o.extra) {

@@ -1,0 +1,109 @@
+// Structured start-up failures (docs/technical-findings.md TF 5.15, ARCHITECTURE §5.3). buildChildEnv sets
+// CLAUDE_CODE_STARTUP_FAILURE_RESULTS, so a stream-json CLI that cannot start writes one zeroed `result` before it exits — before any
+// `initialize` answer — with `startup_failure_reason` naming why (the SDK's SDKStartupFailureReason, 16 values on 2.1.280 and 2.1.284).
+// Without the variable the same failures print stderr and exit 1, and the user saw the last three stderr lines: for the remote kill
+// switch that is "To update, please run: / claude update / …", advice that cannot update the binary MuxCode ships.
+//
+// These turn that result into one plain sentence. `errors[]` echoes the environment verbatim (a proxy URL's password with it, TF 5.15),
+// so no CLI text reaches the UI without redactForUi, and a proxy's value is never quoted at all: only the variable's name.
+
+import type { BinaryInfo } from '@shared/models';
+import { redactForUi } from './stderrForUi';
+
+/**
+ * The claude that failed to start (BinaryInfo's source and path; binary.ts). Only the built-in one is updated by updating MuxCode: a
+ * system or custom install, or MUXCODE_CLAUDE_BIN, is updated where it lives. Unknown = the built-in one, the default.
+ */
+export type StartupBinary = Pick<BinaryInfo, 'source' | 'path'>;
+
+/** The env switch (TF 5.15): with it, and only in stream-json mode, a start-up failure is a `result` frame, not only stderr. */
+export const STARTUP_FAILURE_RESULTS_ENV = 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS';
+
+/** A start-up failure a CLI reported: its `startup_failure_reason` and the result's `errors[]` (raw; redact before showing). */
+export interface StartupFailure {
+  reason: string;
+  errors: string[];
+}
+
+/**
+ * The start-up failure a frame reports: a `result` whose `startup_failure_reason` is a non-empty string, else undefined. A result with
+ * `startup_failure_reason: null` ("No conversation found with session ID: …", TF 3.3) is an ordinary error result, not one of these.
+ */
+export function startupFailureOf(frame: unknown): StartupFailure | undefined {
+  if (!frame || typeof frame !== 'object') return undefined;
+  const f = frame as Record<string, unknown>;
+  if (f.type !== 'result' || typeof f.startup_failure_reason !== 'string' || !f.startup_failure_reason.trim()) return undefined;
+  const errors = Array.isArray(f.errors) ? f.errors.filter((e): e is string => typeof e === 'string' && e.trim() !== '') : [];
+  return { reason: f.startup_failure_reason.trim(), errors };
+}
+
+/** The organisation, managed-settings and gateway reasons: an admin's policy for the account, not something on this Mac. */
+const POLICY_REASONS: ReadonlySet<string> = new Set([
+  'org_pin_api_key_conflict', 'org_verify_failed', 'org_pin_mismatch', 'managed_settings_invalid', 'remote_settings_required_unavailable',
+  'gateway_signin_required', 'gateway_access_denied',
+]);
+
+/** The first non-empty line of the CLI's own text, redacted, at most 300 characters; '' when there is none. */
+function firstLine(f: StartupFailure, env: Record<string, string | undefined>): string {
+  const line = f.errors.join('\n').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+  const safe = redactForUi(line, env);
+  return safe.length > 300 ? `${safe.slice(0, 300)}…` : safe;
+}
+
+const withDetail = (text: string, detail: string) => (detail ? `${text} Claude Code said: ${detail}` : text);
+
+/** `p` with the home folder as `~` (the child's HOME), for a path shown in a message. */
+function tildePath(p: string, home: string | undefined): string {
+  return home && home !== '/' && p.startsWith(`${home.replace(/\/+$/, '')}/`) ? `~${p.slice(home.replace(/\/+$/, '').length)}` : p;
+}
+
+/**
+ * One plain sentence for a start-up failure, for the session's error and a probe's (§5.3, §5.5). Known reasons get their fix; the policy
+ * group says it is the organisation's; anything else is the CLI's first line, redacted. `env` is the child's, whose secret-looking values
+ * are redacted too (redactForUi). `binary` is the claude that was run: the kill switch's fix depends on where it came from.
+ */
+export function startupFailureMessage(f: StartupFailure, env: Record<string, string | undefined> = {}, binary?: StartupBinary): string {
+  const text = f.errors.join('\n');
+  switch (f.reason) {
+    case 'cli_version_too_old': {
+      // "It looks like your version of Claude Code (X) needs an update. A newer version (Y or higher) is required to continue." (TF 5.15)
+      const have = /version of Claude Code \(([0-9][\w.+-]*)\)/.exec(text)?.[1];
+      const need = /newer version \(([0-9][\w.+-]*) or higher\)/.exec(text)?.[1];
+      const version = have ? ` (${have})` : '';
+      const requires = `Anthropic now requires ${need ? `version ${need} or newer` : 'a newer version'}`;
+      // Updating MuxCode updates only the claude it ships; any other one is updated where it lives, and the CLI's own advice fits it.
+      if (!binary || binary.source === 'bundled') return `MuxCode's built-in Claude Code${version} is too old: ${requires}. Update MuxCode to start sessions again.`;
+      const where = tildePath(binary.path, env.HOME);
+      if (binary.source === 'env') {
+        return `The Claude Code in MUXCODE_CLAUDE_BIN (${where})${version} is too old: ${requires}. Update it, or unset MUXCODE_CLAUDE_BIN to use MuxCode's built-in one.`;
+      }
+      return `The Claude Code at ${where}${version} is too old: ${requires}. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
+    }
+    case 'proxy_invalid': {
+      // Only the variable's name: its value can hold a password (TF 5.15).
+      const name = /\b((?:HTTPS?|ALL|NO)_PROXY|(?:https?|all|no)_proxy)\b/.exec(text)?.[1];
+      return name
+        ? `Claude Code can't start: the proxy in ${name} isn't a valid URL. Fix or unset ${name} in your shell profile, then quit and reopen MuxCode.`
+        : "Claude Code can't start: a proxy setting in your shell environment isn't a valid URL. Fix or unset it, then quit and reopen MuxCode.";
+    }
+    case 'temp_dir_unusable':
+      return "Claude Code can't start: it can't write to its temporary folder (TMPDIR). Check that the folder exists and is writable, then try again.";
+    case 'cwd_unavailable':
+      return "Claude Code can't start: the session's folder is missing or can't be opened. Restore the folder, or start a session in another one.";
+    case 'shell_tool_missing':
+      return withDetail("Claude Code can't start: it can't find the shell it runs commands with.", firstLine(f, env));
+    case 'session_held_by_background':
+      return 'Another Claude Code process is still running this session in the background. Let it finish, or stop it, then try again.';
+    case 'worktree_resume_refused':
+      return withDetail("Claude Code wouldn't resume this session in its worktree.", firstLine(f, env));
+    case 'worktree_unverified':
+      return withDetail("Claude Code couldn't verify this session's worktree, so it didn't start.", firstLine(f, env));
+    case 'bypass_root':
+      return "Bypass permissions can't run as the root user. Pick another permission mode for this session.";
+    default:
+      if (POLICY_REASONS.has(f.reason)) {
+        return withDetail("Your organisation's settings for this account stopped Claude Code from starting.", firstLine(f, env));
+      }
+      return firstLine(f, env) || `Claude Code couldn't start (${f.reason}).`;
+  }
+}

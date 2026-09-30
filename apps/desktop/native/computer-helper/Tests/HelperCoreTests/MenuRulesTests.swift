@@ -538,6 +538,7 @@ final class MenuRulesTests: XCTestCase {
     XCTAssertEqual(closed?.failure.code, .stale)
     XCTAssertEqual(closed?.failure.message, "What is at (350, 250) changed while the helper read the menu there.")
     XCTAssertEqual(closed?.hit.window, muxcode)
+    XCTAssertEqual(closed?.change, .changing)   // main says what changed (TF 5.17, 2026-09-29)
     // It moved (another menu in its place, a submenu opened over it): refused too.
     let moved = WindowEntry(id: 260, pid: 4102, layer: MenuRules.popUpMenuLayer, frame: CGRect(x: 320, y: 200, width: 220, height: 180))
     XCTAssertEqual(check([menu, preview201], then: [moved, preview201])?.failure.code, .stale)
@@ -547,6 +548,7 @@ final class MenuRulesTests: XCTestCase {
     let slow = check([menu, preview201], then: [menu, preview201], menuTakes: (Targeting.maxCheckMs + 1) / 1000)
     XCTAssertEqual(slow?.failure.code, .stale)
     XCTAssertEqual(slow?.failure.message, "The helper took too long reading what is at (350, 250) to be sure of it now.")
+    XCTAssertEqual(slow?.change, .slow)
     XCTAssertNil(check([menu, preview201], then: [menu, preview201], menuTakes: (Targeting.maxCheckMs - 1) / 1000))
     // No menu at the point: one look at the list, no Accessibility read.
     let plain = ExpectedTarget(pid: 4102, bundleId: "com.apple.Preview")

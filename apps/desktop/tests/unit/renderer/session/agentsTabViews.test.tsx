@@ -73,7 +73,7 @@ afterEach(() => {
 });
 
 async function renderTab() {
-  const r = render(<AgentsTab conversationId={CONV} account={{ alias: 'claude-work', color: '#8C7AE6' }} model="opus" />);
+  const r = render(<AgentsTab conversationId={CONV} account={{ alias: 'claude-work', color: '#8C7AE6' }} chosenModel="opus" />);
   await screen.findByTestId('agents-tab');
   return r;
 }
@@ -205,7 +205,7 @@ describe('Agents tab views', () => {
   it('remembers the scope on screen per session: leaving the tab or the session and coming back keeps it while it exists (L4)', async () => {
     const OTHER = 'conv-agents-views-other';
     vi.mocked(api.conversations.backgroundTasks).mockImplementation(async (id: string) => (id === OTHER ? [wf('o1')] : tasks));
-    const tab = (conversationId: string) => <AgentsTab conversationId={conversationId} account={{ alias: 'claude-work', color: '#8C7AE6' }} model="opus" />;
+    const tab = (conversationId: string) => <AgentsTab conversationId={conversationId} account={{ alias: 'claude-work', color: '#8C7AE6' }} chosenModel="opus" />;
     const header = () => screen.getByTestId('agents-header');
     const picker = () => screen.getByRole('combobox', { name: 'Show agents of' });
 

@@ -585,7 +585,8 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     setUltracode: (id, on) => {
       const c = ctx.findConversation(id);
       const s = ctx.liveState(c);
-      // The real CLI rejects ultracode on a model without xhigh: "ultracode is not available" (code ultracode_unavailable).
+      // Ultracode cannot run on a model without xhigh (the CLI's get_settings ultracodeAvailable is false, TF 5.10); main then reverts
+      // the toggle with a warn notice. The mock refuses the call instead, which the renderer reports as a failed change.
       if (on && !supportsUltracode(findModelInfo(ctx.accountById(s.accountId)?.models, s.model ?? c.model ?? 'default'))) {
         return ctx.fail('ultracode is not available');
       }

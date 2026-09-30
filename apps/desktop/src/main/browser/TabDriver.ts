@@ -4,7 +4,8 @@
 // keys and IME in order, the probes behind the page's cursor and <select> popups, and the toolbar's navigation.
 //
 // It never answers a JS dialog (Playwright's Dialog does: BrowserSession), never activates a target or brings a page to front (no focus
-// theft, §5.19), and never detaches without clearing the size it set: an override outlives the session that set it (TF 5.14 [E]).
+// theft, §5.19), and never detaches without clearing the size it set: on Chrome 153 an override outlives the session that set it, while
+// on Chrome 154 the detach drops it (TF 5.14 [E]); clearing first leaves the tab at its own size on both.
 
 import { randomUUID } from 'node:crypto';
 import {
@@ -212,8 +213,13 @@ export class TabDriver {
   canGoForward = false;
   /** An owner's <select> waiting for an answer in MuxCode (its popup never reaches the screencast). */
   select?: { prompt: SelectPrompt; objectId: string };
-  /** When the last frame of this tab went out (cast or captured). */
-  lastFrameAt = 0;
+  /**
+   * Frames of this tab that went out (cast or captured), counted. A prime asks whether any went out since it was asked for. It used to
+   * compare timestamps, and within one millisecond that went wrong twice. A cast frame dropped as stale, or as the layout before a size
+   * landed, was stamped at the same millisecond as the prime it asked for, so it cancelled that prime. And a frame drawn in the same
+   * millisecond as a prime was asked for counted as one since.
+   */
+  private framesOut = 0;
   readonly createdAt: number;
   /** Chrome's verdict on the page it shows (undefined until Chrome says). */
   security?: BrowserTabSecurity;
@@ -310,8 +316,9 @@ export class TabDriver {
   }
 
   /**
-   * Starts watching the tab. With a size, the tab is laid out at it before anything else; without one, one clear heals a size a crashed
-   * or older session left behind (an override survives its session's detach, TF 5.14 [E]).
+   * Starts watching the tab. With a size, the tab is laid out at it before anything else; without one, a heal undoes a size another
+   * session left: one still attached, on any Chrome, or one that detached without clearing on Chrome 153, which keeps its override
+   * (Chrome 154 drops it with the session, TF 5.14 [E]).
    */
   attach(viewport: BrowserViewport | undefined): Promise<void> {
     this.attached ??= withTimeout((async () => {
@@ -357,8 +364,8 @@ export class TabDriver {
 
   /**
    * Undoes a size another session left on the tab. A clear from a session that never set a size does nothing, but a set from this one
-   * followed by its clear resets the page (TF 5.14 [E]). The set is the page's current size, so nothing relayouts when there was nothing
-   * to heal. A page held by a dialog does not answer: then there is nothing to do until the next attach.
+   * followed by its clear resets the page (TF 5.14 [E], Chrome 153 and 154 alike). The set is the page's current size, so nothing
+   * relayouts when there was nothing to heal. A page held by a dialog does not answer: then there is nothing to do until the next attach.
    *
    * The probe takes a while, and a size may be asked for meanwhile (the surface reports it while the tab is still being attached): that
    * one is issued at once, and the heal then issues nothing. Issued after it, the heal's clear would put the tab back at Chrome's own size
@@ -499,10 +506,10 @@ export class TabDriver {
   /** A frame now, from a screenshot: a new surface or size must not wait for the page to paint (a still page never does). */
   schedulePrime(delay = PRIME_AFTER_MS): void {
     if (this.primeTimer) clearTimeout(this.primeTimer);
-    const from = this.now();
+    const seen = this.framesOut;
     this.primeTimer = setTimeout(() => {
       this.primeTimer = undefined;
-      if (this.casting && !this.disposed && this.lastFrameAt < from) void this.capture();
+      if (this.casting && !this.disposed && this.framesOut === seen) void this.capture();
     }, delay);
   }
 
@@ -525,7 +532,7 @@ export class TabDriver {
       if (!this.casting || this.disposed || !shot?.data) return;
       const data = Buffer.from(shot.data, 'base64');
       const size = jpegSize(data);
-      this.lastFrameAt = this.now();   // a screenshot is no word that Chrome draws the tab: the background flag stays (checkBackground)
+      this.framesOut += 1;   // a screenshot is no word that Chrome draws the tab: the background flag stays (checkBackground)
       this.host.frame(this, {
         data, width: size?.width ?? 0, height: size?.height ?? 0, captured: true,
         viewportWidth: viewport?.width ?? 0, viewportHeight: viewport?.height ?? 0,
@@ -593,7 +600,6 @@ export class TabDriver {
     }
     const now = this.now();
     this.lastCastFrameAt = now;
-    this.lastFrameAt = now;
     if (this.captureMode === 'input') this.exitCapture();   // it casts after all
     const data = Buffer.from(p.data, 'base64');
     const size = jpegSize(data);
@@ -621,6 +627,8 @@ export class TabDriver {
       this.schedulePrime();
       return;
     }
+    // Only a frame that goes out counts for the prime: one dropped above is no frame of the page (its prime must still bring one).
+    this.framesOut += 1;
     this.host.frame(this, { data, width: size?.width ?? 0, height: size?.height ?? 0, captured: false, viewportWidth, viewportHeight });
     if (viewportWidth > 0 && viewportHeight > 0) {
       this.lastCast = { width: viewportWidth, height: viewportHeight };
@@ -661,7 +669,13 @@ export class TabDriver {
     this.reassertedAt = now;
     this.reasserts += 1;
     this.onWire = undefined;   // not what the page shows: issued again
-    void this.issueSize();
+    // The page is laid out at the size again, but Chrome may send no cast frame of it: measured on Chrome 154 (TF 5.14 [E]), after
+    // another session's detach dropped the size, a still page sent none after it was set again (12 of 12 back to back, 2 of 4 among
+    // other trials), and the view stayed on the frame at Chrome's own size. So a frame is primed once Chrome has answered, as for any
+    // new size (Viewer.apply). The next paint sends cast frames again.
+    void this.issueSize().then(() => {
+      if (!this.disposed) this.schedulePrime();
+    });
   }
 
   private onVisibility = (p: { visible: boolean }): void => {
@@ -1243,7 +1257,8 @@ export class TabDriver {
 
   /**
    * Stops watching the tab. `tabGone`: the tab closed, so there is nothing to send. Otherwise the owner's held input is released and the
-   * size cleared BEFORE the session detaches: a detach alone leaves the override on the tab (TF 5.14 [E]).
+   * size cleared BEFORE the session detaches: on Chrome 153 a detach alone leaves the override on the tab (TF 5.14 [E]). Chrome 154 drops
+   * it with the session — and the page's size with it, whoever set that — so after the clear the detach changes nothing on either.
    */
   async detach(o: { tabGone?: boolean } = {}): Promise<void> {
     if (this.disposed) return;
@@ -1271,7 +1286,7 @@ export class TabDriver {
       const quiet = (p: Promise<unknown>) => withTimeout(p, DETACH_STEP_MS);
       await this.attached;
       // A screenshot still in flight would put this session's size back after the clear below (TF 5.14 [E]), and whatever that leaves
-      // would then outlive the session — the next watch's size undone with it.
+      // could then outlive the session (Chrome 153) — the next watch's size undone with it.
       if (this.captureDone) await quiet(this.captureDone);
       if (this.select) await quiet(this.cdp.send('Runtime.releaseObject', { objectId: this.select.objectId }));
       this.select = undefined;

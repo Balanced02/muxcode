@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 export const FIXTURES_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const FAKE_CLAUDE_BIN = path.join(FIXTURES_DIR, 'fake-claude.mjs');
-export const FAKE_CLAUDE_VERSION = '2.1.273';
+export const FAKE_CLAUDE_VERSION = '2.1.284';   // what fake-claude.mjs reports: the pinned CLI (TF header)
 
 // ---------------------------------------------------------------------------------------------------------------
 // basics
@@ -183,6 +183,10 @@ export function setSubscription(profileDir, subscriptionType) {
 }
 export function setModels(profileDir, models) {
   setOrRemove(path.join(profileDir, '.fake-models.json'), models == null ? null : `${JSON.stringify(models, null, 2)}\n`);
+}
+/** The hooks the fake reports (`.fake-hooks.json`; see fake-claude.mjs's header): null removes them. */
+export function setHooks(profileDir, hooks) {
+  setOrRemove(path.join(profileDir, '.fake-hooks.json'), hooks == null ? null : `${JSON.stringify(hooks, null, 2)}\n`);
 }
 export function setLoggedOut(profileDir, loggedOut) {
   setOrRemove(path.join(profileDir, '.fake-logged-out'), loggedOut ? '' : null);

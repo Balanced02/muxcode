@@ -8,7 +8,7 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import {
-  accountsByAlias, addProjectViaApi, computerRequests, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mux, overlayPage,
+  accountsByAlias, addProjectViaApi, computerRequests, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mainDisplayOverlayPage, mux, overlayPageWith,
   sendMessage, setComputerWorld, setupAccountsViaApi, shoot, waitIdle, type ConversationLite, type Launched, type World,
 } from '../support/harness';
 
@@ -94,12 +94,14 @@ test('the card asks in MuxCode\'s own words; Allow viewing; the overlay and the 
 
   // While the turn waits, Claude is viewing: the chip, the overlay window's page, the helper's Esc watch.
   await expect(page.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'viewing', { timeout: 15_000 });
-  const overlay = await overlayPage(app);
+  // The outline is drawn only by the overlay window of the display Preview's window is on (its frame is at 120,90: the main display).
+  const overlay = await mainDisplayOverlayPage(app);
   const root = overlay.getByTestId('overlay-root');
   await expect(root).toHaveAttribute('data-phase', 'viewing');
   await expect(overlay.getByTestId('overlay-outline')).toHaveCount(1);
   await expect(overlay.getByTestId('overlay-outline').first()).toHaveAttribute('data-level', 'see');
-  await expect(overlay.getByTestId('overlay-stop-bar')).toBeVisible();
+  // The pill is drawn by its display's window only: the latest picture's display, else the main display (§5.21 `stopPillRect`).
+  await expect((await overlayPageWith(app, 'overlay-stop-bar')).getByTestId('overlay-stop-bar')).toBeVisible();
   await expect.poll(() => computerRequests(w, 'keyWatch').map((r) => r.p.escape)).toContain(true);
   const windows = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
     .filter((win) => win.webContents.getURL().endsWith('/overlay.html'))

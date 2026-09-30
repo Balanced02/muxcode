@@ -42,6 +42,11 @@ describe('effortChoiceLabel / effortChoiceDescription', () => {
     }
   });
 
+  it('names no level "the default": each model has its own (CLI 2.1.284: Medium for Opus 5.5 and Sonnet 5.5, High for Fable, TF 5.6)', () => {
+    for (const level of EFFORT_LEVELS) expect(effortDescription(level)).not.toMatch(/default/i);
+    expect(effortDescription('high')).toBe('Deep reasoning for complex work');
+  });
+
   it('describes ultracode as xhigh plus orchestration, and Default as the model default', () => {
     expect(effortChoiceDescription(ULTRACODE_CHOICE)).toBe('Extra high effort with workflow orchestration');
     expect(effortChoiceDescription(null)).toBe("Use the model's default effort");
@@ -49,7 +54,7 @@ describe('effortChoiceLabel / effortChoiceDescription', () => {
 });
 
 describe('effortChoiceState: what a pick stores', () => {
-  it('stores ultracode as xhigh + the flag (the CLI runs ultracode at xhigh, TF 5.10)', () => {
+  it('stores ultracode as xhigh + the flag (MuxCode runs ultracode at xhigh, §5.8 / TF 5.10)', () => {
     expect(effortChoiceState(ULTRACODE_CHOICE)).toEqual({ effort: 'xhigh', ultracode: true });
   });
 

@@ -60,7 +60,11 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * menus are chosen with `menuChoose`), `covered` (another app's window on top: `e.data.hit` names it), `never_app` (the expected app is
  * never-listed), `stale` (a window the shot didn't show, one that moved, or one other than `expect.front` names in front at the
  * point — at a drag's drop and where it lets go, the window in front there whatever its frame, or the dragged window moved there;
- * what is at a point changed while the helper read a menu item or a browser's page there; a check slower than 300 ms), `apple_menu` / `services` / `menu_unreadable` (a point
+ * what is at a point changed while the helper read a menu item or a browser's page there; a check slower than 300 ms — `e.data.change`
+ * says which: 'appeared' | 'moved' | 'resized' | 'raised' | 'changing' | 'slow', HelperCore StaleChange — main names 'appeared',
+ * 'moved', 'resized' and 'raised' with the app of `e.data.hit`, and 'changing' and 'slow' with the app acted on, whatever `hit` is
+ * (it is what the helper's second look found there: the desktop, another app's window); never a title; absent from an older helper, whose
+ * `stale` is the bare STALE_SHOT), `apple_menu` / `services` / `menu_unreadable` (a point
  * inside a menu the target has open: the Apple menu, Services or Quick Actions, or an item the helper can't read), `password_manager`
  * (the review's finding 15: a point in a browser on a browser extension's own page, a page of saved passwords, a password manager's
  * control, or what the helper couldn't read there — `e.data.page` 'extension' | 'passwords' | 'manager' | 'unreadable'; also an item
@@ -68,7 +72,13 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * a double-click or a drag's drop on an item that would open an app, run a program or open a document a never-listed app opens, or on an
  * item the helper couldn't read — `e.data.item` 'app' | 'program' | 'never' | 'unreadable'; HelperCore FinderRules; read again right
  * before a double click's second press or a drag's drop, another item there then is `opens_item` or `stale` with `partial`, a drop
- * taken back: the final review), `owner_active` (the
+ * taken back: the final review; at a drop, no item where the first read found one — a view's own empty area, the view scrolled or a
+ * folder spring-loaded — is `stale` with `partial` too, taken back (the re-check's review), but not in the very view the drag started
+ * in, where the file already is: that drop goes (the fourth review); Finder's own window or application element answering there is
+ * what can't be told, which a drop leaves to its first read; a drag from the window's own chrome — its toolbar's empty area, a scroll
+ * bar, a divider, a slider, not its title — may end on anything a complete read finds, since what it pressed follows the pointer, and
+ * a drop point that would be refused is let go only with the window's chrome under the pointer at the drop, else `opens_item` with
+ * `partial`, taken back: the sixth review), `owner_active` (the
  * owner is holding a mouse button: `e.data.owner` 'pressing'; or moved the mouse or typed in the last 2 s, read right before the first
  * event: 'active'), `stopped` (a `stop` or the dead-man switch between two events). `not_authorized` also answers a
  * release helper asked to post input for a MuxCode whose Electron fuses it doesn't read as closed. An input refusal's `e.data` is
@@ -79,11 +89,19 @@ export type HelperAppIdentity = { bundleId: string; teamId: string | null; platf
  * too, and either answer carries `{dropCovered: true, dragReturned: false, droppedOn: HelperHit}` instead when a window lay over the
  * start as well and was still there after the helper's half-second wait (by the clock) — it let go there all the same, never leaving a
  * button down — or, in Finder, `{dropCovered: true, dragReturned: false, droppedOnItem: 'app' | 'program' | 'never' | 'unreadable' |
- * 'other'}` when another item lay under the start (the drag scrolled the view or spring-loaded a folder; the final review's re-check).
- * A drag in Finder whose start can't be read — an item or a control with no address among it — is refused before anything moves:
- * `opens_item` with `{item: 'unreadable', at: 'start'}`; in any app, a drag whose start is on a control that tracks the mouse (a button,
- * a checkbox, a pop-up…: a take-back or a stop, letting go there, would press it; the re-check's review) is `control` with
- * `{role, at: 'start'}`.
+ * 'other'}` when another item lay under the start (the drag scrolled the view or spring-loaded a folder; the final review's re-check):
+ * 'other' is another item allowed on its own, one still moving, or no item where the drag started on one (a spring-loaded folder's
+ * own empty area: the file may have gone into it; the re-check's review), 'unreadable' what couldn't be told there, Finder's own
+ * window or application element answering included — the item read last once the half-second wait was up. A drag in Finder stopped
+ * while its drop was looked at, when that look found an empty spot of the very view the drag started in (no item there, in the scroll
+ * area the drag started in, whether or not its first read found one: the sixth review), is let go right there instead, never at its
+ * start: `stopped` with `{dragReturned: false, letGoAtDrop: true}` (the fifth review; main audits where).
+ * A drag in Finder whose start can't be read — an item or a control with no address among it, but not the window's own chrome, its
+ * toolbar's empty area, its title, a scroll bar (the fourth review) — is refused before anything moves: `opens_item` with
+ * `{item: 'unreadable', at: 'start'}`; in any app, a drag whose start is on a control that tracks the mouse (a button, a link outside a
+ * web page, a checkbox, a pop-up…: a take-back or a stop, letting go there, would press it; the re-check's review, the fourth review)
+ * is `control` with `{role, at: 'start'}` — before anything moves, or, for a control the move to the start revealed, before the
+ * press, only that move sent (the fourth review).
  * The menu methods' refusals: `apple_menu` (the menu bar's first menu, whatever its title, or one called "Apple"), `services` (the
  * Services submenu or anything in it, or Quick Actions), `not_found` (no such item, an item that opens no submenu, a choice of one that
  * only opens a submenu, or a pid that isn't the app: `e.data.items` lists the titles there), `disabled` (greyed out: `e.data.items`),
@@ -122,6 +140,15 @@ export interface HelperStatus {
   /** Phase C: whether macOS lets the helper post events (CGPreflightPostEventAccess; the Accessibility grant should give it, TF 5.17).
    *  Absent from an older helper. */
   postEvents?: TccState;
+  /** true: Accessibility came after this helper process started, so its posting and listening readings are the ones it took first,
+   *  before the grant (macOS never reads them again for a process; TF 5.17, 2026-09-29): main relaunches it (HelperClient.relaunch).
+   *  The `tcc` event carries it too. Absent from an older helper. */
+  relaunch?: boolean;
+  /** true: this helper process has read Accessibility as denied at some look since it started — at its launch or later (HelperCore
+   *  GrantHistory.deniedSinceLaunch; `relaunch` is it AND Accessibility granted now). Main asks for a relaunch the 10 s gap refused
+   *  again once it has passed on this reading or its own (a new helper that read it denied at its launch and granted before main's
+   *  first status read sends no `tcc` event; the review of §9.47). Absent from an older helper. */
+  deniedSinceLaunch?: boolean;
   secureInput: boolean;
   fuses: FuseState;
   peerRefusals: number;
@@ -203,7 +230,7 @@ export interface HelperMethods {
    *  picture (bundle id AND signer); a never-listed one is `never_app`. */
   screenshot: [{ apps: HelperAppIdentity[]; displayId: number; crop: 'apps' | 'display'; maxEdge: number; maxTokens?: number;
     format: 'jpeg' | 'png'; quality?: number; maxBytes?: number; background: 'black' | 'clear' }, { data: string; mediaType: string; width: number; height: number;
-    displayId: number; origin: Pt; scale: number; windows: { id: number; bundleId: string; frame: Rect }[]; sha256: string; quality?: number }];
+    displayId: number; origin: Pt; scale: number; windows: { id: number; bundleId: string; frame: Rect; layer?: number }[]; sha256: string; quality?: number }];
   /** Phase C: a square of `size` pt (16-256, default 96) around `at`, at the display's resolution, of the listed apps only (the rest
    *  black), through the screenshot's door (Screen Recording, never-listed refused); only its SHA-256 leaves the helper. */
   patch: [{ apps: HelperAppIdentity[]; at: Pt; size?: number }, { sha256: string; width: number; height: number; rect: Rect }];
@@ -255,7 +282,8 @@ export type ParamsOf<M extends HelperMethod> = HelperMethods[M][0];
 export type ResultOf<M extends HelperMethod> = HelperMethods[M][1];
 
 /** Events: windows {windows} · owner HelperOwnerActivity (Phase C, only while `watch {owner: true}` runs) · apps {} · displays {} ·
- *  tcc {screenRecording, accessibility} · overlayCheck {ok, unprotected} · escape {} (Phase B, only while keyWatch is on). */
+ *  tcc {screenRecording, accessibility, relaunch?} (`relaunch` as `status.relaunch`) · overlayCheck {ok, unprotected} · escape {} (Phase
+ *  B, only while keyWatch is on). */
 export type HelperEventName = 'windows' | 'owner' | 'apps' | 'displays' | 'tcc' | 'overlayCheck' | 'escape';
 
 /** The methods a helper must list in `hello.features` for main to use it at all (Phase A). */
@@ -295,6 +323,14 @@ export const HELPER_TIMEOUTS_MS = {
   requestPermission: 60_000,
   default: 3_000,
 } as const;
+/**
+ * After main's own timeout of an action (click, drag, scroll, a menu choice) it tells the helper to stop, and still takes the helper's
+ * own answer to the action for this long (HelperClient `request`'s `lateMs`; the sixth review): a stop lets a drag go within about
+ * 1.5 s — a drop's look of up to 300 ms, the way back and a look at the start, the half-second wait over a covered start and one look
+ * after it —, and that answer (`stopped` with `letGoAtDrop`, or `dropCovered` and what was there; done; a refusal) is what main audits
+ * and answers. None within it: a bare `timeout`, `ACTION_CUT_SHORT`. Until then the session keeps the Mac.
+ */
+export const HELPER_LATE_ANSWER_MS = 2_000;
 /** The helper gives a menu method MenuRules' 3 s watchdog; main waits the input budget. */
 const INPUT_METHODS: ReadonlySet<string> = new Set(['click', 'drag', 'scroll', 'keys', 'type', 'activate', 'menuList', 'menuChoose']);
 

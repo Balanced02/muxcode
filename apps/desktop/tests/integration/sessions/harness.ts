@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { ChatItem } from '@shared/chat';
 import type { MuxEvent } from '@shared/ipc';
-import type { Account, AppSettings, LiveSessionState, Project } from '@shared/models';
+import type { Account, AppSettings, BinaryInfo, LiveSessionState, Project } from '@shared/models';
 import { ActivityLog, type ActivityFile } from '../../../src/main/activity/ActivityLog';
 import { GitService } from '../../../src/main/git/GitService';
 import { ConversationStore } from '../../../src/main/sessions/ConversationStore';
@@ -42,8 +42,9 @@ export interface Harness {
   work: Account;
   accounts: Account[];
   settings: AppSettings;
-  /** The binary the next spawns use (default: the fake CLI; adversarial tests swap in scripted-claude.mjs). */
-  binary: { path: string };
+  /** The binary the next spawns use (default: the fake CLI; adversarial tests swap in scripted-claude.mjs) and where it came from
+   *  (BinaryInfo.source; default 'env', as MUXCODE_CLAUDE_BIN gives it). */
+  binary: { path: string; source?: BinaryInfo['source'] };
   /** Extra env for the next spawns (FAKE_CLAUDE_* switches). */
   extraEnv: Record<string, string>;
   /** Added to Date.now() for the manager and the usage monitor (the fake CLI keeps the real clock). */
@@ -158,7 +159,7 @@ export async function makeHarness(): Promise<Harness> {
   const harness = {} as Harness;
   const makeManager = (store: ConversationStore, activity: ActivityLog) => {
     const sm = new SessionManager({
-      store, accounts: () => accounts, binary: () => ({ path: harness.binary.path, version: '2.1.273', source: 'env' }), baseEnv, usage, index, home,
+      store, accounts: () => accounts, binary: () => ({ path: harness.binary.path, version: '2.1.273', source: harness.binary.source ?? 'env' }), baseEnv, usage, index, home,
       git, activity, settings: () => settings, now, mcpServers: async (a) => (a.configDir === null ? [{ name: 'linear', source: 'user' }] : [{ name: 'github', source: 'user' }]),
       regenerate: (opts) => (harness.regenerate ?? regenerateWithClaude)(opts),
       projectCommands: async (a, cwd) => harness.projectCommands?.(a, cwd),

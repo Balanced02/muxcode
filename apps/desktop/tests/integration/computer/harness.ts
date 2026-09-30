@@ -40,7 +40,7 @@ export interface FakeWorld {
   crashOn?: string; hang?: string | string[]; delay?: Record<string, number>; lateAnswer?: Record<string, number>; oversizeOn?: string;
   events?: { ev: string; d?: Record<string, unknown> }[];
   emitOn?: Record<string, { ev: string; d?: Record<string, unknown> }[]>;
-  refuse?: boolean; idleExitMs?: number;
+  refuse?: boolean; idleExitMs?: number; exitDelayMs?: number;
   // Phase B (view only)
   displays?: { id: number; frame: Rect; visibleFrame: Rect; scale: number; main: boolean }[];
   apps?: { bundleId: string; name: string; teamId: string | null; pid: number; category?: string | null; signed?: boolean; platform?: boolean;
@@ -56,16 +56,28 @@ export interface FakeWorld {
   secureInput?: boolean;
   // Phase C (click)
   untrusted?: boolean; covered?: true | { bundleId: string; name?: string; pid?: number }; stale?: boolean;
+  /** The helper's own 'changing' and 'slow' (Targeting.pointsRefusal), with what is at the point after its second look. */
+  changesWhileChecked?: { change: 'changing' | 'slow'; hit?: 'none' | { bundleId: string; name?: string; pid?: number } };
   owner?: { active: boolean; mouseIdleMs?: number; keyIdleMs?: number; front?: { bundleId: string; name: string } | null };
   ownerButton?: boolean; ownerActiveAtPost?: boolean; changesMidAction?: boolean | { bundleId: string; name?: string; pid?: number; overStart?: boolean }; stopLetsGoOver?: { bundleId: string; name?: string; pid?: number }; patchChanges?: boolean; patchChangesAt?: { x: number; y: number }[]; elementLabels?: Record<string, string>; expectRejected?: boolean;
+  /** The fifth review: a drag a `stop` cuts short during its drop's look in Finder, which found an empty spot of its own view: let go there. */
+  stopLetsGoAtDrop?: boolean;
   finderItemsAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable'>;
   /** The final review: in Finder, the item at that point changes once the action began (FinderRules.lookAgain); 'other': allowed but not the same. */
   finderChangesAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable' | 'other' | 'moving'>;
   /** The final review's re-check: in Finder, another item under a drag's start when it is let go there (InputRun.letGo). */
   finderStartChangesAt?: Record<string, 'app' | 'program' | 'never' | 'unreadable' | 'other'>;
+  /** The fourth to sixth reviews: in Finder, the window's own chrome at that point (FinderRead.chrome; 'title' its title). */
+  finderChromeAt?: Record<string, 'chrome' | 'title'>;
+  /** The sixth review: what a drag from chrome other than the title pressed didn't follow the pointer (FinderLookAgain.unmoved). */
+  finderChromeUnmoved?: boolean;
   /** The re-check's review: in any app, the control that tracks the mouse at that point (ControlRules); a drag starting there is `control`. */
   controlsAt?: Record<string, string>;
   focused?: { pid?: number | null; bundleId?: string | null; role?: string; subrole?: string; secure?: boolean }; postEvents?: string;
+  /** TF 5.17, 2026-09-29: posting and the owner tap as this fake process read them at its launch, `status.relaunch`, and `tcc` events. */
+  grantsAtLaunch?: boolean; tccWatch?: boolean;
+  /** With grantsAtLaunch: a faulty helper whose status and tcc events say `relaunch: true` whatever it read. */
+  relaunch?: boolean;
   // Phase C, menus
   menus?: Record<string, FakeMenu[]>;
   menuItemsAt?: Record<string, { chain: string[]; menuBar?: boolean; menuBarIndex?: number; reachedTop?: boolean } | null>; menuHang?: boolean;

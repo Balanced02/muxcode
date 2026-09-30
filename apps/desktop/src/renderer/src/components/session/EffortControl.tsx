@@ -4,7 +4,8 @@
 // tracking), a track you can click anywhere on, and arrow keys. Only the two ends are labelled under the track; the current choice is
 // named in full in the header row.
 //
-// Ultracode is the top stop rather than a switch beside the control — it is xhigh effort plus workflow orchestration (TF 5.10), so it
+// Ultracode is the top stop rather than a switch beside the control — in MuxCode it is xhigh effort plus workflow orchestration (§5.8:
+// main turns it on together with xhigh, since from CLI 2.1.284 the CLI no longer moves the level itself, TF 5.10), so it
 // belongs at the top of the same scale — but it stays a UI-side value: a pick is stored as effort + ultracode (@shared/effort
 // effortChoiceState) and only a real level is ever sent to the CLI. It also reads as more than a level: while it is the current choice the
 // filled track, the thumb and the value label carry the `sheen` gradient (globals.css), the way Claude Code's own CLI shimmers the word.

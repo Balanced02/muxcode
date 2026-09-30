@@ -211,7 +211,12 @@ final class SourceRulesTests: XCTestCase {
                 }
       """))
     // The wait over a covered start is bounded by a monotonic clock (the final review).
-    XCTAssertTrue(text.contains("clock: { ProcessInfo.processInfo.systemUptime * 1000 })"))
+    XCTAssertTrue(text.contains("clock: { ProcessInfo.processInfo.systemUptime * 1000 },"))
+    // The fifth review: the drop's look in Finder says whether it found a gap of the very view the drag started in, fresh at every
+    // look, and a stop during that look lets go there (InputRun's `dropInOwnView`, which InputRunTests drive).
+    XCTAssertTrue(text.contains("check: { check in\n          dropInOwnView = false"))
+    XCTAssertTrue(text.contains("dropInOwnView = check.drop && !check.start && again == .ownView\n"))
+    XCTAssertTrue(text.contains("dropInOwnView: { dropInOwnView })"))
     XCTAssertFalse(try file("HelperCore/InputRun.swift").contains(".post("))
     // One `.post(`, in the one function that posts, and every call of that function after the checks.
     XCTAssertEqual(text.components(separatedBy: ".post(").count - 1, 1)
@@ -230,6 +235,35 @@ final class SourceRulesTests: XCTestCase {
     // The gate answers every Accessibility method before its handler runs (Server.swift passes the preflight to it).
     let server = try file("MuxCodeComputerHelper/Server.swift")
     XCTAssertTrue(server.contains("accessibility: Preflight.accessibilityGranted(), peerFuses: self.fuses(of: connection.peer))"))
+  }
+
+  /// A grant that came while the helper ran (TF 5.17, 2026-09-29): the launch's own Accessibility reading is taken before the server
+  /// listens, every later one through Preflight is noted, and `status` and the `tcc` event say when a relaunch is needed (HelperCore
+  /// GrantHistory, which GrantRulesTests drive) — reading the preflights only.
+  func testAGrantThatCameWhileItRanIsSaidInStatusAndTheTccEvent() throws {
+    let main = try file("MuxCodeComputerHelper/main.swift")
+    let launchReading = try XCTUnwrap(main.range(of: "_ = Preflight.accessibilityGranted()"))
+    let listens = try XCTUnwrap(main.range(of: "try server.start()"))
+    let made = try XCTUnwrap(main.range(of: "let server = Server("))
+    XCTAssertLessThan(launchReading.lowerBound, made.lowerBound)
+    XCTAssertLessThan(launchReading.lowerBound, listens.lowerBound)
+    let permissions = try file("MuxCodeComputerHelper/Permissions.swift")
+    let reading = try XCTUnwrap(permissions.range(of: "static func accessibilityGranted() -> Bool {"))
+    let body = String(permissions[reading.upperBound...].prefix(160))
+    XCTAssertTrue(body.contains("let granted = AXIsProcessTrusted()\n    Grants.note(accessibility: granted)\n    return granted"))
+    XCTAssertTrue(permissions.contains("static func relaunchForGrant() -> Bool { Grants.needsRelaunch(accessibilityNow: accessibilityGranted()) }"))
+    XCTAssertTrue(permissions.contains("if history == nil { history = GrantHistory(accessibilityAtLaunch: accessibility) } else { history?.note(accessibility: accessibility) }"))
+    XCTAssertTrue(permissions.contains("emit(now.0, now.1, Preflight.relaunchForGrant())"))
+    let server = try file("MuxCodeComputerHelper/Server.swift")
+    let status = try XCTUnwrap(server.range(of: "case \"status\":"))
+    XCTAssertTrue(String(server[status.upperBound...].prefix(700)).contains("\"relaunch\": Preflight.relaunchForGrant(),"))
+    // And the process's own history, main's evidence for asking a relaunch its gap refused again (the review of ARCHITECTURE §9.47).
+    XCTAssertTrue(String(server[status.upperBound...].prefix(900)).contains("\"deniedSinceLaunch\": Preflight.deniedSinceLaunch(),"))
+    XCTAssertTrue(permissions.contains("static func deniedSinceLaunch() -> Bool { Grants.deniedSinceLaunch() }"))
+    XCTAssertTrue(permissions.contains("return history?.deniedSinceLaunch ?? false"))
+    XCTAssertTrue(server.contains("connection.send(event(\"tcc\", [\"screenRecording\": screenRecording, \"accessibility\": accessibility, \"relaunch\": relaunch]))"))
+    // The gate reads Accessibility through Preflight on every request, so each reading counts.
+    XCTAssertTrue(server.contains("accessibility: Preflight.accessibilityGranted(), peerFuses: self.fuses(of: connection.peer)) {"))
   }
 
   /// Accessibility is asked for only by `requestPermission {kind: "accessibility"}`, the owner's click, and from one function.
@@ -253,10 +287,11 @@ final class SourceRulesTests: XCTestCase {
     let attributes = Set(text.matches(of: /kAX[A-Za-z]+Attribute/).map { String($0.output) })
     // A label: role, subrole, title, description; the focus; for a click inside an open menu, the parents and the menu bar's items;
     // and, in a browser, a web area's address (the review's finding 15: the page's, never a value typed in it); in Finder an item's
-    // place, read with its address (the final review's re-check: a view still moving under the point).
+    // place, read with its address (the final review's re-check: a view still moving under the point); a button's role description
+    // and help at a drag's start, whether it says it is dragged (the fourth review: a web page's sortable card).
     XCTAssertEqual(attributes, ["kAXRoleAttribute", "kAXSubroleAttribute", "kAXTitleAttribute", "kAXDescriptionAttribute",
                                 "kAXFocusedUIElementAttribute", "kAXParentAttribute", "kAXChildrenAttribute", "kAXURLAttribute",
-                                "kAXPositionAttribute", "kAXSizeAttribute"])
+                                "kAXPositionAttribute", "kAXSizeAttribute", "kAXRoleDescriptionAttribute", "kAXHelpAttribute"])
     XCTAssertFalse(text.contains("Action"), "AX.swift reads; only Menu.swift acts")
     // The menu item under a point is the expected app's, or nothing (failing closed), and MenuRules decides.
     XCTAssertTrue(text.contains("self.pid(of: start) == pid else { return .unreadable }"))
@@ -283,9 +318,10 @@ final class SourceRulesTests: XCTestCase {
     // Input.swift asks about the page at every look — the first and each press, drop and scroll event's — and Targets hands it on.
     let input = try file("MuxCodeComputerHelper/Input.swift")
     XCTAssertTrue(input.contains("let page = { (point: CGPoint, pid: pid_t) in AX.pageRefusal(at: point, pid: pid, policy: policy) }"))
-    XCTAssertEqual(input.components(separatedBy: "menu: AX.menuItemRefusal,").count - 1, 1)
+    // The first look, and a drag's start looked at alone before its control is read (ControlRules.startLook; the fifth review).
+    XCTAssertEqual(input.components(separatedBy: "menu: AX.menuItemRefusal,").count - 1, 2)
     XCTAssertEqual(input.components(separatedBy: "menu: check.drop ? { _, _ in .unreadable } : AX.menuItemRefusal,").count - 1, 1)
-    XCTAssertEqual(input.components(separatedBy: "page: page").count - 1, 1)
+    XCTAssertEqual(input.components(separatedBy: "page: page").count - 1, 2)
     XCTAssertTrue(input.contains("page: check.drop ? { _, _ in nil } : page,"))   // a drop reads no page: its press read both ends'
     let targets = try file("MuxCodeComputerHelper/Targets.swift")
     XCTAssertTrue(targets.contains("owner: { owner(pid: $0, policy: policy).0 }, menuItem: menuItem, page: page,"))
@@ -298,14 +334,14 @@ final class SourceRulesTests: XCTestCase {
   func testFinderItemsAreReadBeforeADoubleClickOrADrop() throws {
     let ax = try file("MuxCodeComputerHelper/AX.swift")
     XCTAssertTrue(ax.contains("return FinderRules.readPoint("))
-    XCTAssertTrue(ax.contains("return FinderRules.refusal(read, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })"))
+    XCTAssertTrue(ax.contains("return FinderRules.refusal(read, from: start, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })"))
     XCTAssertTrue(ax.contains("guard let read else { return .unreadable }"))   // nothing read is refused
     XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return .unreadable }").count - 1, 1)   // the menu's
-    XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return nil }").count - 1, 2)           // Finder's, a drag's start's
+    XCTAssertEqual(ax.components(separatedBy: "self.pid(of: start) == pid else { return nil }").count - 1, 1)           // Finder's
     let input = try file("MuxCodeComputerHelper/Input.swift")
     let targets = try XCTUnwrap(input.range(of: "if let (failure, data) = Targets.refusal("))
     let finder = try XCTUnwrap(input.range(of: "if let at = opensAt, FinderRules.applies(expect.bundleId) {"))
-    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid, knownLayout: knownLayout)\n        if let refused = AX.finderRefusal(first, policy: policy) {"))
+    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid, knownLayout: knownLayout)\n        if let refused = AX.finderRefusal(first, from: startRead, policy: policy) {"))
     // Finder and the other file managers (the final review's re-check), each read with the layout rule that fits it.
     XCTAssertTrue(input.contains("let knownLayout = FinderRules.knowsLayout(expect.bundleId)"))
     XCTAssertTrue(ax.contains("from: start, knownLayout: knownLayout,"))
@@ -314,38 +350,73 @@ final class SourceRulesTests: XCTestCase {
     let again = try XCTUnwrap(input.range(of: "let again = check.opens ? read.map {"))
     let recheck = try XCTUnwrap(input.range(of: "if let refused = Targets.refusal(points: check.points.map { points[$0] }"))
     XCTAssertLessThan(again.lowerBound, recheck.lowerBound)
-    XCTAssertTrue(input.contains("AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, knownLayout: knownLayout, policy: policy, within: Targeting.maxCheckMs / 1000)"))
+    XCTAssertTrue(input.contains("AX.finderLookAgain($0.first, at: $0.at, pid: expect.pid, knownLayout: knownLayout, policy: policy,\n                               startArea: check.drop && !check.start ? startArea : nil,\n                               heldToChrome: check.drop && !check.start ? heldToChrome : nil, within: Targeting.maxCheckMs / 1000)"))
+    // The sixth review: a drag from chrome other than the title holds its drop, once step 3c let it go, to the window's chrome under
+    // the pointer — handed to the drop's look alone, never to a second press or where the drag lets go.
+    XCTAssertTrue(input.contains("opening = first.map { (at, $0) }\n        heldToChrome = AX.finderChromeHold(first, from: startRead, policy: policy)\n"))
+    XCTAssertEqual(input.components(separatedBy: "heldToChrome").count - 1, 4)
+    XCTAssertTrue(ax.contains("return FinderRules.chromeHold(read, from: start, describe: Opening.describe, never: { policy.neverReason(bundleId: $0) })"))
     XCTAssertTrue(input.contains("guard let again, let (failure, item) = FinderRules.lookAgainRefusal(again, at: check.finderMoment) else { return nil }"))
     // The final review's re-check: the item a drag starts on is read before the first event too (after the targets, before the owner),
     // and where the drag lets go at its start is read against it.
     let start = try XCTUnwrap(input.range(of: "if let at = startsAt, FinderRules.applies(expect.bundleId) {"))
-    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid, knownLayout: knownLayout)\n        if let refused = FinderRules.startRefusal(first) {"))
+    XCTAssertTrue(input.contains("let first = AX.finderRead(at: at, pid: expect.pid, knownLayout: knownLayout, area: true)\n        if let refused = FinderRules.startRefusal(first) {"))
+    // The fourth review: the view the drag starts in (its scroll area's place) is kept, and handed to the drop's second read alone.
+    XCTAssertTrue(input.contains("startArea = first?.area"))
     XCTAssertTrue(input.contains("return reply(.failure(refused.failure), [\"item\": refused.rawValue, \"at\": \"start\"])"))
     XCTAssertTrue(input.contains("let read = check.start ? start : opening"))
-    XCTAssertLessThan(finder.lowerBound, start.lowerBound)
+    // The fourth review: the window's own chrome (its toolbar's own area, its title, a scroll bar) starts a drag, held to the window
+    // alone where it lets go — no Finder read there, which would find no item every time.
+    XCTAssertTrue(input.contains("start = first.flatMap { FinderRules.heldAtStart($0) ? (at, $0) : nil }"))
+    // The fifth review: the start is read first, and its read is handed to the drop's — a drag from the window's own chrome carries
+    // no file, and its drop on the window's chrome (a window moved along its toolbar, a knob along its bar) is no item.
+    XCTAssertTrue(input.contains("startRead = first\n"))
+    XCTAssertLessThan(start.lowerBound, finder.lowerBound)
     // Two reads a moment apart, both within the look's time, each with the item's place (the final review's re-check).
     let look = try XCTUnwrap(ax.range(of: "static func finderLookAgain("))
-    let lookBody = String(ax[look.lowerBound...].prefix(900))
-    XCTAssertTrue(lookBody.contains("let now = finderRead(at: point, pid: pid, knownLayout: knownLayout, within: seconds)\n    usleep(useconds_t(FinderRules.settleMs * 1000))"))
-    XCTAssertTrue(lookBody.contains("let after = finderRead(at: point, pid: pid, knownLayout: knownLayout, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))"))
-    XCTAssertTrue(lookBody.contains("return FinderRules.lookAgain(first: first, now: now, after: after, describe: Opening.describe,"))
+    let lookBody = String(ax[look.lowerBound...].prefix(1200))
+    XCTAssertTrue(lookBody.contains("let now = finderRead(at: point, pid: pid, knownLayout: knownLayout, area: area, within: seconds)\n    usleep(useconds_t(FinderRules.settleMs * 1000))"))
+    XCTAssertTrue(lookBody.contains("let after = finderRead(at: point, pid: pid, knownLayout: knownLayout, area: area, within: max(0, deadline - ProcessInfo.processInfo.systemUptime))"))
+    XCTAssertTrue(lookBody.contains("return FinderRules.lookAgain(first: first, now: now, after: after, startArea: startArea, heldToChrome: heldToChrome,"))
     XCTAssertTrue(ax.contains("let origin = timed(element) { readPosition($0) }"))
     XCTAssertTrue(ax.contains("let size = timed(element) { readSize($0) }"))
     XCTAssertTrue(ax.contains("read(element, kAXPositionAttribute) { raw in"))
     XCTAssertTrue(ax.contains("read(element, kAXSizeAttribute) { raw in"))
     let owner = try XCTUnwrap(input.range(of: "let idle = owner.snapshot()"))
     let post = try XCTUnwrap(input.range(of: "send: { step, release in post("))
+    XCTAssertLessThan(targets.lowerBound, start.lowerBound)
     XCTAssertLessThan(targets.lowerBound, finder.lowerBound)
     XCTAssertLessThan(finder.lowerBound, owner.lowerBound)
     XCTAssertLessThan(start.lowerBound, owner.lowerBound)
     XCTAssertLessThan(owner.lowerBound, post.lowerBound)
     // The re-check's review: in any app, a drag's start on a control that tracks the mouse is refused before the owner and any
     // event (HelperCore ControlRules walks and decides; the expected app's element only).
-    let control = try XCTUnwrap(input.range(of: "if let at = startsAt, let control = AX.startControl(at: at, pid: expect.pid) {"))
-    XCTAssertTrue(input.contains("return reply(.failure(ControlRules.failure(role: control)), [\"role\": control, \"at\": \"start\"])"))
+    let control = try XCTUnwrap(input.range(of: "if let at = startsAt, let (failure, data) = controlAtStart(at) {\n        return reply(.failure(failure), data)"))
     XCTAssertLessThan(start.lowerBound, control.lowerBound)
     XCTAssertLessThan(control.lowerBound, owner.lowerBound)
     XCTAssertTrue(ax.contains("return ControlRules.startControl("))
+    // The fourth review: the element under a drag's start may be another process's — a web page in Safari or a WKWebView app is
+    // served by WebKit's WebContent process — and is read, unless it is MuxCode's, the helper's or a never-listed app's; it used to
+    // be dropped as "no control", so the rule never applied to such a page's buttons.
+    let startRead = try XCTUnwrap(ax.range(of: "static func startControl(at point: CGPoint, pid: pid_t, peerPid: pid_t, policy: Policy) -> String? {"))
+    let startBody = String(ax[startRead.lowerBound...].prefix(700))
+    XCTAssertTrue(startBody.contains("let owner = self.pid(of: start) else { return nil }"))
+    XCTAssertTrue(startBody.contains("if owner != pid, owner == peerPid || owner == getpid() || Targets.owner(pid: owner, policy: policy).0.never != nil { return nil }"))
+    XCTAssertFalse(startBody.contains("self.pid(of: start) == pid"))
+    // The fourth review: a drag's press reads the control at its start again, first in its look (the move there can reveal one), and
+    // refuses with the same answer as step 3d.
+    let pressRead = try XCTUnwrap(input.range(of: "if check.startsDrag, let at = startsAt, let refused = controlAtStart(at) {\n            return refused"))
+    XCTAssertLessThan(pressRead.lowerBound, again.lowerBound)
+    XCTAssertLessThan(pressRead.lowerBound, recheck.lowerBound)
+    // The fifth review: both reads go through ControlRules.startLook — the window at the start looked at first (the start alone, as
+    // the shot showed it, with its menu and page), and the control read only once it is the expected app's —, and nowhere else.
+    let startLook = try XCTUnwrap(input.range(of: "let controlAtStart = { (at: CGPoint) -> (HelperFailure, [String: Any]?)? in\n        ControlRules.startLook(\n          window: {\n            Targets.refusal(points: [at], expect: InputChecks.expect(expect, for: ControlRules.startWindow), context: context, policy: policy,\n                            menu: AX.menuItemRefusal, page: page)\n          },\n          control: { AX.startControl(at: at, pid: expect.pid, peerPid: context.peerPid, policy: policy) })"))
+    XCTAssertLessThan(finder.lowerBound, startLook.lowerBound)
+    XCTAssertLessThan(startLook.lowerBound, control.lowerBound)
+    XCTAssertEqual(input.components(separatedBy: "AX.startControl(").count - 1, 1)
+    XCTAssertEqual(input.components(separatedBy: "controlAtStart(at)").count - 1, 2)
+    // The fourth review: whether a button says it is dragged is HelperCore's to decide, from its role description, help and description.
+    XCTAssertTrue(ax.contains("ControlRules.saysDragged(roleDescription: readString($0, kAXRoleDescriptionAttribute), help: readString($0, kAXHelpAttribute),"))
     XCTAssertTrue(input.contains("return reply(.failure(refused.failure), [\"item\": refused.rawValue])"))
     let server = try file("MuxCodeComputerHelper/Server.swift")
     XCTAssertTrue(server.contains("$0.count == 2 ? $0.point : nil"))
@@ -376,6 +447,21 @@ final class SourceRulesTests: XCTestCase {
     XCTAssertTrue(text.contains("reply(encode(image, p, plan: plan, windows: windows))"))
     XCTAssertTrue(try file("MuxCodeComputerHelper/Targets.swift").contains(
       "Targeting.pointsRefusal(points: points, fronts: fronts, expect: expect, context: context, windows: Windows.entries,"))
+  }
+
+  /// Which window made a picture stale (TF 5.17, 2026-09-29): a `stale` refusal carries what changed at the point (`e.data.change`,
+  /// Targeting.judge), and a shot names each window's layer, so main can tell a pop-up, a panel or a tooltip from a document window.
+  func testAStaleRefusalSaysWhatChangedAndAShotNamesItsWindowsLayers() throws {
+    let targets = try file("MuxCodeComputerHelper/Targets.swift")
+    let data = try XCTUnwrap(targets.range(of: "var data: [String: Any] = [\"hit\": Targeting.json(found.hit, owner: found.owner, name: name, context: context)]"))
+    let change = try XCTUnwrap(targets.range(of: "if let change = found.change { data[\"change\"] = change.rawValue }"))
+    XCTAssertLessThan(data.lowerBound, change.lowerBound)
+    let targeting = try file("HelperCore/Targeting.swift")
+    XCTAssertTrue(targeting.contains("if let (failure, change) = judge(at: point, hit: hit, owner: who, expect: expect, context: context, front: front) {"))
+    XCTAssertTrue(targeting.contains("judge(at: point, hit: hit, owner: owner, expect: expect, context: context, front: front)?.failure"))
+    let capture = try file("MuxCodeComputerHelper/Capture.swift")
+    XCTAssertTrue(capture.contains("return ShotWindow(id: window.windowID, bundleId: owner.bundleIdentifier, frame: window.frame, layer: window.windowLayer)"))
+    XCTAssertTrue(capture.contains("\"frame\": Geometry.json($0.frame), \"layer\": $0.layer]"))
   }
 
   /// The review's finding 6: a shot is sized by main's visual-token budget as well as its edge, and the picture captured is that size.

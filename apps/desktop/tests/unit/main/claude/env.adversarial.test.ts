@@ -32,7 +32,7 @@ describe('buildChildEnv: risk checklist', () => {
   it('the default account never gets CLAUDE_CONFIG_DIR, whatever was inherited (including "")', () => {
     for (const inherited of [selectors, { ...selectors, CLAUDE_CONFIG_DIR: '' }, { CLAUDE_CONFIG_DIR: '/Users/alex/.claude' }]) {
       const env = buildChildEnv({ HOME, USER: 'alex', PATH: '/usr/bin', ...inherited }, { configDir: null }, { extra: { TERM: 'xterm-256color' } });
-      expect(Object.keys(env).filter((k) => /^(CLAUDE|ANTHROPIC_)/.test(k)).sort()).toEqual(['CLAUDE_AGENT_SDK_CLIENT_APP', 'CLAUDE_CODE_ENTRYPOINT']);
+      expect(Object.keys(env).filter((k) => /^(CLAUDE|ANTHROPIC_)/.test(k)).sort()).toEqual(['CLAUDE_AGENT_SDK_CLIENT_APP', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS']);
     }
   });
 

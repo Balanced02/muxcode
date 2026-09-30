@@ -148,23 +148,27 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   };
   const binary: BinaryInfo = {
     path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',
-    version: '2.1.273',
+    version: '2.1.284',
     source: 'bundled',
     systemPath: `${HOME}/.local/bin/claude`,
-    systemVersion: '2.1.273',
+    systemVersion: '2.1.284',
   };
   const git: GitInstallInfo = { installed: true, version: '2.50.1', userName: 'Alex Example', userEmail: 'alex@example.com' };
 
   // ---- accounts ----------------------------------------------------------------------------------------------
-  // The CLI 2.1.273 `initialize` lineup (tests/fixtures/fake-claude.mjs returns the same); the Team profile has no Fable.
-  // Effort support as the 2.1.273 initialize reports it: low..max on default/Opus/Fable/Sonnet, none on Haiku.
+  // The fake CLI's `initialize` lineup (tests/fixtures/fake-claude.mjs returns the same): CLI 2.1.284's (TF 5.6) — Opus 5.5 on `default`
+  // and `opus` (the row 2.1.283 renamed from `opus[1m]`), Sonnet 5.5 on `sonnet`, each row naming the id it runs (`resolvedModel`) — but
+  // for Fable, which keeps 2.1.280's `claude-fable-5-1[1m]` value because many tests pin it; 2.1.284 lists `claude-fable-5-1`, and a
+  // subscriber seven older rows besides. The Team profile has no Fable here so that a model one account lacks has a screen and tests (the
+  // new-session picker's fallback, the handoff's warning); a real Team seat on 2.1.284 lists Fable and the seven older rows like a Max
+  // account (TF 5.6). Effort support as initialize reports it: low..max on default/Opus/Fable/Sonnet, none on Haiku.
   const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true };
   const models: NonNullable<Account['models']> = [
-    { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5 with 1M context · Best for everyday, complex tasks', ...effort },
-    { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5 with 1M context', ...effort },
-    { value: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks', ...effort },
-    { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 5 · Efficient for routine tasks', ...effort },
-    { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers', supportsEffort: false },
+    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks', ...effort },
+    { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5 · Best for everyday, complex tasks', ...effort },
+    { value: 'claude-fable-5-1[1m]', resolvedModel: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks', ...effort },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks', ...effort },
+    { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers', supportsEffort: false },
   ];
   const teamModels = models.filter((m) => !m.value.includes('fable'));
   const machineProfiles: Account[] = [
@@ -257,7 +261,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
     const cwd = extra.worktree?.path ?? projectPath(projectId);
     const createdAt = t0 - (minutesAgo + 30) * MIN;
     return {
-      id, projectId, title, cwd, createdAt, updatedAt: t0 - minutesAgo * MIN, model: 'opus[1m]', permissionMode: 'acceptEdits', origin: 'app',
+      id, projectId, title, cwd, createdAt, updatedAt: t0 - minutesAgo * MIN, model: 'opus', permissionMode: 'acceptEdits', origin: 'app',
       initialAccountId: accountId, segments: [segment(0, accountId, cwd, createdAt)], ...extra,
     };
   };

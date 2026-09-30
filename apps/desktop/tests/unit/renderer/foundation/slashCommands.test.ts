@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SlashCommandInfo } from '@shared/models';
 import { activeSlash, namesCommand, nativeSlashAction, rankSlashCommands } from '../../../../src/renderer/src/lib/slashCommands';
+import { FOCUS_REFUSAL } from '@shared/slashCommands';
 
 const COMMANDS: SlashCommandInfo[] = [
   { name: 'usage', description: 'Show plan usage limits', aliases: ['cost', 'stats'] },
@@ -41,7 +42,17 @@ describe('lib/slashCommands', () => {
     expect(namesCommand(COMMANDS[0]!, 'usa')).toBe(false);
   });
 
-  it('nativeSlashAction: /model, /effort, /rename and /clear run through MuxCode; only /exit is refused', () => {
+  it('rankSlashCommands never offers /focus (CLI 2.1.284) or /exit, whatever the query', () => {
+    // 2.1.284's initialize.commands lists `focus` ("Toggle focus view: just your prompt, summary, and response", TF 5.6). It would tell
+    // the model the owner reads only the final message of each turn, while MuxCode's transcript shows the whole turn.
+    const withFocus: SlashCommandInfo[] = [...COMMANDS, { name: 'focus', description: 'Toggle focus view: just your prompt, summary, and response', argumentHint: '[on|off]' },
+      { name: 'exit', description: 'Exit the REPL', aliases: ['quit'] }];
+    expect(names(rankSlashCommands(withFocus, ''))).toEqual(['berth-report', 'clear', 'code-review', 'compact', 'context', 'usage']);
+    expect(names(rankSlashCommands(withFocus, 'focu'))).toEqual([]);
+    expect(names(rankSlashCommands(withFocus, 'toggle'))).toEqual([]);   // not through its description either
+  });
+
+  it('nativeSlashAction: /model, /effort, /rename and /clear run through MuxCode; /exit and /focus are refused', () => {
     expect(nativeSlashAction('/model claude-opus-4-8')).toEqual({ kind: 'model', model: 'claude-opus-4-8' });
     // /effort yields a *choice*, not a level: the composer runs it through setEffortChoice, so a typed level turns ultracode off
     // exactly as picking that segment does, and "ultracode" is one of the entries (the CLI's own /effort lists it).
@@ -62,6 +73,10 @@ describe('lib/slashCommands', () => {
     expect(nativeSlashAction('/reset  and try again  ')).toEqual({ kind: 'clear', message: 'and try again' });
     expect(nativeSlashAction('/exit')).toMatchObject({ kind: 'refuse' });
     expect(nativeSlashAction('/quit')).toMatchObject({ kind: 'refuse' });
+    // /focus (2.1.284): refused with or without an argument, and never sent to the CLI (TF 5.6).
+    expect(nativeSlashAction('/focus')).toEqual({ kind: 'refuse', message: FOCUS_REFUSAL });
+    expect(nativeSlashAction('/focus on')).toEqual({ kind: 'refuse', message: FOCUS_REFUSAL });
+    expect(nativeSlashAction(' /FOCUS off ')).toEqual({ kind: 'refuse', message: FOCUS_REFUSAL });
     // sent to the CLI as typed
     expect(nativeSlashAction('/model')).toBeUndefined();
     expect(nativeSlashAction('/compact keep the API notes')).toBeUndefined();

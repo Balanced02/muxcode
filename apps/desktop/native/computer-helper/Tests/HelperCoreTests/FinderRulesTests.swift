@@ -336,21 +336,66 @@ final class FinderRulesTests: XCTestCase {
     var placeless = icon("file:///Users/alex/Downloads/setup.command")
     placeless[1].frame = .absent
     XCTAssertEqual(FinderRules.startRefusal(read(placeless)), .unreadable)
-    // The re-check's review: an item or a control with no address — a toolbar's button or the toolbar itself, the window's title,
-    // a tab, a sidebar row Finder names no address for, an icon with none — can't be held to anything where the drag lets go (it reads
-    // `unknown` there, every time: a take-back or a stop waited half a second over it and said it may have dropped), so it is refused
-    // before the first event, as what can't be read.
+    // The re-check's review: an item or a control with no address — a toolbar's button, a tab, a sidebar row Finder names no address
+    // for, an icon with none, a toolbar item's label — can't be held to anything where the drag lets go (it reads `unknown` there,
+    // every time: a take-back or a stop waited half a second over it and said it may have dropped), so it is refused before the first
+    // event, as what can't be read.
     let toolbarButton = [AXNode(role: button, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)]
     let sidebarRow = [AXNode(role: text, parent: .value(1)), AXNode(role: cell, parent: .value(2)), AXNode(role: row, parent: .value(3)),
                       AXNode(role: outline, parent: .value(4)), AXNode(role: scroll, parent: .value(5)), AXNode(role: window)]
-    for nodes in [toolbarButton, [AXNode(role: toolbar, parent: .value(1)), AXNode(role: window)],
-                  [AXNode(role: .value("AXStaticText"), parent: .value(1)), AXNode(role: window)],
+    let staticText = AXRead<String>.value("AXStaticText")
+    for nodes in [toolbarButton,
                   [AXNode(role: .value("AXRadioButton"), parent: .value(1)), AXNode(role: .value("AXTabGroup"), parent: .value(2)), AXNode(role: window)],
-                  sidebarRow, [AXNode(role: image, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: .value("AXList"), parent: .value(3)), AXNode(role: window)]] {
+                  sidebarRow, [AXNode(role: image, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: .value("AXList"), parent: .value(3)), AXNode(role: window)],
+                  // A toolbar item's label, and its group: may be an app the owner put there (a click on the label opens it).
+                  [AXNode(role: staticText, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: toolbar, parent: .value(3)), AXNode(role: window)],
+                  [AXNode(role: staticText, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)],
+                  [AXNode(role: group, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)],
+                  // A text in a group or a scroll area is some item's label, not the window's title (straight under the window).
+                  [AXNode(role: staticText, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: window)],
+                  [AXNode(role: staticText, parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)],
+                  // A scroll bar inside a view is no chrome of the window's.
+                  [AXNode(role: .value("AXScrollBar"), parent: .value(1)), AXNode(role: outline, parent: .value(2)), AXNode(role: window)]] {
       XCTAssertEqual(FinderRules.startRefusal(read(nodes)), .unreadable, "\(nodes.map(\.role))")
+      XCTAssertFalse(read(nodes).chrome, "\(nodes.map(\.role))")
       // …which is what the let-go would have found: never the same item.
       XCTAssertEqual(FinderRules.lookAgain(first: read(nodes), now: read(nodes), after: read(nodes), describe: describe, never: never), .unknown)
     }
+    // The fourth review: the window's own chrome outside any view carries no file — the toolbar's own area (a Finder window is dragged
+    // by it; refusing it left no drag that moves one), the title straight under the window, a scroll bar and its knob, a split view's
+    // divider, the status bar's icon-size slider. It starts, held to the window alone where it lets go (`heldAtStart`: a second read
+    // there is `unknown` every time), and a double-click there, or a drop there from a file, is still refused (a drop there from chrome
+    // goes: the fifth review, `testADragFromTheWindowsOwnChromeMayEndOnChrome`).
+    let chrome: [[AXNode]] = [
+      [AXNode(role: toolbar, parent: .value(1)), AXNode(role: window)],
+      [AXNode(role: staticText, parent: .value(1)), AXNode(role: window)],
+      [AXNode(role: .value("AXValueIndicator"), parent: .value(1)), AXNode(role: .value("AXScrollBar"), parent: .value(2)), AXNode(role: scroll, parent: .value(3)),
+       AXNode(role: .value("AXSplitGroup"), parent: .value(4)), AXNode(role: window)],
+      [AXNode(role: .value("AXScrollBar"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)],
+      [AXNode(role: .value("AXSplitter"), parent: .value(1)), AXNode(role: .value("AXSplitGroup"), parent: .value(2)), AXNode(role: window)],
+      [AXNode(role: .value("AXValueIndicator"), parent: .value(1)), AXNode(role: .value("AXSlider"), parent: .value(2)), AXNode(role: group, parent: .value(3)), AXNode(role: window)],
+    ]
+    for nodes in chrome {
+      XCTAssertTrue(read(nodes).chrome, "\(nodes.map(\.role))")
+      XCTAssertNil(FinderRules.startRefusal(read(nodes)), "\(nodes.map(\.role))")
+      XCTAssertFalse(FinderRules.heldAtStart(read(nodes)), "\(nodes.map(\.role))")
+      XCTAssertEqual(refusal(nodes), .unreadable, "a double-click there: \(nodes.map(\.role))")
+      XCTAssertEqual(FinderRules.refusal(read(nodes), from: read(icon("file:///Users/alex/Harbor/A.txt")), describe: describe, never: never),
+                     .unreadable, "a file dropped there: \(nodes.map(\.role))")
+    }
+    // Chrome under the window only: with nothing above it, or the application above it, it is not the window's.
+    XCTAssertFalse(read([AXNode(role: toolbar)]).chrome)
+    XCTAssertEqual(FinderRules.startRefusal(read([AXNode(role: toolbar, parent: .value(1)), AXNode(role: .value(FinderRules.applicationRole))])), .unreadable)
+    // In another file manager, its toolbar's own area and a scroll bar too — not what a group holds (a group is an item there).
+    func other(_ nodes: [AXNode]) -> FinderRead {
+      FinderRules.readPoint(from: 0, knownLayout: false, role: { nodes[$0].role }, url: { nodes[$0].url }, frame: { nodes[$0].frame }, parent: { nodes[$0].parent })
+    }
+    XCTAssertNil(FinderRules.startRefusal(other(chrome[0])))
+    XCTAssertNil(FinderRules.startRefusal(other(chrome[3])))
+    XCTAssertEqual(FinderRules.startRefusal(other(chrome[5])), .unreadable)
+    // What is held where it lets go: an item, a view's empty area, the window's own frame.
+    XCTAssertTrue(FinderRules.heldAtStart(read(icon("file:///Users/alex/Downloads/setup.command"))))
+    XCTAssertTrue(FinderRules.heldAtStart(read([AXNode(role: window)])))
     // Another file manager's group is an item wherever it is (its layout isn't known): refused there too.
     let cellGroup = [AXNode(role: group, parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
     XCTAssertNil(FinderRules.startRefusal(read(cellGroup)))
@@ -377,6 +422,272 @@ final class FinderRulesTests: XCTestCase {
     XCTAssertEqual(FinderRules.lookAgainRefusal(.moved, at: .letGo)?.item, FinderRules.otherItem)
     // What can't be told there is not taken for the item (at the start the drag's image may answer too): refused, and named.
     XCTAssertEqual(FinderRules.lookAgainRefusal(.unknown, at: .letGo)?.item, "unreadable")
+  }
+
+  /// The fifth review: the fourth review let a drag start on the window's own chrome, but its drop was still judged as a file's, and
+  /// the window's chrome there — the toolbar a window is moved along, the scroll bar its knob runs along, a slider's track — names no
+  /// address: `unreadable`, refused before anything moved. So "put these two Finder windows side by side", a drag along the toolbar,
+  /// was refused "couldn't read the item at that point", right after `dragStartUnreadable` told the model to start there, and so was
+  /// every knob or slider drag. Now the start is read first, and a drag from chrome, which carries no file, may end on chrome.
+  /// Anything else at a drop from the title is judged as any drop is: a press on the title may yet take the window's own folder (its
+  /// proxy icon shows under the pointer), and a drop onto an app's icon or a toolbar's button would open it. From other chrome it is
+  /// held to the window's chrome under the pointer at the drop (the sixth review: `testADragFromChromeOtherThanTheTitleFollowsIt`).
+  func testADragFromTheWindowsOwnChromeMayEndOnChrome() {
+    let describe = self.describe, never = self.never
+    let knobRole = AXRead<String>.value("AXValueIndicator"), barRole = AXRead<String>.value("AXScrollBar")
+    let sliderRole = AXRead<String>.value("AXSlider")
+    let toolbarArea = [AXNode(role: toolbar, parent: .value(1)), AXNode(role: window)]
+    let title = [AXNode(role: .value("AXStaticText"), parent: .value(1)), AXNode(role: window)]
+    let knob = [AXNode(role: knobRole, parent: .value(1)), AXNode(role: barRole, parent: .value(2)), AXNode(role: scroll, parent: .value(3)),
+                AXNode(role: window)]
+    let bar = [AXNode(role: barRole, parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
+    let sliderKnob = [AXNode(role: knobRole, parent: .value(1)), AXNode(role: sliderRole, parent: .value(2)), AXNode(role: group, parent: .value(3)),
+                      AXNode(role: window)]
+    let slider = [AXNode(role: sliderRole, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: window)]
+    let divider = [AXNode(role: .value("AXSplitter"), parent: .value(1)), AXNode(role: .value("AXSplitGroup"), parent: .value(2)), AXNode(role: window)]
+    let emptyView = [AXNode(role: .value("AXList"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
+    let toolbarButton = [AXNode(role: button, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)]
+    /// All Finder's rules say of a drag, before its first event (its start, then its drop) and at its drop (read again, `dropNow`
+    /// there then — the drop point itself when not given: what the drag pressed didn't move): nil, it goes the whole way — nothing is
+    /// read where it lets go at its start (`heldAtStart`).
+    func drag(_ from: [AXNode], _ to: [AXNode], dropNow: [AXNode]? = nil, knownLayout: Bool = true) -> String? {
+      Self.drag(from, to, dropNow: dropNow, knownLayout: knownLayout, describe: describe, never: never)
+    }
+    // A window moved sideways along its own toolbar, or by its title to a point on the toolbar; a scroll bar's knob along its bar (the
+    // knob under the pointer at the drop); the status bar's slider knob along its track; a divider to a point on itself.
+    XCTAssertNil(drag(toolbarArea, toolbarArea))
+    XCTAssertNil(drag(title, toolbarArea))
+    XCTAssertNil(drag(title, title))
+    XCTAssertNil(drag(knob, bar, dropNow: knob))
+    XCTAssertNil(drag(knob, knob))
+    XCTAssertNil(drag(sliderKnob, slider, dropNow: sliderKnob))
+    XCTAssertNil(drag(divider, divider))
+    // In another file manager, its toolbar's own area and a scroll bar too.
+    XCTAssertNil(drag(toolbarArea, toolbarArea, knownLayout: false))
+    XCTAssertNil(drag(bar, bar, knownLayout: false))
+    // It still ends where any drop may: a view's empty area, a folder, a document.
+    XCTAssertNil(drag(toolbarArea, emptyView, dropNow: toolbarArea))
+    XCTAssertNil(drag(toolbarArea, icon("file:///Users/alex/Harbor/"), dropNow: toolbarArea))
+    XCTAssertNil(drag(toolbarArea, icon("file:///Users/alex/Harbor/Report.pdf"), dropNow: toolbarArea))
+    // Anything else at a drop from the title is judged as any drop's, before anything moves: an app's icon, a program, a document a
+    // never-listed app opens, a toolbar's button (an app the owner put there opens what is dropped on it), an icon with no address.
+    // From other chrome it is held to the chrome at the drop instead (the sixth review): what the drag pressed not under the pointer
+    // then, it is taken back, with why the point would be refused.
+    XCTAssertEqual(drag(title, icon("file:///Applications/Tempo.app/")), "drop: app")
+    XCTAssertEqual(drag(title, icon("file:///Users/alex/bin/deploy.command")), "drop: program")
+    XCTAssertEqual(drag(title, icon("file:///Users/alex/Documents/Logins.vault")), "drop: never")
+    XCTAssertEqual(drag(toolbarArea, icon("file:///Users/alex/bin/deploy.command")), "drop read again: opens_item program")
+    XCTAssertEqual(drag(toolbarArea, icon("file:///Users/alex/Documents/Logins.vault")), "drop read again: opens_item never")
+    XCTAssertEqual(drag(title, toolbarButton), "drop: unreadable")
+    let iconWithNone = [AXNode(role: image, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: .value("AXList"), parent: .value(3)),
+                        AXNode(role: window)]
+    XCTAssertEqual(drag(title, iconWithNone), "drop: unreadable")
+    XCTAssertEqual(drag(knob, iconWithNone), "drop read again: opens_item unreadable")
+    // …and read again at the drop: another item come under it that is plainly there is taken back.
+    XCTAssertEqual(drag(title, toolbarArea, dropNow: icon("file:///Applications/Tempo.app/")), "drop read again: opens_item app")
+    // A file dragged onto chrome, a view's empty area dragged onto it, and a double-click there: refused, as before.
+    XCTAssertEqual(drag(icon("file:///Users/alex/Harbor/A.txt"), toolbarArea), "drop: unreadable")
+    XCTAssertEqual(drag(emptyView, bar), "drop: unreadable")
+    XCTAssertEqual(drag([AXNode(role: window)], toolbarArea), "drop: unreadable")
+    XCTAssertEqual(refusal(toolbarArea), .unreadable)
+    // Chrome that isn't the window's (a scroll bar inside a view, a toolbar under the application) is no chrome at either end.
+    let viewBar = [AXNode(role: barRole, parent: .value(1)), AXNode(role: outline, parent: .value(2)), AXNode(role: window)]
+    XCTAssertEqual(drag(title, viewBar), "drop: unreadable")
+    XCTAssertEqual(drag(toolbarArea, viewBar), "drop read again: opens_item unreadable")
+    XCTAssertEqual(drag(viewBar, toolbarArea), "start: unreadable")
+    // What can't be read at the drop is refused whatever the start (nothing of Finder's there is refused by AX.finderRefusal).
+    var cut = toolbarArea
+    cut[0].parent = .failed
+    XCTAssertEqual(drag(toolbarArea, cut), "drop: unreadable")
+    XCTAssertEqual(drag(title, cut), "drop: unreadable")
+  }
+
+  /// All Finder's rules say of a drag (`testADragFromTheWindowsOwnChromeMayEndOnChrome`, `testADragFromChromeOtherThanTheTitleFollowsIt`):
+  /// its start, its drop before the first event, and its drop read again (`dropNow`, twice the same; the drop point itself when not
+  /// given). nil: it goes; else where it stops and why (and, read again, the item named).
+  static func drag(_ from: [AXNode], _ to: [AXNode], dropNow: [AXNode]? = nil, knownLayout: Bool = true,
+                   describe: (FinderAddress) -> FinderOpening?, never: (String) -> String?) -> String? {
+    let readIt = { (nodes: [AXNode]) in
+      FinderRules.readPoint(from: 0, knownLayout: knownLayout, role: { nodes[$0].role }, url: { nodes[$0].url }, frame: { nodes[$0].frame },
+                            parent: { nodes[$0].parent })
+    }
+    let start = readIt(from), end = readIt(to)
+    if let refused = FinderRules.startRefusal(start) { return "start: \(refused.rawValue)" }
+    if let refused = FinderRules.refusal(end, from: start, describe: describe, never: never) { return "drop: \(refused.rawValue)" }
+    let held = FinderRules.chromeHold(end, from: start, describe: describe, never: never)
+    let now = readIt(dropNow ?? to)
+    let look = FinderRules.lookAgain(first: end, now: now, after: now, heldToChrome: held, describe: describe, never: never)
+    if let (failure, item) = FinderRules.lookAgainRefusal(look, at: .drop) {
+      return "drop read again: \(failure.code.rawValue)" + (item.map { " \($0)" } ?? "")
+    }
+    return nil
+  }
+
+  /// The sixth review: a drag from the window's own chrome other than its title — the toolbar's own area, a scroll bar or its knob, a
+  /// divider, a slider — carries nothing, and what it pressed moves with the pointer: the window along its toolbar, the divider with
+  /// it. Its drop point, read before the move, is not what the release will be over. But the fifth review judged every end other than
+  /// chrome as a file's drop before anything moved: a window moved sideways along its toolbar, the drag `dragStartUnreadable` tells the
+  /// model to make, ended before the move over the view switcher or the search field and was refused `unreadable`, and a sidebar
+  /// widened by its divider ended over Tempo.app's icon, `app`. Now such a drag may end anywhere a complete read found, and why a drop
+  /// there would be refused is held to the drop's look instead: the window's chrome under the pointer in both reads then (what it
+  /// pressed followed the pointer) goes; anything else — the refused item still there, nothing of Finder's, what can't be read — is
+  /// `unmoved`, taken back. A drag from the title stays judged as any drop's: a press there may take the window's own folder.
+  func testADragFromChromeOtherThanTheTitleFollowsIt() {
+    let describe = self.describe, never = self.never
+    func drag(_ from: [AXNode], _ to: [AXNode], dropNow: [AXNode]? = nil) -> String? {
+      Self.drag(from, to, dropNow: dropNow, describe: describe, never: never)
+    }
+    let toolbarArea = [AXNode(role: toolbar, parent: .value(1)), AXNode(role: window)]
+    let title = [AXNode(role: .value("AXStaticText"), parent: .value(1)), AXNode(role: window)]
+    let divider = [AXNode(role: .value("AXSplitter"), parent: .value(1)), AXNode(role: .value("AXSplitGroup"), parent: .value(2)), AXNode(role: window)]
+    let knob = [AXNode(role: .value("AXValueIndicator"), parent: .value(1)), AXNode(role: .value("AXScrollBar"), parent: .value(2)),
+                AXNode(role: scroll, parent: .value(3)), AXNode(role: window)]
+    // The toolbar's items: the view switcher's button, the search field (in its group).
+    let toolbarButton = [AXNode(role: button, parent: .value(1)), AXNode(role: toolbar, parent: .value(2)), AXNode(role: window)]
+    let searchField = [AXNode(role: text, parent: .value(1)), AXNode(role: group, parent: .value(2)), AXNode(role: toolbar, parent: .value(3)),
+                       AXNode(role: window)]
+    let sidebarRow = [AXNode(role: text, parent: .value(1)), AXNode(role: cell, parent: .value(2)), AXNode(role: row, parent: .value(3)),
+                      AXNode(role: outline, parent: .value(4)), AXNode(role: scroll, parent: .value(5)), AXNode(role: window)]
+    let tempo = icon("file:///Applications/Tempo.app/")
+    // The title is told from the rest of the chrome: straight under the window, an AXStaticText.
+    XCTAssertTrue(read(title).title)
+    XCTAssertTrue(read(title).chrome)
+    for nodes in [toolbarArea, divider, knob] {
+      XCTAssertTrue(read(nodes).chrome, "\(nodes.map(\.role))")
+      XCTAssertFalse(read(nodes).title, "\(nodes.map(\.role))")
+    }
+    XCTAssertFalse(read(searchField).title)
+    // A window moved sideways along its toolbar, the end over a toolbar button or the search field before the move; a sidebar widened
+    // by its divider, the end over an app's icon or a sidebar row; a knob past its bar over an item: the pressed chrome is under the
+    // pointer at the drop, and it goes.
+    XCTAssertNil(drag(toolbarArea, toolbarButton, dropNow: toolbarArea))
+    XCTAssertNil(drag(toolbarArea, searchField, dropNow: toolbarArea))
+    XCTAssertNil(drag(toolbarArea, tempo, dropNow: toolbarArea))
+    XCTAssertNil(drag(divider, tempo, dropNow: divider))
+    XCTAssertNil(drag(divider, sidebarRow, dropNow: divider))
+    XCTAssertNil(drag(knob, icon("file:///Users/alex/bin/deploy.command"), dropNow: knob))
+    // Nothing is refused before the first event but what can't be read.
+    for (from, to) in [(toolbarArea, toolbarButton), (toolbarArea, searchField), (divider, tempo), (divider, sidebarRow)] {
+      XCTAssertNil(FinderRules.refusal(read(to), from: read(from), describe: describe, never: never), "\(to.map(\.role))")
+    }
+    var cut = toolbarButton
+    cut[1].parent = .failed
+    XCTAssertEqual(FinderRules.refusal(read(cut), from: read(toolbarArea), describe: describe, never: never), .unreadable)
+    // What the drag pressed didn't follow the pointer — the divider at the end of its travel, the window held back, or a press that
+    // took the window's folder after all: the refused item still under the pointer, taken back and named.
+    XCTAssertEqual(drag(toolbarArea, toolbarButton), "drop read again: opens_item unreadable")
+    XCTAssertEqual(drag(toolbarArea, searchField), "drop read again: opens_item unreadable")
+    XCTAssertEqual(drag(divider, tempo), "drop read again: opens_item app")
+    XCTAssertEqual(drag(divider, sidebarRow), "drop read again: opens_item unreadable")
+    // Another item there (the view scrolled), a view's empty area, nothing of Finder's there, a read cut short, or chrome in one read
+    // alone: taken back too.
+    XCTAssertEqual(drag(divider, tempo, dropNow: icon("file:///Users/alex/Harbor/G/")), "drop read again: opens_item app")
+    let emptyView = [AXNode(role: .value("AXList"), parent: .value(1)), AXNode(role: scroll, parent: .value(2)), AXNode(role: window)]
+    XCTAssertEqual(drag(toolbarArea, toolbarButton, dropNow: emptyView), "drop read again: opens_item unreadable")
+    let held = FinderRules.chromeHold(read(tempo), from: read(divider), describe: describe, never: never)
+    XCTAssertEqual(held, .app)
+    func look(_ now: FinderRead?, _ after: FinderRead?) -> FinderLookAgain {
+      FinderRules.lookAgain(first: read(tempo), now: now, after: after, heldToChrome: held, describe: describe, never: never)
+    }
+    XCTAssertEqual(look(read(divider), read(divider)), .same)
+    XCTAssertEqual(look(nil, read(divider)), .unmoved(.app))
+    XCTAssertEqual(look(read(divider), nil), .unmoved(.app))
+    XCTAssertEqual(look(read(divider), read(tempo)), .unmoved(.app))
+    XCTAssertEqual(look(read(cut), read(divider)), .unmoved(.app))
+    // Without the hold, the same icon still there read `same`, and the drop went onto it.
+    XCTAssertEqual(FinderRules.lookAgain(first: read(tempo), now: read(tempo), after: read(tempo), describe: describe, never: never), .same)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.unmoved(.app), at: .drop)?.failure.code, .opensItem)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.unmoved(.app), at: .drop)?.item, "app")
+    // Nothing held: a drag from the title or from a file, an end on chrome, one a drop may land on anyway (a folder, a document, a
+    // view's empty area), a read that isn't complete (refused before).
+    XCTAssertNil(FinderRules.chromeHold(read(tempo), from: read(title), describe: describe, never: never))
+    XCTAssertNil(FinderRules.chromeHold(read(tempo), from: read(icon("file:///Users/alex/Harbor/A.txt")), describe: describe, never: never))
+    XCTAssertNil(FinderRules.chromeHold(read(tempo), from: nil, describe: describe, never: never))
+    XCTAssertNil(FinderRules.chromeHold(read(toolbarArea), from: read(toolbarArea), describe: describe, never: never))
+    XCTAssertNil(FinderRules.chromeHold(read(icon("file:///Users/alex/Harbor/G/")), from: read(toolbarArea), describe: describe, never: never))
+    XCTAssertNil(FinderRules.chromeHold(read(icon("file:///Users/alex/Harbor/Report.pdf")), from: read(toolbarArea), describe: describe, never: never))
+    XCTAssertNil(FinderRules.chromeHold(read(emptyView), from: read(toolbarArea), describe: describe, never: never))
+    XCTAssertNil(FinderRules.chromeHold(read(cut), from: read(toolbarArea), describe: describe, never: never))
+    // A drag from the title is judged as any drop's, before anything moves: a press there may take the window's own folder.
+    XCTAssertEqual(drag(title, tempo, dropNow: toolbarArea), "drop: app")
+    XCTAssertEqual(drag(title, toolbarButton, dropNow: toolbarArea), "drop: unreadable")
+    XCTAssertEqual(drag(title, searchField, dropNow: toolbarArea), "drop: unreadable")
+    XCTAssertEqual(drag(title, sidebarRow, dropNow: title), "drop: unreadable")
+    // A file dragged there is judged as any drop's too.
+    XCTAssertEqual(drag(icon("file:///Users/alex/Harbor/A.txt"), tempo), "drop: app")
+    XCTAssertEqual(drag(icon("file:///Users/alex/Harbor/A.txt"), toolbarButton), "drop: unreadable")
+  }
+
+  /// The fourth review: the re-check's review took a drop back when no item was where its first read found one — aimed at another
+  /// folder, the drop would move the file into the folder shown. That caught the commonest Finder drag too: A.txt onto folder G in
+  /// the same window, where the approach set off the autoscroll and a gap between icons came under the drop point. Dropped there, the
+  /// file stays in the folder it is in; taken back, it was let go where it started, where the same autoscroll had brought another
+  /// icon, and after half a second over it (a folder spring-loads) released into it anyway. So the start's read names the scroll area
+  /// holding it (`area`: a view's place, which its own scrolling doesn't move), the drop's second reads name theirs, and no item in
+  /// that very scroll area is `ownView`: the drop goes. Another view's empty area — another window, another column — is still
+  /// taken back.
+  func testADropOntoTheEmptyAreaOfTheViewTheDragStartedInGoes() {
+    let describe = self.describe, never = self.never
+    let place = CGRect(x: 20, y: 60, width: 700, height: 480), column = CGRect(x: 240, y: 60, width: 220, height: 480)
+    /// An icon in icon view, and a view's empty area, in a scroll area at `at`.
+    func icon(_ url: String, in at: CGRect = place) -> [AXNode] {
+      [AXNode(role: image, parent: .value(1)), AXNode(role: group, url: .value(url), parent: .value(2)),
+       AXNode(role: .value("AXList"), parent: .value(3)), AXNode(role: scroll, parent: .value(4), frame: .value(at)), AXNode(role: window)]
+    }
+    func empty(in at: CGRect = place) -> [AXNode] {
+      [AXNode(role: .value("AXList"), parent: .value(1), frame: .value(CGRect(x: 20, y: -300, width: 700, height: 1400))),
+       AXNode(role: scroll, parent: .value(2), frame: .value(at)), AXNode(role: window)]
+    }
+    func read(_ nodes: [AXNode], area: Bool = true) -> FinderRead {
+      FinderRules.readPoint(from: 0, area: area, role: { nodes[$0].role }, url: { nodes[$0].url }, frame: { nodes[$0].frame }, parent: { nodes[$0].parent })
+    }
+    // The start's read walks on past the address to the scroll area; a view's empty area passes it anyway. The view inside it moves
+    // as it scrolls (its own frame), the scroll area doesn't. Not asked, nothing.
+    let file = icon("file:///Users/alex/Harbor/A.txt"), folder = icon("file:///Users/alex/Harbor/G/")
+    XCTAssertEqual(read(file).area, place)
+    XCTAssertEqual(read(file).url, "file:///Users/alex/Harbor/A.txt")
+    XCTAssertEqual(read(empty()).area, place)
+    XCTAssertNil(read(file, area: false).area)
+    XCTAssertNil(self.read(file).area)
+    // A read of its place that fails leaves it unknown, and the read as it is.
+    var placeless = file
+    placeless[3].frame = .failed
+    XCTAssertNil(read(placeless).area)
+    XCTAssertTrue(read(placeless).complete)
+    XCTAssertNil(read([AXNode(role: image, parent: .value(1)), AXNode(role: group, url: .value("file:///Users/alex/Harbor/A.txt"), parent: .value(2)), AXNode(role: window)]).area)
+    func drop(_ now: [AXNode], startArea: CGRect?) -> FinderLookAgain {
+      FinderRules.lookAgain(first: read(folder), now: read(now), after: read(now), startArea: startArea, describe: describe, never: never)
+    }
+    // Aimed at folder G, a gap of the start's own view under the drop point now: it goes.
+    let start = read(file).area
+    XCTAssertEqual(drop(empty(), startArea: start), .ownView)
+    XCTAssertNil(FinderRules.lookAgainRefusal(.ownView, at: .drop))
+    // Another view's empty area (another column, another window), or no start's view known: taken back as before.
+    XCTAssertEqual(drop(empty(in: column), startArea: start), .noItem)
+    XCTAssertEqual(drop(empty(), startArea: nil), .noItem)
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.noItem, at: .drop)?.failure.code, .stale)
+    // The two reads a moment apart must both be in it.
+    XCTAssertEqual(FinderRules.lookAgain(first: read(folder), now: read(empty(in: column)), after: read(empty()), startArea: start,
+                                         describe: describe, never: never), .noItem)
+    // Another item there is still another item; the very item still the same.
+    XCTAssertEqual(drop(icon("file:///Users/alex/Harbor/Tools.app/"), startArea: start), .changed(.app))
+    XCTAssertEqual(drop(folder, startArea: start), .same)
+    // The sixth review: a drop aimed at a gap of the start's own view (no item there before the move either, read without its scroll
+    // area as step 3c reads it), still a gap of it: `ownView` too — it goes as before, and a stop during that look lets go there
+    // (InputRunTests). A gap of another view, or no start's view known, is `same`, as before.
+    let gap = read(empty(), area: false)
+    func aimedAtGap(_ now: [AXNode], startArea: CGRect?) -> FinderLookAgain {
+      FinderRules.lookAgain(first: gap, now: read(now), after: read(now), startArea: startArea, describe: describe, never: never)
+    }
+    XCTAssertEqual(aimedAtGap(empty(), startArea: start), .ownView)
+    XCTAssertEqual(aimedAtGap(empty(in: column), startArea: start), .same)
+    XCTAssertEqual(aimedAtGap(empty(), startArea: nil), .same)
+    XCTAssertEqual(FinderRules.lookAgain(first: gap, now: read(empty(in: column)), after: read(empty()), startArea: start,
+                                         describe: describe, never: never), .same, "both reads must be in it")
+    XCTAssertEqual(aimedAtGap(icon("file:///Users/alex/Harbor/Tools.app/"), startArea: start), .changed(.app))
+    // Never anywhere else: a second press, or where a drag lets go, takes it as no item.
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.ownView, at: .secondPress)?.item, "unreadable")
+    XCTAssertEqual(FinderRules.lookAgainRefusal(.ownView, at: .letGo)?.item, FinderRules.otherItem)
   }
 
   /// The final review's re-check: one read right before the second press can't tell a view still moving from a settled one — the

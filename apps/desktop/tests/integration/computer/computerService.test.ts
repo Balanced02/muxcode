@@ -196,6 +196,23 @@ describe('the inspector watch', () => {
     expect(h.requests('hello')).toHaveLength(1);
   });
 
+  it('a grant landing while the inspector turns computer control off relaunches nothing: the helper being stopped stays stopped', async () => {
+    const world = { build: 'release' as const, grantsAtLaunch: true, delay: { quit: 800 } };
+    h.setWorld({ ...world, tcc: { screenRecording: 'granted', accessibility: 'denied' } });
+    let url: string | undefined;
+    const lines: string[] = [];
+    const s = service({ selection: releaseTarget, client: releaseClient, inspectorUrl: () => url, notice: vi.fn(), log: (l) => lines.push(l) });
+    expect((await s.startHelper()).helper.phase).toBe('ready');
+    url = 'ws://127.0.0.1:9229/0f0f';
+    await waitFor(() => s.getState().helper.phase === 'error' && h.requests('quit').length === 1, 'computer control off, the helper told to quit', 3_000);
+    // The helper, answering its `quit` late, hears the grant: its tcc event says relaunch.
+    h.setWorld({ ...world, tcc: { screenRecording: 'granted', accessibility: 'granted' } });
+    await new Promise((r) => setTimeout(r, 1_200));
+    expect(lines.filter((l) => /relaunching it/.test(l))).toEqual([]);
+    expect(h.requests('hello')).toHaveLength(1);
+    expect(s.getState().helper).toMatchObject({ phase: 'error', error: INSPECTOR_OPENED_NOTICE });
+  });
+
   it('leaves the fake and the dev helper alone, which E2E drives through the inspector', async () => {
     const s = service({ inspectorUrl: () => 'ws://127.0.0.1:9229/0f0f' });
     await s.startHelper();

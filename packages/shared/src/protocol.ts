@@ -1,4 +1,4 @@
-// Wire frame types (subset) for the stream-json control protocol spoken by CLI 2.1.273 (TF 5.6),
+// Wire frame types (subset) for the stream-json control protocol spoken by CLI 2.1.273, re-verified on the pinned 2.1.284 (TF 5.6),
 // plus the `get_usage` response (TF 4.3). Pure TS: SDK types are imported with `import type` only
 // (ARCHITECTURE §0 rule 5), so nothing from the SDK is bundled.
 //
@@ -20,6 +20,7 @@ import type {
   SDKRateLimitEvent,
   SDKRateLimitInfo,
   SDKResultMessage,
+  SDKSettingsParseError,
   SDKSystemMessage,
   SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
@@ -181,9 +182,22 @@ export type HostControlRequest =
   | { subtype: 'apply_flag_settings'; settings: { effortLevel?: string | null; [key: string]: unknown } }
   | { subtype: 'get_settings' };
 
-/** `get_settings` response subset (2.1.273: `{ effective, sources, applied: { model, effort, advisor, ultracode }, errors? }`). */
+/**
+ * `get_settings` response subset (`{ effective, sources, applied, errors? }`; TF 5.6, 5.10). On 2.1.284 `applied` is `{ model, effort,
+ * advisor, ultracode, ultracodeRequested, ultracodeAvailable }`: `ultracode` is whether ultracode is in effect, `ultracodeRequested`
+ * whether the session asked for it (the flag, or `/effort ultracode`) whatever it could do with that, and `ultracodeAvailable` whether it
+ * can take effect at all (workflows on and a model that supports it). The last two are new in 2.1.284 and none of the three is in sdk.d.ts.
+ * `errors` (2.1.280 and 2.1.284; absent when every file loaded, never `null`: TF 5.6) lists the settings files the CLI SKIPPED WHOLE,
+ * each with the key path that failed ('' = the file itself: bad JSON, comments, not an object); the file is then missing from `sources`.
+ * Nothing else reports it. Read leniently all the same (claude/settingsErrors.ts takes anything that is not an array as none).
+ */
 export interface GetSettingsResponse {
-  applied?: { model?: string; effort?: string | null; [key: string]: unknown };
+  applied?: {
+    model?: string; effort?: string | null;
+    ultracode?: boolean; ultracodeRequested?: boolean; ultracodeAvailable?: boolean;
+    [key: string]: unknown;
+  };
+  errors?: SDKSettingsParseError[];
   [key: string]: unknown;
 }
 
@@ -191,7 +205,7 @@ export interface GetSettingsResponse {
 export interface InitializeResponse {
   account?: { email?: string; organization?: string; subscriptionType?: string; apiProvider?: string; [key: string]: unknown };
   models?: {
-    value: string; displayName?: string; description?: string;
+    value: string; resolvedModel?: string; displayName?: string; description?: string;
     supportsEffort?: boolean; supportedEffortLevels?: string[]; supportsAdaptiveThinking?: boolean;   // absent on models without effort (Haiku)
     [key: string]: unknown;
   }[];
@@ -252,5 +266,7 @@ export interface SystemInitFrame {
   apiKeySource?: string;
   memory_paths?: { auto?: string; [key: string]: unknown };
   effort?: string | null;          // the level the next request sends; absent on stream-json hosts in 2.1.273 (get_settings has it)
+  /** 2.1.284: 'default' | 'focus' (the model is told the user sees only each turn's final message). MuxCode refuses /focus (§6), so 'default'. */
+  view_mode?: string;
   [key: string]: unknown;
 }

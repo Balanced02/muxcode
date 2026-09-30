@@ -71,6 +71,8 @@ import type { ActivityLog } from '../activity/ActivityLog';
 import { ClaudeProcess, ControlRequestError } from '../claude/ClaudeProcess';
 import { commandsFromList, modelsFromList } from '../claude/probe';
 import { stderrForUi } from '../claude/stderrForUi';
+import { settingsErrorsOf, settingsSkippedNotes } from '../claude/settingsErrors';
+import { startupFailureMessage, startupFailureOf, type StartupFailure } from '../claude/startupFailure';
 import { sessionArgs } from '../claude/args';
 import { buildChildEnv } from '../env/childEnv';
 import { listMcpServers, mergeLiveMcpStatus } from '../accounts/mcp';
@@ -254,7 +256,10 @@ export const BROWSER_UNKNOWN_TOOL_MESSAGE = 'That is not one of MuxCode\'s agent
 const BROWSER_TOOL_TIMEOUT_MS = 120_000;
 /** list_connected_browsers opens the bridge and waits up to 10 s for an extension (TF 5.13). */
 const CHROME_CHECK_TIMEOUT_MS = 30_000;
-/** Warn notice when apply_flag_settings rejects ultracode: needs workflows enabled AND an xhigh-capable model (shared/effort.ts supportsUltracode). */
+/**
+ * Warn notice when ultracode cannot run on the session (get_settings `applied.ultracodeAvailable: false`, TF 5.10): it needs workflows
+ * enabled AND a model that supports it, which is an xhigh-capable one (shared/effort.ts supportsUltracode).
+ */
 export const ULTRACODE_UNAVAILABLE_NOTE = 'Ultracode needs workflows enabled and an xhigh-capable model on this account';
 
 type LimitItem = Extract<ChatItem, { kind: 'limit' }>;
@@ -267,7 +272,11 @@ function isPermissionModeRejection(msg: string): boolean {
   return /cannot set permission mode/i.test(msg) || /not supported in restricted mode/i.test(msg);
 }
 
-/** The CLI's ultracode-unavailable rejection (SDK code `ultracode_unavailable`, text "ultracode is not available"): revert + warn. */
+/**
+ * An ultracode-unavailable rejection (code `ultracode_unavailable`, text "ultracode is not available"): revert + warn. Kept as a lenient
+ * fallback: the 2.1.280 and 2.1.284 binaries send it only from the Remote Control bridge, and over stream-json answer success and report
+ * `applied.ultracodeAvailable: false` instead (TF 5.10), which syncUltracode reads first.
+ */
 function isUltracodeUnavailable(msg: string): boolean {
   return /ultracode is not available/i.test(msg) || /ultracode_unavailable/i.test(msg);
 }
@@ -316,6 +325,10 @@ interface Live {
   lastEventBlock?: LimitBlock;
   /** uuid of the current turn's API error assistant frame (the limit item id, same as its JSONL record). */
   lastErrorUuid?: string;
+  /** The start-up failure this process reported before it exited (TF 5.15; buildChildEnv asks for it): the start's error says it. */
+  startupFailure?: StartupFailure;
+  /** `${file}\n${path}` of every skipped settings file already noted in this conversation's transcript (noteSkippedSettings). */
+  settingsWarned?: Set<string>;
   /** First result of a continuation: record its cache creation tokens (TF 3.4 prompt cache). */
   pendingCost?: { segmentId: string };
   denied: Set<string>;
@@ -355,6 +368,12 @@ interface Live {
   launchedPermissionMode?: PermissionMode;
   /** A respawn deferred to the next idle boundary (bypass gate on/off): run by maybeRunPendingRespawn, never mid-turn. */
   pendingRespawn?: { note: string };
+  /**
+   * The current process runs the owner's settings-file ultracode paired with xhigh by MuxCode, or found at xhigh already
+   * (alignSettingsUltracode), which stored nothing: a model change re-clamps that xhigh, not Conversation.effort (syncEffort). Cleared by
+   * an explicit effort or ultracode pick and by the next start (which pairs again if the file still asks for it).
+   */
+  settingsUltracode?: boolean;
   /** The in-flight respawn (stop + resume with new launch flags); guards against overlapping respawns. */
   respawning?: Promise<void>;
   /** Messages sent while a turn ran, held until it ends (§5.8 message queue); mirrored to state.queuedMessages. */
@@ -790,9 +809,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.o.store.updateConversation(conversationId, { model: value });
     if (live) {
       live.state.model = value;
-      // The requested effort is re-clamped to the new model and sent when that changes what the process runs; the CLI's applied level
-      // is read back either way (it downgrades per model). A failure there leaves the model change in place.
-      await this.syncEffort(live, this.conv(conversationId).effort).catch((e) => console.warn('[SessionManager] effort after set_model failed', errorMessage(e)));
+      // The CLI's applied level and ultracode are read first (the level downgrades per model, and ultracode follows the model by itself,
+      // TF 5.10); then the requested effort is re-clamped to the new model and sent when that changes what the process runs, or ultracode
+      // is paired when the settings file or the conversation wants it and the model can run it. A failure there leaves the model change
+      // in place.
+      await this.syncEffort(live, this.conv(conversationId).effort, { model: true }).catch((e) => console.warn('[SessionManager] effort after set_model failed', errorMessage(e)));
       // The context window follows the model (a [1m] model has a larger one): re-read it from a live process, else it is unknown until the
       // next turn rather than the previous model's.
       if (this.procAlive(live)) {
@@ -848,8 +869,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * nothing), then `get_settings` reads back `applied.effort` into live.effort.applied (org caps, model downgrades), and session.state
    * is emitted.
    *
-   * A level other than 'xhigh' also turns session ultracode off in the CLI (TF 5.10), so syncEffort clears Conversation.ultracode with
-   * it: a caller that sets only the effort (this channel, or the phone through it) cannot leave a stored ultracode the CLI has dropped.
+   * A level that moves the session off xhigh also turns session ultracode off in the CLI (TF 5.10), so syncEffort clears
+   * Conversation.ultracode with it: a caller that sets only the effort (this channel, or the phone through it) cannot leave a stored
+   * ultracode the CLI has dropped.
    */
   async setEffort(conversationId: string, effort: EffortLevel | null): Promise<void> {
     if (effort !== null && !isEffortLevel(effort)) throw new Error(`Unknown effort level: ${String(effort)}`);
@@ -863,8 +885,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /**
    * conversations.setUltracode (additive; mirrors setEffort): stores Conversation.ultracode (session ultracode = xhigh effort +
    * standing workflow orchestration; re-applied on every spawn). A live process is brought in line via `syncUltracode({ force })`:
-   * `apply_flag_settings { settings: { ultracode } }` applies it (true = on; null = off keeping the current effort, per the SDK), and a
-   * "ultracode is not available" rejection reverts the stored value with a warn notice. session.state is emitted.
+   * on is `apply_flag_settings { settings: { ultracode: true, effortLevel: 'xhigh' } }` (and the stored level becomes xhigh), off is
+   * `{ ultracode: null }` (keeping the current effort, per the SDK); a session that cannot run it (get_settings
+   * `applied.ultracodeAvailable: false`, or an "ultracode is not available" rejection) reverts the stored value with a warn notice.
+   * session.state is emitted.
    */
   async setUltracode(conversationId: string, on: boolean): Promise<void> {
     const prev = this.conv(conversationId).ultracode === true;
@@ -873,8 +897,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const live = this.lives.get(conversationId);
     if (live) {
       try {
-        // syncUltracode reverts the store itself on the "ultracode is not available" rejection; on any OTHER (unexpected) error it
-        // rethrows, so undo the optimistic store write here to keep it in step with the live process.
+        // syncUltracode reverts the store itself when the session cannot run ultracode; on any OTHER (unexpected) error it rethrows,
+        // so undo the optimistic store write here to keep it in step with the live process.
         await this.syncUltracode(live, next, { force: true });
       } catch (e) {
         this.o.store.updateConversation(conversationId, { ultracode: prev });
@@ -1680,7 +1704,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const regenerate = this.o.regenerate ?? regenerateWithClaude;
     try {
       const pkg = await regenerate({
-        binary: binary.path, account: { configDir: to.configDir }, baseEnv: { ...this.o.baseEnv(), HOME: this.o.home }, cwd: conv.cwd,
+        binary: binary.path, binarySource: binary.source, account: { configDir: to.configDir }, baseEnv: { ...this.o.baseEnv(), HOME: this.o.home }, cwd: conv.cwd,
         package: local, excerpt: transcriptExcerpt(items), now: this.now,
       });
       this.o.activity.add({ kind: 'handoff_summarised', text: 'Summarised session for handoff', projectId: conv.projectId, conversationId, accountId: to.id });
@@ -1761,8 +1785,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       // Nothing on disk to fork (the session never ran): continue as a clean session.
       const effective: HandoffMode = mode === 'full_history' && !sourceTranscript ? 'clean' : mode;
       const sourceModel = conv.model ?? live.state.model ?? (sourceTranscript ? (await readTailInfo(sourceTranscript)).model : undefined);
-      // A model the target's CLI model list lacks (e.g. Fable on a Team seat) is not forced on it: the target's default model runs
-      // (SwitchPreview.modelAvailable false, the handoff screen says so).
+      // A model the target's CLI model list lacks (e.g. Fable on an account that does not list it) is not forced on it: the target's default
+      // model runs (SwitchPreview.modelAvailable false, the handoff screen says so).
       const dropModel = modelOffered(to, sourceModel) === false;
       const model = dropModel ? undefined : sourceModel;
       // The requested effort, clamped to what the model accepts on the TARGET (SwitchPreview.effort warns when that lowers it). The
@@ -3306,6 +3330,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.authFailed = false;
     live.lastEventBlock = undefined;
     live.lastErrorUuid = undefined;
+    live.startupFailure = undefined;
     live.mcpInit = undefined;
     live.memoryProjectDir = undefined;
     live.newSegment = false;
@@ -3353,7 +3378,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         }
       } catch (e) {
         // A switch `stop` cancelled while its target started (that stop killed it) reports the cancellation, not the kill.
-        throw new Error(live.switching && live.switchAborted ? SWITCH_CANCELLED_MESSAGE : this.startFailure(proc, e, env));
+        throw new Error(live.switching && live.switchAborted ? SWITCH_CANCELLED_MESSAGE : this.startFailure(live, proc, e, env));
       }
       // Nothing awaits from here until the segment is recorded. A switch cancelled meanwhile, or a conversation removed with its
       // project, must not leave the started process running with nobody to stop it (it would hold the lock and the account, §0 rule 6).
@@ -3400,6 +3425,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // non-force syncUltracode below detects on !== prev and actually re-applies the persisted Conversation.ultracode over the control
     // protocol — otherwise a warm respawn (bypass respawn, continueOn, in-process resume) carries a stale requested:true and skips it.
     live.state.ultracode = { requested: false };
+    live.settingsUltracode = false;   // this process has not been paired yet (alignSettingsUltracode below)
     this.loadMcpBase(live, plan.account, plan.cwd);
     this.emitState(live);
     // Order model -> effort -> ultracode: model + effort ride the launch argv; ultracode has no CLI flag, so re-apply the persisted
@@ -3407,7 +3433,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const ultracode = this.o.store.getConversation(live.id)?.ultracode;
     this.readAppliedEffort(live, proc).then((changed) => {
       if (changed && !this.disposed && live.proc === proc) this.emitState(live, { summaries: false });
-    }, () => undefined).then(() => this.syncUltracode(live, ultracode)).then(() => {
+    }, () => undefined).then(() => this.syncUltracode(live, ultracode)).then(() => this.alignSettingsUltracode(live, proc)).then(() => {
       if (!this.disposed && live.proc === proc) this.emitState(live, { summaries: false });
     }, (e) => { if (!this.disposed) console.warn('[SessionManager] ultracode on spawn failed', errorMessage(e)); });
     return proc;
@@ -3419,27 +3445,82 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * differs from what it was sent (`force`: always; a rejection propagates), then get_settings reads back live.effort.applied. Without a
    * process only `requested` changes (applied is unknown until the next start). Does not emit.
    *
-   * The CLI couples the two flags (TF 5.10): an applied `effortLevel` other than 'xhigh' — `null`, the model's default, included — turns
-   * session ultracode OFF. Both pickers send ultracode off first (the ordered pick, §5.8), but `conversations:setEffort` is a channel of
-   * its own (and a REMOTE.md `allow` entry), so a bare call has to let the CLI's truth win here: the applied flag is read back beside the
-   * applied level, and an explicit pick (`force`) also clears the stored preference, or the next spawn would quietly bring ultracode back.
-   * A level re-clamped by `setModel` leaves that preference alone (it is the model that cannot run it, not a choice the owner made).
+   * The CLI couples the two flags (TF 5.10): on 2.1.284 an `effortLevel` sent without an `ultracode` key that MOVES the session's level
+   * — `null`, the model's default, included — turns session ultracode OFF, and one naming the level the session already has leaves it.
+   * MuxCode only ever turns ultracode on together with 'xhigh' (syncUltracode, alignSettingsUltracode), so while it is on the level is
+   * xhigh and "moves" is "anything but 'xhigh'". Both pickers send ultracode off first (the ordered pick, §5.8), but `conversations:setEffort`
+   * is a channel of its own (and a REMOTE.md `allow` entry), and a client that plans by Conversation.ultracode, which the owner's
+   * settings never set, sends no ultracode-off step — so a bare call has to let the CLI's truth win here. Whenever ultracode may be on — MuxCode sent it, the
+   * conversation wants it, or the last readback said the CLI has it (the owner's settings turn it on by themselves) — the applied flag is
+   * read back beside the applied level, and an explicit pick (`force`) also clears the stored preference, or the next spawn would quietly
+   * bring ultracode back. A level re-clamped by `setModel` leaves that preference alone (it is the model that cannot run it, not a choice
+   * the owner made). Ultracode from the settings file is the file's: the next start turns it on again (alignSettingsUltracode).
+   *
+   * While this process runs the settings file's ultracode paired with xhigh (`live.settingsUltracode`), a model change re-clamps that
+   * pairing's 'xhigh', not `requested`: the pairing stored no level, so Conversation.effort (null) would otherwise be sent as a bare
+   * `{ effortLevel: null }` that moves the level and turns ultracode off (TF 5.10) — the owner changed only the model. So a model that
+   * still takes xhigh gets nothing (`set_model` keeps the session's level and ultracode flag: TF 5.10's set_model rows), one that does not
+   * gets its clamped level (ultracode off for now, as above), and a later model that takes xhigh again is paired again with `{ ultracode:
+   * true, effortLevel: 'xhigh' }`. An explicit pick (`force`) ends the pairing. The conversation's own ultracode (Conversation.ultracode,
+   * which only an explicit pick sets or clears) is held the same way across a model change: the first model that can run it — get_settings
+   * says `ultracodeAvailable` — gets the pair too, not a bare `{ effortLevel: 'xhigh' }` that moves the level and leaves it off.
+   *
+   * `model`: the model just changed (setModel). Since `set_model` keeps the flag while `applied.ultracode` is the flag AND the new model's
+   * availability (TF 5.10), the model alone can turn the settings file's ultracode on (Haiku to Sonnet 5.5, at the session's own level) or
+   * off (to Haiku) with no level sent. So get_settings is read FIRST, before any level goes out: ultracode the CLI now runs that MuxCode did
+   * not send is paired as a spawn pairs it (alignSettingsUltracode) and nothing else is sent — the conversation's own level, re-clamped and
+   * sent bare, would move the level and turn it off before anything could pair it (a Haiku start with a stored 'high' or 'xhigh'), where a
+   * start on the new model runs xhigh + ultracode. That read is the readback when nothing is sent.
    */
-  private async syncEffort(live: Live, requested: EffortLevel | null | undefined, o: { force?: boolean } = {}): Promise<void> {
+  private async syncEffort(live: Live, requested: EffortLevel | null | undefined, o: { force?: boolean; model?: boolean } = {}): Promise<void> {
     const conv = this.o.store.getConversation(live.id);
     const accountId = live.segment?.accountId ?? live.state.accountId;
     const account = this.o.accounts().find((a) => a.id === accountId);
-    const level = effortForModel(requested, account?.models, live.state.model ?? conv?.model);
     const proc = live.proc;
+    const modelChange = o.model === true && !o.force;
+    if (o.force || !proc || proc.exited) live.settingsUltracode = false;
     if (!proc || proc.exited) {
-      live.state.effort = { requested: level };
+      live.state.effort = { requested: effortForModel(requested, account?.models, live.state.model ?? conv?.model) };
       return;
+    }
+    let available = true;
+    if (modelChange) {
+      const r = await this.getSettings(live, proc);
+      if (live.proc !== proc) return;
+      if (r) {
+        this.setAppliedEffort(live, r);
+        this.setAppliedUltracode(live, r);
+        available = !(isObject(r.applied) && r.applied.ultracodeAvailable === false);
+      }
+      if (!live.state.ultracode?.requested && live.state.ultracode?.applied === true) {
+        await this.alignSettingsUltracode(live, proc);
+        return;
+      }
+    }
+    const paired = live.settingsUltracode === true || (modelChange && available && conv?.ultracode === true);
+    const level = effortForModel(paired ? 'xhigh' : requested, account?.models, live.state.model ?? conv?.model);
+    // Only a model change can be paired (`force` cleared the mark and leaves the conversation's ultracode to the pick), so the state read
+    // just above says whether the CLI runs the pairing already.
+    if (paired && level === 'xhigh' && (level !== (live.state.effort?.requested ?? null) || live.state.ultracode?.applied !== true)) {
+      try {
+        await proc.request('apply_flag_settings', { settings: { ultracode: true, effortLevel: 'xhigh' } }, CONTROL_TIMEOUT_MS);
+        if (live.proc !== proc) return;
+        live.state.ultracode = { ...live.state.ultracode, requested: true };   // the applied state is read again below
+        live.state.effort = { requested: 'xhigh' };
+        await this.readAppliedUltracode(live, proc, { effort: true });
+        return;
+      } catch (e) {
+        // A CLI that refuses ultracode outright ("ultracode is not available", the Remote Control bridge's reply) applied nothing: the
+        // level goes out alone below, as it did before the pair, and the preference waits, as on a spawn (ultracodeUnavailable).
+        if (live.proc !== proc || !(e instanceof ControlRequestError && e.kind === 'error' && isUltracodeUnavailable(errorMessage(e)))) throw e;
+        live.state.ultracode = { ...live.state.ultracode, requested: conv?.ultracode === true, applied: false };
+      }
     }
     // Only a request that was actually sent while ultracode was on can have turned it off: otherwise the readback below stays a plain
     // applied-level read and costs nothing extra.
     let ultracode = false;
     if (o.force || level !== (live.state.effort?.requested ?? null)) {
-      ultracode = (live.state.ultracode?.requested ?? false) || conv?.ultracode === true;
+      ultracode = (live.state.ultracode?.requested ?? false) || conv?.ultracode === true || live.state.ultracode?.applied === true;
       await proc.request('apply_flag_settings', { settings: { effortLevel: level } }, CONTROL_TIMEOUT_MS);
       if (live.proc !== proc) return;
       live.state.effort = { requested: level };   // the applied level is read again below
@@ -3447,11 +3528,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         live.state.ultracode = { ...live.state.ultracode, requested: false };   // the applied flag is read again below
         // Only an explicit effort pick (`force`) replaces the session's standing ultracode preference. A level re-clamped because the
         // MODEL changed keeps it: the CLI has turned ultracode off for this process and the readback says so, while the preference
-        // waits for the next start — the same rule a spawn onto an account that cannot run ultracode already follows (§5.8).
+        // waits for a model that can run it (paired above) or the next start — the same rule a spawn onto an account that cannot run
+        // ultracode already follows (§5.8).
         if (o.force && conv?.ultracode) this.o.store.updateConversation(live.id, { ultracode: false });
       }
+    } else if (modelChange) {
+      return;   // nothing sent: the read above is this change's readback
     }
-    await this.readAppliedEffort(live, proc, { ultracode });
+    await this.readAppliedEffort(live, proc, { ultracode: ultracode || modelChange });
   }
 
   /**
@@ -3460,13 +3544,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * so the pair costs one round-trip and not two.
    */
   private async readAppliedEffort(live: Live, proc: ClaudeProcess, o: { ultracode?: boolean } = {}): Promise<boolean> {
-    let r: GetSettingsResponse | undefined;
-    try {
-      r = await proc.request<GetSettingsResponse>('get_settings', {}, CONTROL_TIMEOUT_MS);
-    } catch {
-      return false;
-    }
-    if (live.proc !== proc || !isObject(r)) return false;
+    const r = await this.getSettings(live, proc);
+    if (live.proc !== proc || !r) return false;
     const changed = o.ultracode ? this.setAppliedUltracode(live, r) : false;
     return this.setAppliedEffort(live, r) || changed;
   }
@@ -3481,37 +3560,45 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
-   * Brings a live entry's session ultracode in line with `requested` (Conversation.ultracode). A live process gets
-   * `apply_flag_settings { settings: { ultracode } }` (true = on; null = off keeping the current effort, per the SDK) when the state
-   * changes (`force`: always). A control_response "ultracode is not available" rejection reverts the stored + live requested to the
-   * previous value and warns (needs workflows + an xhigh-capable model); any other error propagates. Turning it ON also moves the stored
-   * level to 'xhigh', which is what the CLI then runs (TF 5.10). get_settings then reads back live.ultracode.applied and that level. Without a process only `requested` changes (applied is unknown until the next start). Does not emit.
+   * Brings a live entry's session ultracode in line with `requested` (Conversation.ultracode). A live process gets `apply_flag_settings`
+   * when the state changes (`force`: always), then get_settings reads back live.ultracode.applied and the level. Without a process only
+   * `requested` changes (applied is unknown until the next start). Does not emit.
+   *
+   * In MuxCode ultracode is xhigh effort plus workflow orchestration (§5.8), so ON is ONE request carrying both keys, `{ ultracode: true,
+   * effortLevel: 'xhigh' }`, and the stored level moves to 'xhigh' with it. Since 2.1.284 the CLI no longer does that itself: a bare
+   * `{ ultracode: true }` keeps whatever level the session had (TF 5.10), and the both-keys request is what yields xhigh + ultracode on
+   * both CLIs. OFF is `{ ultracode: null }`, which keeps the current effort.
+   *
+   * Whether ultracode can run here at all is read first: 2.1.284's get_settings reports `applied.ultracodeAvailable` (workflows on and a
+   * model that supports it), and over stream-json the CLI never refuses the request — it answers success and leaves ultracode off. So an
+   * unavailable ON sends nothing: an explicit toggle (`force`) reverts the stored + live requested and warns; re-applying the stored
+   * preference on spawn keeps it (a capable account applies it later) and marks it inactive. A CLI that does refuse ("ultracode is not
+   * available", code ultracode_unavailable; the Remote Control bridge's wording) is handled the same way. Any other error propagates.
    */
   private async syncUltracode(live: Live, requested: boolean | undefined, o: { force?: boolean } = {}): Promise<void> {
     const on = requested === true;
     const proc = live.proc;
     const prev = live.state.ultracode?.requested ?? false;
+    if (o.force) live.settingsUltracode = false;   // the owner's own pick replaces the settings file's pairing (syncEffort)
     if (!proc || proc.exited) {
       live.state.ultracode = { ...live.state.ultracode, requested: on };
       return;
     }
     if (o.force || on !== prev) {
+      if (on) {
+        const before = await this.getSettings(live, proc);
+        if (live.proc !== proc) return;
+        if (isObject(before?.applied) && before.applied.ultracodeAvailable === false) {
+          this.ultracodeUnavailable(live, on, prev, o);
+          return;
+        }
+      }
       try {
-        await proc.request('apply_flag_settings', { settings: { ultracode: on ? true : null } }, CONTROL_TIMEOUT_MS);
+        await proc.request('apply_flag_settings', { settings: on ? { ultracode: true, effortLevel: 'xhigh' } : { ultracode: null } }, CONTROL_TIMEOUT_MS);
       } catch (e) {
         if (live.proc !== proc) throw e;
         if (e instanceof ControlRequestError && e.kind === 'error' && isUltracodeUnavailable(errorMessage(e))) {
-          if (o.force) {
-            // The user just toggled ultracode on and the model/workflows don't allow it: undo the optimistic store + live requested and warn (§A3).
-            this.o.store.updateConversation(live.id, { ultracode: prev });
-            live.state.ultracode = { ...live.state.ultracode, requested: prev };
-            this.notice('warn', ULTRACODE_UNAVAILABLE_NOTE, live.id);
-          } else {
-            // Re-applying a STORED preference on spawn (resume/continue) onto an account that can't run ultracode: keep the
-            // preference (a capable account will apply it later), just mark it inactive here. No notice — the picker's model
-            // gating already explains why the toggle is off.
-            live.state.ultracode = { ...live.state.ultracode, requested: on, applied: false };
-          }
+          this.ultracodeUnavailable(live, on, prev, o);
           return;
         }
         throw e;
@@ -3519,9 +3606,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (live.proc !== proc) return;
       live.state.ultracode = { ...live.state.ultracode, requested: on };   // the applied state is read again below
       if (on) {
-        // The other half of the CLI's coupling (TF 5.10): ultracode runs the session at xhigh whatever the level said. `conversations:
-        // setUltracode` is a channel of its own (and a REMOTE.md `allow` entry), so a bare call must not leave the store naming a level
-        // the session is not running; the applied level is read back below in the same get_settings.
+        // `conversations:setUltracode` is a channel of its own (and a REMOTE.md `allow` entry), so a bare call is the pick's second half
+        // too: the record names the level the request just set, and the applied one is read back below in the same get_settings.
         const conv = this.o.store.getConversation(live.id);
         if (conv && conv.effort !== 'xhigh') this.o.store.updateConversation(live.id, { effort: 'xhigh' });
         live.state.effort = { ...live.state.effort, requested: 'xhigh' };
@@ -3531,18 +3617,87 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * Ultracode the CLI turned on by itself, read back after a spawn or a model change: the owner's settings (`"ultracode": true`) start a
+   * 2.1.284 session with it on at whatever level the session has — the model's default, medium on Sonnet 5.5 — where 2.1.280 also raised it
+   * to xhigh (TF 5.10), and a session that started on a model that cannot run it (Haiku) has it turned on by `set_model` alone, at the
+   * session's own level, once the model can (TF 5.10's set_model rows). MuxCode shows ultracode as xhigh + orchestration (§5.8), so the
+   * pill would read "Ultracode" over a session running medium. So the session is brought into MuxCode's pairing, `{ ultracode: true,
+   * effortLevel: 'xhigh' }` — what the same settings gave on 2.1.280 — unless the level is xhigh already. Only when MuxCode sent no
+   * ultracode itself (syncUltracode ran first) and the readback said it is on. Nothing is stored: the preference is the settings file's,
+   * which the CLI applies again at every start, so a level picked later turns it off for this process only (syncEffort reads that back).
+   * The pairing is marked (`live.settingsUltracode`) so a model change keeps it rather than sending the conversation's own level, which
+   * would turn it off — at xhigh already too, where nothing is sent: a model without xhigh (Haiku) then takes it off for now, and the next
+   * one with xhigh gets the pairing, not a bare `{ effortLevel: 'xhigh' }` that moves Haiku's level and leaves it off (TF 5.10). A pairing
+   * the CLI refused is not marked. Does not emit.
+   */
+  private async alignSettingsUltracode(live: Live, proc: ClaudeProcess): Promise<void> {
+    if (live.proc !== proc || proc.exited) return;
+    const current = live.state.ultracode;
+    if (current?.requested || current?.applied !== true) return;
+    if (live.state.effort?.applied === 'xhigh') {
+      live.settingsUltracode = true;   // MuxCode's pairing as it is: nothing to send, but a model change has to keep it all the same
+      return;
+    }
+    await proc.request('apply_flag_settings', { settings: { ultracode: true, effortLevel: 'xhigh' } }, CONTROL_TIMEOUT_MS);
+    if (live.proc !== proc) return;
+    live.settingsUltracode = true;
+    live.state.ultracode = { ...live.state.ultracode, requested: true };   // the applied state is read again below
+    live.state.effort = { ...live.state.effort, requested: 'xhigh' };
+    await this.readAppliedUltracode(live, proc, { effort: true });
+  }
+
+  /**
+   * Ultracode ON that cannot run on this session (syncUltracode). An explicit toggle (`force`) undoes the optimistic store + live requested
+   * and warns (§A3). Re-applying a STORED preference on spawn (resume/continue) onto an account that can't run it keeps the preference (a
+   * capable account applies it later) and only marks it inactive here — no notice: the picker's model gating already explains the state.
+   */
+  private ultracodeUnavailable(live: Live, on: boolean, prev: boolean, o: { force?: boolean }): void {
+    if (o.force) {
+      this.o.store.updateConversation(live.id, { ultracode: prev });
+      live.state.ultracode = { ...live.state.ultracode, requested: prev };
+      this.notice('warn', ULTRACODE_UNAVAILABLE_NOTE, live.id);
+    } else {
+      live.state.ultracode = { ...live.state.ultracode, requested: on, applied: false };
+    }
+  }
+
+  /**
+   * One get_settings round-trip; undefined when it fails or answers with something that is not an object. Every answer is also read for
+   * settings files the CLI skipped (noteSkippedSettings).
+   */
+  private async getSettings(live: Live, proc: ClaudeProcess): Promise<GetSettingsResponse | undefined> {
+    try {
+      const r = await proc.request<GetSettingsResponse>('get_settings', {}, CONTROL_TIMEOUT_MS);
+      if (!isObject(r)) return undefined;
+      if (live.proc === proc) this.noteSkippedSettings(live, r);
+      return r;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * "Settings not loaded" (TF 5.6 get_settings, TF 8.1 settings skew): a settings file the CLI cannot validate is dropped WHOLE and
+   * silently — nothing on stderr or in any frame; get_settings' `errors` is the one place that says so (the pinned 2.1.280 dropped the
+   * owner's user settings over `"attribution": false`, which the terminal's newer CLI accepts). Each skipped file becomes one warn note in
+   * the transcript, naming the file and the key that did it, once per conversation, file and key while MuxCode runs (every spawn reads
+   * get_settings again). Does not emit state.
+   */
+  private noteSkippedSettings(live: Live, r: GetSettingsResponse): void {
+    const fresh = settingsErrorsOf(r).filter((e) => !live.settingsWarned?.has(`${e.file}\n${e.path}`));
+    if (fresh.length === 0) return;
+    for (const e of fresh) (live.settingsWarned ??= new Set()).add(`${e.file}\n${e.path}`);
+    for (const text of settingsSkippedNotes(fresh, this.o.home)) this.pushSystemNote(live, 'warn', text);
+  }
+
+  /**
    * get_settings `applied.ultracode` into live.ultracode.applied; true when it changed. get_settings omitting it = applied is
-   * `requested`. `o.effort`: read `applied.effort` out of the same response too (after turning ultracode ON, which the CLI couples to
-   * xhigh), so the pair costs one round-trip and not two.
+   * `requested`. `o.effort`: read `applied.effort` out of the same response too (after turning ultracode ON, whose request set xhigh
+   * beside it), so the pair costs one round-trip and not two.
    */
   private async readAppliedUltracode(live: Live, proc: ClaudeProcess, o: { effort?: boolean } = {}): Promise<boolean> {
-    let r: GetSettingsResponse | undefined;
-    try {
-      r = await proc.request<GetSettingsResponse>('get_settings', {}, CONTROL_TIMEOUT_MS);
-    } catch {
-      return false;
-    }
-    if (live.proc !== proc || !isObject(r)) return false;
+    const r = await this.getSettings(live, proc);
+    if (live.proc !== proc || !r) return false;
     const changed = o.effort ? this.setAppliedEffort(live, r) : false;
     return this.setAppliedUltracode(live, r) || changed;
   }
@@ -3556,7 +3711,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     return true;
   }
 
-  private startFailure(proc: ClaudeProcess, e: unknown, env: Record<string, string>): string {
+  /**
+   * Why a start failed, for the session's error. A start-up failure the CLI named (TF 5.15: `startup_failure_reason`, which buildChildEnv
+   * asks for) is said in plain words — the kill switch's stderr would otherwise end on "claude update", which cannot update the binary
+   * MuxCode ships. Else the spawn error, the timeout, or the last stderr lines (redacted).
+   */
+  private startFailure(live: Live, proc: ClaudeProcess, e: unknown, env: Record<string, string>): string {
+    if (live.startupFailure) return startupFailureMessage(live.startupFailure, env, this.o.binary());
     const stderr = stderrForUi(proc.stderrTail(), 3, env);
     if (proc.spawnError) return `The claude binary could not be started: ${proc.spawnError.message}`;
     if (e instanceof ControlRequestError && e.kind === 'timeout') return 'Claude Code did not respond while starting';
@@ -3744,7 +3905,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     } else if (!clean) {
       if (live.state.phase !== 'limited') live.state.phase = 'error';
       const tail = stderrForUi(proc.stderrTail(), 5, env);
-      live.state.lastError = `Claude Code exited unexpectedly (${signal ?? `code ${code}`})${tail ? `\n${tail}` : ''}`;
+      live.state.lastError = live.startupFailure ? startupFailureMessage(live.startupFailure, env, this.o.binary())
+        : `Claude Code exited unexpectedly (${signal ?? `code ${code}`})${tail ? `\n${tail}` : ''}`;
       // A crash mid-turn is the other way a session stops needing the owner's attention quietly (§5.8b).
       if (live.turnNotify && !live.authFailed) this.notify('alert', live.id, 'Claude Code stopped unexpectedly');
       live.turnNotify = false;
@@ -3783,6 +3945,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 
   private onFrame(live: Live, proc: ClaudeProcess, frame: any): void {
     if (live.proc !== proc || !isObject(frame)) return;
+    // A start-up failure's result (TF 5.15) comes before any initialize answer and is no turn: the start's error says it (startFailure).
+    // Never the reducer: its errors[] echo the environment verbatim, a proxy URL's password with it.
+    const failure = startupFailureOf(frame);
+    if (failure) {
+      live.startupFailure = failure;
+      return;
+    }
     switch (frame.type) {
       case 'control_request':
         this.onControlRequest(live, proc, frame);

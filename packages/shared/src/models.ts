@@ -17,6 +17,11 @@ export type EffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 /** One entry of an account's CLI model list (initialize `models[]`, SDK ModelInfo subset). Effort fields are absent when unknown. */
 export interface AccountModel {
   value: string; displayName?: string; description?: string;
+  /**
+   * The model id the row runs today (`sonnet` → `claude-sonnet-5-5` on CLI 2.1.284, TF 5.6): what a live session's system/init names.
+   * An alias row's version lives here and in `description`, never in `value` or `displayName`. Absent from a CLI that does not say.
+   */
+  resolvedModel?: string;
   supportsEffort?: boolean;               // false: the model takes no effort level (e.g. Haiku)
   supportedEffortLevels?: EffortLevel[];  // the levels the model accepts
   supportsAdaptiveThinking?: boolean;
@@ -61,7 +66,8 @@ export interface Account {
   statusDetail?: string;
   flags: AccountFlags;
   tierWeight: number;              // ranking weight, default 1
-  models?: AccountModel[];         // from initialize probe (value, displayName, description, effort support)
+  models?: AccountModel[];         // from initialize probe (value, resolvedModel, displayName, description, effort support)
+  modelsCliVersion?: string;       // the claude version (BinaryInfo.version) whose probe listed `models`; a live session's initialize merges the known catalog only when it matches (§5.5)
   slashCommands?: SlashCommandInfo[];   // from the zero-cost probe's initialize.commands (neutral cwd: built-ins, user/plugin commands, skills); the fallback before a session's process has its own list
   addedAt: number;
   lastCheckedAt?: number;

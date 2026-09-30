@@ -211,7 +211,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           {tab === 'files' && <FilesTab cwd={conversation?.cwd} />}
           {tab === 'git' && <GitTab cwd={conversation?.cwd} sessionTitle={conversation?.title} />}
           {tab === 'tasks' && <TasksTab tasks={tasks} loading={loadingItems} />}
-          {tab === 'agents' && <AgentsTab conversationId={conversationId} account={account} model={live?.model ?? conversation?.model} />}
+          {tab === 'agents' && <AgentsTab conversationId={conversationId} account={account} chosenModel={conversation?.model} runningModel={live?.model} />}
           {tab === 'terminal' && <TerminalView conversationId={conversationId} kind="shell" variant="tab" />}
           {tab === 'browser' && <BrowserView conversationId={conversationId} variant="tab" />}
         </div>

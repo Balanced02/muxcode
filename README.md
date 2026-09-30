@@ -439,8 +439,8 @@ At the time of writing `npm test` runs about 4,250 tests across desktop, mobile 
 
 Tests never touch real profiles. They run against a fake CLI (`apps/desktop/tests/fixtures/fake-claude.mjs`) with temporary
 `MUXCODE_HOME` and `MUXCODE_USER_DATA` directories and a fake keychain. Real-account tests live in `apps/desktop/tests/live` and run
-only through `npm run test:live`, which runs real haiku turns on the accounts it finds (using your allowance) and deletes the
-scratch session files it created. Read CONTRIBUTING.md first.
+only through `npm run test:live`, which runs real haiku turns on the accounts it finds (using your allowance; `MUXCODE_LIVE_SONNET=1`
+adds two small Sonnet 5.5 turns, at extra-high effort with ultracode on a profile whose settings file turns it on) and deletes the scratch session files it created. Read CONTRIBUTING.md first.
 
 ## Project layout
 

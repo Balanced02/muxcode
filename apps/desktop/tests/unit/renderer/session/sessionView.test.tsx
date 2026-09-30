@@ -40,7 +40,7 @@ describe('SessionView', () => {
     expect(header.textContent).toContain('7 messages');
     expect(header.textContent).toContain('38k context');
     expect(header.textContent).toContain('Saved locally');
-    expect(within(header).getByRole('button', { name: 'Model: Opus (1M context)' })).toBeTruthy();
+    expect(within(header).getByRole('button', { name: 'Model: Opus' })).toBeTruthy();
     expect(within(header).getByRole('button', { name: 'Session account: claude-work' })).toBeTruthy();
 
     const tabs = screen.getAllByRole('tab');
@@ -133,6 +133,25 @@ describe('SessionView', () => {
     await renderSession('tasks');
     const tab = await screen.findByTestId('tasks-tab');
     expect(tab.textContent).toContain('2 of 4 completed');
+  });
+
+  it("the Agents tab's lead names its model as the header pill does: the chosen row, not the id the session runs", async () => {
+    // SessionView hands AgentsTab the conversation's model as the chosen one and the live one as what runs (f48e1be): passing
+    // `live.model ?? conversation.model` as the chosen model printed "claude-sonnet-5-5" under a pill that said "Sonnet".
+    const sessions = { ...useSessionStore.getState().sessions };
+    delete sessions[CONV];
+    useSessionStore.setState({ sessions });
+    const realOpen = api.conversations.open.bind(api.conversations);
+    vi.spyOn(api.conversations, 'open').mockImplementation(async (...args: Parameters<typeof api.conversations.open>) => {
+      const r = await realOpen(...args);
+      return { ...r, conversation: { ...r.conversation, model: 'sonnet' }, live: r.live && { ...r.live, model: 'claude-sonnet-5-5' } };
+    });
+    render(<SessionView conversationId={CONV} tab="agents" />);
+    await waitFor(() => expect(useSessionStore.getState().sessions[CONV]?.status).toBe('ready'));
+    expect(useSessionStore.getState().sessions[CONV]?.live?.model).toBe('claude-sonnet-5-5');
+    const lead = await screen.findByTestId('lead-node');
+    await waitFor(() => expect([...lead.querySelectorAll('span.font-mono')].map((e) => e.textContent)).toEqual(['claude-work', 'Sonnet']));
+    expect(lead.textContent).not.toContain('claude-sonnet-5-5');
   });
 });
 

@@ -18,7 +18,7 @@ import { appendFileSync } from 'node:fs';
 import readline from 'node:readline';
 const log = (x) => appendFileSync(process.env.PROBE_LOG, JSON.stringify(x) + '\\n');
 log({ argv: process.argv.slice(2), configDir: process.env.CLAUDE_CONFIG_DIR ?? null, entry: process.env.CLAUDE_CODE_ENTRYPOINT, pid: process.pid,
-  leaked: Object.keys(process.env).filter((k) => /^(CLAUDE|ANTHROPIC_)/.test(k) && !['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP'].includes(k)) });
+  leaked: Object.keys(process.env).filter((k) => /^(CLAUDE|ANTHROPIC_)/.test(k) && !['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP', 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS'].includes(k)) });
 const mode = process.env.PROBE_MODE ?? 'ok';
 if (mode === 'stubborn') process.on('SIGTERM', () => log({ sigterm: true }));
 const out = (f) => process.stdout.write(JSON.stringify(f) + '\\n');

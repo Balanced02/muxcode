@@ -302,7 +302,7 @@ export function GalleryView() {
 
         <Section title="Check rows" note="A AmE5L">
           <CheckList className="max-w-[680px]">
-            <CheckRow icon={SquareTerminal} title="Claude Code" detail="Existing installation detected" meta="v2.1.273" status="found" />
+            <CheckRow icon={SquareTerminal} title="Claude Code" detail="Existing installation detected" meta="v2.1.284" status="found" />
             <CheckRow icon={UserRound} title="Existing Claude account" detail="default profile" meta="alex@example.com" status="found" />
             <CheckRow icon={UserRound} title="claude-ops" detail="found in ~/.claude-ops" meta="ops@example.com" status="needs_signin" />
             <CheckRow icon={GitBranch} title="Git" detail="Installation and global identity" status="loading" />

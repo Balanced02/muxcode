@@ -106,12 +106,12 @@ export function createAgentActivityMock(
   let timer: ReturnType<typeof setInterval> | null = null;
 
   const base = (agentId: string, type: string, at = ctx.now()) => ({
-    parentUuid: null, isSidechain: true, userType: 'external', cwd, sessionId: 'mock-session', version: '2.1.280',
+    parentUuid: null, isSidechain: true, userType: 'external', cwd, sessionId: 'mock-session', version: '2.1.284',
     gitBranch: 'main', entrypoint: 'sdk-ts', type, agentId, uuid: ctx.uuid(), timestamp: new Date(at).toISOString(),
   });
   const assistant = (agentId: string, content: unknown[], stopReason: string | null, at?: number) => ({
     ...base(agentId, 'assistant', at),
-    message: { id: `msg_mock_${agentId}_${seq}`, type: 'message', role: 'assistant', model: 'claude-sonnet-4-6', content, stop_reason: stopReason },
+    message: { id: `msg_mock_${agentId}_${seq}`, type: 'message', role: 'assistant', model: 'claude-sonnet-5-5', content, stop_reason: stopReason },
   });
   const user = (agentId: string, content: unknown, at?: number) => ({ ...base(agentId, 'user', at), message: { role: 'user', content } });
 

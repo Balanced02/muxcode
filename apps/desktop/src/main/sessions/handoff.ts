@@ -12,12 +12,13 @@
 import path from 'node:path';
 import type { ChatItem } from '@shared/chat';
 import type {
-  ContextItemKey, Conversation, GitStatus, HandoffContextItem, HandoffMode, HandoffPackage, HandoffSections, TaskItem,
+  BinaryInfo, ContextItemKey, Conversation, GitStatus, HandoffContextItem, HandoffMode, HandoffPackage, HandoffSections, TaskItem,
 } from '@shared/models';
 import { classifyResultFrame } from '@shared/usage/classify';
 import { ClaudeProcess } from '../claude/ClaudeProcess';
 import { oneShotArgs } from '../claude/args';
 import { redactForUi, stderrForUi } from '../claude/stderrForUi';
+import { startupFailureMessage, startupFailureOf } from '../claude/startupFailure';
 import { buildChildEnv } from '../env/childEnv';
 
 /** At or above this many context tokens `summary` is recommended, below it `full_history` (DESIGN §6.3). */
@@ -367,6 +368,7 @@ export function parseSectionsJson(text: string): HandoffSections | null {
 
 export interface RegenerateOptions {
   binary: string;
+  binarySource?: BinaryInfo['source'];                  // where `binary` came from (the kill switch's advice; default: the built-in one)
   account: { configDir: string | null };                 // the TARGET account
   baseEnv: Record<string, string | undefined>;
   cwd: string;
@@ -440,6 +442,11 @@ export async function regenerateWithClaude(o: RegenerateOptions): Promise<Handof
         if (typeof frame.error === 'string') return;      // the error text arrives again in `result`
         for (const b of frame.message.content) if (b?.type === 'text' && typeof b.text === 'string') text += `${b.text}\n`;
       } else if (frame.type === 'result') {
+        const failure = startupFailureOf(frame);   // TF 5.15: the CLI could not start, and said why before exiting
+        if (failure) {
+          settle(new Error(startupFailureMessage(failure, env, { source: o.binarySource ?? 'bundled', path: o.binary })));
+          return;
+        }
         if (frame.is_error === true) {
           const limit = classifyResultFrame('target', frame, now()).block;
           const detail = typeof frame.result === 'string' && frame.result.trim()

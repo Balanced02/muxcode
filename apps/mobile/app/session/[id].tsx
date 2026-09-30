@@ -174,7 +174,7 @@ function SessionView() {
       // `/effort <choice>` makes the sheet's own ordered pick (effortPickSteps), so a typed level turns ultracode off just as
       // tapping that row does, and `/effort ultracode` is the Ultracode row.
       if (action.kind === 'effort') {
-        for (const step of effortPickSteps(action.choice, { ultracode: conversation?.ultracode })) {
+        for (const step of effortPickSteps(action.choice, { ultracode: conversation?.ultracode, appliedUltracode: live?.ultracode?.applied })) {
           if (step.kind === 'effort') await setEffort(step.level);
           else await setUltracode(step.on);
         }
@@ -187,7 +187,7 @@ function SessionView() {
       }
       return rename(action.title);
     },
-    [api, conversationId, controls, conversation?.ultracode, setModel, setEffort, setUltracode, rename],
+    [api, conversationId, controls, conversation?.ultracode, live?.ultracode?.applied, setModel, setEffort, setUltracode, rename],
   );
 
   // Phase 4 put a banner here saying a request was waiting and that the answer happened at the Mac. It is gone: the card below
@@ -339,8 +339,12 @@ function SessionView() {
             controls={controls}
             {...(account?.models ? { models: account.models } : {})}
             {...(model ? { model } : {})}
+            {...(conversation?.model ? { chosenModel: conversation.model } : {})}
+            {...(live?.model ? { runningModel: live.model } : {})}
             {...(conversation?.effort !== undefined ? { effort: conversation.effort } : {})}
+            {...(live?.effort?.applied !== undefined ? { applied: live.effort.applied } : {})}
             {...(conversation?.ultracode !== undefined ? { ultracode: conversation.ultracode } : {})}
+            {...(live?.ultracode?.applied !== undefined ? { appliedUltracode: live.ultracode.applied } : {})}
             permissionMode={permissionMode}
             {...(live?.permissionModePending ? { permissionModePending: true } : {})}
             onOpenModel={() => setSheet('model')}
@@ -373,7 +377,7 @@ function SessionView() {
         onClose={() => setSheet('none')}
         conversationId={conversationId}
         api={api}
-        {...(model ? { current: model } : {})}
+        {...(conversation?.model ? { chosen: conversation.model } : {})}
         control={controls.model}
         onPick={setModel}
         onNotice={warn}

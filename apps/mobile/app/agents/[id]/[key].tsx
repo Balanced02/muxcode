@@ -16,7 +16,7 @@ import { requestTarget, requestVerb } from '@shared/permissionRequest';
 
 import { leadPage, monitorPage, pagerCaption, type MonitorPage } from '../../../src/agents/monitor';
 import { AgentPageView, LeadPageView, PageHeader, type MonitorTab } from '../../../src/agents/MonitorView';
-import { wallModel } from '../../../src/agents/wall';
+import { leadModelName, wallModel } from '../../../src/agents/wall';
 import { Notice, Screen, Text, TranscriptList, TranscriptProvider } from '../../../src/components';
 import { deckMemory } from '../../../src/inbox/memory';
 import { LiveRemote } from '../../../src/session/live';
@@ -89,7 +89,7 @@ function AgentPager() {
   const request = lead?.live?.pendingPermissions[0];
   const waiting = request ? `${requestVerb(request)} · ${requestTarget(request, lead?.conversation.cwd)}` : undefined;
   const account = catalogue.accounts.find((a) => a.id === (lead?.live?.accountId ?? lead?.accountId));
-  const model = lead?.live?.model ?? lead?.conversation.model;
+  const model = leadModelName(lead, account);
 
   return (
     <Screen>

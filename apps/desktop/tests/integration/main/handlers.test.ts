@@ -8,6 +8,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, splitChannel, type CreateConversationOptions, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import type { AccountUsageState, LiveSessionState } from '@shared/models';
+import { modelLabel } from '@shared/modelNames';
 import { commandsProbeArgs, probeArgs } from '../../../src/main/claude/args';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
@@ -23,10 +24,13 @@ import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture'
 import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/childPty';
 
 const USER = 'alex';
+// A seat that lacks Fable (and `opus`), so that the handoff preview's "model not available" and the live initialize's own lineup are
+// tested against a list the personal profile's differs from. A real Team seat on CLI 2.1.284 lists Fable and the rest of a Max
+// account's 12 rows (TF 5.6); the e2e harness's TEAM_MODELS carries that lineup.
 const TEAM_MODELS = [
-  { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5 with 1M context · Best for everyday, complex tasks' },
-  { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 5 · Efficient for routine tasks' },
-  { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+  { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks' },
+  { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks' },
+  { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
 ];
 const LEAK_BAIT = { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_API_KEY: 'fake-not-a-key', AI_AGENT: 'claude' };
 
@@ -136,6 +140,11 @@ beforeEach(async () => {
   notified = [];
   badge = { text: '', bounces: 0 };
 
+  await startServices();
+});
+
+/** The service graph over this test's HOME and userData (beforeEach; a test may dispose it and start it again over what it persisted). */
+async function startServices(): Promise<void> {
   s = await createServices({
     home: h.home, userData, user: USER, electron: electron(), keychain,
     baseEnv: {
@@ -156,7 +165,7 @@ beforeEach(async () => {
   fs.mkdirSync(path.join(userData, 'probe'), { recursive: true });
   s.onEvent((e) => events.push(e));
   api = s.handlersFor('window-1');
-});
+}
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -293,11 +302,17 @@ describe('handlers', () => {
     const accounts = await api.accounts.list();
     // SPEC FEATURE 2: after initialize the probe also sends list_models and merges any models it advertises that initialize omitted
     // (the fake CLI's list_models appends a synthetic claude-opus-4-8 to each profile's lineup), so Account.models is the full catalog.
-    expect(accounts.find((a) => a.id === personal.id)?.models?.map((m) => m.value)).toEqual(['default', 'opus[1m]', 'claude-fable-5-1[1m]', 'sonnet', 'haiku', 'claude-opus-4-8']);
+    expect(accounts.find((a) => a.id === personal.id)?.models?.map((m) => m.value)).toEqual(['default', 'opus', 'claude-fable-5-1[1m]', 'sonnet', 'haiku', 'claude-opus-4-8']);
     expect(accounts.find((a) => a.id === team.id)?.models?.map((m) => m.value)).toEqual(['default', 'sonnet', 'haiku', 'claude-opus-4-8']);
+    // Sonnet 5.5 is the `sonnet` row's content on CLI 2.1.284 (TF 5.6): the probe keeps the id it runs, which names the row a live
+    // session's system/init reports (the phone's Model sheet shows it), and the version its description carries.
+    expect(accounts.find((a) => a.id === personal.id)?.models?.find((m) => m.value === 'sonnet')).toMatchObject({
+      resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks',
+      supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
+    });
     // The probe also keeps initialize.commands: the composer's "/" menu before a session process exists.
     const probedCommands = accounts.find((a) => a.id === personal.id)?.slashCommands?.map((c) => c.name);
-    expect(probedCommands).toEqual(['clear', 'code-review', 'compact', 'context', 'init', 'security-review', 'usage']);
+    expect(probedCommands).toEqual(['clear', 'code-review', 'compact', 'context', 'focus', 'init', 'security-review', 'usage']);
     expect(events.some((e) => e.type === 'usage.changed')).toBe(true);
 
     const project = await api.projects.add(repo);
@@ -363,6 +378,45 @@ describe('handlers', () => {
       && e.items.some((i) => i.kind === 'turn_result')), 'the first turn');
     // The session's initialize (which has no list_models entries) is merged into the catalog, not swapped in: Opus 4.8 stays offered.
     expect((await api.accounts.list()).find((a) => a.id === team.id)?.models?.map((m) => m.value)).toEqual(catalog);
+  });
+
+  it("a live session's initialize replaces a catalog another CLI version listed: 2.1.280's `opus[1m]` does not stay beside `opus`", async () => {
+    const { personal } = await onboard();
+    await api.usage.refresh(personal.id);
+    // A probe stamps the catalog with the version of the binary that listed it (the harness's binary says 2.1.273).
+    expect((await api.accounts.list()).find((a) => a.id === personal.id)?.modelsCliVersion).toBe('2.1.273');
+    // The catalog 2.1.280 listed, persisted before the update: the app quits, accounts.json holds it, the app starts on the new binary.
+    await s.dispose();
+    const file = path.join(userData, 'accounts.json');
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8')) as { accounts: Record<string, unknown>[] };
+    Object.assign(saved.accounts.find((a) => a.id === personal.id)!, {
+      modelsCliVersion: '2.1.280',
+      models: [
+        { value: 'default', displayName: 'Default (recommended)', description: 'Opus 5.5 with 1M context · Best for everyday, complex tasks' },
+        { value: 'opus[1m]', displayName: 'Opus (1M context)', description: 'Opus 5.5 with 1M context · Most capable for complex work' },
+        { value: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 with 1M context' },
+        { value: 'sonnet', displayName: 'Sonnet', description: 'Sonnet 5 · Efficient for routine tasks' },
+        { value: 'haiku', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+      ],
+    });
+    fs.writeFileSync(file, JSON.stringify(saved));
+    events = [];
+    await startServices();
+    expect((await api.accounts.list()).find((a) => a.id === personal.id)).toMatchObject({ modelsCliVersion: '2.1.280' });
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id, model: 'opus[1m]' });
+    await api.conversations.send(conv.id, 'Plan the routine editor');
+    await waitFor(() => lastState(conv.id)?.phase === 'idle' && events.some((e) => e.type === 'session.items' && e.conversationId === conv.id
+      && e.items.some((i) => i.kind === 'turn_result')), 'the first turn');
+    // The session's initialize (2.1.273 here, not 2.1.280) is the catalog now: no "Opus (1M context)" beside "Opus", which names the
+    // stored opus[1m] (TF 5.6). The account stays active, so no probe would have replaced it while the session runs.
+    const account = (await api.accounts.list()).find((a) => a.id === personal.id)!;
+    expect(account.models?.map((m) => m.value)).toEqual(['default', 'opus', 'claude-fable-5-1[1m]', 'sonnet', 'haiku']);
+    expect(account.modelsCliVersion).toBe('2.1.273');
+    expect(modelLabel('opus[1m]', undefined, account.models)).toBe('Opus');
+    // Display only: the stored model still reaches --model byte for byte.
+    const argv = readInvocationLog(logFile).filter((l) => l.argv.includes('--input-format')).at(-1)!.argv;
+    expect(argv[argv.indexOf('--model') + 1]).toBe('opus[1m]');
   });
 
   it('conversations.continueOn: a model the target account lacks is not forced on it (the target default runs)', async () => {

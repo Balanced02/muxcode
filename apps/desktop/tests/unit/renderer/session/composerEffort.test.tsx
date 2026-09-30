@@ -68,7 +68,7 @@ describe('/effort in the composer', () => {
     type('/effort ultracode');
     await enter();
 
-    expect(setEffort).toHaveBeenCalledWith(CONV, 'xhigh');            // ultracode IS xhigh (TF 5.10)
+    expect(setEffort).toHaveBeenCalledWith(CONV, 'xhigh');            // MuxCode's ultracode IS xhigh (§5.8, TF 5.10)
     expect(setUltracode).toHaveBeenCalledWith(CONV, true);
     expect(setEffort.mock.invocationCallOrder[0]!).toBeLessThan(setUltracode.mock.invocationCallOrder[0]!);
     expect(send).not.toHaveBeenCalled();                              // it never reaches the CLI as text

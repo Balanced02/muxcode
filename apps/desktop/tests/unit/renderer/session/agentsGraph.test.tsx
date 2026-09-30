@@ -9,7 +9,7 @@
 // double-click, left and middle drags, the 25–200 % range, the readout's reset, auto-Fit, reduced motion and Settings › Mouse wheel.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppSettings } from '@shared/models';
+import type { AccountModel, AppSettings } from '@shared/models';
 import type { AgentActivity } from '@shared/transcript/agentActivity';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { AgentsTab } from '../../../../src/renderer/src/components/session/agents/AgentsTab';
@@ -114,7 +114,7 @@ afterEach(() => {
 });
 
 async function renderGraph() {
-  const r = render(<AgentsTab conversationId={CONV} account={{ alias: 'claude-work', color: '#8C7AE6' }} model="opus" />);
+  const r = render(<AgentsTab conversationId={CONV} account={{ alias: 'claude-work', color: '#8C7AE6' }} chosenModel="opus" />);
   await screen.findByTestId('agents-graph');
   // The seed has landed once the Schedule writer's card says it is writing.
   await screen.findByRole('button', { name: /^Schedule writer, Writing, Editing schedule\.ts/ });
@@ -150,6 +150,24 @@ describe('Agents Graph', () => {
     expect(writer.textContent).toContain('12 tool calls');
     expect(writer.textContent).toContain('18.4k tok');
     expect(writer.textContent).toContain('LIVE');
+  });
+
+  it("names the lead's model as the header pill does: the chosen row's name, never the id it runs or a stored opus[1m]", async () => {
+    // CLI 2.1.284's lineup: each row names the id it runs (TF 5.6).
+    const models: AccountModel[] = [
+      { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },
+      { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus' },
+      { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet' },
+    ];
+    const account = { alias: 'claude-work', color: '#8C7AE6', models };
+    const whoLines = () => [...screen.getByTestId('lead-node').querySelectorAll('span.font-mono')].map((e) => e.textContent);
+    const r = render(<AgentsTab conversationId={CONV} account={account} chosenModel="sonnet" runningModel="claude-sonnet-5-5" />);
+    await screen.findByTestId('lead-node');
+    expect(whoLines()).toEqual(['claude-work', 'Sonnet']);
+    r.rerender(<AgentsTab conversationId={CONV} account={account} chosenModel="opus[1m]" runningModel="claude-opus-5-5[1m]" />);
+    expect(whoLines()).toEqual(['claude-work', 'Opus']);
+    r.rerender(<AgentsTab conversationId={CONV} account={account} runningModel="claude-opus-5-5" />);
+    expect(whoLines()).toEqual(['claude-work', 'Default']);
   });
 
   it('a queued agent is a ghost card; two done agents fold into a stack that opens and closes', async () => {

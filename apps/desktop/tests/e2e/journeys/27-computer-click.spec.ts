@@ -1,8 +1,9 @@
 // Journey 27: Claude clicks in an app on the Mac (ARCHITECTURE §5.21 "Clicking: main's side", plan §8.3), with the fake helper and hidden
 // overlays: nothing here posts a real event — the fake only logs, with its exact global points, what the helper would have posted.
 // Settings and setup offer "Grant Accessibility to the helper" while the helper lacks it (setup never needs it); Claude asks to click in
-// Preview and the card offers Click, preselected, with the same button — it asks for the HELPER's Accessibility, never MuxCode's. Allow
-// clicking: click, double_click, scroll and drag land on the exact global points of the screenshot's pixels; the rows say what was done;
+// Preview and the card offers Click, preselected, with the same button — it asks for the HELPER's Accessibility, never MuxCode's; the
+// grant, given while the helper runs, reaches clicking at once: the running helper's posting reading is its launch's (TF 5.17,
+// 2026-09-29), so it asks to be relaunched and main relaunches it, no button pressed and nothing asked of macOS. Allow clicking: click, double_click, scroll and drag land on the exact global points of the screenshot's pixels; the rows say what was done;
 // the overlay says the session controls the Mac. The refusals, each with nothing posted and a plain row: another app on top, MuxCode's own
 // window, a window that moved since the screenshot, the Stop pill. While the owner uses the Mac an action is held — the session and the
 // overlay show paused, with the held target — and goes when the owner stops; if the screen changed meanwhile it is not done, with a new
@@ -13,8 +14,9 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { computerPolicyDocument } from '@shared/computer';
 import {
-  accountsByAlias, addProjectViaApi, computerRequests, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mux, overlayPage,
-  sendMessage, setComputerWorld, setupAccountsViaApi, shoot, waitIdle, type ConversationLite, type Launched, type World,
+  accountsByAlias, addProjectViaApi, computerEvents, computerRequests, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch,
+  mainDisplayOverlayPage, mux, overlayPage, overlayPageWith, sendMessage, setComputerWorld, setupAccountsViaApi, shoot, waitIdle,
+  type ConversationLite, type Launched, type World,
 } from '../support/harness';
 
 test.describe.configure({ mode: 'serial' });
@@ -137,6 +139,8 @@ test.beforeAll(async () => {
   w = await createWorld('computer-click');
   setComputerWorld(w, {
     tcc: { screenRecording: 'granted', accessibility: 'denied' },
+    // As the real helper holds its grants: posting as the process read it at its launch (TF 5.17, the owner's Mac, 2026-09-29).
+    grantsAtLaunch: true,
     policy: computerPolicyDocument(),
     apps: [PREVIEW_APP, NOTES_APP],
     // Front to back: Preview is in front of Notes where they overlap.
@@ -215,16 +219,30 @@ test('the card offers Click, and its button asks for the helper’s Accessibilit
   // The owner's click asks the helper (its prompt names the helper); the owner switches the helper on in System Settings: the fake's world.
   await blocked.getByTestId('computer-card-click-blocked-grant').click();
   await expect.poll(() => computerRequests(w, 'requestPermission').map((r) => r.p), { timeout: 10_000 }).toEqual([{ kind: 'accessibility' }]);
+  const before = computerEvents(w, 'start').map((e) => e.pid);
   setComputerWorld(w, { tcc: { screenRecording: 'granted', accessibility: 'granted' } });
+  // Ready on the new helper's own status (the reading kept through the relaunch reads ready a moment before it).
+  await expect.poll(async () => {
+    const st = await mux<{ click?: string; postEvents?: string }>(page, 'computer.getState');
+    return `${st.click} ${st.postEvents}`;
+  }, { timeout: 15_000 }).toBe('ready granted');
   await expect(blocked).toHaveCount(0, { timeout: 15_000 });
-  expect(await mux<{ click?: string; muxcodeHolds: { accessibility: boolean } }>(page, 'computer.getState')).toMatchObject({ click: 'ready', muxcodeHolds: { accessibility: false } });
+  expect(await mux<{ click?: string; postEvents?: string; muxcodeHolds: { accessibility: boolean } }>(page, 'computer.getState'))
+    .toMatchObject({ click: 'ready', postEvents: 'granted', muxcodeHolds: { accessibility: false } });
+  // The helper that was running couldn't post (its reading was its launch's): main relaunched it, and asked macOS for nothing more.
+  const after = computerEvents(w, 'start').map((e) => e.pid);
+  expect(after.slice(0, before.length)).toEqual(before);
+  expect(after).toHaveLength(before.length + 1);
+  expect(computerRequests(w, 'quit').map((r) => r.pid)).toEqual([before.at(-1)]);
+  expect(computerRequests(w, 'requestPermission')).toHaveLength(1);
   await shoot(page, w, '04-card-allow-click');
   sample('04-card-allow-click');
   await page.getByTestId('computer-card-allow').click();
 
   // While the turn waits after its actions, the session controls the Mac: the chip, the overlay (solid, "Claude can click here").
   await expect(page.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'controlling', { timeout: 20_000 });
-  const overlay = await overlayPage(app);
+  // The outlines are drawn only by the overlay window of the display the windows are on (the main display), and pictured there.
+  const overlay = await mainDisplayOverlayPage(app);
   await expect(overlay.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'controlling');
   await expect(overlay.getByTestId('overlay-tab')).toHaveText('Claude is controlling your Mac');
   await expect(overlay.getByTestId('overlay-outline').first()).toHaveAttribute('data-level', 'click');
@@ -280,9 +298,10 @@ test('refusals, each with nothing posted and a plain row: another app on top, Mu
   setComputerWorld(w, { covered: false, windows: [{ ...PREVIEW, frame: { ...PREVIEW.frame, x: 160 } }, NOTES] });
   await sendMessage(page, 'Click the moved window');
   await waitIdle(page, 30_000);
+  // Which window, and how, is said (TF 5.17, 2026-09-29): its app, never its title.
   expect((await toolResults(page, 'click')).at(-1)?.result?.text).toBe(
-    'Not done: a window in your latest screenshot moved, resized or closed. Take a new screenshot and use its coordinates.');
-  await expect(row(page, 'click').last().getByTestId('tool-error-line')).toHaveText('Not done: a window moved or closed after Claude’s screenshot');
+    'Not done: a window of Preview in your latest screenshot has moved since. Take a new screenshot and use its coordinates.');
+  await expect(row(page, 'click').last().getByTestId('tool-error-line')).toHaveText('Not done: a window of Preview moved after Claude’s screenshot');
 
   // The Stop pill: a small Preview window right over it, a screenshot of it, and a click at its centre — the pill's (main's rect, which
   // the helper got in setOverlays).
@@ -308,11 +327,13 @@ test('while the owner uses the Mac a click is held — paused, with its target �
   setComputerWorld(w, { owner: { active: true, front: { bundleId: 'com.apple.Notes', name: 'Notes' } } });
   await heldClick(page, 'Click while I work');
   await expect.poll(async () => (await liveComputer(page))?.phase).toBe('paused');
-  const overlay = await overlayPage(app);
+  // The held marker is drawn only by the overlay window of the display its point is on (“Continue”, on the main display).
+  const overlay = await mainDisplayOverlayPage(app);
   await expect(overlay.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'paused');
   await expect(overlay.getByTestId('overlay-tab')).toHaveText('Paused — you’re using the Mac');
   await expect(overlay.getByTestId('overlay-held')).toHaveText('Held: click “Continue”');
-  await expect(overlay.getByTestId('overlay-stop-mark')).toHaveAttribute('data-mark', 'pause');
+  // The pill is drawn by its display's window only: the latest picture's display, else the main display (§5.21 `stopPillRect`).
+  await expect((await overlayPageWith(app, 'overlay-stop')).getByTestId('overlay-stop-mark')).toHaveAttribute('data-mark', 'pause');
   // The held target is small, at the exact point, and takes no clicks.
   const ring = await overlay.getByTestId('overlay-held-ring').boundingBox();
   expect(ring!.width).toBeLessThanOrEqual(24);
@@ -373,7 +394,7 @@ test('Esc twice and the overlay’s Stop pill end a held click: stopped, nothing
   await expect(page.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'paused', { timeout: 20_000 });
   const overlay = await overlayPage(app);
   await expect(overlay.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'paused');
-  await overlay.getByTestId('overlay-stop').evaluate((el) => (el as unknown as { click(): void }).click());
+  await (await overlayPageWith(app, 'overlay-stop')).getByTestId('overlay-stop').evaluate((el) => (el as unknown as { click(): void }).click());
   await waitIdle(page, 30_000);
   expect((await toolResults(page, 'click')).at(-1)?.result?.text).toBe("Stopped: the user stopped computer control (the Stop button). Don't use the computer again unless they ask.");
   await expect(overlay.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'off', { timeout: 10_000 });

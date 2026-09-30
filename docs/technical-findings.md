@@ -4,15 +4,21 @@
 
 This is the implementation reference for a macOS app that manages several Claude subscription accounts for Claude Code and can continue a coding session on another account when one account hits its 5-hour or weekly limit.
 
-- **Date:** 2026-09-16, with a re-verification pass against CLI 2.1.280 on 2026-09-22 (see "Which CLI a fact was verified against" below).
+- **Date:** 2026-09-16, with a re-verification pass against CLI 2.1.280 on 2026-09-22, an offline one against CLI 2.1.284 on 2026-09-29,
+  and the real-account checks on 2.1.284 on 2026-09-30 (see "Which CLI a fact was verified against" below).
 - **Targets:**
-  - claude CLI **2.1.280**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
-    `387a5c5dcdbb815085edf0baf79591f9d8894efe922bceaf3d75b1b08055229d`, 217,254,576 bytes. The SDK's `manifest.json` agrees (`version`
-    2.1.280, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-09-21T20:55:27Z, `commit`
-    80abbfe7d7232280011ff01a21ae3338f4c6e372), and the `get_binary_version` control request answers `{version:"2.1.280",
-    buildTime:"2026-09-21T20:40:17Z"}`. [R]
-  - `@anthropic-ai/claude-agent-sdk` **0.3.280**: ships that same binary byte for byte.
-  - **The previous pin, which most of this document was written against:** claude CLI **2.1.273** (native binary
+  - claude CLI **2.1.284**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+    `50a14c2f50f56668380fdda490167f1d3630d5cc18fb8aed3073c2c7ea7314fe`, 226,563,088 bytes. The SDK's `manifest.json` agrees (`version`
+    2.1.284, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-09-28T02:36:51Z, `commit`
+    2b8ce618c24de26410e4bdfc4e1d592accd61f61), the `get_binary_version` control request answers `{version:"2.1.284",
+    buildTime:"2026-09-28T02:26:10Z"}`, and `codesign --verify --strict` passes (Developer ID Application: Anthropic PBC, identifier
+    `com.anthropic.claude-code`, hardened runtime). [E]
+  - `@anthropic-ai/claude-agent-sdk` **0.3.284**: ships that same binary byte for byte. It is the first release whose CLI knows Sonnet 5.5
+    (`claude-sonnet-5-5`, which the `sonnet` alias now resolves to; §5.6). 0.3.280 and 0.3.283 do not.
+  - **The previous pin:** claude CLI **2.1.280** (sha256 `387a5c5dcdbb815085edf0baf79591f9d8894efe922bceaf3d75b1b08055229d`, 217,254,576
+    bytes, `buildDate` 2026-09-21T20:55:27Z, `commit` 80abbfe7d7232280011ff01a21ae3338f4c6e372, `get_binary_version` buildTime
+    2026-09-21T20:40:17Z) with `@anthropic-ai/claude-agent-sdk` **0.3.280**. [R]
+  - **The pin most of this document was written against:** claude CLI **2.1.273** (native binary
     `~/.local/share/claude/versions/2.1.273`, sha256 `953e9880dbcb0b70f31c1f508de6a3fd389753d131688557fd992da9184693fb`, 212,228,880 bytes)
     with `@anthropic-ai/claude-agent-sdk` **0.3.273**.
 - **Which CLI a fact was verified against.** Unless a section says otherwise, a fact here was verified on **2.1.273** and carried forward.
@@ -23,6 +29,47 @@ This is the implementation reference for a macOS app that manages several Claude
   with the effort coupling). **Not re-verified on 2.1.280:** §4.2's limited terminal `result` (`is_error:true, api_error_status:429`) — no
   account hit a limit during the run — the fake-`security` keychain argv matrix and the `auth login` surface (§8.4 items 1–2), and
   `can_use_tool.mcp_server`, which is read from the type declaration rather than from a live MCP tool call.
+- **Re-verified against the pinned 2.1.284 on 2026-09-29, offline** [E][S]: reads of the binary and the SDK's type declarations, and lab
+  probes that ran 2.1.280 and 2.1.284 side by side with a scratch `HOME` and `CLAUDE_CONFIG_DIR`, `USER` set, a fake `security` (and `open`,
+  `osascript`) first on `PATH` — every keychain call hit the fake — no credentials (made-up ones only for local `auth status` runs, deleted
+  afterwards) and no model call. **Real-account behaviour was not run in this pass.** `npm run test:live` covers part of it — the lineup a
+  subscriber sees (each row's value and `resolvedModel` go to its diagnostics, and a `sonnet` row must resolve to `claude-sonnet-5-5`),
+  `get_usage` on real profiles, and a real cross-account fork, all with haiku. A real Sonnet 5.5 turn and what a switch to another
+  organisation does to its thinking (§3.4) run only with `MUXCODE_LIVE_SONNET=1` too, which records the outcome in the diagnostics rather
+  than asserting one. No part of it reaches the limited path (§4.2). Section by section:
+
+  | Section | On 2.1.284 |
+  |---|---|
+  | §1.1 state, §1.3 keychain rule | **Held**, the rule now at the argv level too: §8.4 item 1 ran on both binaries with identical results. Logout clears two more caches (§1.1) |
+  | §1.4 plaintext fallback | Read side **held**. Write side **changed**: a locked keychain (exit 36) is transient — no plaintext write, no item deletion |
+  | §1.5 credential precedence, env recipe | Recipe **held** (every new `CLAUDE_*` name 2.1.284 reads is dropped by it). **Changed**: `authMethod` is `api_key` under `ANTHROPIC_API_KEY` |
+  | §1.6 `auth status`, §1.8 login surface, §1.9 logout | **Held** [E]. §8.4 item 2 ran against the local listener only; the revoke POST and a successful login were not exercised |
+  | §1.7 refresh locks | **Held**, plus a new `.oauth_refresh.lock.owner` file beside the lock |
+  | §3.1–§3.3, §3.9 storage, slug, resume | **Held** [E] |
+  | §3.4–§3.5 cross-profile fork | Mechanics **held** [E], across versions both ways. **Changed**: no API-error tail appended; copies also rewrite `version`. **Changed, unverified for Sonnet 5.5** [S]: its catalog entry is `org_locked_thinking`, and a subscriber's turn records the credential's organisation (`credential_org`) when the transcript has none yet and again whenever it changes, so its thinking may not follow a switch to another organisation (§3.4) — the one [R] "not org-bound" result predates it |
+  | §4.2 reactive signals | Schema, label map and prefix constants **held** [S]. **Corrected**: error frames carry snake_case `is_api_error_message`. Limited path not exercised |
+  | §4.3 proactive signals | Signed-out `get_usage` shape **held** [E]; `rateLimitGraceActive` no longer latched and `-grace-status` no longer read [S] |
+  | §5.1 binary | Pin updated (header); `testedWrapperVersions` re-read |
+  | §5.3 frames | **Changed**: `system/init` adds `per_turn_effort_active`, `view_mode`. **Corrected** on both: `session_state_changed` needs an env opt-in. **Added** [E]: how hooks reach the wire (`system/informational`, Stop feedback, `terminal_reason`) on 2.1.280, 2.1.283 and 2.1.284 |
+  | §5.4 streaming input, §5.5 permissions, §5.8 background work | **Held** [E][S]. **Corrected** on both: `stop_task` of an unknown non-agent id succeeds |
+  | §5.6 wire protocol | **Changed**: `initialize.feedback_mode`, the `focus` command, `error_code` on control errors, the Sonnet 5.5 lineup, and an unknown command goes to the model only while a server kill switch is off [S]. **Corrected** on both: local-command output frames and unknown commands. **Added** [E]: a session reports the resolved id; `get_settings.errors` names a skipped settings file |
+  | §5.9 permission modes | Texts **held** [E]; errors now carry `error_code` |
+  | §5.10 ultracode | **Changed substantially**: the effort coupling, availability reporting, and no stdio rejection (never was one). **Added** [E] 2026-09-30: `set_model` keeps the level and the flag, and the model alone turns `applied.ultracode` on or off |
+  | §5.11–§5.13, §5.16 | **Held** [S] (literal survey of the cited strings) |
+  | §5.14 SDK MCP servers | **Held** [E], the 2,048-character cap included; the SDK (not the CLI) now sends manifests itself |
+  | §5.15 SDK 0.3.280 diff | Startup-failure enum **held** [S]; the gate is stricter than it reads (§5.15). 0.3.284's own diff: **§5.18** |
+  | §5.17 computer control | The CLI-dependent paragraph (the MCP image limits) **re-read** [S] and **held**; the rest is CLI-independent and was not re-run |
+- **Real accounts on the pinned 2.1.284, 2026-09-30** [R]: `tests/live/realSetup.test.ts`, the real-account file of `npm run test:live`
+  (run on its own under `MUXCODE_LIVE=1`, since the headful browser test then ran under that switch too), passed its 6 haiku cases on
+  two accounts in two organisations, a personal Max account and a Team seat: the scan, both probes and `get_usage`, a new session, a
+  full-history fork across the organisations, a summary handoff back and the cleanup. Its seventh, case f — the Sonnet 5.5 case that
+  `MUXCODE_LIVE_SONNET=1` turns on — was skipped. Both accounts list the same **12 model rows**, `sonnet` resolving to
+  **`claude-sonnet-5-5`**, and **no `[1m]` row** (§5.6 has the lineup). One Sonnet 5.5 turn ran apart from the suite, on the Team seat,
+  through a throwaway spec on the same harness (`createServices`, the pinned binary, a scratch cwd, the same cleanup; removed after the
+  run, never committed): model `claude-sonnet-5-5`, the prompt "Reply with the word ok"; the turn was not an error, its reply matched
+  `ok`, and its `result` frame's `modelUsage` named `claude-sonnet-5-5` (its `system/init` model and the full `modelUsage` key list were
+  not kept). Still not exercised: the limited path (§4.2); and case f — a Sonnet 5.5 turn, then its full-history fork onto the other
+  organisation, recording what that switch does to Sonnet 5.5's thinking (summary item 5, §3.4) — has not run.
 - **Inputs:** six investigations (auth isolation, session portability, limit detection, SDK protocol, prior art, reuse of an earlier menu-bar app). An adversarial verifier re-checked each one. Where a verifier refuted or narrowed a claim, this document uses the corrected version and marks it **Corrected**.
 - **Safety record of the research:**
   - No secrets were read or printed.
@@ -41,7 +88,8 @@ This is the implementation reference for a macOS app that manages several Claude
 | **[I]** | Inference. Not verified. |
 | **LB** | Load-bearing: the app design depends on this |
 
-Everything tagged [S] and most [E] items describe **undocumented internals of the pinned CLI** (2.1.273, or 2.1.280 where a section says so).
+Everything tagged [S] and most [E] items describe **undocumented internals of the pinned CLI** (2.1.273, or 2.1.280 / 2.1.284 where a section
+says so).
 A CLI update can change them. Section 8.4 lists the re-verification recipe.
 
 ---
@@ -53,6 +101,11 @@ A CLI update can change them. Section 8.4 lists the re-verification recipe.
 3. **Build every child environment explicitly.** Drop all inherited `CLAUDE*`/`ANTHROPIC_*` variables. Several of them silently override the account or break limit handling (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_RETRY_WATCHDOG`, `CLAUDE_CODE_PROJECT_DIR_NAME`, and others). [E][S] LB
 4. **Adding an account needs no TTY.** Run `CLAUDE_CONFIG_DIR=<new dir> claude auth login --claudeai`. The automatic URL can be intercepted through `BROWSER`, the manual URL is on stdout, and completion shows as exit 0 plus `Login successful.`. [E] LB
 5. **Cross-account continuation works [R] in both directions** (Max to Team and Team to Max). The recommended procedure: stop the old process, then from the original cwd run the target profile with `--resume <absolute transcript path> --fork-session --session-id <uuid>`. [R][E] LB
+   **Unverified for Sonnet 5.5** (2.1.284) [S]: its catalog entry carries `org_locked_thinking`, and the CLI records the credential's
+   organisation (`credential_org`) on the first subscriber turn and again whenever it changes. When it changes on a transcript with
+   thinking, it warns "Claude can't use thinking from another organization" — but only while the server gate `tengu_lexical_glade` is on
+   (off by default), so a missing warning proves nothing. The thinking of a Sonnet 5.5 session may therefore not survive a switch to
+   another organisation's account; the turn still runs (§3.4).
 6. **Prompt cache is a per-org prefix cache with a 1h TTL.** The first turn on a new account re-writes the conversation part of the cache, not necessarily the whole prompt. **Corrected.** [R] LB
 7. **Limit detection:** on the stream, only `rate_limit_event` carries structured limit data. The terminal `result` is `{subtype:"success", is_error:true, api_error_status:429}`. Transcripts carry `quotaLimits`. Never decide from text alone. [R][S] LB
 8. **Per-account usage costs no model call.** Spawn that account's CLI in stream-json mode, send `initialize`, then `get_usage {skip_behaviors:true}`. `cachedUsageUtilization` in `.claude.json` is refreshed **only** by `get_usage` and `/usage`, never by normal turns. **Corrected.** [R][S] LB
@@ -87,7 +140,7 @@ Internal names used below:
 | Plaintext credential fallback | `~/.claude/.credentials.json` | `D/.credentials.json` | [E] |
 | Transcripts | `~/.claude/projects/` | `D/projects/` | [S][R] |
 | Live-session registry | `~/.claude/sessions/<pid>.json` | `D/sessions/<pid>.json` | [S] |
-| Refresh locks | `~/.claude/.oauth_refresh.lock` + legacy `~/.claude.lock` | `D/.oauth_refresh.lock` + legacy `<realpath(D)>.lock` (e.g. `~/.claude-work.lock`) | [S] |
+| Refresh locks | `~/.claude/.oauth_refresh.lock` + legacy `~/.claude.lock` (+ `.oauth_refresh.lock.owner`, 2.1.284, §1.7) | `D/.oauth_refresh.lock` + legacy `<realpath(D)>.lock` (e.g. `~/.claude-work.lock`) (+ `D/.oauth_refresh.lock.owner`) | [S] |
 | Secure-storage write lock | `~/.claude/.storage-write` | `D/.storage-write` | [S] |
 | Other per-profile files | `settings.json`, `CLAUDE.md`, `plugins/`, `policy-limits.json` (+`.stamp.json`), `remote-settings.json`, `history.jsonl`, `file-history/`, `tasks/`, `plans/`, `session-env/`, `shell-snapshots/`, `backups/`, `debug/` | same, under `D` | [E][S] |
 
@@ -107,6 +160,8 @@ The file name is really `.claude${OAUTH_FILE_SUFFIX}.json`. The suffix is `""` i
 
 **Account caches cleared on logout** (`Sq()`). [S]
 `oauthAccount, additionalModelOptionsCache, additionalModelOptionsAnsweredAt, additionalModelCostsCache, modelAccessCache, orgModelDefaultCache, cachedArtifactRoster, lastSeenOrgDefaultUpdatedAt, clientDataCache, clientDataCacheSlots, autoCompactWindowsCache, cachedUsageUtilization, githubWebConnectionStatusCache, startupPrefetchedAt`
+- `artifactRosterDenied` is cleared too (2.1.280 already did; this list missed it), and **2.1.284** adds `metricsStatusCache` and
+  `metricsStatusCacheByPrincipal`. [S]
 
 **A worked example** (two profiles, placeholder values, non-secret fields only). [E]
 
@@ -163,6 +218,15 @@ Account {
 Source (`chunk-4hvxqv7y.js`) [S], confirmed with a fake `security` binary on PATH that logs its argv. [E] LB
 
 **Re-verified on 2.1.280** [R]: both real profiles (the default `configDir: null` and a `CLAUDE_CONFIG_DIR` shell-alias profile) were driven through `buildChildEnv()` and each returned its own account identity and usage, so the per-config-dir keychain naming still holds. That is an end-to-end re-verification, not the argv-level one: the fake-`security` matrix (§8.4 item 1) was not repeated.
+
+**Re-verified on 2.1.284 at the argv level** [E] (2026-09-29): the fake-`security` matrix of §8.4 item 1 ran against 2.1.280 and 2.1.284
+with identical results. `CLAUDE_CONFIG_DIR=D` asks for `Claude Code-credentials-<sha8(D)>` and the legacy `Claude Code-<sha8(D)>`; `D/`
+hashes differently; `CLAUDE_SECURESTORAGE_CONFIG_DIR=""` gives no suffix, and SECURESTORAGE `D` beside a config dir `E` gives `D`'s hash;
+the variable unset gives the bare `Claude Code-credentials` under the scratch HOME; an explicit `$HOME/.claude` is a different identity; an
+NFD path is hashed as NFC; `USER` unset gives the account `unknown`, `USER=""` or `bad!user` gives `claude-code-user`. In the 2.1.284 binary
+the three functions below are byte-equivalent to 2.1.280's (renamed `wN`/`rE`/`NA`), every call still runs a bare `security` found on
+PATH, the CLI does not use `Bun.secrets`, and the constants hold: 2 s read timeout, the 4032-character `security -i` limit before the argv
+fallback, exit 44 = not found, the 30 s cache, a 1 s retry after a failure, and the 10 s startup prefetch of both items. [E][S]
 
 ```js
 var ZQ = "-credentials";
@@ -237,6 +301,12 @@ Storage is `keychain` with a fallback to `<RS()>/.credentials.json`. [S][E] LB
   - A timeout (2 s) counts as transient: no fallback.
 - If both exist, the keychain wins and a stale plaintext file is left behind.
 - A fake plaintext blob with a made-up token gave `loggedIn:true`, `authMethod:"claude.ai"` and `subscriptionType` taken from the blob. [E]
+- **2.1.284: the read side held** [E] (a made-up blob, fake `security` exits 44, 36, 51 and 1: `loggedIn:true`, claude.ai, max on both
+  versions). **The write side changed** [S]: when the keychain is locked (exit 36) and the item is known to exist, the update is now
+  *transient* (`{success:false, transient:true, keychainLocked:true}`, telemetry `keychain_locked_skip_fallback`) — no plaintext write and
+  no deletion of the item, where 2.1.280 treated every non-timeout failure as final, wrote plaintext and deleted the item. A strict read
+  before a write that fails transiently now skips the write (`read_failed_skip_write`). So a locked login keychain no longer moves an
+  account's secret to disk.
 - **App rule:** if `<dir>/.credentials.json` exists, show "credentials stored in plaintext" and offer re-login once the keychain is healthy.
 
 ### 1.5 Which credential wins, and the child environment recipe
@@ -268,8 +338,11 @@ Storage is `keychain` with a fallback to `<RS()>/.credentials.json`. [S][E] LB
 - Bare mode is on.
 
 Two empirical checks [E]:
-- `ANTHROPIC_API_KEY=FAKE` on a dir with stored creds gives `apiKeySource:"ANTHROPIC_API_KEY"` and `subscriptionType:null`, while `authMethod` still reads `claude.ai`.
-- `CLAUDE_CODE_OAUTH_TOKEN` beats stored creds (`--text`: `Auth token: CLAUDE_CODE_OAUTH_TOKEN`).
+- `ANTHROPIC_API_KEY=FAKE` on a dir with stored creds gives `apiKeySource:"ANTHROPIC_API_KEY"` and `subscriptionType:null`. On 2.1.280
+  `authMethod` still read `claude.ai`; **2.1.284 reports `authMethod:"api_key"`** [E] (2026-09-29, lab). MuxCode's scan already reads
+  `api_key` as "Subscription overridden" (`scanner.ts`).
+- `CLAUDE_CODE_OAUTH_TOKEN` beats stored creds (`--text`: `Auth token: CLAUDE_CODE_OAUTH_TOKEN`). On 2.1.280 and 2.1.284 it and
+  `ANTHROPIC_AUTH_TOKEN` both report `oauth_token`, and `CLAUDE_CODE_SIMPLE=1` gives `loggedIn:false` [E].
 
 The docs list Bedrock, Vertex and Foundry provider switches ahead of all of these. [D]
 
@@ -297,10 +370,15 @@ KEEP   HOME, USER, LOGNAME, SHELL, TMPDIR, LANG/LC_*, SSH_AUTH_SOCK, PATH (ensur
 SET    CLAUDE_CONFIG_DIR=<exact string>     only for non-default accounts; never "" (unset it instead)
 SET    CLAUDE_CODE_ENTRYPOINT=sdk-ts        mirrors the SDK; avoids desktop-host special cases [I]
 SET    (optional) CLAUDE_AGENT_SDK_CLIENT_APP=claude-harness/<ver>   appears in User-Agent as client-app/… [S]
+SET    CLAUDE_CODE_STARTUP_FAILURE_RESULTS=1   a stream-json start that fails writes a result naming why before exiting (§5.15) [E]
 ADD    per-account user-configured extras (whitelisted) last
 ```
 
 Also scan each profile's `settings.json`. An `apiKeyHelper` key, or an `env` block setting `ANTHROPIC_*`, overrides the subscription from inside the profile. [S][I]
+
+**On 2.1.284 the recipe holds** [S]: every environment name the CLI newly reads carries the `CLAUDE` prefix and so falls to the DROP rule
+(among them `CLAUDE_CODE_SDK_READS_SESSION_STATE`, `CLAUDE_AGENT_SDK_DISABLE_MCP_MANIFESTS`, `CLAUDE_CODE_CLIENT_DATA_URL`,
+`CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT`); the only new unprefixed reads are Windows-only ones and `AWS_USE_FIPS_ENDPOINT`.
 
 `CLAUDE_CONFIG_DIR=""` does not mean "default". It selects the default account's credentials and `$HOME/.claude.json`, but `projects/`, `backups/` and settings resolve **relative to the cwd**. [E] **Corrected.**
 
@@ -308,7 +386,9 @@ Also scan each profile's `settings.json`. An `apiKeyHelper` key, or an `env` blo
 
 ### 1.6 `claude auth status`
 
-**Re-verified on 2.1.280** [R]: the scan reads both real profiles' status unchanged.
+**Re-verified on 2.1.280** [R]: the scan reads both real profiles' status unchanged. **Re-verified on 2.1.284** [E] (2026-09-29, lab dirs):
+the fresh-dir JSON, exit 1 and empty stderr, the `--text` line, the side-effect files and the trailing slash kept in `configDirectory` are
+identical on both binaries, and a made-up token still gives `loggedIn:true`.
 
 - **Output format.** Stdout is JSON by default; `--text` gives human-readable output. Exit code is 0 when logged in, 1 when not. It takes about 0.15 s. [E]
 - **Locality.** It is a **local presence check only** and never contacts the server. A made-up token gives `loggedIn:true`, and so does merely having `ANTHROPIC_API_KEY` in the environment. [E][S] LB
@@ -343,13 +423,23 @@ All of this is [S].
   4. Save with a compare-and-swap: write only if the stored `refreshToken` still equals the posted one, or is `""`. Otherwise `adopted_sibling`. Up to 3 attempts.
 - **On `invalid_grant`** (HTTP 400/401): mark the refresh token dead and blank the stored `claudeAiOauth`. Account-on-hold responses are tracked separately and are not blanked.
 - **Secure-storage mutations** also take `<RS()>/.storage-write` (stale 15 s, 10 retries).
+- **2.1.284** [S] keeps the lock options (stale 60 s, update 5 s, the legacy lock, `OAuthRefreshLockContendedError`,
+  `.design_oauth_refresh.lock`) and adds **`<RS()>/.oauth_refresh.lock.owner`**: a JSON file `{pid, procStart, pidDomain, pidSpace,
+  lockBirthtimeMs, legacyLockBirthtimeMs?}` written when the refresh lock is taken, so a lock whose owner died can be broken (flag
+  `tengu_quiet_marten`). It holds no secret. MuxCode's removal of an app-created profile deletes the whole directory, so the file goes with it
+  (§1.9).
 - **Many CLI processes on one profile** is a designed-for case. What breaks it is anything **outside** the CLI that refreshes or copies tokens. LB
 - **Separate `auth login` per dir.** It is likely, but **uncertain [I]**, that this gives each dir an independent grant with its own rotating refresh token. Each login does a fresh PKCE authorization-code exchange, but nothing in the binary shows the server's reuse-detection policy. To settle it: log one real account into two lab dirs, force a refresh in dir A, and confirm dir B still refreshes.
 - **Copying a credential blob between dirs is unsafe.** When one copy refreshes, the other copy's refresh token dies. [I, strongly supported]
 
 ### 1.8 Adding an account from the GUI (step by step)
 
-Everything here is [E] unless marked; success is [S]. LB
+Everything here is [E] unless marked; success is [S]. LB **Re-verified on 2.1.284** [E] (2026-09-29, §8.4 item 2, against the local
+listener only, both binaries): the three stdout lines and the manual URL, `BROWSER` receiving the automatic URL with the
+`http://localhost:<port>/callback` redirect, `/callback` without a code (400, `Login failed: No authorization code received`, exit 1), a
+wrong state (400, exit 1), 404 on other paths, a paste without `#` (`Invalid code. …`, still running after stdin EOF; SIGTERM → 143), the
+OSC-8 wrap under `TERM_PROGRAM=iTerm.app` on a pipe, and the opener order `settings.browser` → `$BROWSER` → `open` on PATH. A successful
+login was not exercised.
 
 1. **Create the dir.** `mkdir -m 0700 /Users/<user>/.claude-<slug>`. Store the string verbatim.
 2. **Prepare the browser hook.** `BROWSER` is run as **one executable path, with no shell and no arguments**. A value with arguments fails silently: no browser opens, no error, and the URL is still printed. A per-attempt helper script (0700) could look like this:
@@ -418,6 +508,9 @@ A non-interactive import path exists: `CLAUDE_CODE_OAUTH_REFRESH_TOKEN=<rt> CLAU
      - removes `.credentials.json`;
      - clears `oauthAccount` and the caches.
   3. Delete the dir and any `<realpath(dir)>.lock` sibling.
+  - **2.1.284** [E] (lab dir, fake `security`): both items deleted through `delete-generic-password`, `.credentials.json` removed,
+    `Successfully logged out from your Anthropic account.`, exit 0 — as on 2.1.280. The revoke POST was not exercised (no token). The
+    directory now may also hold `.oauth_refresh.lock.owner` (§1.7), which step 3 removes with it.
 - **Imported profiles** (the default profile, `~/.claude-work`): offer "Forget in app" only. Logout revokes the grant for the terminal alias too.
 - **Orphans:** deleting a dir without logging out leaves `Claude Code-credentials-<h8>` in the keychain and a live server-side grant. [D]
 
@@ -432,6 +525,7 @@ A non-interactive import path exists: `CLAUDE_CODE_OAUTH_REFRESH_TOKEN=<rt> CLAU
 | SDK `getOAuthToken` / `CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH` bridge | Only honoured when `CLAUDE_CODE_ENTRYPOINT` ∈ {claude-desktop, local-agent, claude-vscode}. Internal. | [S] |
 | `update_environment_variables` hot swap into a live process | Allow-listed to `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_CODE_SESSION_ACCESS_TOKEN`. Claude.app refuses ("fences") pushes when `accountUuid` differs. Not in the public SDK. | [S] |
 | Control requests `claude_authenticate` / `claude_oauth_callback` / `claude_oauth_wait_for_completion` | Exist in `sdk.mjs` (`Query.claudeAuthenticate` etc.). Untested; `auth login` already works headlessly. | [S] |
+| SDK 0.3.284 `prewarm()` / `SpareProcess.claim()` (§5.18) | Its claim env takes only `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_SESSION_ACCESS_TOKEN` and `CLAUDE_CODE_HOST_SESSION_ID`: a token the host would have to hold. The entrypoint set and control names above are unchanged in 2.1.284. | [S] |
 | SDK `sessionStore` resume | Builds a temp config dir. On macOS it reads the keychain **only** when `CLAUDE_CONFIG_DIR` is unset, and writes the OAuth secret (minus the refresh token) to `<tmp>/.credentials.json`. For custom dirs it finds no credentials. | [S] |
 
 ### 1.11 Alias auto-naming inputs
@@ -535,7 +629,7 @@ Known bugs in the profile discovery of an earlier menu-bar app (section 7), whic
 | `file-history/<sid>/<16hex>@v<n>` | session | Pre-edit backups for rewind, referenced by `file-history-snapshot`/`-delta` records | [E] |
 | `tasks/<sid>/{1.json…, .lock}` | session | Task items | [E] |
 | `session-env/<sid>/` | session | Env files from SessionStart hooks (all empty here) | [E] |
-| `sessions/<pid>.json` (+ secret `<pid>.<sha>.key`) | process | Live registry: `pid, sessionId, cwd, startedAt, procStart, version, peerProtocol, peerFeatures, kind, entrypoint, pidDomain, messagingSocketPath, name, nameSince, nameSource, status, statusUpdatedAt, updatedAt, bridgeSessionId` | [E] |
+| `sessions/<pid>.json` (+ secret `<pid>.<sha>.key`) | process | Live registry: `pid, sessionId, cwd, startedAt, procStart, version, peerProtocol, peerFeatures, kind, entrypoint, pidDomain, messagingSocketPath, name, nameSince, nameSource, status, statusUpdatedAt, updatedAt, bridgeSessionId`. Same keys on 2.1.284, removed on exit; a stream-json `sdk-ts` process registers as `kind:"interactive"` [E] | [E] |
 | `history.jsonl` | global | Up-arrow prompt history. **`-p`/stream-json runs do not add to it.** | [E] |
 | `.claude.json` → `projects["<abs cwd>"]` | project | `allowedTools, mcpServers, hasTrustDialogAccepted, lastSessionId, lastCost, …` | [E] |
 | `plans/`, `shell-snapshots/`, `debug/<sid>.txt`, `backups/`, `todos/` (legacy) | various | | [E][S] |
@@ -548,7 +642,7 @@ Important transcript record types:
 
 ### 3.2 Slug rule
 
-[S] confirmed by tests on long paths, case, `/tmp`, and unicode. [E] LB **Re-verified on 2.1.280** [R]: transcripts still land at `<profile>/projects/<slug>/<sid>.jsonl` at the same paths.
+[S] confirmed by tests on long paths, case, `/tmp`, and unicode. [E] LB **Re-verified on 2.1.280** [R]: transcripts still land at `<profile>/projects/<slug>/<sid>.jsonl` at the same paths. **Re-verified on 2.1.284** [E]: the function is unchanged, a cwd over 210 characters holding `Été🚀` got the expected slug, and `/tmp` is still resolved to `/private/tmp`.
 
 ```js
 function k(e){ return e.replace(/[^a-zA-Z0-9]/g, "-") }                       // per UTF-16 code unit; case kept
@@ -591,29 +685,37 @@ Prefer not to depend on the slug at all [I]:
   ```json
   {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"session_id":"<id>","errors":["No conversation found with session ID: <id>"], …}
   ```
+- **Re-verified on 2.1.284** [E] (2026-09-29): the not-found stderr, exit 1 and result line (it now also carries
+  `startup_failure_reason: null`, and is written without `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`, §5.15); resume by id from another cwd finds
+  the single match and appends in place; `--session-id` with `--resume` and no `--fork-session` exits 1.
 
 ### 3.4 What happens on a cross-account resume or fork (verified behaviours)
 
 **Re-verified on 2.1.280** [R]: the resume-by-absolute-path and `--fork-session --session-id` rows were exercised again cross-profile, with the same outcome (§3.5).
+**Re-verified on 2.1.284** [E] (2026-09-29, lab profiles, transcripts of local commands only — no model call): a cross-profile
+`--resume <abs path> --fork-session --session-id <uuid>` works, across versions in both directions (2.1.284 forked a 2.1.280 transcript and
+2.1.280 a 2.1.284 one). `system/init.session_id` is the new uuid, `memory_paths.auto` lies under the target profile, all 20 source chain
+uuids are kept and the source is byte-identical afterwards. Two rows changed, marked below. 2.1.284's user records add a `turnPosition`
+field, which 2.1.280 reads without trouble; transcripts with real model turns written by 2.1.284 and read by an older CLI are untested.
 
 | Behaviour | Detail | Tag |
 |---|---|---|
 | Resume by id after copying the file into the target profile | Same `session_id`. Appends to the target copy only; the source sha is unchanged. The model recalled the earlier codeword in both directions. | [R] |
 | Resume by absolute path (no copy) | Appends **in place** to that file, keeps `session_id`, writes no transcript under the current profile. **Only when the basename is `<sessionId>.jsonl`.** Otherwise it creates `dirname/<sessionId>.jsonl` holding the whole re-serialized chain with `cwd` rewritten, and leaves the named file untouched. **Corrected** | [R] |
-| `--fork-session` | New id, new file in the **current** profile's `projects/<cwd-slug>/`. Chain records copied with `sessionId` **and `cwd`** rewritten (`promptId` differs on some). Uuids kept, no `forkedFrom`. Metadata records (`queue-operation`, `last-prompt`, `atis-latch`, custom titles) are not copied; fresh `ai-title`/`mode`/`atis-latch` are written. Source untouched. Works with a foreign path. | [R] by id; [E] mock API for foreign path |
+| `--fork-session` | New id, new file in the **current** profile's `projects/<cwd-slug>/`. Chain records copied with `sessionId` **and `cwd`** rewritten (`promptId` differs on some; on 2.1.280 and 2.1.284 `version` is rewritten too [E]). Uuids kept, no `forkedFrom`. Metadata records (`queue-operation`, `last-prompt`, `atis-latch`, custom titles) are not copied; fresh `ai-title`/`mode`/`atis-latch` are written. Source untouched. Works with a foreign path. | [R] by id; [E] mock API for foreign path |
 | `--fork-session --session-id <uuid>` | Caller chooses the fork's id. `--session-id` with `--resume` but without `--fork-session` fails: `Error: --session-id can only be used with --continue or --resume if --fork-session is also specified.` | [E] |
-| Thinking signatures | Not tied to an org. Team accepted Max-signed thinking blocks and vice versa, with exactly one API request. Control: a tampered signature got `400 … Invalid \`signature\` in \`thinking\` block`, then the CLI logged `[thinking] server rejected a thinking block; stripping all thinking blocks and retrying.` and added a `thinking_stripped` attachment. The strip-retry does **not** show in the result JSON. Mid-tool-loop switching is untested. | [R] |
+| Thinking signatures | Not tied to an org. Team accepted Max-signed thinking blocks and vice versa, with exactly one API request. Control: a tampered signature got `400 … Invalid \`signature\` in \`thinking\` block`, then the CLI logged `[thinking] server rejected a thinking block; stripping all thinking blocks and retrying.` and added a `thinking_stripped` attachment. The strip-retry does **not** show in the result JSON. Mid-tool-loop switching is untested. **2.1.284, Sonnet 5.5** [S]: the `claude-sonnet-5-5` catalog entry is the only one whose `capabilities` list `org_locked_thinking` (the server can add a capability to a model too, `servedCapabilityLookup`). On a main-thread turn whose transcript has `thinking` or `redacted_thinking` blocks, when the credential's organisation differs from the last `credential_org` record, the model is org-locked and the gate `tengu_lexical_glade` is on (default off), the CLI adds a `warning` informational whose content is two lines, a title and a body joined by a newline (`\n`, not a dash): "Claude can't use thinking from another organization" and "Claude's earlier thinking was written while you were signed in to another organization, so Claude can't use it now. It isn't deleted: resume this session signed in to that organization to use it again. Claude's next responses may be slower and use more tokens because it has to reread this session and generate new thinking. See docs for more: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking" (telemetry `context_credential_org_change {warned}`; re-read 2026-09-30, both copies in the binary). Match it on the title line, as `tests/live/realSetup.test.ts` does. So the result above may not hold for Sonnet 5.5. Only that file's case f records it (a Sonnet 5.5 turn forked onto the other profile), and case f runs only under `MUXCODE_LIVE_SONNET=1` as well: a plain `npm run test:live` skips it, and it has not run (the header; ARCHITECTURE §9.55). The 2026-09-30 real-account fork across organisations on 2.1.284 ran on haiku, which has no thinking (§3.5). | [R]; [S] for 2.1.284 |
 | Prompt cache | **Corrected**: a per-org prefix cache, `ephemeral_1h`. First turn on Team read 13,607 (shared system/tools prefix) and wrote 9,485. Switching back to Max within the TTL read 22,239 (its earlier conversation prefix) and wrote 4,405. `diagnostics.cache_miss_reason:{type:"previous_message_not_found"}` appears even with 60–96% cache reads, so it is **not** a full-miss indicator. Estimate switch cost from `usage.cache_creation_input_tokens`. | [R] |
 | Environment re-read | On resume the CLI appends delta attachments: `session_context {context:{userEmail}, changed:true, reason:"session_start"}`, `instructions` (CLAUDE.md added or removed), `mcp_instructions_delta`, `deferred_tools_delta`, and `environment` when cwd differs. The same account with the same config writes **no** `session_context` delta. The result JSON has no account field. | [R] |
-| API-error tail | If the last assistant record is an API error, the CLI appends synthetic `user: "Continue from where you left off."` and `assistant: "No response requested."` before the new prompt. | [E] (resume; fork [I]) |
+| API-error tail | If the last assistant record is an API error, the CLI appends synthetic `user: "Continue from where you left off."` and `assistant: "No response requested."` before the new prompt (2.1.280: resume and fork [E]). **2.1.284 no longer does** [E][S]: the pair is only added when `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` is set (`if(w\|\|!D)…`), which MuxCode never passes; its own "Continue from where you left off." (§3.5 step 4) is unaffected, and the reducer still reads the pair in older transcripts. New in 2.1.284 [S]: a `tool_use` with no recorded result gets the placeholder `[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown…]`, in a fork `[Tool call result not in this copy: …]`. | [E] |
 | System prompt | The `prompt_snapshot` attachment records `systemPrompt`/`tools`/`cliPrefix`, and **it is reused on resume**. A session started with the SDK's empty default prompt keeps it, including on another account. | [S][E] |
-| Account-bound records | `bridge-session{ownerAccountUuid, ownerOrganizationUuid}`, `artifact-autoreact-ledger{accountUuid}`, `history-suppression{cause:"migration"\|"restored_owner_mismatch", vetoedAgainstAccountUuid}`, `session_context.userEmail`, `atis-latch{atis}` (sent as `x-cc-atis`). None of them block a local resume. An owner mismatch only vetoes Remote Control bridge reattach and cloud history backfill. Resumes of real transcripts with these records succeeded under API-key auth [E]; the OAuth mismatch branch is source-only. | [R][E][S] |
+| Account-bound records | `bridge-session{ownerAccountUuid, ownerOrganizationUuid}`, `artifact-autoreact-ledger{accountUuid}`, `history-suppression{cause:"migration"\|"restored_owner_mismatch", vetoedAgainstAccountUuid}`, `session_context.userEmail`, `atis-latch{atis}` (sent as `x-cc-atis`), and on 2.1.284 the attachment `credential_org{organizationUuid}` [S] — written on a subscriber's (OAuth) turn when no `credential_org` is in the transcript yet, and again whenever the credential's organisation differs from the last one (the Sonnet 5.5 warning above reads it). "The last one" is the last `credential_org` of the loaded chain (`e.findLast(…credential_org)`, then `if(s===void 0\|\|s===b)return[]`; re-read 2026-09-30 on the pinned 2.1.284), so a `--fork-session` copy, which carries the source's record with its uuid, writes a new one only when the target's organisation differs. The copy was seen [E] on 2026-09-30: an offline `--resume <abs> --fork-session --session-id` of a made-up transcript holding a `credential_org` (scratch `HOME` and `CLAUDE_CONFIG_DIR`, a fake `security`, `open` and `osascript` first on `PATH`, no credentials, `/cost` as the prompt, no model call) wrote the record into the fork under the same uuid, `sessionId` rewritten. None of them block a local resume. An owner mismatch only vetoes Remote Control bridge reattach and cloud history backfill. Resumes of real transcripts with these records succeeded under API-key auth [E]; the OAuth mismatch branch is source-only. | [R][E][S] |
 | Request metadata | `metadata.user_id` = JSON `{device_id, account_uuid, session_id}`, built from the current profile per request. | [E] |
 | Config switch | The target profile's hooks, permissions, CLAUDE.md, MCP servers, plugins, claude.ai connectors (a Team org can connect its own) and model default apply. Launch flags `--mcp-config`, `--settings`, `--add-dir`, `--plugin-dir` are **not** restored on resume. | [R][D] |
 
 ### 3.5 Recommended continuation procedure
 
-**Re-verified on 2.1.280** [R]: a cross-profile `--resume <absolute transcript path> --fork-session --session-id <uuid>` still copies the source chain with its uuids into the target profile, leaves the source file append-only with no record of the fork's session id, and the cross-org guard still rejects before anything starts. First-turn cache-creation tokens on the fork: 8,917 — the same order as the figure below.
+**Re-verified on 2.1.280** [R]: a cross-profile `--resume <absolute transcript path> --fork-session --session-id <uuid>` still copies the source chain with its uuids into the target profile, leaves the source file append-only with no record of the fork's session id, and the cross-org guard still rejects before anything starts. First-turn cache-creation tokens on the fork: 8,917 — the same order as the figure below. **On 2.1.284** the fork mechanics were re-verified offline (§3.4) [E], and on real accounts on 2026-09-30 [R]: `tests/live/realSetup.test.ts`'s case d (haiku, which has no thinking; the file run on its own under `MUXCODE_LIVE=1`, the header) forked a session begun on a Team seat onto a personal Max account in another organisation, with full history, through `continueOn` (the procedure below) — the cross-org guard rejected it until acknowledged, the source stayed append-only with no record of the fork's session id, the fork carried the source's codeword prompt under its uuid, and its first turn recalled the codeword. First-turn cache-creation tokens on the fork: 14,791 (the run's diagnostics, `turn2.cacheCreationTokens`), the same order as 2.1.280's. Sonnet 5.5's thinking across organisations waits for case f, which runs only under `MUXCODE_LIVE_SONNET=1` as well and has not run (the header; ARCHITECTURE §9.55). Case f records the thinking blocks the forked turn itself wrote — the fork's assistant records whose uuid is not in the source, since the copied chain carries the source's thinking — the `credential_org` and `thinking_stripped` records the forked turn itself wrote, counted the same way beside the source's, and whether the organisation warning appeared. The copied chain carries the source's `credential_org` too, and a fork writes its own only when its organisation differs from that one (§3.4), so a fork in the same organisation writes none: counting the whole fork file read 1 there. Each turn's thinking is recorded beside the level and ultracode its process ran at by the end of the turn (`sourceRun`, `forkRun`: `live.effort`, `live.ultracode`, and whether the ultracode was the conversation's or a settings file's). A profile whose `settings.json` has `"ultracode": true` starts the session with ultracode at its own level and MuxCode pairs it with xhigh after the spawn, while the first message is already on its way (§5.10; ARCHITECTURE §5.8), so on such a profile the turn runs with workflow orchestration, from the file's level to xhigh, and its thinking count is read as that.
 
 Default: **fork into the target profile.** Reasons:
 - Each file has a single writer, and the target owns its segment.
@@ -760,6 +862,12 @@ SDK's `USAGE_LIMIT_ERROR_PREFIXES` against the copy in `packages/shared/src/usag
 with a real block and the terminal `result {subtype:"success", is_error:true, api_error_status:429}` — could not be exercised (no account
 hit a limit during the run) and stands as verified on 2.1.273.
 
+**On 2.1.284** [S] (2026-09-29): the `rate_limit_event` schema is unchanged (`rateLimitType` six values, `overageDisabledReason` 13, the
+assistant `error` enum 13), and so are the label map, the usage-limit texts, `tengu_gravel_chorus`, `CLAUDE_CODE_RETRY_WATCHDOG` and
+`autoContinueAtUsageLimit`. SDK 0.3.284's `USAGE_LIMIT_ERROR_PREFIXES`, `USAGE_WARNING_PREFIXES`, `USAGE_TRANSITION_PREFIXES` and
+`ORG_POLICY_LIMIT_PREFIXES` are identical to 0.3.280's in `sdk.d.ts` and byte-identical at runtime in `sdk.mjs`. One internal change:
+`rateLimitGraceActive` (below). The limited path is still unexercised.
+
 **Stream `rate_limit_event`.** Real example, work profile, `allowed`. [R]
 ```json
 {"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1789566000,"rateLimitType":"five_hour",
@@ -783,7 +891,9 @@ Typed fields (`sdk.d.ts` 5255–5291) [S]:
 
 Untyped extras [S]:
 - `unifiedWindows {five_hour?, seven_day?, seven_day_overage_included?: {utilization, resetsAt}}`, containing only windows whose reset is in the future and less than 1 year away.
-- `rateLimitGraceActive: true`, present only while a grace latch is active.
+- `rateLimitGraceActive: true`, present only while a grace latch is active. **2.1.284** [S] no longer latches it: it follows the latest
+  served main-loop or subagent response whose limiter ran, derived from the `-grace-5h-utilization` / `-grace-7d-utilization` headers, and
+  a refused request's 429 is not read (`anthropic-ratelimit-unified-grace-status` is no longer parsed).
 - `overagePeriodMonthly` / `overagePeriodChannel`: Slack spend telemetry, ignore.
 
 Renames compared with JSONL: `overageScope` becomes `limitScope`, and `org_spend_cap_reached` becomes `org_level_disabled_until`. `unifiedRateLimitFallbackAvailable`, `upgradePaths` and `lowPriority*` are dropped.
@@ -803,7 +913,9 @@ A rejected event is source-derived and was not observed live: `status:"rejected"
  "content":[{"type":"text","text":"You've hit your session limit · resets 2:10pm (UTC)"}],"usage":{"input_tokens":0,"output_tokens":0}},
  "error":"rate_limit","request_id":"<id>","parent_tool_use_id":null,"session_id":"<uuid>","uuid":"<uuid>"}
 ```
-There is no `quotaLimits`, `isApiErrorMessage` or `apiErrorStatus` on the wire. **Corrected.** LB
+There is no `quotaLimits`, camelCase `isApiErrorMessage` or `apiErrorStatus` on the wire. **Corrected.** LB **Corrected again (2.1.280 and
+2.1.284)** [E]: an error `assistant` frame does carry snake_case **`is_api_error_message: true`** (seen with `error:"authentication_failed"`
+in the lab). MuxCode keys on `error`, which every such frame has (`classify.ts`, the reducer), so nothing depended on its absence.
 
 **Stream `result`.** Real: 7 such records in Conductor's DB. [R] LB
 ```json
@@ -876,7 +988,11 @@ There is no `quotaLimits`, `isApiErrorMessage` or `apiErrorStatus` on the wire. 
 
 ### 4.3 Proactive signals
 
-**`get_usage` over the control protocol.** This is the primary proactive source. [R][S] LB
+**`get_usage` over the control protocol.** This is the primary proactive source. [R][S] LB **2.1.284, signed out** [E]: `get_usage
+{skip_behaviors:true}` answers `{session:{…}, subscription_type:null, rate_limits_available:false, rate_limits:null, behaviors:null}`, as on
+2.1.280. **2.1.284, real accounts** [R] (2026-09-30, `tests/live/realSetup.test.ts` run on its own under `MUXCODE_LIVE=1`, the header;
+a Max account and a Team seat): MuxCode read three windows from each — the 5-hour session, the week and a per-model "Fable weekly" — and
+neither probe failed; the shape below was not diffed field by field again.
 
 Request: `{"type":"control_request","request_id":"u1","request":{"subtype":"get_usage","skip_behaviors":true}}`. It works right after `initialize`, before any user message.
 
@@ -949,7 +1065,7 @@ Response (real, default profile, trimmed):
 **Headers the CLI parses** (only relevant if proxying). [S]
 - `anthropic-ratelimit-unified-{status,reset,fallback,representative-claim,overage-status,overage-reset,overage-disabled-reason,overage-scope,overage-in-use,upgrade-paths,overage-period-monthly-utilization,overage-period-channel-utilization}`
 - `-{5h,7d,7d_oi,overage}-{utilization,reset,surpassed-threshold}`
-- `-grace-{status,5h-utilization,7d-utilization}`
+- `-grace-{status,5h-utilization,7d-utilization}` (2.1.284 no longer reads `-grace-status`)
 - `-slow-{retry-after,max-wait,budget-utilization,budget-reset,offer,status}`
 
 The CLI can also probe quota with a `max_tokens:1` request (`content:"quota"`). That is a real model call; **don't use it.** [S]
@@ -1053,10 +1169,11 @@ UI text:
 
 ### 5.1 Integration surface and binary
 
-- **The integration surface is the stream-json control protocol.** `@anthropic-ai/claude-agent-sdk` (0.3.273, and 0.3.280 as pinned now) is a wrapper around it (`ProcessTransport` + `Query`). [S][R]
+- **The integration surface is the stream-json control protocol.** `@anthropic-ai/claude-agent-sdk` (0.3.273, 0.3.280, and 0.3.284 as pinned now) is a wrapper around it (`ProcessTransport` + `Query`). [S][R]
 - **The SDK ships the CLI as a native binary** in platform optionalDependencies (`@anthropic-ai/claude-agent-sdk-{darwin-arm64,darwin-x64,linux-*,win32-*}`). There is no `cli.js`.
   - `manifest.json` carries sha256 and size for all 8 binaries.
   - `sdkCompat.testedWrapperVersions` lists 0.3.233–0.3.272; 0.3.273 itself is not listed (read on 0.3.273; not re-read on 0.3.280). [E]
+    On 0.3.284 it runs 0.3.245–0.3.282 with gaps; 0.3.283 and 0.3.284 are not listed. [E]
 - **Resolution without `pathToClaudeCodeExecutable`:** `createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk-<platform>-<arch>/claude")`, which must also exist on disk. On failure it throws `Native CLI binary for <platform>-<arch> not found. Reinstall … without --omit=optional, or set options.pathToClaudeCodeExecutable.` [S][E]
 - **How the SDK launches a path:** a path not ending in `.js/.mjs/.ts/.tsx/.jsx` is spawned directly. `executableArgs` are still put in front of the CLI args. [E]
 - **The SDK spawns without `-p`.** Captured argv [R]:
@@ -1067,7 +1184,7 @@ UI text:
 
 | Option | Wire effect | Guidance | Tag |
 |---|---|---|---|
-| `env` | **Replaces** the child env (no `PATH`/`HOME` unless you include them). Then adds `CLAUDE_CODE_ENTRYPOINT=sdk-ts` only if absent (an inherited `cli` stays), `CLAUDE_AGENT_SDK_VERSION`; deletes `NODE_OPTIONS`, `DEBUG` (`DEBUG="1"` if `DEBUG_CLAUDE_AGENT_SDK` truthy). With no `env` option it strips `CLAUDE_CODE_QUESTION_EXTENDED`/`_OPTIONAL_DESCRIPTIONS`. `query()` also sets `process.env.CLAUDE_AGENT_SDK_VERSION` **in the host**. | Build the full env (1.5) | [E] |
+| `env` | **Replaces** the child env (no `PATH`/`HOME` unless you include them). Then adds `CLAUDE_CODE_ENTRYPOINT=sdk-ts` only if absent (an inherited `cli` stays), `CLAUDE_AGENT_SDK_VERSION`; deletes `NODE_OPTIONS`, `DEBUG` (`DEBUG="1"` if `DEBUG_CLAUDE_AGENT_SDK` truthy). With no `env` option it strips `CLAUDE_CODE_QUESTION_EXTENDED`/`_OPTIONAL_DESCRIPTIONS`. `query()` also sets `process.env.CLAUDE_AGENT_SDK_VERSION` **in the host**. 0.3.284 also adds `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` when absent (§5.3) [S]. | Build the full env (1.5) | [E] |
 | `systemPrompt` | Sent in `initialize`. **Unset → `systemPrompt:[""]` (empty; replaces Claude Code's prompt).** Preset → no `systemPrompt` key (+`appendSystemPrompt`, `excludeDynamicSections`, `systemPromptSnapshot`). String → `[string]`, and sets `omitGitStatus`. Persisted in `prompt_snapshot` and reused on resume. | Always `{type:'preset', preset:'claude_code'}` | [R][E] |
 | `permissionMode` | `--permission-mode` **always passed, default `default`** (except undocumented `resolvePermissionModeInCli`). A profile's `permissions.defaultMode` is likely ignored [I]. | Pass explicitly | [E] |
 | `canUseTool` | `--permission-prompt-tool stdio`; throws if `permissionPromptToolName` also set. Without it, "ask" decisions are denied (`system/permission_denied`, best-effort; `result.permission_denials`, authoritative). | Required for approval UI | [R] |
@@ -1089,18 +1206,18 @@ UI text:
 
 ### 5.3 Message union and UI mapping
 
-`SDKMessage` = `assistant | user | user(replay) | result | system(init) | stream_event | system/compact_boundary | system/status | system/api_retry | control progress | model_refusal_fallback | model_refusal_no_fallback | system/local_command_output | system/hook_started | hook_progress | hook_response | plugin_install | tool_progress | auth_status | system/task_notification | task_started | task_updated | task_progress | system/background_tasks_changed | system/thinking_tokens | system/session_state_changed | worker_shutting_down | system/commands_changed | system/notification | files_persisted | tool_use_summary | memory_recall | rate_limit_event | elicitation_complete | system/permission_denied | prompt_suggestion | mirror_error | system/informational | conversation_reset`. [S]
+`SDKMessage` (the same member set in 0.3.280 and 0.3.284; 0.3.284 only adds optional fields, §5.18) = `assistant | user | user(replay) | result | system(init) | stream_event | system/compact_boundary | system/status | system/api_retry | control progress | model_refusal_fallback | model_refusal_no_fallback | system/local_command_output | system/hook_started | hook_progress | hook_response | plugin_install | tool_progress | auth_status | system/task_notification | task_started | task_updated | task_progress | system/background_tasks_changed | system/thinking_tokens | system/session_state_changed | worker_shutting_down | system/commands_changed | system/notification | files_persisted | tool_use_summary | memory_recall | rate_limit_event | elicitation_complete | system/permission_denied | prompt_suggestion | mirror_error | system/informational | conversation_reset`. [S]
 
-The CLI's stdout can also carry `active_goal`, `control_request`, `control_response`, `control_cancel_request`, `keep_alive`, `transcript_mirror`, `system/post_turn_summary`, `system/task_summary` and `autocompact_state`. **Ignore unknown types.**
+The CLI's stdout can also carry `active_goal`, `control_request`, `control_response`, `control_cancel_request`, `keep_alive`, `transcript_mirror`, `system/post_turn_summary`, `system/task_summary` and `autocompact_state`. 2.1.284's wire schema adds `system/per_turn_effort_changed` and `system/session_metadata` (and the control subtype `claim_session`, §5.18); nothing was removed. [S] **Ignore unknown types.**
 
 | Frame | Key fields | UI use | Tag |
 |---|---|---|---|
-| `system/init` | `session_id, cwd` (realpath), `model, permissionMode, tools[], mcp_servers[{name,status}], slash_commands, skills, plugins, agents, apiKeySource ("none" for OAuth), claude_code_version, output_style, capabilities` (2.1.280: exactly `interrupt_receipt_v1, interrupt_cancel_queued_v1, msg_lifecycle_v1, mcp_read_resource_v1, mcp_tool_ui_meta_v1` — the last two new, for MCP Apps / SEP-1865; 2.1.273 had the first three), untyped `memory_paths.auto, messaging_socket_path, fast_mode_state` | Session header, version gate, slug discovery | [R] |
+| `system/init` | `session_id, cwd` (realpath), `model, permissionMode, tools[], mcp_servers[{name,status}], slash_commands, skills, plugins, agents, apiKeySource ("none" for OAuth), claude_code_version, output_style, capabilities` (2.1.280: exactly `interrupt_receipt_v1, interrupt_cancel_queued_v1, msg_lifecycle_v1, mcp_read_resource_v1, mcp_tool_ui_meta_v1` — the last two new, for MCP Apps / SEP-1865; 2.1.273 had the first three; unchanged on 2.1.284 [E]), untyped `memory_paths.auto, messaging_socket_path, fast_mode_state`. **2.1.284 adds** `per_turn_effort_active` (boolean) and `view_mode` (`'default'`, or `'focus'` after `/focus`, §5.6), and 0.3.284 types `plugin_errors?: {plugin, type, message, path?}[]`; the tool list (26 signed out) is unchanged and `terminal_slash_commands` gains `focus` [E] | Session header, version gate, slug discovery | [R] |
 | `stream_event` | `event`: `message_start`, `content_block_start` (thinking/text/tool_use), `content_block_delta` (`text_delta`, `thinking_delta{thinking, estimated_tokens}`, `signature_delta`, `input_json_delta`), `content_block_stop`, `message_delta{stop_reason, usage}`, `message_stop`; `ttft_ms?` | Live typing | [R] |
 | `assistant` | One frame **per completed content block**, sharing `message.id`; `stop_reason:null` and non-final usage on those frames; `error?` (`authentication_failed, oauth_org_not_allowed, account_on_hold, verification_required, billing_error, rate_limit, overloaded, invalid_request, model_not_found, server_error, unknown, max_output_tokens, cloud_credential_error`); `parent_tool_use_id` (subagent), `request_id` | Committed blocks; error cards | [R][S] |
 | `user` | `tool_result` blocks, `tool_use_result` (structured), `isSynthetic` | Tool result cards | [S] |
 | `result` | `subtype` (`success` or `error_during_execution/error_max_turns/error_max_budget_usd/error_max_structured_output_retries` + `errors[]`), `is_error, api_error_status, result, num_turns, stop_reason, terminal_reason, duration_ms, total_cost_usd` (cumulative per process), `usage` (incl. `cache_creation_input_tokens`, `cache_read_input_tokens`), `modelUsage{…contextWindow…}, permission_denials[]` | Turn end, cost, limit detection | [R] |
-| `system/session_state_changed` | `state: idle\|running\|requires_action` (`idle` is the authoritative turn-over signal) | Busy indicator | [S] |
+| `system/session_state_changed` | `state: idle\|running\|requires_action` (`idle` is the authoritative turn-over signal). **Corrected (2.1.280 and 2.1.284)** [E]: it is **not emitted** unless the child env sets `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` (both) or `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` (2.1.284; its frames carry `sdk_host_only:true`). SDK 0.3.284 sets the latter in its own spawn env; `buildChildEnv` sets neither, so MuxCode sees none and ends a turn on `result` (ARCHITECTURE §5.8) | Busy indicator | [S][E] |
 | `system/status` | `status: requesting\|compacting\|null` | Spinner | [R] |
 | `system/thinking_tokens` | `estimated_tokens, estimated_tokens_delta` | Thinking meter | [R] |
 | `system/api_retry` | `attempt, max_retries, retry_delay_ms, error_status, error` | "Retrying…" | [S] |
@@ -1108,6 +1225,29 @@ The CLI's stdout can also carry `active_goal`, `control_request`, `control_respo
 | `system/permission_denied` | `tool_name, tool_use_id, message` | Denied chip | [R] |
 | `rate_limit_event` | 4.2 | Meters, limit card | [R] |
 | `tool_progress`, `system/task_*`, `system/background_tasks_changed` (replace semantics) | | Long-running tool UI | [S] |
+| `system/informational` | `content, level: info\|notice\|suggestion\|warning, tool_use_id?, prevent_continuation?, uuid` — the same type in 0.3.280, 0.3.283 and 0.3.284; the transcript's `system` record shares the uuid (`preventContinuation`) when there is one. Hook blocks and messages (below) and the CLI's own warnings: on 2.1.284 a working directory deleted between turns gives `warning` "The session's working directory <path> no longer exists; …" (tool calls then fail, the process lives; not in the JSONL), where 2.1.280 ended the next turn `error_during_execution` and exited 1 [E] | Notes (ARCHITECTURE §3) | [S][E] |
+
+**Hooks on the wire** (2.1.280, 2.1.283 and 2.1.284 in a lab against a mock Messages API, scratch profile, 2026-09-29) [E]. Identical on all
+three unless noted; `hook_started` / `hook_response` appear only with `--include-hook-events`, which MuxCode does not pass.
+- A **UserPromptSubmit block** (exit 2, or `{decision:'block'}`) sends `system/informational` `{level:'warning', prevent_continuation:true,
+  content:'UserPromptSubmit operation blocked by hook:\n<reason>\n\nOriginal prompt: <prompt>'}` and then a result `{subtype:'success',
+  is_error:false, num_turns:0, result:<the same text>}`. The JSONL gets that `system/informational` record and **no user record** for the
+  prompt.
+- A hook's **`systemMessage`** (UserPromptSubmit, PreToolUse, PostToolUse, Stop) sends `informational` level `notice`, content `<Event>[:<Tool>]
+  says: <message>`; the JSONL has only an `attachment` `hook_system_message {content, hookName, hookEvent}` with the frame's uuid.
+- A **Stop block** is no informational frame: a live synthetic user frame (`isSynthetic:true`) `Stop hook feedback:\n<reason>\n` goes to
+  Claude, which goes on, plus `system/notification {key:'stop-hook-error', text:'Stop hook error occurred · ctrl+o to see'}`. The JSONL has
+  the feedback as an `isMeta` user record with the frame's uuid, a `hook_blocking_error` attachment and a `system/stop_hook_summary`.
+- A hook's **`continue: false`** puts no text on the wire: only `result.terminal_reason` — `stop_hook_prevented` (Stop) or `hook_stopped`
+  (PostToolUse, which also cuts the turn after the tool). Its stopReason is in the JSONL alone (`hook_stopped_continuation.message`,
+  `stop_hook_summary.stopReason`).
+- A **PostToolUse `{decision:'block'}`** shows nothing live; the JSONL has a `hook_blocking_error` attachment.
+- A **PreToolUse JSON deny**'s tool_result text changed between 2.1.281 and 2.1.283: 2.1.280 sends the reason alone, 2.1.283 and 2.1.284
+  `PreToolUse:<Tool> hook error: <reason>` (`is_error`). MuxCode's live item then reads `error` where a reload (by `toolDenialKind`) reads
+  `denied`, as before.
+
+MuxCode shows the first four (ARCHITECTURE §3, since 2026-09-29): before, a blocked prompt showed only as the num_turns 0 result's neutral
+note and vanished on reload, and the rest never showed.
 
 ### 5.4 Streaming input and lifecycle
 
@@ -1130,6 +1270,10 @@ The CLI's stdout can also carry `active_goal`, `control_request`, `control_respo
   - **MuxCode** writes every frame with `priority: "later"` and keeps its own queue while a turn runs (ARCHITECTURE §5.8), so a message
     typed mid-turn never redirects the turn it arrives in; "interrupt and send" interrupts first. It does not rely on `command_lifecycle`
     or `cancel_async_message`, which were read statically only.
+  - **2.1.284** [E][S] (2026-09-29): `interrupt` while idle answers `{still_queued:[]}`, with `cancel_queued` also `cancelled:[]`;
+    `cancel_async_message` for an unknown uuid answers `{cancelled:false}`; the priority enum, the `{now:0,next:1,later:2}` order, the
+    `priority ?? "next"` default and the `later` sites are unchanged. The `next` fold gained gating (`behind_earlier`, `not_ready`,
+    `screeningPending`, `isMidTurnFoldSuspended`), read statically only; MuxCode sends `later`, which it does not touch.
 - **String prompt.** The SDK writes one frame and closes stdin after the first `result`.
 - **Iterable prompt.** Stdin stays open until the iterable ends.
   - If the host has bidirectional needs, stdin stays open until at least the first `result`. Bidirectional needs = `canUseTool`, `hooks`, SDK MCP servers, `onElicitation`, `onUserDialog`, `getOAuthToken`, `getHostAuthToken`, or `workSecretAnswerer`.
@@ -1139,8 +1283,9 @@ The CLI's stdout can also carry `active_goal`, `control_request`, `control_respo
   - No `system/init` is emitted until the first user message.
   - `rate_limit_event` and `system/*` frames have no fixed position. [R]
   - A `result` ends a turn, but informational frames can follow it.
-- **Exit.** Closing stdin while idle exits 0. [R]
-- **Warm processes.** `startup({options, initializeTimeoutMs})` returns a pre-initialized `WarmQuery`. The raw-protocol equivalent is to spawn and send `initialize` ahead of time.
+- **Exit.** Closing stdin while idle exits 0. [R] More exactly (2.1.280 and 2.1.284 [E]): the exit code follows the last `result` — 1 after an
+  error turn, 0 otherwise.
+- **Warm processes.** `startup({options, initializeTimeoutMs})` returns a pre-initialized `WarmQuery`. The raw-protocol equivalent is to spawn and send `initialize` ahead of time. SDK 0.3.284 adds an @alpha spare process bound later (`prewarm()`, `--await-claim`, `claim_session`; §5.18).
 - **Query methods and the control subtypes they send:**
   - `interrupt({cancelQueued})` → `interrupt`. Response: `{still_queued[], cancelled?}`.
   - `setPermissionMode` → `set_permission_mode`
@@ -1202,13 +1347,17 @@ type PermissionResult =
   - **Modes:** it needs user interaction, so it asks even in bypassPermissions, acceptEdits and plan and with allow rules; `dontAsk` denies it
     ("…running in don't ask mode"); `auto` may deny it through the classifier, otherwise asks. No CLI-side timeout on `can_use_tool`.
   - **MuxCode** renders a question card and answers with `answers` (ARCHITECTURE §5.8 · §6); a Skip is an allow with no answers.
+  - **2.1.284** [S]: the three answer texts and the `CLAUDE_CODE_QUESTION_EXTENDED` gate (dropped by `buildChildEnv`) are unchanged.
 
 ### 5.6 Wire protocol for a non-JS (Swift) client
 
 Verified against 2.1.273 unless marked. **Re-verified on 2.1.280** [R] for the requests MuxCode actually sends — `initialize`,
 `list_models`, `get_settings`, `apply_flag_settings`, `get_usage`, `get_context_usage`, `get_binary_version`, the unknown-subtype error and
 the zero-cost probe sequence — and what 2.1.280 changed is marked inline below. The slash-command and command-folder findings further down
-were not re-run and still stand on 2.1.273.
+were not re-run and still stand on 2.1.273. **Re-verified on 2.1.284 offline** [E] (2026-09-29, signed-out lab, both binaries): the
+`initialize` keys, `list_models`, `get_settings`, `apply_flag_settings`, `get_usage` (signed-out shape), `get_context_usage`,
+`get_binary_version`, the unknown-subtype error, the control requests' results below and the local slash commands — where the local-command
+output was found to differ from what this section said on **both** versions (corrected below). Changes are marked "2.1.284".
 
 **Spawn** (no `-p`):
 ```text
@@ -1252,9 +1401,34 @@ cwd = project dir (CLI uses its realpath); env = childEnv(account) (1.5)
   remote_control_auto_connect_default, remote_control_auto_enable, remote_control_auto_on_by_default, remote_control_available,
   session_state, user_output_styles_dir` (61 commands on a neutral cwd). [R] Decode leniently: the `remote_control_*` and `fast_mode_*`
   families have grown between releases.
+- **2.1.284 adds `feedback_mode`** to that set [E] — `{kind:"bundle"}` signed out, `{kind:"disabled"}` with a dummy API key; it is not in
+  `sdk.d.ts`, and MuxCode does not read it. Signed out the command list grows from 46 (2.1.280) to 47: the new built-in is `focus` (§ Slash
+  commands below). Each `commands[]` entry also carries `builtin` (both versions).
 - **`apply_flag_settings` answers with no `response` member at all** — `{"type":"control_response","response":{"subtype":"success",
   "request_id":"…"}}`, not `response: {}`. [R] `ClaudeProcess.request()` therefore resolves to `undefined` for it; read the result back
-  with `get_settings` (§5.10), never off the reply.
+  with `get_settings` (§5.10), never off the reply. Still so on 2.1.284, and `rename_session` and `set_max_thinking_tokens` answer the same
+  way [E].
+- **`get_settings` says which settings files were skipped** [E] (2.1.280 and 2.1.284, lab with a scratch profile, 2026-09-29): the
+  response is `{effective, sources, applied}`, plus `errors: [{file, path, message}]` (SDK `SDKSettingsParseError`) when a file was
+  skipped. **Corrected** (2026-09-30, the same lab on both binaries: no settings file, one that loads, one with `cleanupPeriodDays:
+  "soon"`): when every file loaded there is **no `errors` key**, not `errors: null` as this said — the SDK types it `errors?:
+  SDKSettingsParseError[]`. Each entry names the absolute file, the key path that failed validation (`''` for the file itself: invalid JSON, JSON with
+  comments, not an object) and a message that is often misleading ("Expected number, but received undefined" for `cleanupPeriodDays:
+  "soon"`). **A file with such an error is skipped whole**: it is missing from `sources`, and none of its keys apply. Nothing reaches stderr
+  or any stream frame, even across a turn. An unknown key loads on both; an invalid value of some keys (`effortLevel: 123`) is dropped
+  alone, silently, with no error. `attribution: false` skips the file on 2.1.280 (path `attribution`) and loads on 2.1.284 (the type
+  widened, §5.18). MuxCode reads `errors` from every get_settings it sends and notes each skipped file once in the transcript
+  (ARCHITECTURE §5.8, since 2026-09-29).
+- **2.1.284: control errors carry an `error_code`** beside the unchanged `error` text [E]. `set_permission_mode`: `invalid_mode`,
+  `bypass_restricted`, `bypass_disabled`, `bypass_not_launched`, `auto_mode_{settings,circuit_breaker,fast_mode,model,unavailable}`.
+  `set_model`: `invalid_request`, `catalog_unknown`, `restricted_by_org`, `unavailable_for_account`, `not_offered`, `alias_1m_disabled`,
+  `alias_1m_unsupported`, `blocked_by_hook`, `check_failed`, `auth_failed`. A code is a sturdier match than the text; MuxCode still matches
+  the texts, which did not change (§5.9).
+- **Other results, the same on 2.1.280 and 2.1.284** [E]: `update_settings {source:"userSettings", settings:{effortLevel}}` writes
+  `modelSettings.<model>.effortLevel`, and a `theme` key answers `update_settings keys not allowed: theme`; `stop_task` with an unknown
+  non-agent id answers success `{}` (§5.8 said it errors — it does not); `get_context_usage` reports 1,000,000 / 967,000 for a 1M model and
+  200,000 / 167,000 for Haiku. `set_model` with a full model id is validated against the API even for a known id (offline: "Unable to
+  validate model…", code `check_failed` on 2.1.284); an alias switches without that call.
 
 **Requests the host must answer.** Each reply is `{"type":"control_response","response":{"subtype":"success","request_id":"<same>","response":{…}}}`, or `subtype:"error"`.
 
@@ -1306,6 +1480,39 @@ context …" to "Opus 5.5 with 1M context · Best for everyday, complex tasks". 
 `claude-opus-5-5[1m]` is `medium`** (measured with `--setting-sources=project,local`, so the user's settings file was excluded). A host that
 takes its model list from the probe — as MuxCode does — needs no change for a lineup refresh; one that hardcodes ids does.
 
+**The model lineup on 2.1.284** [E] (signed out; a subscriber's, which the list builder's subscriber branch extends, follows below [R]).
+`initialize` and `list_models` return `default` (resolvedModel `claude-opus-5-5`), **`opus`** ("Opus", resolvedModel
+`claude-opus-5-5` — it replaces the signed-out `opus[1m]` row, though `--model opus[1m]` still resolves to `claude-opus-5-5[1m]` with a 1M
+window), `claude-fable-5-1`, **`sonnet`** — resolvedModel **`claude-sonnet-5-5`**, description "Sonnet 5.5 · Efficient for routine tasks ·
+$2/$10 per Mtok", effort `low`…`max`, adaptive thinking and auto mode, no fast mode — and `haiku` (`claude-haiku-4-5-20251001`, no effort
+fields). The `ModelInfo` keys are the same as on 2.1.280. So **Sonnet 5.5 arrives as content on the existing `sonnet` row**, as Opus 5.5 did.
+Measured through `get_settings.applied` and `get_context_usage` [E]:
+- `sonnet`, `sonnet[1m]`, `claude-sonnet-5-5` and `claude-sonnet-5-5[1m]` run Sonnet 5.5 with a 1,000,000 window (autocompact 967,000)
+  and a **default effort of `medium`** (Sonnet 5's was `high`); `claude-sonnet-5` stays reachable as an explicit id (default `high`, 1M).
+  `opusplan` runs Sonnet 5.5 outside plan mode.
+- **`sonnet-5-5` is not an alias** on either version: it is sent as the literal model string, with the unknown-model defaults (200,000
+  window, autocompact 167,000, effort `high`). The binary's only `sonnet-5-5` is a short-name table entry, not model resolution.
+- On 2.1.280 `claude-sonnet-5-5` itself is an unknown model (200,000 window, effort `high`); `sonnet` there is Sonnet 5. The `--model`
+  alias list (`sonnet, opus, haiku, fable, best, sonnet[1m], opus[1m], fable[1m], opusplan`) is identical on both.
+- A conversation stored as `sonnet` therefore moves from Sonnet 5 at `high` to Sonnet 5.5 at `medium` when the pin moves, unless it stores
+  an explicit level.
+- **A session runs, and reports, the resolved id** [E] (2.1.284; the same rule 2.1.280 followed for Opus 5.5): `system/init.model` and
+  `get_settings.applied.model` name `claude-sonnet-5-5` for `--model sonnet`, `claude-sonnet-5-5[1m]` for `sonnet[1m]`,
+  `claude-opus-5-5[1m]` for `opus[1m]` and `claude-opus-5-5` with no `--model`, and the Messages request carries that id (a local mock
+  API logged `model=claude-haiku-4-5-20251001` for `--model haiku`). No row's
+  `value` equals such an id, so a host that marks the running row by value marks none; the row's `resolvedModel` is what equals it. A
+  row's name carries no version either (`displayName` "Sonnet"): the version is in `resolvedModel` and `description`. MuxCode names and
+  checks a row through `resolvedModel`, and a stored `opus[1m]` as the `opus` row (ARCHITECTURE §6 `lib/models`).
+
+**A subscriber's lineup on 2.1.284** [R] (2026-09-30, `tests/live/realSetup.test.ts` run on its own under `MUXCODE_LIVE=1`, the
+header, on a personal Max account and a Team seat in another organisation; its diagnostics record each row's `value` and
+`resolvedModel`, not names or descriptions). Both list the same **12 rows**: the five signed-out ones with the same `resolvedModel` —
+`default` and `opus` (`claude-opus-5-5`), `claude-fable-5-1`, `sonnet` (`claude-sonnet-5-5`) and `haiku` (`claude-haiku-4-5-20251001`)
+— then seven whose `value` is the id it runs: `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-opus-4-7`,
+`claude-opus-4-6` and `claude-sonnet-4-6`. **No `[1m]` row** on either (2.1.280's `opus[1m]` and `claude-fable-5-1[1m]` rows are gone;
+`opus[1m]` is still a `--model` value), and the Team seat has Fable as the Max account does: both also report a "Fable weekly" usage
+window.
+
 **MCP provenance on a permission request** (2.1.280; §5.14) [S]. `can_use_tool` now carries `mcp_server?: {name, source}`
 (`McpServerProvenance`), and `mcp_status` entries gained the same `source`. `source: 'sdk'` means an in-process server **the SDK host itself
 registered**; the SDK states only the host can register one, so a configured server of the same name can never read `sdk`. Every other value
@@ -1322,7 +1529,8 @@ without changing the running session's level, and never writing `'max'`, which i
 per-model effort preference; `apply_flag_settings` stays session-scoped (§5.10). It is refused on remote transports and in sessions whose
 `--setting-sources` exclude the target source. MuxCode does not send it: it keeps its own per-session preference.
 
-**Slash commands** [S][B] (2.1.273; the binary read statically, the local-command output not exercised live):
+**Slash commands** [S][B] (2.1.273; the binary read statically, the local-command output not exercised live; the output and unknown-command
+bullets **corrected on 2.1.280 and 2.1.284** [E], 2026-09-29):
 - `initialize.commands` is `SlashCommand[]` = `{name, description, argumentHint, aliases?}`; `name` has no leading slash, an empty hint is
   `""`, and prompt commands carry their source in the description ("(user)", "(project)", "(plugin)"). It is already filtered to what a
   stream-json session can run (`prompt` commands unless `disableNonInteractive`, `local` ones with `supportsNonInteractive`): built-ins,
@@ -1356,17 +1564,52 @@ per-model effort preference; `apply_flag_settings` stays session-scoped (§5.10)
     lists like the real folder. None of these runs wrote a transcript or a `projects` entry into `.claude.json`. [E] The add-dir form misses
     commands of plugins that only the project's settings enable, and MCP prompts. [S]
 - Sent as plain string user text, a command runs. **Local** commands (compact, clear/reset/new, context, usage, model, effort, fast,
-  config, output-style, mcp, rename, reload-plugins, reload-skills, exit, …) make no model call: the CLI echoes the output as a replayed `user`
-  message (`isReplay: true`) whose content is `<local-command-stdout>…</local-command-stdout>`, then a `result` with `num_turns: 0` and the
-  same text in `result`; the transcript keeps the command and its output (`system/local_command` or user records). **Prompt** commands
-  (custom commands, skills, plugin and MCP prompts, `/init`, `/code-review`, `/security-review`) expand into an ordinary model turn.
-  An unknown name answers `Unknown command: /x` (sometimes ` Did you mean /y?`); a terminal-only one `/x isn't available in this
-  environment.`. Slash-command prompts are never folded into a running turn or merged with other queued prompts (TF 5.4).
+  config, output-style, mcp, rename, reload-plugins, reload-skills, exit, …) make no model call. **Corrected** [E] (2.1.280 and 2.1.284,
+  `/context`, `/effort low`, `/rename`, `/model`, `/cost`): the output arrives as an **`assistant` frame** whose `message.model` is
+  `<synthetic>` (`stop_reason: end_turn`, zero usage) and whose text is the output, with top-level `local_command_source:
+  "<local-command-stdout>…</local-command-stdout>"`, `local_command_run: {command, args}` (the canonical name: `/cost` runs `usage`),
+  `context_usage` for `/context`, and the **same uuid** as the transcript's `system/local_command` output record; then a `result` with
+  `num_turns: 0` and the same text in `result`. There is **no** replayed `isReplay` user message. The transcript keeps the command and
+  the output (`system/local_command {content, commandRun, contextUsage?}`). **Over stream-json the command is two `user` records** [E][S]
+  (seen 2026-09-30 for `/context`, `/effort low` and `/cost` on the pinned 2.1.284, offline as below): an `isMeta` `<local-command-caveat>`
+  record, then the wrapper, whose three tags are joined by a newline and twelve spaces —
+  `<command-name>/context</command-name>`, `<command-message>context</command-message>`, `<command-args></command-args>` — naming the
+  command by its canonical name (`/cost` is `/usage`). The binary's builder (`ft`) writes that user record whenever the session is not
+  interactive; an interactive session writes the line the owner typed as a `system/local_command` `<command-name>` record instead [S], so a
+  transcript the terminal wrote can hold that form. A command that **did not run** (terminal-only, or the kill switch's unknown name
+  below) writes **no user record** on 2.1.284 [E]: the typed line is a `system/local_command` record whose content is the plain
+  `/x[ args]` (no `<command-name>` wrapper), then the output's with `commandOutcome` — the binary builds both with one function,
+  `{type:"system", subtype:"local_command", content, level:"info", …}`. Seen 2026-09-30 with the pinned binary (scratch `HOME` and
+  `CLAUDE_CONFIG_DIR`, a fake `security` first on `PATH`, no credentials): `/theme dark` wrote `system/local_command "/theme dark"`, then
+  `system/local_command "<local-command-stdout>/theme isn't available in this environment.</local-command-stdout>"` with `commandOutcome:
+  {kind:"unavailable_headless"}`. MuxCode's reducer shows that plain typed line as the owner's message, as it was drawn when sent, so a
+  reload agrees with the live view. **Prompt** commands (custom commands, skills, plugin and MCP
+  prompts, `/init`, `/code-review`, `/security-review`, and — seen in the lab — `/doctor`) expand into an ordinary model turn. **An unknown name is
+  no command at all** [E]: `/nosuchcmd` is sent to the model as the prompt, with no `Unknown command` reply. **On 2.1.284 that depends on a
+  server flag** [S]: the fallback runs only for a prompt with no `origin` in a non-interactive session while the kill switch
+  `tengu_polished_quill_killswitch` is off (its default, and what every signed-out lab run saw), and the prompt then carries an
+  `unknown_command_fallback` attachment (the name, a suggestion within two edits, up to 40 command names). With the switch on, the CLI answers
+  itself: "Unknown command: /x" or "Unknown command: /x. Did you mean /y?", as the typed line and a `<local-command-stdout>` output, both
+  `system/local_command` records (above; **corrected** — this said a user message), the second marked `commandOutcome: {kind:"unknown",
+  suggestion}`, then a `result` with that text and no model call — the same `<synthetic>` output frame as a terminal-only command's, with
+  `local_command_outcome` (below). The switch could not be turned on offline
+  (`CLAUDE_INTERNAL_FC_OVERRIDES` did not reach it), so this shape is read from the binary, not seen. A terminal-only one (`/theme`,
+  `/chrome`) answers `/x isn't available in this environment.` — as the `<synthetic>` frame (2.1.284 marks it `local_command_outcome:
+  {kind:"unavailable_headless"}`) and the result. Slash-command prompts are never folded into a running turn or merged with other queued
+  prompts (TF 5.4).
+- **`/focus`** (2.1.284) [E][S]: a new built-in, `{name:"focus", argumentHint:"[on|off]", description:"Toggle focus view: just your prompt,
+  summary, and response"}`, whose `local` variant runs in stream-json (`supportsNonInteractive`, `advertisedOnHostedSessions`). It writes
+  `viewMode` into the session's flag layer (not a settings file) and sets the brief-transcript mode, so the model is told the user sees only
+  the final message of each turn; `system/init.view_mode` then reads `focus`. For an SDK session only the flag layer counts — a
+  `viewMode` in the user's `settings.json` does not reach it.
 - MuxCode: the composer's "/" menu lists the running session process's `initialize.commands` (kept current by `commands_changed`). Without a
   running process it runs a commands probe: the neutral probe folder, an `--add-dir` per project folder of the walk above (the worktree
   fallback through a symlinked folder), hooks off, cached until those folders or the profile's commands change (ARCHITECTURE §5.5). It
   falls back to the account probe's list. `/model`, `/effort` and `/rename` with an argument go through MuxCode's own
-  controls and `/clear` / `/exit` are refused, because the CLI would change state MuxCode tracks (ARCHITECTURE §5.8 · §6).
+  controls, `/clear` is MuxCode's own respawn (§5.8d) and `/exit` is refused, because the CLI would change state MuxCode tracks
+  (ARCHITECTURE §5.8 · §6). **`/focus` is never offered and is refused** (`@shared/slashCommands`): MuxCode's transcript shows the whole
+  turn, so the model must not be told otherwise. The reducer turns the `<synthetic>` output frame into one note (its
+  `local_command_source`, keyed by the record's uuid), so the result that follows does not add a second.
 
 **Zero-cost account probe** (verified with both real profiles; answers in ~0.22 s; no transcript created). [R]
 ```text
@@ -1402,8 +1645,9 @@ tasks all surface as **background tasks**. A live chat session learns of them fr
 frames; a terminal or external session never sees those frames (they are **not** persisted to JSONL — 0 `system` `task_*` records in 400
 transcripts [DISK]) and must rebuild the set from transcript records plus the on-disk journals. `src/shared/transcript/background.ts` is
 the pure reducer and `src/main/sessions/backgroundDisk.ts` the disk reader. **Cite this subsection as TF 5.8.** Verified against CLI
-2.1.273 / SDK 0.3.273 (see `scratchpad/reports/research-agents.md`). Decode every frame, record and journal line **leniently** (ignore
-unknown types and fields). Cap `prompt`/`promptPreview`/`description` text; never keep a workflow script in memory or state.
+2.1.273 / SDK 0.3.273 (see `scratchpad/reports/research-agents.md`); **re-read on 2.1.284** [S] (2026-09-29): the task-type prefix map,
+the `workflow_log` filter, the run-id pattern, the 180,000 ms stall and 172,800,000 ms orphan timeouts are unchanged, and the `stop_task`
+bullet below is corrected. Decode every frame, record and journal line **leniently** (ignore unknown types and fields). Cap `prompt`/`promptPreview`/`description` text; never keep a workflow script in memory or state.
 
 **Task types and IDs** [CLI: `var h={local_bash:"b",local_agent:"a",remote_agent:"r",in_process_teammate:"t",local_workflow:"w",monitor_mcp:"m",monitor_ws:"s",mcp_task:"k",dream:"d",auto_mode_scan:"e"}`].
 - Wire `task_type` → app `BgKind`: `local_agent`→agent, `local_workflow`→workflow, `local_bash`→shell (but **monitor** when the started
@@ -1465,8 +1709,9 @@ unknown types and fields). Cap `prompt`/`promptPreview`/`description` text; neve
   failed, stopped, killed. A record with a `<task-notification>` and a `<status>` settles that `<task-id>`.
 
 **Control requests** (on the live process only):
-- `stop_task` — request `{subtype:'stop_task', task_id}` [SDK L4745], response `{}`. Errors on a non-string id or an unknown non-agent id;
-  stopping an already-finished task returns success. For a valid agentId not in the registry the CLI writes `stoppedByUser:true` into
+- `stop_task` — request `{subtype:'stop_task', task_id}` [SDK L4745], response `{}`. Errors on a non-string id; stopping an
+  already-finished task returns success, and so — **corrected** [E], 2.1.280 and 2.1.284 — does an unknown non-agent id (`{}`, nothing
+  follows). MuxCode passes the reply through and does not rely on either. For a valid agentId not in the registry the CLI writes `stoppedByUser:true` into
   `agent-<id>.meta.json` [CLI `zue`]. A `task_notification` with status `stopped` follows.
 - `background_tasks` — request `{subtype:'background_tasks', tool_use_id?}` [SDK L3596]; response `{}` without `tool_use_id` (Ctrl+B
   semantics) or `{backgrounded:boolean}` with it. Errors when background tasks are disabled (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`).
@@ -1535,7 +1780,8 @@ unknown types and fields). Cap `prompt`/`promptPreview`/`description` text; neve
 ### 5.9 Permission modes
 
 Verified against CLI 2.1.273 / SDK 0.3.273 by read-only inspection of the SDK (`sdk.d.ts`/`sdk.mjs`) and the bundled binary
-(`scratchpad/reports/permission-research.md`). **Cite this subsection as TF 5.9.** MuxCode surfaces every mode per session (Ask / Accept
+(`scratchpad/reports/permission-research.md`); **re-verified on 2.1.284** [E] (2026-09-29): the mode enum and the bypass-not-launched and
+unknown-mode texts are identical on both binaries, and 2.1.284 adds an `error_code` to each rejection (§5.6). **Cite this subsection as TF 5.9.** MuxCode surfaces every mode per session (Ask / Accept
 edits / Plan / Auto / Don't ask / Bypass); the helper contract is `src/shared/permissionModes.ts` (ARCHITECTURE §2). Decode leniently.
 
 **Enum and runtime map** [S]. `PermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'dontAsk' | 'auto'` (sdk.d.ts).
@@ -1609,46 +1855,118 @@ launch-time `set_permission_mode` convergence).
 
 ### 5.10 Ultracode (session flag)
 
-Written from SDK 0.3.273 (`node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts`) by read-only inspection, then **re-verified against the
-pinned CLI 2.1.280 with a real account** [R]. **Cite this subsection as TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives
-over the control protocol; there is no launch argument for it.
+Written from SDK 0.3.273 (`node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts`) by read-only inspection, re-verified against CLI 2.1.280
+with a real account [R], then **re-verified against the pinned 2.1.284 on 2026-09-29 — where the coupling with effort changed** [E][S]
+(binary reads, and offline probes of both binaries with a scratch profile, no credentials and no model call), and its `set_model` rows
+on 2026-09-30 [E][S]. **Cite this subsection as
+TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the control protocol; there is no launch argument for it.
 
-- **What it is** [S]. `Settings.ultracode?: boolean` (sdk.d.ts) — "Enable ultracode for the session: **xhigh effort plus standing
-  dynamic-workflow orchestration**." It is **session-scoped**: typically provided via `--settings` or the `apply_flag_settings` control
-  request, and interactive toggles never persist it. Enabling it **requires workflows to be enabled AND an xhigh-capable model**.
-- **A model is xhigh-capable** iff its effort levels include `'xhigh'` (initialize `models[].supportedEffortLevels`; `shared/effort.ts
-  supportsUltracode`). Ultracode implies xhigh effort, so a non-xhigh model can never run it. [S]
+- **What it is** [S]. `Settings.ultracode?: boolean` (sdk.d.ts). 0.3.280 described it as "**xhigh effort plus standing dynamic-workflow
+  orchestration**"; 0.3.284 as "standing dynamic-workflow orchestration **at any effort level** … Requires workflows to be enabled and a
+  model that supports ultracode." It is **session-scoped**: typically provided via `--settings` or the `apply_flag_settings` control
+  request, and interactive toggles never persist it. MuxCode keeps presenting it as xhigh + orchestration (the top stop of the effort
+  control), which since 2.1.284 is MuxCode's own pairing, not the CLI's (below).
+- **A model can run it** iff it is xhigh-capable: its effort levels include `'xhigh'` (initialize `models[].supportedEffortLevels`;
+  `shared/effort.ts supportsUltracode`). On 2.1.284 "a model that supports ultracode" is still that predicate [S] (`ZT(model)` = workflows
+  on and `n9e(model)`, the xhigh test), and `get_settings` says so directly (`ultracodeAvailable`, below): Opus 5.5, Sonnet 5.5, Sonnet 5
+  and Fable true, Haiku false [E].
 - **Turning it on / off** [S][R]. Streaming input only (MuxCode is). Via the query method `applyFlagSettings` → the `apply_flag_settings`
   control request, wire shape `{ settings: { ultracode: <value> } }`:
-  - `ultracode: true` turns it ON (and moves the effort to xhigh — see the coupling below).
-  - `ultracode: null` turns ultracode **OFF while keeping the current effort** (sdk.d.ts: the four flag-layer keys that reset session state
-    without restoring a query option or settings-file value — "`ultracode` to off with the current effort kept"). `undefined` is dropped by
-    JSON serialization and has no effect, so send `null`, not `undefined`, to clear it.
-- **Unavailable rejection** [S]. When workflows are disabled or the model is not xhigh-capable, the CLI rejects the `apply_flag_settings {
-  ultracode: true }` with a `control_response` `subtype:"error"` whose text is **"ultracode is not available"** (code
-  `ultracode_unavailable`). Match either the text or the code, revert the requested state to its previous value, and surface the reason.
-- **Readback** [R]. There is no dedicated `ultracode` frame; read it back through the same `get_settings` path as effort (TF 5.4
-  `applyFlagSettings` / undocumented `getSettings`). On 2.1.280 `get_settings` **does** report `applied.ultracode`, so the optimistic
-  `applied = requested` fallback is only needed for a CLI that omits it. `applied.ultracode` can also be `true` at session start, from the
-  user's own settings file, before the host has sent anything — so read it rather than assume off.
-- **The two flags are coupled, both ways** [R] (2.1.280; the SDK says half of it: `apply_flag_settings` resets `ultracode` "to off with the
-  current effort kept"). Ultracode *is* xhigh, and the CLI keeps the pair consistent itself:
-  - `{ ultracode: true }` turns it on **and forces `applied.effort` to `'xhigh'`**, whatever `--effort` or an earlier request set.
-  - `{ ultracode: null }` (and `false`) turns it off **keeping the current effort**.
-  - `{ effortLevel: X }` for any valid X other than `'xhigh'` — **`null`, the model's default, included** — turns ultracode **off**.
-  - `{ effortLevel: 'xhigh' }` leaves ultracode as it was; an **unknown** level changes neither flag.
-  - `{ ultracode: true, effortLevel: X }` in one request: ultracode wins.
-- **So a host must order a pick** [R]: ultracode → set `'xhigh'`, then ultracode on; a level (or the model's default) → ultracode off first,
-  then the level. Either order's half-done state is the weaker setting, never "ultracode on at low effort". A bare level sent while
-  ultracode is on silently turns it off in the CLI, so a host that stores the flag has to clear its own copy too, or read it back
-  (ARCHITECTURE §5.8; `sessionStore.setEffortChoice` and the phone's `effortPickSteps` send the pair in this order).
+  - `ultracode: true` requests it; `ultracode: null` (and `false`) turns it **off keeping the current effort** (sdk.d.ts: "`ultracode` to off
+    with the current effort kept"). `undefined` is dropped by JSON serialization and has no effect, so send `null`, not `undefined`.
+  - `{ effortLevel: 'ultracode' }` (what `/effort ultracode` sends) turns it on **at xhigh**, on both versions [E].
+- **No rejection over stream-json** [E][S] (**corrected** — this section said the CLI refuses an unavailable ultracode with "ultracode is
+  not available"). On 2.1.280 and 2.1.284 alike, `{ ultracode: true }` on a session that cannot run it (Haiku; workflows off) answers
+  **success**. 2.1.280 then simply stayed off; 2.1.284 records the request and reports it as not in effect. The text `apply_flag_settings:
+  ultracode is not available for this session (<model> does not support it | dynamic workflows are off)` and the code
+  `ultracode_unavailable` exist in both binaries only in the **Remote Control bridge's** handler (telemetry `bridge_flag_settings`), never on
+  stdio. So a host learns availability from `get_settings`, and may keep a text match only as a lenient fallback.
+- **Readback** [R][E]. There is no dedicated `ultracode` frame; read it back through `get_settings` (`applied`, TF 5.6). `applied.ultracode`
+  can be `true` at session start, from the user's own settings, before the host has sent anything — read it rather than assume off.
+  **On 2.1.284 that start keeps the session's own level** [E] (2026-09-30, a scratch profile whose `settings.json` is `{"ultracode":
+  true}`, `--model sonnet`, no credentials, a fake `security` first on `PATH`): `get_settings` reports `effort: "medium"` (Sonnet 5.5's
+  default), `ultracode: true`, `ultracodeRequested: true`; with `--effort high`, `high` / on. 2.1.280 raised such a start to xhigh. From
+  there the coupling below holds: `{ultracode:true, effortLevel:'xhigh'}` gives xhigh / on, a level that moves it (`high`) turns it off,
+  `{ultracode:null}` turns it off keeping the level. The CLI's `A3n()` reads it: `settings.ultracode === true || effort === 'ultracode'` [S].
+  MuxCode pairs such a start with xhigh (ARCHITECTURE §5.8 `alignSettingsUltracode`; one already at xhigh counts as paired), stores
+  nothing, keeps the pairing across a model change (a bare `{effortLevel:null}` for the conversation's unset level would move it off xhigh
+  and turn ultracode off, row `{effortLevel:null}` below), and reads `applied.ultracode` back after any level it sends while the last
+  readback had it on, and after every model change, which can turn it on or off with no level sent (the `set_model` rows below).
+  **2.1.284 adds two keys** (not in sdk.d.ts): `applied.ultracodeRequested` — the flag, or `/effort ultracode`, whether or not it can take
+  effect — and `applied.ultracodeAvailable` — workflows on and a model that supports it ("Hosts should offer an Ultracode control only while
+  this is true", the CLI's own schema text). `applied.ultracode` is now `requested && available` (`Dx(ultracode, model)`), independent of
+  effort; on 2.1.280 it was `requested && workflows && effort === 'xhigh'`.
+- **The coupling with effort** [E] — the same sequence of `apply_flag_settings` requests, each followed by `get_settings`, on Fable (default
+  effort `high`) with both binaries (`effort` / `ultracode` applied):
+
+  | Request | 2.1.280 | 2.1.284 |
+  |---|---|---|
+  | `{effortLevel:'high'}` | high / off | high / off |
+  | `{ultracode:true}` | **xhigh** / on | **high** / on |
+  | `{effortLevel:'xhigh'}` (moves the level) | xhigh / on | xhigh / **off** |
+  | `{ultracode:true}` | xhigh / on | xhigh / on |
+  | `{effortLevel:'xhigh'}` again (same level) | xhigh / on | xhigh / on |
+  | `{effortLevel:'medium'}` | medium / off | medium / off |
+  | `{ultracode:true, effortLevel:'xhigh'}` | xhigh / on | xhigh / on |
+  | `{ultracode:null}` | xhigh / off | xhigh / off |
+  | `{ultracode:true, effortLevel:'low'}` | **xhigh** / on (ultracode wins) | **low** / on |
+  | `{effortLevel:null}` | high / off | high / off |
+  | `{effortLevel:'ultracode'}` | xhigh / on | xhigh / on |
+  | `{effortLevel:'bogus'}` | xhigh / on (neither changes) | xhigh / on |
+  | `{ultracode:false}` | xhigh / off | xhigh / off |
+
+  So on **2.1.280** ultracode *was* xhigh: `{ultracode:true}` forced `applied.effort` to `'xhigh'`; any valid level other than `'xhigh'` —
+  `null`, the model's default, included — turned it off; `'xhigh'` kept it; and ultracode won over a level in the same request. On
+  **2.1.284** the two are independent flags with one rule tying them [S] (the stream-json applier; `Wun`): `{ultracode}` never touches the
+  effort, a request carrying both keys applies both, and an `effortLevel` sent **without** an `ultracode` key turns ultracode off when it
+  **moves the session's level** — compared with the session's own level (also as the model would clamp the one asked for), or, with none
+  set, by what each resolves to — and leaves it on when it names the level the session already has. On Haiku the same sequence keeps
+  `applied.ultracode` false throughout while `ultracodeRequested` follows the same rule [E].
+- **A model change keeps the session's level and the ultracode flag** [E][S] (2026-09-30, the pinned 2.1.284 offline: a scratch `HOME`
+  and `CLAUDE_CONFIG_DIR` whose `settings.json` is `{"ultracode": true}`, `USER` set, a fake `security`, `open` and `osascript` first on
+  `PATH`, no credentials, no model call). `set_model`'s handler (`fYr`) applies the model and touches neither the effort nor ultracode,
+  and `applied.ultracode` is then the flag AND the new model's availability — so the model alone turns ultracode on or off, with no level
+  sent (`effort` / `ultracode` applied, and `ultracodeRequested`):
+
+  | Start, then each request in turn | Applied |
+  |---|---|
+  | `--model haiku` | Haiku: null / off, requested (unavailable) |
+  | `set_model sonnet` | Sonnet 5.5: **medium / on**, requested |
+  | `set_model haiku` | Haiku: null / off, requested |
+  | `set_model opus` | Opus 5.5: medium / on, requested |
+  | `--model opus`, then `{ultracode:true, effortLevel:'xhigh'}` | Opus 5.5: xhigh / on, requested |
+  | `set_model sonnet` | Sonnet 5.5: xhigh / on, requested |
+  | `set_model haiku` | Haiku: null / off, requested |
+  | `{effortLevel:'high'}` (moves Haiku's level) | Haiku: null / off, **not** requested |
+  | `set_model sonnet` | Sonnet 5.5: high / off, not requested |
+  | `--model opus`, paired, then `{ultracode:null}` | Opus 5.5: xhigh / off, not requested |
+  | `set_model haiku`, then `set_model sonnet` | Haiku: null / off; Sonnet 5.5: xhigh / off; not requested |
+  | `--model haiku`, then `{effortLevel:null}` (does not move it) | Haiku: null / off, requested |
+  | `set_model sonnet` | Sonnet 5.5: medium / on, requested |
+
+  A per-model effort in the settings (`modelSettings.<model>.effortLevel`, what `/effort` and `update_settings` with source
+  `userSettings` save) does not replace a session level: a paired session read xhigh / on after `set_model sonnet` with
+  `modelSettings.claude-sonnet-5-5.effortLevel: "low"` in the file, and after `set_model opus` with `"low"` saved for Opus through
+  `update_settings`. So a model that still takes xhigh needs nothing sent to keep the pairing, and a host that shows ultracode reads
+  `applied.ultracode` back after every model change (ARCHITECTURE §5.8 `syncEffort`, `alignSettingsUltracode`).
+- **What a host that means "ultracode = xhigh" sends** [E]: ON as **one request with both keys**, `{ ultracode: true, effortLevel: 'xhigh'
+  }` — the only form that yields xhigh + ultracode on both CLIs — after reading `applied.ultracodeAvailable` (an unavailable request would
+  still move the level). OFF as `{ ultracode: null }`, which keeps the level. A level picked while ultracode is on is sent after ultracode
+  off; a bare level sent while it is on turns it off exactly when it moves the level, which — while the host keeps the pair together — is any
+  level but `'xhigh'`, so a host that stores the flag clears its own copy or reads it back (ARCHITECTURE §5.8; `sessionStore.setEffortChoice`
+  and the phone's `effortPickSteps` send the pair in this order, and main's `syncUltracode` / `syncEffort` hold the rest).
 - **Separate from the prompt keyword** [S]. `Options.ultracodeKeyword` (sdk.d.ts) — "the 'ultracode' keyword trigger: including the keyword in
   a prompt opts that turn into the Workflow tool" — is a different, per-prompt mechanism and is NOT the session flag; MuxCode drives only the
   `Settings.ultracode` session flag above.
+- **The fake CLI** (`tests/fixtures/fake-claude.mjs`) follows the 2.1.284 column: the whole table above, run against it and the real
+  binary on Fable and Haiku, gives the same `effort`, `ultracode`, `ultracodeRequested` and `ultracodeAvailable` at every step [E]. It also
+  starts a session with ultracode on from the profile's `settings.json` `"ultracode": true`, at the session's own level, as above, and its
+  `set_model` keeps the level and the flag: `fake-claude.smoke.mjs` runs the `set_model` rows above against it and gets the same answers.
 
 ### 5.11 Scheduled prompts: routines, `/loop` and Desktop scheduled tasks
 
-Claude Code has three scheduling models. MuxCode's routines mirror the third, using the CLI's cron dialect.
+Claude Code has three scheduling models. MuxCode's routines mirror the third, using the CLI's cron dialect. (Re-read on 2.1.284 [S]: the
+cron words and the scheduler strings cited below are unchanged.)
 
 - **Cloud routines** [S][D] (`/schedule`, alias `/routines`; https://code.claude.com/docs/en/routines). A saved prompt with repositories and
   connectors that runs in Anthropic's cloud, each run in a new isolated session. The schedule is a 5-field cron in **UTC** with a minimum
@@ -1694,7 +2012,8 @@ Claude Code has three scheduling models. MuxCode's routines mirror the third, us
 
 ### 5.12 Prompt history (↑ / ↓)
 
-CLI 2.1.273's prompt input, read statically from the binary [S], plus https://code.claude.com/docs/en/keybindings [D].
+CLI 2.1.273's prompt input, read statically from the binary [S], plus https://code.claude.com/docs/en/keybindings [D]. On 2.1.284 a
+stream-json run still writes no `history.jsonl` [E].
 
 - **Storage.** `<configDir>/history.jsonl`, appended under a lock with mode 0600, one line per prompt:
   `{"display","pastedContents":{…},"timestamp","project","sessionId"}`.
@@ -1729,7 +2048,10 @@ CLI 2.1.273's prompt input, read statically from the binary [S], plus https://co
 ### 5.13 Claude in Chrome (`--chrome`)
 
 CLI 2.1.273's browser integration, read statically from the binary's embedded modules [S] (the only command run was `--help`, with a fresh
-HOME and CLAUDE_CONFIG_DIR). Nothing here was run against a real extension; the open questions at the end need a live check.
+HOME and CLAUDE_CONFIG_DIR). Nothing here was run against a real extension; the open questions at the end need a live check. **Re-read on
+2.1.284** [S]: the cited strings (bridge URL, the not-connected text, the scopes `user:office` / `user:ccr_inference`) are all present, and
+`/chrome` in stream-json still answers "isn't available in this environment." [E]. New: the managed-only setting
+`allowClaudeInChromeWithManagedMcp`, which matters only when a `managed-mcp.json` exists.
 
 - **Turning it on.** `shouldEnableClaudeInChrome(flag)`: the organisation policy `allow_claude_browser_extension` (cached, allowed on a cache
   miss) and a claude.ai OAuth login whose scopes include `user:profile`, `user:office` or `user:ccr_inference` come first; then `--chrome` /
@@ -1789,7 +2111,8 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
 - **Declaring.** Only in `initialize`: `sdkMcpServers: [name]`, `sdkMcpServerConfigs: {[name]: {timeout}}` (ms, at least 1000: the
   `tools/call` limit; without it `MCP_TOOL_TIMEOUT`, else 1e8 ms ≈ 27.8 h, and sdk servers have no idle timeout) [B], and
   `sdkMcpServerManifests: {[name]: {initializeResult, toolsListResult?}}`: with `initializeResult.protocolVersion: "2025-11-25"` the server is
-  connected with its tools and no handshake at all [E] (the SDK never sends manifests; the CLI accepts them [B]). `--strict-mcp-config` does
+  connected with its tools and no handshake at all [E] (the SDK sent none up to 0.3.280; **0.3.284's `query()` sends them itself** unless
+  `CLAUDE_AGENT_SDK_DISABLE_MCP_MANIFESTS` — MuxCode builds its own either way; the CLI accepts them [B]). `--strict-mcp-config` does
   not block sdk servers [E]. The `initialize` answer does not wait for the connection, and nothing waits before the first turn (sdk tools join
   when connected, re-read between model requests) [B], so without a manifest the first turn can miss the tools [I].
 - **CLI → host.** `control_request {subtype:"mcp_message", server_name, message: <JSON-RPC>}` answered by `control_response {mcp_response:
@@ -1829,6 +2152,12 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
   that followed [I: the cut's arithmetic; no model call made]. Now `MCP_TEXT_MAX` (`mcpServer.ts`) is 2048, every instruction and tool
   description of both servers is held to it by `messages.test.ts`, and the computer server's safety rules come first (ARCHITECTURE
   §5.21). A cut would show in the CLI's MCP debug log as "Server instructions truncated from N to 2048 chars" [B].
+  **Seen on 2.1.280 and 2.1.284** [E] (2026-09-29, lab): an sdk server declared with a manifest (`protocolVersion` 2025-11-25) connected
+  with no handshake (the CLI sent the host no control request), `mcp_status` and `system/init` report `source:"sdk"`, its tool is
+  `mcp__lab__peek` with `readOnly`, `mcp_call` is refused ("mcp_call does not support SDK MCP servers…"), and a 3,022-character
+  `instructions` and a 2,520-character tool description were cut: the debug log read "Server instructions truncated from 3022 to 2048
+  chars" and "Tool \"peek\" description truncated from 2520 to 2048 chars" on both. 2.1.284's constant is `OEo=2048`; the
+  `claudecode/toolUseId` meta, `MAX_MCP_OUTPUT_TOKENS` and the "OUTPUT TRUNCATED" text are unchanged.
 
 **Launching Chrome for agents (Chrome 152, playwright-core 1.63).**
 - **Finding it.** Bundle id `com.google.Chrome` in /Applications, ~/Applications, then Spotlight; the executable is
@@ -1890,13 +2219,16 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
 
 **The in-app browser: screencast, emulation and input over CDP (ARCHITECTURE §5.19a).** Google Chrome 153.0.8010.53, `--headless=new`,
 playwright-core 1.63.0, throwaway profile folders with `--use-mock-keychain`, pages from a local HTTP server, an Apple M4 Max at display
-scale 2. First measured in scratch spikes outside the repo and while building it; the facts the design rests on (the scale flag, layout
-by emulation with scale 0, an override outliving its session, Playwright's screenshots, drag-select, `<select>`, editing commands, IME,
+scale 2 (what an override does when its session goes was measured again on Chrome 154.0.8037.58 on 2026-09-29, and the two differ:
+**Overrides and their sessions** below). First measured in scratch spikes outside the repo and while building it; the facts the design
+rests on (the scale flag, layout by emulation with scale 0, what an override does when its session goes, Playwright's screenshots,
+drag-select, `<select>`, editing commands, IME,
 the clipboard events and the focused frame, keys right after a click into a cross-site frame, a dialog holding up detach, the wheel,
 latency and fps; later a screenshot in flight or overlapping the agent's, the heal race, certificate errors and crashes) are pinned again
 by `apps/desktop/tests/integration/browser/interactive.test.ts`
 (headless, a stubbed display scale of 2). Headful runs only as `tests/live/browserHeadful.test.ts` with the owner present (it puts a visible
-Chrome on their screen); its first run is the **A visible window** block below.
+Chrome on their screen, and a dialog brings it to the front), switched on by `MUXCODE_LIVE_HEADFUL=1` beside `MUXCODE_LIVE=1`, so
+`npm run test:live` alone skips it; its first run is the **A visible window** block below.
 - **Scale: the screencast ignores an emulated device scale factor.** With `Emulation.setDeviceMetricsOverride {width: 1000, height: 700,
   deviceScaleFactor: 2}` the page reports `devicePixelRatio` 2 and `Page.captureScreenshot` returns 2000×1400, but every screencast frame
   is 1000×700 — with or without `maxWidth` / `maxHeight`, and with `scale: 2`. Frames come at the compositor's real scale. With
@@ -1925,10 +2257,36 @@ Chrome on their screen); its first run is the **A visible window** block below.
 - **The heal racing a size** (`interactive.test.ts`, the heal's `[innerWidth, innerHeight]` probe held 200 ms): with a size reported
   while the probe waits, the old driver sent that size and then the heal's set-to-own-size and clear — `1000x700, 1280x813, clear` on the
   wire — and the page stayed at Chrome's own 1280×813 while MuxCode believed 1000×700 applied [E]. One size channel per driver fixes it.
-- **Overrides outlive their session.** A CDP session that set an override and detached without clearing it leaves the tab at that size
-  [E]. `Emulation.clearDeviceMetricsOverride` from a session that never set one does nothing; setting the page's current size from the new
-  session and then clearing resets it; with two live sessions the last set wins and either one's clear resets the page [E]. Hence: clear
-  before every detach, and heal on attach by set-then-clear.
+- **Overrides and their sessions** (measured again on 2026-09-29 with Chrome 154.0.8037.58: a scratch script on a throwaway profile
+  with the app's launch flags, then `interactive.test.ts`). **Chrome 153 and Chrome 154 differ on a detach.** On Chrome 153 a CDP session
+  that set an override and detached without clearing it left the tab at that size [E]. On Chrome 154 the detach drops it: 1000×700, then
+  Chrome's own 1280×813 once the session is gone [E]. It drops the page's size too, whoever set that: with session A at 1000 and B at 900
+  after it (900 in force), B's detach and, in another run, A's detach each put the tab back at 1280×813 [E]. On 154, a detach changes
+  nothing when its session has no size set any more: one that set a size and cleared it, one that never set any (with or without
+  `Page.enable` or `Target.getTargetInfo`, five in a row), one that only took screenshots (plain, a clip at `scale` 0.5,
+  `captureBeyondViewport`), and one that only turned focus emulation on all left a 1000×700 of another session in place [E]. The
+  rest held on both. `Emulation.clearDeviceMetricsOverride` from a session that never set one does nothing; setting the page's current
+  size from the new session and then clearing resets it; with two live sessions the last set wins and either one's clear resets the page
+  [E]. Playwright's own page session sets no override with `viewport: null` (only `setViewportSize` makes it send one) [B]. The
+  installed Chrome updated from 153 to 154 at 02:36 that day, and the spec, which pinned the 153 fact, failed ("expected 1280 to be
+  1000", C3). Hence the rules below hold on either version, and the spec asserts what the app does, not which way Chrome went (it logs
+  that):
+  - clear before every detach. Chrome 153 needs it, and after the clear a 154 detach changes nothing.
+  - heal on attach by set-then-clear. A leftover can come from a session still attached (either version) or from one that detached (153).
+  - set a size again when the cast frames show another. On 154 another session's detach can drop the viewed tab's size
+    (ARCHITECTURE §5.19a **Layout size**).
+  MuxCode's other sessions on a tab set no size, so they can come and go while it is sized. They are: the target-id lookup, Show
+  window's, a crashed tab's reload, the `Page.windowOpen` counter, and Playwright's own session, detached and attached again on a revive.
+- **Cast frames around a drop** (Chrome 154.0.8037.58, 2026-09-29; raw CDP, one tab casting at a 1000×700 override, a still page).
+  Another session set 900×600 and detached. A cast frame at Chrome's own 1280×813 came within 250 ms in 12 of 12 trials. The casting
+  session then set 1000×700 again. `innerWidth` read 1000, but **no cast frame** of the page came within 1.5 s: 12 of 12 trials run back
+  to back, and 2 of 4 when mixed with other trials [E]. The cast was not dead: a paint of the page then brought a frame at 1000×700 (4 of
+  4), and so did a stop and start [E]. Three other ways of laying the page out again each brought a cast frame (4 of 4 each): the
+  casting session's own clear and then set; its set over another live session's size; and its set after another session's clear [E].
+  In one run of the spec with no paint after the drop, the page stayed at 1280×813 for the 3 s the spec waited, and the driver never set
+  its size again. Both browser integration files ran at once in that run, and which frames came was not logged [I]. Hence a frame is
+  primed after the driver sets its size again from the frames (ARCHITECTURE §5.19a **Layout size**), and the spec paints once after the
+  drop it makes.
 - **Screencast mechanics.** A still page's first frame arrived 44 ms after `Page.startScreencast`; an idle page sends 0 frames a second (a
   screencast emits only when the compositor paints, so a still page needs a screenshot to show anything) [E]. The frame metadata's
   `deviceWidth` / `deviceHeight` are CSS px: 1800×1100 for a 3600×2200 frame [E]. Right after a resize, one frame of the OLD layout can
@@ -2049,7 +2407,7 @@ Chrome on their screen); its first run is the **A visible window** block below.
   in-app browser drops the owner's input meanwhile. Most DevTools commands on that tab's session wait for the dialog too, and so does
   detaching the session: before bounding each step, an unwatch with an `alert()` up never returned, which also held up archiving the
   session and a re-watch [E]. Hence the in-app browser caps a driver's attach at 1 s and each detach step at 500 ms (ARCHITECTURE §5.19a).
-- **Open (headful, `tests/live/browserHeadful.test.ts`, `MUXCODE_LIVE=1` with the owner present).** Whether a minimised window's front
+- **Open (headful, `tests/live/browserHeadful.test.ts`, `MUXCODE_LIVE=1 MUXCODE_LIVE_HEADFUL=1` with the owner present).** Whether a minimised window's front
   tab still casts or screenshots; whether a covered window's front tab reports 'hidden' and stops casting (it would then be called a
   background tab); whether the background tab of (1) is now called one (no cast frame, 'hidden', window not minimised); whether an override larger than the window streams whole, clipped or scaled; whether injected ⌘S / ⌘P /
   ⌘W / ⌘Q reach Chrome's own accelerators; whether a right click shows a native menu that raises Chrome; whether restoring a minimised
@@ -2070,7 +2428,19 @@ kind of thing a host either uses or trips over later.
   `worktree_unverified`, `cli_version_too_old`, `bypass_root`) set as `startup_failure_reason` on the zeroed `error_during_execution` result a
   stream-json run writes before exiting. Failures that used to end with stderr alone write that result only when the host sets
   `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`. With it, a host can offer the fix ("that cwd is gone", "another process holds this session") instead
-  of a retry.
+  of a retry. **Precisely (2.1.280 and 2.1.284)** [S][E]: every such result — `cli_version_too_old` and `session_held_by_background` included
+  — is written only when that variable is set **and** the output is stream-json, before any `initialize` answer; without it the process
+  prints stderr and exits 1 (a bad `HTTPS_PROXY` proved it both ways). The worktree refusals and "No conversation found" are written
+  regardless. A cwd deleted before exec never reaches the CLI (Bun itself exits 1). The enum is the same 16 values on 2.1.284. Two cautions
+  for a host that sets it: `errors[]` echoes the environment verbatim (a proxy URL's password with it), and the kill switch's text is five
+  stderr lines. **MuxCode sets it** (since 2026-09-29, `buildChildEnv`; ARCHITECTURE §5.2, §5.8): the failed start's error is the reason in
+  plain words, the proxy named by its variable only, and the result never reaches the transcript. The kill switch's words depend on which
+  claude ran: "Update MuxCode" only for the bundled one; a system, custom or `MUXCODE_CLAUDE_BIN` binary is named by its path with its own
+  fix, because the result replaces the CLI's `claude update` advice, which is right for those.
+- **The kill switch** [S] (both versions): at start-up the CLI reads the flag `tengu_version_config {minVersion}`; below it, stderr says "It
+  looks like your version of Claude Code (X) needs an update. A newer version (Y or higher) is required to continue. … claude update" and
+  the process exits 1. Managed `requiredMinimumVersion` / `requiredMaximumVersion` are enforced from `policySettings` only (`--managed-settings`
+  did not refuse either binary [E]). A pinned binary can therefore be refused remotely; `update`, `install` and `doctor` are exempt (§8.1).
 - **The `TaskOutput` tool was removed**: `TaskOutputInput`, `REPLInput` and `REPLOutput` left the tool union, and `maxTaskOutputLength` /
   `TASK_MAX_OUTPUT_LENGTH` are documented no-ops (read a background task's output file with `Read` instead). MuxCode names `TaskOutput` only
   in a checklist-filter test fixture, so nothing breaks.
@@ -2084,8 +2454,8 @@ kind of thing a host either uses or trips over later.
 
 ### 5.16 WebFetch, WebSearch, Read and Grep in transcripts (CLI 2.1.280)
 
-Read from the pinned binary (`@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`) and checked against its strings. [S] **Cite this
-subsection as TF 5.16.** MuxCode's agent monitors parse these (ARCHITECTURE §5.8e, §5.8f); decode leniently.
+Read from the pinned binary (`@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`) and checked against its strings. [S] Re-read on 2.1.284:
+every cited string is present with the same count. **Cite this subsection as TF 5.16.** MuxCode's agent monitors parse these (ARCHITECTURE §5.8e, §5.8f); decode leniently.
 
 - **WebFetch** input `{ url, prompt }`. The tool_result's content is the `result` string: the small model's answer to the prompt about
   the page, in markdown. The structured copy (`toolUseResult` — present in the main transcript, usually absent from sub-agent records)
@@ -2139,7 +2509,7 @@ rests on these facts. Placeholders: `<TEAMID>` is the signing team; `~` is the o
 |---|---|---|
 | A1 | The dev helper launched by main's own `HelperClient` (`open -g -j -a`), run as the dev Electron (`npm run helper:probe`). | `hello.responsibleSelf` **true**, parent pid 1 (launchd); peercheck: identifier `app.muxcode.computer.dev`, same team, hardened runtime; `status`: Screen Recording and Accessibility `denied` (preflight), fuses `open` (the stock dev Electron), no prompt [E]. |
 | A2 | The same helper binary started **directly** by the probe, and the release helper started directly from the shell. | `responsibleSelf` **false**; `status` answered `not_authorized` ("started the wrong way…"); main's HelperClient quit it and ended in `error` with that sentence [E]. The P2 trap is now a runtime assertion. |
-| A3 | **`open -a` hands the launched app `open`'s own environment**, not launchd's. | A variable on `open`'s command line (and `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`) appeared in the helper's `ps eww`; with `env -i HOME=… PATH=… MARKER=…` the helper had exactly those plus launchd's basics (`LOGNAME`, `SHELL`, `SSH_AUTH_SOCK`, `TMPDIR`, `USER`, `XPC_*`, `__CF*`) [E]. So main builds `open`'s env with `helperChildEnv()` (buildChildEnv minus the CLI's two keys): launched that way from a shell holding 12 `CLAUDE*`/`ANTHROPIC_*` variables, the helper had none [E]. The plan's "LaunchServices gives the helper launchd's environment" was wrong. |
+| A3 | **`open -a` hands the launched app `open`'s own environment**, not launchd's. | A variable on `open`'s command line (and `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`) appeared in the helper's `ps eww`; with `env -i HOME=… PATH=… MARKER=…` the helper had exactly those plus launchd's basics (`LOGNAME`, `SHELL`, `SSH_AUTH_SOCK`, `TMPDIR`, `USER`, `XPC_*`, `__CF*`) [E]. So main builds `open`'s env with `helperChildEnv()` (buildChildEnv minus the CLI's two keys; three since the 2.1.284 bump, `CLI_ONLY_KEYS`): launched that way from a shell holding 12 `CLAUDE*`/`ANTHROPIC_*` variables, the helper had none [E]. The plan's "LaunchServices gives the helper launchd's environment" was wrong. |
 | A4 | Accepting side, dev: the dev helper's `cdhash H"<dev Electron cdhash>"` requirement. | Holds for the ad-hoc, linker-signed dev Electron (accepted) [E]; `node` and `/usr/bin/nc -U` are closed unanswered and counted in `peerRefusals` [E]. |
 | A5 | Connecting side: muxcode-peercheck with the connected socket as fd 3, spawned by Electron-as-node. | Reads the listener's identifier, same team and runtime flag in 11 ms (150 ms on the first, cold run) [E]. **Node stops reading a socket it lends to a child as stdio** (`ChildProcess.spawn`: `readStop()`, `pause()`, `readableFlowing = false`), so a later `'data'` listener gets nothing until `socket.resume()` [E]. |
 | A6 | Release, accepting side, with a throwaway stand-in "MuxCode" in `/tmp` (a Swift client signed `app.muxcode` by the same Developer ID, holding a copy of the signed release helper in `Contents/Helpers`; not in the repo). | Accepted: peercheck ok, `hello` `build: release`, `responsibleSelf: true` [E]. **Refused, each closed unanswered and counted** (`peerRefusals` 8): the same binary launched with `ELECTRON_RUN_AS_NODE=1`, with `NODE_OPTIONS`, with a `DYLD_*` variable, with `--inspect=9229`; an `app.muxcode` of the same team in **another bundle**; `app.muxcode.other` of the same team; an ad-hoc `app.muxcode`; `nc -U` [E]. |
@@ -2238,7 +2608,8 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
 - whether the tag set on a posted event still reaches the helper's own listen-only tap, so its clicks are not counted as the owner's
   (C1) [I: `eventSourceUserData` survives within a process; across the HID tap is unmeasured];
 - whether `CGPreflightPostEventAccess` reads granted once Accessibility is (the helper requires both before it posts; `status.postEvents`
-  shows it) [I];
+  shows it) [I] — **measured 2026-09-29: it does, but only in a helper process started after the grant** (below, "A grant while the
+  helper runs");
 - whether events posted at the HID level reset the HID state's idle times and its button state — why the owner's mouse is timed by the
   tap, not the HID state, once the helper can post [I]; the tap's reading before it has seen an owner event is the HID state's idle
   time when it started plus the time since, and a watch asked again keeps the tap (the review's finding 22) [E: ClickMethodsTests] —
@@ -2279,6 +2650,71 @@ overlay in `designs/exports/computer-control-manual-checklist.md` C1–C3; every
   the instant a held click is released gets "Not done: you started using the Mac just before it went", and the pointer is not moved;
   and a click right after the helper's previous one is not refused by it (the tap ignores the helper's tagged events — C1 above; with
   the HID state instead, main's hold reads the same and holds first) [I] (checklist C2b).
+
+**A grant while the helper runs (the owner's Mac, macOS 27, 2026-09-29; tccd's own log, read-only, of the release helper)** [E]. The
+release helper (pid 81531) started at 11:26:00 and preflighted ListenEvent 0, ScreenCapture 2, Accessibility 0 and PostEvent 0 (tccd's
+auth values: 0 denied, 2 allowed). The owner switched it on under Accessibility at 11:26:12; from then on tccd saw the running helper
+read **only kTCCServiceAccessibility** (2, at 11:26:12 and at 11:26:32) and **never PostEvent or ListenEvent again**, though main read
+its `status` (with `postEvents`) every second and before each click: `CGPreflightPostEventAccess` answers from the process's first
+reading and is never asked of tccd again (the same, by the log, for `CGPreflightListenEventAccess`), while `AXIsProcessTrusted` follows
+the grant. So `status.postEvents` stayed `denied`, main's `ComputerState.click` stayed `accessibility` and setup read "Waiting for you";
+Input.swift, which checks both, would have refused every click `no_accessibility`; and an owner watch begun before the grant had made no
+mouse tap. After a SIGTERM and a relaunch (pid 92385) the new process read ListenEvent 2, ScreenCapture 2, Accessibility 2 and PostEvent
+2. **The fix** (ARCHITECTURE §5.21 "Clicking: main's side", §9.46): the helper takes its own Accessibility reading at launch, before the
+server listens, notes every later one (the gate's on each request, the tcc poll's each second), and says `relaunch: true` in `status`
+and in the `tcc` event once Accessibility is granted and it has read it denied at any look since its launch (HelperCore `GrantHistory`;
+a relaunched helper, granted from its launch on, never says it, so a relaunch never loops); main then relaunches it through the start
+loop — `quit`, the old process gone, verified, LaunchServices, peercheck, hello — never again within 10 s, reads its status at once,
+and asks it again for its watches (the windows, the owner and its tap, the Esc key) and the overlays' layout. Nothing on that path asks
+macOS for anything: preflights only, and the launch every helper has. Tested against the fake helper, whose `grantsAtLaunch` world
+models the per-process reading (`click.test.ts`, `helperClient.test.ts`, journey 27) and by `GrantRulesTests` and `SourceRulesTests`;
+live, the checklist's C1.2 [I until run]: right after the switch, without reopening anything, clicking is ready within a few seconds.
+**The review of that fix (2026-09-30, against the fake; ARCHITECTURE §9.47)** [E: tests]: while main's relaunch runs, the permission
+reading stands (setup's Screen Recording card no longer reads Off for the length of it), a restart pressed meanwhile ("Reopen the
+helper") ends ready, a relaunch asked for while a stop waits for `quit` (or the helper going away then) brings nothing back, and an ask
+the 10 s gap refused is asked for again once it has passed when main saw that helper read Accessibility off since its launch — the
+owner switched it off and on again during the relaunch — since the `tcc` event comes only on a change. **The review of §9.47
+(2026-09-30, §9.48)** [E: tests]: the Esc watch is no longer asked of the helper about to be quit for the grant — its answer, which
+came after the relaunch began, put the pill's "esc esc" on while no helper watched Esc, and the old process would have made a keyboard
+tap with its launch's listening reading (whether such a tap raises the Input Monitoring prompt was never tested [I]; none is made now)
+—, no Esc answer of a helper that has gone since is taken, and an overlay whose helper ends off or failed no longer reads
+"Reconnecting…"; a new helper that read Accessibility denied at its launch alone (switched off during the relaunch and on again before
+main's first status read: its `tcc` watch starts granted and says nothing) says so in `status.deniedSinceLaunch` (HelperCore
+`GrantHistory`), and its ask the gap refused is asked again once the gap has passed — a helper that asks though it read the grant from
+its launch on is still left alone; and "Reopen the helper" or Remove pressed as a grant lands audits no relaunch that never ran.
+
+**Which window made a picture stale (the owner's Mac, 2026-09-29, the audit log at 12:05:31)** [E]: a click was refused `STALE_SHOT ·
+click (x, y)` with no more said, right after the owner typed into TextEdit; nothing visibly moved, and the document's title became
+"Untitled — Edited" (no check reads a title: frames, ids and layers only). A transient window of TextEdit's — a completion list, a
+correction bubble, a tooltip — may have come and gone [I]: the refusal named nothing, so neither which check refused (main's look at the
+picture, main's hit test, the helper's look) nor which window can be told now. What the code counted [E: source]: a shot lists every
+on-screen window of its apps on the display at an app content layer, 0–19 and 101 (Capture.swift, `Geometry.isAppContentLayer`), so a
+completion list, a popover, a floating panel and an open menu are among the picture's windows; `shotStale` refused as soon as any of
+them was not on screen where the picture had it, before any point was looked at; and at the points main's `judgePoint` and the helper's
+`Targeting.judge` (`expect.windows`, `expect.front`) require the very window the picture showed in front there, with its id and frame,
+so a window at none of the points has no bearing on where an event lands or which window takes it. **Decided** (ARCHITECTURE §5.21 step
+3, §9.46): every STALE_SHOT names the app and how its window changed — closed or left the screen, moved, changed size, one the picture
+didn't show on top at the point, one raised over the window it showed there, no longer at the point; the helper's own `stale` says the
+same in `e.data.change`, and 'changing' or 'slow' for its reads — in the model's answer and the owner's audit (which adds at the point
+or elsewhere, the size and the layer), never a title or anything in the window; and a **passing** window — at none of the action's
+points (where the picture showed it or where it is now, within 1 pt), and small (each side at most 400 pt) or above the normal layer —
+no longer makes the picture stale. The checks at the points are unchanged. **Residual:** such a window's coming or going can change
+what the target shows at the point without moving any window (a popover whose close commits a value, a panel whose change re-lays out
+the document) — as any change inside a window can, which no frame check sees (only a held action's patch hash does); a small document
+window (a calculator, a mini player) moving away from the points no longer makes the picture old; a window between a drag's two ends,
+not at either, is not looked at; and a stale refusal from an older helper, which sends no `change`, still reads as before. Next time the
+audit line says which window it was (the checklist's C2.5). **The review (2026-09-30, §9.47):** the helper's 'changing' and 'slow'
+name the app acted on — its menu or page is what changed —, never the app of what `e.data.hit` finds after the second look (only the
+desktop, where a closed context menu had stood, gave the bare STALE_SHOT again; another app's window there was named instead); and a
+passing window that comes or goes while an action is held for the owner leaves the picture standing too (the hold looks with the
+action's points) — when the owner is active in another app than the target: typing into the target itself (TextEdit, the live case)
+ends the hold "the user used TextEdit" whatever the windows did (hold.ts `target`), and the 12:05:31 refusal was a plain STALE_SHOT,
+never held. **The review of §9.47 (2026-09-30, §9.48)** [E: tests]: a held action refused for the picture's windows names the window
+in the audit too ("not done: the windows changed while it waited · a window of TextEdit closed or left the screen, at the point · 180 ×
+24 pt, layer 101"); and the held action's patch is only the 96 pt square around each point with only the target's windows drawn
+(Capture.capturePatch) [E: source], so a passing window of the target's own that goes away from the square leaves a held click
+standing as well — the fake's patch hashed every window of the target's until then, which made that case untestable; it now hashes
+only the windows reaching into its square.
 
 **An app's own menus, to verify live** (C-e; the same grant; checklist C4; everything below is covered against the fake helper by
 `menu.test.ts` and journey 27b, which press nothing):
@@ -2335,9 +2771,12 @@ tier (every model before Claude 4.7: Haiku 4.5, Sonnet 4.6, Opus 4.6 and older) 
 (Claude 4.7 and later); an image over it is shrunk, keeping its aspect, to the largest size within both, and **the model answers in the
 shrunk image's pixels**; only an image returned to the API's own computer-use and browser-use toolsets is refused instead of shrunk,
 not an MCP tool's result [E: platform.claude.com build-with-claude/vision and vision-coordinates, read 2026-09-29]. The pinned CLI
-2.1.280 passes an MCP image on as it is up to 2000 × 2000 px (`maxWidth:2000,maxHeight:2000,maxBase64Size:5242880`, for every model
-it knows) and its own computer use fits screenshots client-side to `pxPerToken:28,maxTargetPx:1568,maxTargetTokens:1568` [E: strings of
-node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude]. So a shot within 1568 px and 1568 tokens reaches every model as it
+passes an MCP image on as it is up to 2000 × 2000 px (`maxWidth:2000,maxHeight:2000,maxBase64Size:5242880`, for every model it knows) and
+its own computer use fits screenshots client-side to `pxPerToken:28,maxTargetPx:1568,maxTargetTokens:1568` [E: strings of
+node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude, 2.1.280; **re-read on 2.1.284, 2026-09-30** [S]: both strings are
+unchanged, the MCP call's limits come from the baked catalog's `image_limits` (2000 × 2000 on the ten entries that set one,
+`claude-sonnet-5-5` included) else that default, and the served model-picker catalog's snake_case `runtime.image_limits` (1568 or 2576 px
+per model) is parsed but read by no image path]. So a shot within 1568 px and 1568 tokens reaches every model as it
 was taken, and MuxCode sizes every shot so (`SHOT_MAX_TOKENS`, the helper's `Geometry.fit`); a 1372 px edge alone fits a whole display
 (1372 × 891 = 1568 tokens) but not a squarer window (1372 × 983 = 1764, shrunk to 1290 × 924 for Haiku 4.5, a click 850 pt in about 50 pt
 short). To verify live: with Haiku 4.5 on a window about 900 × 650 pt, a click on a named button near the window's right edge lands
@@ -2473,13 +2912,36 @@ against the fake helper — nothing posted, no file read):
   can move another item under the start — a list autoscrolling under a drop point near its edge moves every row, a folder
   spring-loading while the drag hovered opens in the window — and a release on it moves the file into that folder or opens it with
   that app, which was answered "taken back"). So in Finder the start is read before the first event (only one that can't be read is
-  refused, `FINDER_UNREADABLE` "…the item the drag starts on…" — an item or a control with no address among it, a toolbar, the window's
-  title, a tab, a sidebar row Finder names no address for, since a second read there is `unknown` every time and no take-back could be
-  held to it [E: FinderRulesTests]; whether a Finder window can still be dragged by its frame — Accessibility answering the window
-  itself there — and whether its toolbar's empty area is refused, is to verify live [I]), and read again, as two reads a moment apart, right before the release
+  refused, `FINDER_UNREADABLE` "…the item the drag starts on…" — an item or a control with no address among it, a toolbar's button, a
+  tab, a sidebar row Finder names no address for, an icon or a row inside a view with none, since a second read there is `unknown`
+  every time and no take-back could be held to it [E: FinderRulesTests]; **changed by the fourth review**: the window's own chrome
+  outside any view — the toolbar's own area, the title straight under the window, a scroll bar or its knob, a split view's divider, the
+  status bar's slider, with only layout up to the window — was refused too, leaving no drag that moves a Finder window; it carries no
+  file, so it now starts, held to the window alone where it lets go (`FinderRead.chrome`, `heldAtStart`) [E: FinderRulesTests,
+  SourceRulesTests]; **changed by the fifth review**: its drop was still read as a file's, and the window's chrome there — the toolbar
+  a window is moved along, the bar a knob runs along, a slider's track — names no address, so it was refused `unreadable` before
+  anything moved, and a Finder window moved sideways by its toolbar still was; now the start is read before the drop, and a drag from
+  chrome may end on chrome (`FinderRules.refusal`'s `from`), anything else at its drop judged as any drop's — an app's icon, a program,
+  a toolbar's button, an item with no address, refused — since a press on the title may yet take the window's own folder (Finder
+  shows the folder's proxy icon by the title when the pointer is over it, and dragging that icon drags the folder [I]) [E:
+  FinderRulesTests, SourceRulesTests]; **changed by the sixth review**: that reason is the title's alone, and a drag from other
+  chrome — the toolbar's empty area, a scroll bar or its knob, a divider, a slider — carries nothing while what it pressed moves with
+  the pointer, so its end read before the move is not what the release is over: a window moved sideways along its toolbar was refused
+  over the view switcher or the search field, a sidebar widened by its divider over an app's icon. Now from such chrome anything a
+  complete read found goes before the first event, and why a drop there would be refused is held to the drop's look: the window's
+  own chrome under the pointer in both second reads goes, anything else (`unmoved`) is taken back, so a divider at the end of its
+  travel, a window the screen held back, or a press that took the folder after all never lets go over the refused item
+  (`FinderRules.chromeHold`, `FinderRead.title`) [E: FinderRulesTests, SourceRulesTests]; to verify live (checklist C8.12): that
+  Accessibility, read at the drop point right after the moves, answers the moved window's toolbar (or the divider) under the pointer
+  — if it answers what lay there before the window moved, such a drag is taken back ("…taken back") [I]; whether a Finder window can still be dragged by its frame — Accessibility answering the window
+  itself there —, whether its toolbar's empty area and its title answer AXToolbar and an AXStaticText straight under the window (then
+  they drag it) or something else (then refused), and whether the proxy icon shows in Accessibility as its own element (then a press
+  on it is no chrome) or not, is to verify live [I]), and read again, as two reads a moment apart, right before the release
   there: the very item, holding still, goes (or, where the drag started on no item, no item still); anything else is waited out like a
   window over the start and released there all the same once the wait is up, answered `dropCovered` with `droppedOnItem` ("…another
-  item had come under that point… may have been moved into it or opened with it") [E: InputRunTests, FinderRulesTests, fake]. No item
+  item had come under that point, or none was there any more… may have been moved into that item or the folder shown, or opened with
+  it" since the fourth review; the owner's row and log "…over another item or the folder shown there" since the fifth, which found
+  them still saying "another item" where none was) [E: InputRunTests, FinderRulesTests, fake: click.test.ts, messages.test.ts]. No item
   where the drag started on one (a view's own empty area or layout) is another target too, 'other' (the re-check's review: it let
   the release go, answered "taken back", so a folder that spring-loaded while the helper waited over it — its own empty area now under
   the start — took the file), and so is what can't be told, Finder's own window or application element as the very element under the
@@ -2501,7 +2963,14 @@ against the fake helper — nothing posted, no file read):
   item at the drop is read again right before the release, and taken back when another item is plainly there (an address other than
   the first read's) [E: FinderRulesTests, fake], and — since the re-check's review — when no item is where the first read found one
   (the view scrolled or a folder spring-loaded, and the drop would move the file into the folder shown, answered as dragged) [E:
-  FinderRulesTests] — **whether Accessibility at a drop point answers Finder's item under the drag's own image** (if it does, a drop it
+  FinderRulesTests]; **changed by the fourth review**: not when that is the very view the drag started in — its scroll area, where it
+  was before the first event, in both second reads (`FinderRead.area`, `ownView`) —, since the file is already in the folder it shows,
+  and the take-back of that commonest drag (A.txt onto folder G in the same window, a gap the autoscroll brought under the drop point)
+  let go where the same autoscroll had brought another icon, half a second over it (a folder spring-loads) and released onto it all the
+  same [E: FinderRulesTests, InputRunTests]; to verify live (checklist C8.12): that a Finder view's AXScrollArea keeps its frame while
+  the view inside it scrolls, and that each view's items (icons, rows, columns, a gallery) have one above them [I]. Left as it is: an
+  autoscroll that brings another folder under the drop point, which spring-loads within the drop's short rest there, takes the file
+  into it, answered "Dragged"; a view still moving under the drop point (`moved`) is taken back as before [I] — **whether Accessibility at a drop point answers Finder's item under the drag's own image** (if it does, a drop it
   can't read there could fail closed too; if it answers the image — another process's element, or Finder's own window or application
   element, which is read as what can't be told and never as a view's empty area, so it never takes a drop back — the second read tells
   nothing and the first read and the window check stand) [I]; and the wait over a covered start is bounded by the clock, 0.5 s from the first look
@@ -2511,7 +2980,20 @@ against the fake helper — nothing posted, no file read):
   or a take-back that reaches the helper while it looks again before a drop or a double click's second press — in Finder the item read
   again, up to 300 ms, then the window list — used to let that event go, asked about only before the look; now `InputRun` asks again
   once the look has passed, so the drop is let go where the drag started and the second press never goes [E: InputRunTests]. Hard to
-  time by hand: a Stop pressed as the pointer reaches the drop point in C8.1 leaves the file where it was [I];
+  time by hand: a Stop pressed as the pointer reaches the drop point in C8.1 leaves the file where it was [I]. **Changed by the fifth
+  review**: in Finder, a drop's look that found an empty spot of the very view the drag started in (`ownView`, which goes since the
+  fourth review) means the view under the drop point changed while the drag stayed in it — the autoscroll, or a folder spring-loaded in
+  place —, and the same change has most likely brought another item under the start: a stop during that look went back there, waited
+  half a second over that item and released onto it (the file moved into an unrelated folder or opened with an app). Now such a stop
+  lets go at the drop point at once, the helper's own release with no modifiers, answered `stopped` `{dragReturned: false,
+  letGoAtDrop: true}` [E: InputRunTests through Finder's rules, fake: click.test.ts]. **Changed by the sixth review**: a drop aimed at
+  a gap of that very view (no item there before the move) was `same`, never `ownView` — `lookAgain` answered before it compared any
+  scroll area —, so a stop during its look still went back to the start and let go over what the autoscroll had brought there; now no
+  item at the drop in the start's own scroll area is `ownView` whatever the first read found, and such a stop lets go at the drop too
+  [E: FinderRulesTests, InputRunTests]. Left as it is: a folder spring-loaded in place
+  there takes the file (the start, showing its items by then, would have too), and in icon view the file may take the spot it was let
+  go on [I]; a stop earlier in the drag lets go at the start as before — cancelling Finder's drag session would need a posted Esc, a
+  key event [E: code];
 - **a drag never starts on a control that tracks the mouse** (the re-check's review; HelperCore `ControlRules`, `AX.startControl`):
   a take-back or a Stop lets a drag go where it started, and a button, a checkbox, a pop-up… there takes the press, the move out and
   back and that release as a click — AppKit's cell tracking sends the action on a mouse-up inside the control [I: documented AppKit
@@ -2520,8 +3002,45 @@ against the fake helper — nothing posted, no file read):
   steps short of the window or the web page, are read before the first event, and a drag starting on such a control is refused
   `control` → `DRAG_FROM_CONTROL`, nothing posted [E: ControlRulesTests, SourceRulesTests, fake: click.test.ts]. To verify live
   (checklist C8.13): a drag from a scratch Reminders item's completion circle, or from TextEdit's toolbar button, is refused and
-  nothing is pressed [I]; a browser tab still drags (its role AXRadioButton, subrole AXTabButton — record them) [I]; a web page's drag
-  handle that is a button is refused, and that is left as it is [I]. Also left as it is: a page element that is no control by its role
+  nothing is pressed [I]; a browser tab still drags (its role AXRadioButton, subrole AXTabButton — record them) [I]. **Changed by the
+  fourth review**: a web page's drag handle that is a button was refused, and the scope was wider than a handle — dnd-kit's
+  useDraggable and useSortable put `role="button"` and `aria-roledescription` "draggable" / "sortable" on the whole item they drag
+  (its default role is 'button'), react-beautiful-dnd and its forks `role="button"` and lift instructions (`aria-describedby`) on the
+  handle, and Chrome and WebKit read `role="button"` as AXButton, a button's children presentational — so every card or block reorder
+  in such a page or Electron app was refused [I: the libraries' sources; not read live]. Now a button inside a web area that says it
+  is dragged — its AXRoleDescription, AXHelp or AXDescription holds "drag" or "sortable" (`ControlRules.saysDragged`) — is no control,
+  the walk going on up to 160 steps to find that web area; a page's plain button, and a native button whatever it says, still are
+  [E: ControlRulesTests]. To verify live: that Chrome and Safari answer a dnd-kit card's AXRoleDescription "draggable" or "sortable"
+  and a react-beautiful-dnd handle's lift instructions in AXHelp, and that such a card in a scratch page drags [I]. **Also changed by
+  the fourth review**: a link (AXLink) outside a web page is a control — a text view's link (Notes, TextEdit, Mail's compose) or a
+  SwiftUI Link opens in the default browser, an app the session may not be allowed, on a press and a release: a Stop in the 80 ms
+  between the drag's press and its first move releases there unmoved [E: ControlRulesTests, InputRunTests — a stop before the first
+  move lets go where it pressed]; to verify live: that a drag from a scratch TextEdit document's link is refused and nothing opens [I].
+  **And the element under the start may be another process's** (the fourth review): the read took only the expected app's own
+  element and answered "no control" for any other, but in WebKit2 a page's elements are served by the WebContent process, registered
+  with the UI process for remote accessibility (`NSAccessibilityRemoteUIElement`, as an XPC Open/Save panel is), so AXUIElementGetPid
+  very likely answers the WebContent pid in Safari, Mail's message view and every WKWebView app [I: WebKit's design; not read live]
+  — the rule never applied there. Now another process's element is read too (`pageRefusal` already allows for it), unless it is
+  MuxCode's, the helper's or a never-listed app's [E: SourceRulesTests]; **changed by the fifth review**: it was read on the word of
+  step 3's window check, which Finder's reads, the move and the settle had left behind by the press, so another app's window raised
+  over the start meanwhile had its element chain read and a button there answered `control` (`DRAG_FROM_CONTROL`) instead of
+  `covered`; now the window at the start is looked at again right before each read, and the element is read only once it is the
+  expected app's (`ControlRules.startLook`) [E: ControlRulesTests, SourceRulesTests]. To verify
+  live (checklist C8.13): which pid a Safari page's element answers (Accessibility Inspector, only looking), and that a drag from a
+  scratch page's button in Safari is refused [I]; Chrome, Electron and Firefox serve a page's accessibility from the app's own process
+  and were never affected [I]. **Read again right before the press** (the fourth review): the first read comes before any event, the
+  pointer elsewhere, and a control can appear only when the pointer comes over it — Safari's tab close button where its icon was,
+  Gmail's row Archive and Delete icons where the date was, Reminders' (i) button, a card's edit pencil — then taking the press and a
+  take-back's or a Stop's release after it (a click: the tab closed, the mail archived). The drag's press (`StepCheck.startsDrag`),
+  first in its look, after the move and the 30 ms settle, looks at the window at the start again and then reads the control there
+  (`ControlRules.startLook`: the window first, the element only once it is the expected app's; the fifth review), before Finder's
+  read and the window list, and refuses the drag `control` before pressing [E: InputRunTests, ControlRulesTests, SourceRulesTests]. To verify live (checklist C8.13): that a drag from a Safari tab's icon area of a
+  scratch tab is refused once the pointer shows its close button there, and nothing closes [I]; whether a page's hover control shows in
+  Accessibility within the settle and the read, or later (a slow page; left as it is) [I].
+  Left as it is: a web page's link (a board's card or an issue's row is often one, and a link the page lets drag starts a drag
+  session, which a release on its own page drops loading nothing [I]) — one the page doesn't let drag (`draggable="false"`, a
+  `<span role="link">`), or pressed and released by a Stop before the drag's first move, is still followed; a page's button that says
+  it is dragged but acts on a click of its own; and a page element that is no control by its role
   but listens for clicks itself (a `<div>` with a click handler, read as AXGroup or AXStaticText) still takes a take-back's or a Stop's
   release at the start as a click, since its role says nothing of the handler and refusing every such start would refuse every drag on
   a page (the final verification of the re-check's review) [I];
@@ -2540,7 +3059,10 @@ against the fake helper — nothing posted, no file read):
   after the half-second wait over a covered start — landed on a Dock tile (a file dropped there opens in that app; on the Trash it is
   trashed) or a status item. Now a point within 2 pt of an outer edge is `edge` in the helper's hit test and `DISPLAY_EDGE` in main's
   guard, and a drag's way along one (only a line between two displays can run along one) `edge` with `e.data.path` →
-  `DRAG_PATH_EDGE` [E: ClickMethodsTests, fake: click.test.ts]. A picture's first row and column map onto the edge itself, and its
+  `DRAG_PATH_EDGE` [E: ClickMethodsTests, fake: click.test.ts — since the fourth review; before it no test reached main's mapping of
+  the helper's `edge`, since main's guard refuses every edge point itself: now two stacked displays and a drag along display 1's bottom
+  where nothing lies below it give `DRAG_PATH_EDGE`, and an end at the edge only when the helper looks (the display below unplugged
+  meanwhile) `DISPLAY_EDGE`]. A picture's first row and column map onto the edge itself, and its
   last ones 1/scale pt in (half a point on a Retina display's full-scale picture, more when the picture was fitted smaller): within
   2 pt they are refused, further in they go
   [E: geometry.ts, click.test.ts]; the instructions name the screen's very edges. To
@@ -2597,6 +3119,64 @@ the HID state, a stranger refused, a helper started the wrong way not used, and 
 `menuList` and `menuChoose` all `no_accessibility` [E]: every new read and check comes after the Accessibility preflight, so without
 the grant none runs. The build warned only in Windows.swift (`String(cString:)`, deprecated; untouched here).
 
+**The fourth review, 2026-09-29, same machine, no grant, no prompt** (`npm run test:helper`: 203 tests; `npm run helper:dev`;
+`npm run helper:probe -- --negative`): the rebuilt, signed dev helper — letting a web page's button that says it is dragged start a
+drag and refusing a link outside a web page, reading another process's element under a drag's start, reading the control again at a
+drag's press, letting a Finder window's own chrome start a drag, and letting a drop onto the start's own view go — answered the
+negative probe as before: `status` Accessibility and Screen Recording `denied`, `hitTest` (a point on no display `offDisplay`, the Stop
+pill `stopBar`, the front app's window its own at all nine of its points), `activity` from the HID state, a stranger refused, a helper
+started the wrong way not used, and `click`, `drag`, `scroll`, `elementAt`, `focused`, `menuList` and `menuChoose` all
+`no_accessibility`, posting `denied` [E]: every new read comes after the Accessibility preflight, so without the grant none runs. The
+build warned only in Windows.swift, as before.
+
+**The fifth review, 2026-09-29, same machine, no prompt** (`npm run test:helper`: 206 tests; `npm run helper:dev`; `npm run
+helper:probe -- --negative`, after each of the two Swift commits): the rebuilt, signed dev helper — letting a drag from a Finder
+window's chrome end on chrome, looking at the window at a drag's start before reading its control, and letting a stop during a
+Finder drop's own-view look go at the drop — answered the probe as before where it asked: hello with the same features, `status`
+Screen Recording `denied`, `hitTest` (a point on no display `offDisplay`, the Stop pill `stopBar`, the front app's window its own at
+all nine of its points), `activity` from the HID state, a stranger refused, a helper started the wrong way not used, no TCC prompt
+(`events.tcc` 0). **The dev helper now holds Accessibility** (`status` Accessibility and posting `granted`: granted since the fourth
+review's run, not by this work), so the probe skipped its input half, as it is written to (`untrustedInput`: "skipped: the dev
+helper holds Accessibility"): it sends `click`, `drag`, `scroll`, `elementAt`, `focused`, `menuList` and `menuChoose` only while
+Accessibility is denied, and its peer, started with ELECTRON_RUN_AS_NODE, is lent none of the helper's permissions anyway [E]. No
+input was sent. The build warned only in Windows.swift, as before.
+
+**The sixth review, 2026-09-30, same machine, no prompt** (`npm run test:helper`: 207 tests; `npm run helper:dev`; `npm run
+helper:probe -- --negative`, after each of its two Swift commits, and once more by the final verification after its last commit,
+3b2a37d): the rebuilt, signed dev helper — letting a stop during the look at a drop aimed at a gap of the drag's own view go there,
+and holding a drag from a Finder window's chrome other than its title to the chrome under the pointer at its drop — answered the
+probe as before where it asked: hello with the same features, `status` Screen Recording `denied`, `hitTest` (a point on no display
+`offDisplay`, the Stop pill `stopBar`, the front app's window its own at all nine of its points), `activity` from the HID state, a
+stranger refused, a helper started the wrong way not used, no TCC prompt (`events.tcc` 0). The dev helper still holds Accessibility
+(granted before this work), so the probe skipped its input half, as written ("skipped: the dev helper holds Accessibility"); no input
+was sent. The fixers' builds warned only in Windows.swift, as before; the final verification's build, incremental, printed no warning.
+
+**A grant while the helper runs, and which window made a picture stale, 2026-09-30, same machine, no prompt** (`npm run test:helper`:
+214 tests; `npm run helper:dev` built and signed the dev helper, the only warning Windows.swift's, as before): the helper's launch
+reading of Accessibility, `status.relaunch`, the `tcc` event's `relaunch`, a `stale` refusal's `e.data.change` and the shot's window
+layers (above). `npm run helper:probe` was not run: the dev helper holds Accessibility, so its input half would be skipped, and nothing
+here needed a live helper; nothing was posted, launched or asked of macOS.
+
+**The final verification of those fixes and their two reviews (ARCHITECTURE §9.46–§9.48), 2026-09-30, same machine, no prompt** (`npm
+run test:helper`: 215 tests; `npm run helper:dev`, incremental, no warning; `npm run helper:probe -- --negative`): the rebuilt, signed
+dev helper — its launch reading of Accessibility taken before its server listens, `relaunch` and `deniedSinceLaunch` in its `status` —
+answered the probe as before where it asked: hello with the same features, `status` Screen Recording `denied`, Accessibility and posting
+`granted`, `relaunch` and `deniedSinceLaunch` both `false` (launched with Accessibility granted, it read it granted from its launch on
+and does not ask to be relaunched: the rule's no-loop half, on a real helper), `hitTest` (a point on no display `offDisplay`, the Stop
+pill `stopBar`, the front app's window its own at all nine of its points), `activity` from the HID state, a stranger refused, a helper
+started the wrong way not used, no TCC prompt (`events.tcc` 0). The dev helper still holds Accessibility, so the probe skipped its input
+half, as written; no input was sent. The grant given while a helper runs (checklist C1.2) is still the owner's to check live: the dev
+helper was never without Accessibility here.
+
+**After the SDK bump's merge (ARCHITECTURE §9.57), 2026-09-30, same machine, no prompt** (`npm run test:helper`: 215 tests; `npm run
+helper:dev`, built and signed with the hardened runtime, the compiler warning only in Windows.swift; `npm run helper:probe --
+--negative`): the same answers as the run above — hello with the same 25 features and `peerScreen` naming `ELECTRON_RUN_AS_NODE`, its
+own responsible process under launchd, no `CLAUDE*`/`ANTHROPIC_*` name in its env, peercheck `ok` (same team, runtime), `status` Screen
+Recording `denied`, Accessibility and posting `granted`, `relaunch` and `deniedSinceLaunch` both `false`, `hitTest` `offDisplay`,
+`stopBar` and nine of nine on the front window, `activity` and the owner watch from the HID state, `overlayCheck` ok, a stranger refused,
+a helper started the wrong way not used, no TCC prompt (`events.tcc` 0). The dev helper holds Accessibility, so the input half was
+skipped again; no input was sent.
+
 **The overlay's zoom** (the re-review of the review's fixes, 2026-09-29; the dev Electron 44.4.1, a throwaway script with hidden,
 unfocusable windows, the accessory activation policy and its own userData in /tmp, loading only a loopback page; nothing posted, no
 grant): Chromium keeps page zoom **per host within a session** (Electron's same-origin zoom policy). Two windows of the default session
@@ -2622,6 +3202,48 @@ main as the accepted peer;
 whether reading a running app's signature in ~/Downloads is prompt-free under the release helper; the packaged app with its fuses
 closed — it starts, Settings reads "Electron fuses closed", the helper accepts it, and a remote-control pairing still reads its keys
 from safeStorage (B9).
+
+
+### 5.18 What SDK 0.3.284 changed beyond the wire (type diff 0.3.280 → 0.3.284)
+
+Read from `sdk.d.ts`, `sdk-tools.d.ts`, `bridge.d.ts`, the new `core.d.ts` and `package.json` of both versions, read-only, plus the binary
+where noted. [S] `sdk.d.ts` grew from 9,551 to 9,830 lines in 42 hunks; **nothing exported was removed or narrowed**. `EffortLevel`,
+`ModelInfo`, `PermissionMode`, `PermissionUpdate`, `HOOK_EVENTS`, `EXIT_REASONS`, the `SDKMessage` and `SDKControlRequest` unions and
+`SDKStartupFailureReason`'s members are unchanged, and so are the four limit-prefix arrays (§4.2). The 17 types `packages/shared/src/protocol.ts`
+re-exports and the contract test's two SDK assertions typecheck against both versions. `sdk-tools.d.ts` changed only doc comments. The
+packaged app is unaffected: `electron-builder.yml` already leaves out the SDK's `*.mjs`, `*.d.ts` and `manifest*.json`, which covers the
+new `core.mjs`, `core-*.mjs` chunks and `core.d.ts`.
+
+- **`prewarm({options, initializeTimeoutMs}) → SpareProcess`** (@alpha), `SpareProcess.claim({prompt, options: ClaimOptions}) → Query`,
+  `claimed`, `exited`, `close()`. The SDK spawns the CLI with **`--await-claim`** and binds it later with a new **`claim_session`** control
+  request (both absent from 2.1.280's binary). `ClaimOptions` carries cwd, env, additionalDirectories, model, permissionMode,
+  maxThinkingTokens, settings, appendSystemPrompt, title, agents; the claim env accepts only `CLAUDE_CODE_OAUTH_TOKEN`,
+  `CLAUDE_CODE_SESSION_ACCESS_TOKEN` and `CLAUDE_CODE_HOST_SESSION_ID`. A parked spare holds about 230–260 MB. MuxCode does not use it: a
+  spare is per account (`CLAUDE_CONFIG_DIR` is start-up env), and the claim env takes tokens MuxCode never holds.
+- **A `./core` export** (`core.mjs`, `core.d.ts`): a re-export of `./sdk.js` (query, startup, tool, the prefix constants…) plus
+  `export type *`. `agentSdkTypes.d.ts` is still `export * from './sdk.js'`.
+- **Messages.** `SDKSystemMessage` (init) gains `plugin_errors?: {plugin, type, message, path?}[]` and `view_mode?: 'focus' | 'default'`
+  (§5.3, §5.6); `SDKConversationResetMessage` gains `trigger?: 'clear' | 'plan_mode_exit' | 'fresh_session' | 'onboarding'`,
+  `user_message_uuid?` and `timestamp?` (MuxCode's `/clear` is its own respawn, §5.8d, so it never consumes `conversation_reset`);
+  `SDKMessageOrigin` kind `task-notification` gains the subkind `session-inbox` (MuxCode filters by `origin.kind` only); an MCP
+  read-resource `_meta` now arrives without keys under the `com.anthropic/` prefix (MuxCode reads `_meta["claudecode/toolUseId"]` on
+  `tools/call`, not resource `_meta`). Blank-line hunks mark new stripped `@internal` fields on `can_use_tool`, `initialize`, `result`,
+  `assistant` and `stream_event` frames — harmless to a lenient decoder, and unknown.
+- **Control requests.** `set_max_thinking_tokens` with no `max_thinking_tokens` now leaves the budget unchanged, and a `'highlights'`
+  display fails instead of silently falling back; `bridge.d.ts`'s `onSetMaxThinkingTokens` may return a result. MuxCode sends neither.
+  Untyped on the wire (§5.6): `initialize.feedback_mode`, `get_settings.applied.ultracodeRequested` / `ultracodeAvailable` (§5.10), and
+  `error_code` on control errors.
+- **Settings.** `attribution` widens to `boolean | {…}` (2.1.280 drops a whole user settings file that holds `attribution: false`; 2.1.284
+  loads it); new `availableModelsMatch?: 'prefix' | 'exact'` (prefix matching documented: `claude-opus-5` also allows `claude-opus-5-5`),
+  `deniedModels?: string[]`, `allowClaudeInChromeWithManagedMcp?: boolean` and `maxProseWidth?: number` (2.1.280 ignores these keys rather
+  than dropping the file [E]); `managed_settings_invalid` now also covers a `deniedModels` or exact `availableModels` list that blocks every
+  model. Doc-only: `managedSettings` / `parentSettingsBehavior`, `allowManagedPermissionRulesOnly`, `sandbox.excludedCommands`,
+  `initializationResult` / `reinitialize`.
+- **A doc change with a behaviour change behind it**: `Query.applyFlagSettings` now says an `ultracode` key leaves the effort alone and an
+  `effortLevel` that moves the level without an `ultracode` key turns ultracode off; `Settings.ultracode` reads "at any effort level" —
+  §5.10, which MuxCode had to follow (`syncUltracode` sends ultracode with xhigh in one request).
+- **The SDK's own spawn** (not MuxCode's): 0.3.284 sets `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` (§5.3) and sends `sdkMcpServerManifests`
+  itself (§5.14).
 
 ---
 
@@ -2830,6 +3452,9 @@ Known quirks if that OAuth code is ever reused [S]:
 | Personal ↔ work data crossing orgs (an org profile can carry data-policy restrictions in `policy-limits.json`) | Company data-policy exposure | Explicit confirmation; optional per-project "never continue across these accounts" |
 | Enterprise accounts retry 429s | Apparent hang | Detect subscription type; turn-level timeout |
 | Future protocol capability changes (`msg_lifecycle_v1`, …) | Unhandled frames | Ignore unknown types; log |
+| A remote kill switch (`tengu_version_config.minVersion`) or an org policy `requiredMinimumVersion` refuses the pinned binary (§5.15) | No session starts. Before 2026-09-29 the user saw only a stderr tail telling them to run `claude update`, which cannot update a bundled binary; now `buildChildEnv` sets `CLAUDE_CODE_STARTUP_FAILURE_RESULTS` and the error says "MuxCode's built-in Claude Code (X) is too old … Update MuxCode" — for the bundled binary; a system or custom claude (Settings › Claude Code › Binary) or `MUXCODE_CLAUDE_BIN` is named by its path, with the CLI's own fix (`claude update`) or Bundled, since updating MuxCode does not update it | Move the pin with the SDK (done: `cli_version_too_old` is mapped to plain words) |
+| The fake CLI encodes CLI behaviour the real binary does not show | Green tests over a broken app | On each bump run the fake and the binary through the same probes (§5.10's matrix) and fix the fake with the TF entry. 2.1.284's pass fixed the ultracode coupling, the local-command frames and unknown commands; still open: the fake emits `session_state_changed`, which the CLI sends only with an env opt-in (§5.3) |
+| Settings skew between the owner's terminal CLI and the pinned one | A key one version rejects drops the whole user settings file for it (2.1.280 drops a file holding `attribution:false`); new keys are ignored, not fatal (§5.18) | `get_settings.errors[]` names a skipped file (both versions, §5.6); MuxCode warns in the transcript (done 2026-09-29) |
 
 ### 8.2 Policy considerations (stated neutrally, with sources)
 
@@ -2893,7 +3518,7 @@ Settled during verification (no longer open):
 - The stream `assistant` limit frame has no `quotaLimits`.
 - The limit `result` shape was confirmed from real data.
 - `--session-id` requires `--fork-session` when combined with `--resume`.
-- Thinking signatures are validated server-side but not org-bound.
+- Thinking signatures are validated server-side but not org-bound (on 2.1.280; reopened for Sonnet 5.5 on 2.1.284, §3.4).
 
 ### 8.4 Re-verification suite for each CLI update
 
@@ -2904,12 +3529,27 @@ All without real credentials, using the lab techniques from the research:
 4. **Protocol.** `initialize` response keys and `get_usage` shape against both real profiles (no model call); unknown-subtype error; `system/init` capabilities.
 5. **Schema diff.** Diff the new SDK `sdk.d.ts` against the previous one for `SDKMessage`, `SDKRateLimitInfo`, `SDKControlRequestInner` and the prefix constants.
 6. **Pin facts.** sha256 and byte size of the installed binary against the SDK's `manifest.json`, and `get_binary_version` against both.
+7. **What a model change keeps.** With a scratch `settings.json` of `{"ultracode": true}`, run §5.10's `set_model` rows (a Haiku start
+   switched to Sonnet 5.5 and back; a paired Opus start through Sonnet 5.5, Haiku, a level on Haiku and Sonnet 5.5 again; ultracode off by
+   hand, then two model changes) and compare `get_settings.applied` with the table. MuxCode's model change sends nothing to a model that
+   still takes xhigh and pairs what `set_model` turned on, so both rest on it.
 
 **What the 2.1.273 → 2.1.280 pass (2026-09-22) actually ran:** items 3–6 (3 against real profiles rather than the mock API: a cross-profile
 full-history fork, a summary handoff back, and the app's own cleanup) plus §1.3/§1.5/§1.6 end to end through `buildChildEnv()`, and
 `npm run test:live` 6/6. Items **1 and 2 were not repeated** — no fake-`security` argv matrix, and `auth login` / `auth logout` were never
 run — so the keychain rule is re-verified end to end, not at the argv level, and the login surface stands on 2.1.273. See the header for the
 per-section list.
+
+**What the 2.1.280 → 2.1.284 pass (2026-09-29) ran**, offline and on both binaries side by side: item 1 in full (the argv matrix, now
+[E] on both) and item 2 against the local listener; item 3 without a mock API — resume and fork across profiles and across versions on
+transcripts of local commands, not-found, the slug; item 4 signed out (`initialize` keys, the signed-out `get_usage`, `system/init`
+capabilities, the unknown-subtype error, the control requests of §5.6, the ultracode matrix of §5.10); item 5 (§5.18); item 6 (the header).
+Nothing ran against a real account in that pass. `npm run test:live` was the next step, for the subscriber lineup (row values and
+`resolvedModel`), `get_usage` on real profiles and a real cross-account fork, all on haiku; a real Sonnet 5.5 turn and its fork onto the
+other profile need `MUXCODE_LIVE_SONNET=1` as well. Its `realSetup.test.ts` ran on 2026-09-30: the 6 haiku cases passed across two
+organisations and the Sonnet 5.5 case was skipped, so that case — its turn and its fork onto the other profile — has not run; one Sonnet
+5.5 turn ran apart from it, through a throwaway spec (the header). The limited path is in no live case. The fake CLI was run through
+§5.10's matrix beside the binary and agrees with it. Item 7 ran on 2026-09-30, on 2.1.284 only (§5.10's `set_model` rows).
 
 ---
 

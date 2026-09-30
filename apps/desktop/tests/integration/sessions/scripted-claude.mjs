@@ -37,7 +37,7 @@ const cwd = process.cwd();
 
 if (env.FAKE_CLAUDE_LOG) {
   const leakedKeys = Object.keys(env).filter((k) => (/^(CLAUDE|ANTHROPIC_)/.test(k)
-    && !['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP'].includes(k)) || ['AI_AGENT', 'NODE_OPTIONS', 'DEBUG'].includes(k));
+    && !['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP', 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS'].includes(k)) || ['AI_AGENT', 'NODE_OPTIONS', 'DEBUG'].includes(k));
   fs.appendFileSync(env.FAKE_CLAUDE_LOG, `${JSON.stringify({ argv, cwd, CLAUDE_CONFIG_DIR: env.CLAUDE_CONFIG_DIR ?? null, leakedKeys, pid: process.pid })}\n`);
 }
 

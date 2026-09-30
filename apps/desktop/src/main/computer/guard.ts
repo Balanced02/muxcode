@@ -29,12 +29,12 @@ import {
   type FuseState, type NeverReason, type TccState,
 } from '@shared/computer';
 import type { PermissionMode } from '@shared/models';
-import { sameFrame, shotWindowAt, type ShotGeometry } from './geometry';
+import { sameFrame, shotWindowAt, type ShotChange, type ShotGeometry } from './geometry';
 import {
   APPLE_MENU, COMPUTER_OFF, FUSES_OPEN, HELPER_TOO_OLD, HELPER_UNAVAILABLE, LOCK_HELD, MENU_BAR, NO_ACCESSIBILITY, NO_SCREEN_RECORDING,
-  DISPLAY_CORNER, DISPLAY_EDGE, NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP,
+  DISPLAY_CORNER, DISPLAY_EDGE, NOT_SET_UP, NOTHING_THERE, OFF_DISPLAY, OVER_STOP_BAR, PASSWORD_MANAGER, PLAN_MODE, SERVICES_MENU, SYSTEM_ON_TOP,
   appBackground, appNever,
-  ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed,
+  ceilingReached, covered, dragAcross, levelNotAvailable, levelTooLow, notAllowed, staleNote, staleShot,
 } from './messages';
 import { EXPECT_MAX_WINDOWS, type Expect, type HelperHit, type Pt } from './wire';
 
@@ -67,7 +67,8 @@ export const isInputTool = needsLock;
 /** Tools that read the screen, and so need the helper's Screen Recording grant (the input tools too: they act on a screenshot). */
 export const SCREEN_TOOLS: ReadonlySet<ComputerToolName> = new Set(['screenshot']);
 
-export type GuardRefusal = { ok: false; code: GuardCode; text: string; isError: boolean; never?: NeverReason };
+/** `note`: what the owner's audit log adds to the code (STALE_SHOT: which app's window changed, and how). */
+export type GuardRefusal = { ok: false; code: GuardCode; text: string; isError: boolean; never?: NeverReason; note?: string };
 export type GuardCode = 'COMPUTER_OFF' | 'NOT_SET_UP' | 'HELPER_UNAVAILABLE' | 'HELPER_TOO_OLD' | 'NO_SCREEN_RECORDING' | 'PLAN_MODE'
   | 'LOCK_HELD' | 'APP_NEVER' | 'APP_BACKGROUND' | 'CEILING' | 'LEVEL_NOT_AVAILABLE' | 'NOT_ALLOWED' | 'LEVEL_TOO_LOW'
   // Phase C
@@ -154,6 +155,18 @@ export function checkCall(tool: ComputerToolName, f: FeatureFacts, asked?: Compu
 
 // ---------------------------------------------------------------------------------------------- 4: the point an input tool acts at
 
+/**
+ * STALE_SHOT for what changed (geometry.ts ShotChange, from main's own check or the helper's `e.data.change`): the answer names the app
+ * and how its window changed, the note adds where and its size — never a title (TF 5.17, 2026-09-29). `name` names an app by bundle id.
+ */
+export function staleRefusal(c: ShotChange, name: (bundleId: string | null) => string): GuardRefusal {
+  const what = {
+    kind: c.kind, app: name(c.bundleId), ...(c.over !== undefined ? { over: name(c.over) } : {}), ...(c.size ? { size: c.size } : {}),
+    ...(c.layer !== undefined ? { layer: c.layer } : {}), atPoint: c.atPoint,
+  };
+  return { ...notDone('STALE_SHOT', staleShot(what)), note: staleNote(what) };
+}
+
 /** What an input tool acts on at a point: the owner of the window on top there, which the latest screenshot showed. */
 export interface InputTarget { pid: number; bundleId: string; windowId: number }
 
@@ -161,7 +174,7 @@ export interface InputTarget { pid: number; bundleId: string; windowId: number }
  * Step 4 for one point: what the helper's hit test finds on top there NOW, read against the latest screenshot. The target app is whoever
  * owns that window — the tool's arguments never name an app — and the window must be the one the picture showed in front at that point,
  * where it showed it: a window of the picture that was behind another there and has been raised since (by Claude's own click, or the
- * owner's) keeps its frame, but what the model saw at that pixel was the other one (STALE_ORDER; the picture's windows are front to
+ * owner's) keeps its frame, but what the model saw at that pixel was the other one (STALE_SHOT naming both; the picture's windows are front to
  * back, the helper's capture orders them by CGWindowList). The menu bar strip (MENU_BAR: an app's menus are the menu tool's),
  * notifications and any other window without an app (the hit test counts them, failing closed) are never a target.
  * `nameOf` names an app by bundle id for the model (the grants' names); the hit's own name is used for what covers the point.
@@ -170,6 +183,8 @@ export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, 
   { ok: true; target: InputTarget } | GuardRefusal {
   const seen = shotWindowAt(shot, at);
   const seenApp = seen ? nameOf(seen.bundleId) ?? seen.bundleId : undefined;
+  const appName = (bundleId: string | null) => (bundleId ? nameOf(bundleId) ?? (hit.window?.bundleId === bundleId ? hit.window.name : undefined) ?? bundleId : 'another app');
+  const layerOf = (layer: number | undefined) => (layer !== undefined ? { layer } : {});
   if (hit.kind === 'offDisplay') return notDone('OFF_DISPLAY', OFF_DISPLAY);
   // A display's corner: the move there would set off the owner's hot corner (the re-review; the helper refuses it too, `corner`).
   if (hit.kind === 'corner') return notDone('DISPLAY_CORNER', DISPLAY_CORNER);
@@ -178,7 +193,10 @@ export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, 
   if (hit.kind === 'stopBar') return notDone('OVER_STOP_BAR', OVER_STOP_BAR);
   const w = hit.window;
   // Only the desktop there: the picture showed a window at the point (it moved or closed), or the model aimed at nothing.
-  if (hit.kind === 'none' || !w) return seen ? notDone('STALE_SHOT', STALE_SHOT) : notDone('NOTHING_THERE', NOTHING_THERE);
+  if (hit.kind === 'none' || !w) {
+    return seen ? staleRefusal({ kind: 'left', bundleId: seen.bundleId, size: { w: seen.frame.w, h: seen.frame.h }, ...layerOf(seen.layer), atPoint: true }, appName)
+      : notDone('NOTHING_THERE', NOTHING_THERE);
+  }
   // MuxCode's own window, named as MuxCode whatever its process calls itself (in dev it is the stock Electron's).
   if (hit.muxcode) return notDone('COVERED', covered('MuxCode', seenApp));
   // The menu bar strip — the menu bar, anyone's status item on it — is never clicked: an app's menus are the menu tool's (the owner's
@@ -192,13 +210,20 @@ export function judgePoint(hit: HelperHit, shot: Pick<ShotGeometry, 'windows'>, 
   if (hit.never) return notDone('COVERED', covered(name, seen && !same(seen.bundleId) ? seenApp : undefined));
   const shown = shot.windows.find((s) => s.id === w.id);
   if (shown && same(shown.bundleId)) {
-    if (!sameFrame(shown.frame, w.frame)) return notDone('STALE_SHOT', STALE_SHOT);
+    if (!sameFrame(shown.frame, w.frame)) {
+      const resized = Math.abs(shown.frame.w - w.frame.w) > 0.5 || Math.abs(shown.frame.h - w.frame.h) > 0.5;
+      return staleRefusal({ kind: resized ? 'resized' : 'moved', bundleId, size: { w: shown.frame.w, h: shown.frame.h }, ...layerOf(shown.layer), atPoint: true }, appName);
+    }
     // Another of the picture's windows was in front here when it was taken: this one has been raised over it since.
-    if (seen && seen.id !== w.id) return notDone('STALE_SHOT', STALE_ORDER);
+    if (seen && seen.id !== w.id) {
+      return staleRefusal({ kind: 'raised', bundleId, over: seen.bundleId, size: { w: w.frame.w, h: w.frame.h }, layer: w.layer, atPoint: true }, appName);
+    }
     return { ok: true, target: { pid: w.pid, bundleId, windowId: w.id } };
   }
   // A window the picture didn't show, of an app it did (a new window, a sheet, a menu): the picture is old.
-  if (shot.windows.some((s) => same(s.bundleId))) return notDone('STALE_SHOT', STALE_SHOT);
+  if (shot.windows.some((s) => same(s.bundleId))) {
+    return staleRefusal({ kind: 'appeared', bundleId, size: { w: w.frame.w, h: w.frame.h }, layer: w.layer, atPoint: true }, appName);
+  }
   return notDone('COVERED', covered(name, seenApp));
 }
 

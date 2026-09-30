@@ -138,6 +138,16 @@ export class OverlayManager {
     return this.overBarOn !== undefined && this.input.phase !== 'off';
   }
 
+  /**
+   * A new helper process is ready (a relaunch, a crash): it knows neither the overlays' window numbers — without them it counts the
+   * overlays as MuxCode's own windows over every point — nor the Stop pill. The layout goes to it again now, while the overlays show,
+   * and on their next push otherwise, even though it hasn't changed.
+   */
+  helperReconnected(): void {
+    this.lastLayoutKey = '';
+    if (this.shown && !this.disposed) this.layout(this.helperStopBar(this.model()));
+  }
+
   /** Whether a webContents is one of the overlay windows (isOverlaySender's first half). */
   owns(contentsId: number): boolean {
     for (const w of this.windows.values()) if (w.handle.contentsId() === contentsId) return true;
