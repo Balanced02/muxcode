@@ -27,6 +27,7 @@ import { hostsHere, useWindowsStore } from '../state/windowsStore';
 import { api, errorMessage } from './api';
 import { formatRoute, parseHash, routeConversationId } from './router';
 import { isSessionWindow } from './windowMode';
+import { askSaveFirst } from '../components/windows/SaveFirstDialog';
 
 /** A session window stashes its carry at most this often while it changes (and at once after a quiet spell). */
 export const STASH_THROTTLE_MS = 200;
@@ -162,8 +163,9 @@ export function applyCarry(conversationId: string, carry: SessionCarry): void {
 }
 
 /**
- * The owner moves a session out of this (the main) window into a window of its own: its carry goes with it, and once the window is open
- * what went is cleared here. Resolves main's answer, or undefined when it could not open (the owner is told why).
+ * The owner moves a session out of this (the main) window into a window of its own: unsaved edits in its folder are saved first (the
+ * owner is asked), its carry goes with it, and once the window is open what went is cleared here. Resolves main's answer, or undefined
+ * when it did not open (refused, cancelled at the Save-first question, or failed: the owner is told why).
  */
 export async function popOutSession(
   conversationId: string, o: { at?: 'cursor'; outside?: true; near?: 'self' } = {},
@@ -172,6 +174,14 @@ export async function popOutSession(
   if (blocked) {
     useAppStore.getState().pushNotice({ level: 'info', message: blocked });
     return undefined;
+  }
+  // Save first (DESIGN §6.20): unsaved edits in the session's folder live in this window's editor and cannot go with it.
+  const cwd = sessionCwd(conversationId);
+  if (cwd && useEditorStore.getState().dirtyTabs().some((t) => t.cwd === cwd)) {
+    const summary = useProjectsStore.getState().summaries.find((s) => s.conversation.id === conversationId);
+    const project = useProjectsStore.getState().projects.find((p) => p.id === summary?.conversation.projectId);
+    const saved = await askSaveFirst({ cwd, projectName: project?.name ?? 'this project', title: titleOf(conversationId) });
+    if (!saved) return undefined;
   }
   const carry = fitCarry(buildCarry(conversationId));
   try {

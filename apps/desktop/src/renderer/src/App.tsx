@@ -29,6 +29,7 @@ import { EmptyState, Skeleton } from './components/ui/Surfaces';
 import { Toaster } from './components/ui/Toaster';
 import { TooltipProvider } from './components/ui/Tooltip';
 import { PoppedPlaceholder } from './components/windows/PoppedPlaceholder';
+import { SaveFirstDialog } from './components/windows/SaveFirstDialog';
 import { SessionWindowShell } from './components/windows/SessionWindowShell';
 import { plural } from './lib/format';
 import { routeConversationId, type Route } from './lib/router';
@@ -257,6 +258,7 @@ function Overlays() {
         <NewSessionPopover projectId={newSessionProjectId} open={!!newSession} onOpenChange={(o) => !o && closeNewSession()} />
       )}
       {!sessionWindow && <NewWorkspaceDialog open={newWorkspaceOpen} onOpenChange={setNewWorkspaceOpen} />}
+      {!sessionWindow && <SaveFirstDialog />}
     </>
   );
 }

@@ -4,6 +4,7 @@ import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory } from '@shared/ipc';
 import type { Account, Conversation, LiveSessionState } from '@shared/models';
 import { cn } from '../../lib/cn';
+import { useElementWidth } from '../../lib/elementWidth';
 import { formatTokens } from '../../lib/format';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useBackgroundTasks } from '../../state/backgroundStore';
@@ -29,17 +30,26 @@ export interface SessionHeaderProps {
   loading?: boolean;
 }
 
+/**
+ * Below this header width (a session window near its 560 px minimum, DESIGN §6.20) the running-agents pill steps aside — the Agents tab
+ * counts them too — so the title keeps room to be read.
+ */
+export const SESSION_HEADER_NARROW_WIDTH = 640;
+
 /** Header 52 (DESIGN §5, §6.1; A SrMh4): title (rename in place) + meta · model pill · Session account chip (⌘⇧A). */
 export function SessionHeader({ conversationId, conversation, items, earlier, live, account, loading }: SessionHeaderProps) {
   const openSwitcher = useUiStore((s) => s.openSwitcher);
   const messages = countMessages(items, earlier);
   const context = live?.contextTokens;
+  const [ref, width] = useElementWidth<HTMLElement>();
+  const narrow = width > 0 && width < SESSION_HEADER_NARROW_WIDTH;
 
   return (
-    <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4" data-testid="session-header">
+    <header ref={ref} className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4" data-testid="session-header" data-narrow={narrow || undefined}>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         {conversation ? <EditableTitle conversationId={conversationId} title={conversation.title} /> : <Skeleton height={14} width={220} />}
-        <div className="flex min-w-0 items-center gap-1.5 text-[11px] leading-[14px] whitespace-nowrap text-text-3">
+        {/* It clips: squeezed by the chips, the meta line never runs under them. */}
+        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[11px] leading-[14px] whitespace-nowrap text-text-3" data-testid="session-header-meta">
           {loading ? (
             <span className="inline-flex items-center" aria-label="Loading messages" data-testid="session-header-messages-loading">
               <Skeleton height={10} width={64} />
@@ -60,7 +70,7 @@ export function SessionHeader({ conversationId, conversation, items, earlier, li
 
       <PermissionModeBadge mode={live?.permissionMode ?? conversation?.permissionMode} pending={live?.permissionModePending} />
 
-      <AgentsPill conversationId={conversationId} />
+      {!narrow && <AgentsPill conversationId={conversationId} />}
 
       {/* Model & effort (the model list and effort levels come from the session account's CLI initialize response). */}
       <ModelEffortPicker conversationId={conversationId} conversation={conversation} live={live} account={account} />

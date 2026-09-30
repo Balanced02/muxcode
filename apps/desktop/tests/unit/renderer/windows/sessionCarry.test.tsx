@@ -148,6 +148,17 @@ describe('the carry', () => {
 });
 
 describe('popping a session out (popOutSession)', () => {
+  // The Save-first question (sessionWindowSizes.test.tsx) is not what these are about: the folder's files are saved.
+  beforeEach(() => {
+    const clean = () => useEditorStore.setState((st) => ({
+      byCwd: Object.fromEntries(Object.entries(st.byCwd).map(([k, w]) => [k, { ...w, tabs: w.tabs.map((t) => ({ ...t, dirty: false })) }])),
+    }));
+    const unsub = useEditorStore.subscribe((st) => {
+      if (Object.values(st.byCwd).some((w) => w.tabs.some((t) => t.dirty))) clean();
+    });
+    return unsub;
+  });
+
   it('sends the carry and the route, then clears here what went (terminals forgotten, never closed)', async () => {
     fill();
     vi.spyOn(api.terminal, 'open').mockResolvedValue({ terminalId: 'pty-1' });

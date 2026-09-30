@@ -15,12 +15,37 @@ import {
   type SessionTab,
 } from '../lib/router';
 import { api, errorMessage } from '../lib/api';
-import { sessionWindowId } from '../lib/windowMode';
+import { isSessionWindow, sessionWindowId } from '../lib/windowMode';
 import { useAppStore } from './appStore';
 import { hostsHere, liveConversationId } from './windowsStore';
 
-/** DESIGN §5: the right panel hides automatically below this window width. */
+/** DESIGN §5: the right panel hides automatically below this window width (the main window). */
 export const RIGHT_PANEL_AUTO_HIDE_WIDTH = 1180;
+/**
+ * A session window has no sidebar, so its right panel hides below 1180 less the default sidebar (248) and its handle (1): the main column
+ * keeps the same room either way (DESIGN §0 R2, §6.20).
+ */
+export const SESSION_RIGHT_PANEL_AUTO_HIDE_WIDTH = 931;
+/** This window's auto-hide width. */
+export function rightPanelAutoHideWidth(): number {
+  return isSessionWindow() ? SESSION_RIGHT_PANEL_AUTO_HIDE_WIDTH : RIGHT_PANEL_AUTO_HIDE_WIDTH;
+}
+/**
+ * A session window's right panel open or closed, kept for session windows alone: toggling it there never changes the main window's
+ * (AppSettings.rightPanelOpen), and every session window shares it.
+ */
+export const SESSION_RIGHT_PANEL_OPEN_KEY = 'muxcode.popout.rightPanelOpen';
+
+/** The right panel preference this window starts with: the main window's setting, or the session windows' own once one has set it. */
+export function initialRightPanelOpen(settingsOpen: boolean): boolean {
+  if (!isSessionWindow()) return settingsOpen;
+  try {
+    const raw = window.localStorage.getItem(SESSION_RIGHT_PANEL_OPEN_KEY);
+    return raw === 'true' ? true : raw === 'false' ? false : settingsOpen;
+  } catch {
+    return settingsOpen;
+  }
+}
 
 /**
  * DESIGN §0 R2 pane limits (px). `collapseBelow`: dragging the edge below this hides the pane. `max` may be a percentage of the
@@ -38,8 +63,11 @@ export const MAIN_MIN_WIDTH = 520;
 export const TERMINAL_MIN_HEIGHT = PANE_SIZES.terminalDock.min;
 export const TERMINAL_DEFAULT_HEIGHT = PANE_SIZES.terminalDock.default;
 
-/** localStorage key of a persisted pane size (SplitPane `storageKey`). */
-export const paneStorageKey = (key: string) => `muxcode.pane.${key}`;
+/**
+ * localStorage key of a persisted pane size (SplitPane `storageKey`). Per window kind (DESIGN §0 R2): session windows share
+ * `muxcode.pane.popout.<key>`, so resizing a pane in one never moves the main window's.
+ */
+export const paneStorageKey = (key: string) => (isSessionWindow() ? `muxcode.pane.popout.${key}` : `muxcode.pane.${key}`);
 
 /** A persisted pane size, or `fallback` when storage is unavailable, empty or out of range. */
 export function readPaneSize(key: string, fallback: number, min = 0, max = Infinity): number {
@@ -349,18 +377,27 @@ export const useUiStore = create<UiState>()((set, get) => {
     setRightPanelOpen(rightPanelOpen) {
       // Hiding also drops a ⌘⇧C reveal below the auto-hide width, so a later open follows the width rule again.
       set(rightPanelOpen ? { rightPanelOpen } : { rightPanelOpen, rightPanelForced: false });
+      if (isSessionWindow()) {
+        // Session windows keep their own (SESSION_RIGHT_PANEL_OPEN_KEY): the main window's setting is not theirs to change.
+        try {
+          window.localStorage.setItem(SESSION_RIGHT_PANEL_OPEN_KEY, String(rightPanelOpen));
+        } catch {
+          /* storage unavailable: it lasts for this window */
+        }
+        return;
+      }
       const settings = useAppStore.getState().settings;
       if (settings && settings.rightPanelOpen !== rightPanelOpen) void useAppStore.getState().updateSettings({ rightPanelOpen });
     },
     toggleRightPanel() {
       // Below the auto-hide width the panel is hidden regardless; toggling reveals it (and remembers the preference).
       const visible = selectRightPanelVisible(get());
-      set({ rightPanelForced: !visible && get().windowWidth < RIGHT_PANEL_AUTO_HIDE_WIDTH });
+      set({ rightPanelForced: !visible && get().windowWidth < rightPanelAutoHideWidth() });
       get().setRightPanelOpen(!visible);
     },
     setWindowWidth(windowWidth) {
       if (windowWidth === get().windowWidth) return;
-      set(windowWidth >= RIGHT_PANEL_AUTO_HIDE_WIDTH ? { windowWidth, rightPanelForced: false } : { windowWidth });
+      set(windowWidth >= rightPanelAutoHideWidth() ? { windowWidth, rightPanelForced: false } : { windowWidth });
     },
     setTerminalOpen(terminalOpen) {
       set({ terminalOpen });
@@ -404,12 +441,12 @@ export const useUiStore = create<UiState>()((set, get) => {
 });
 
 /**
- * Whether the right panel should render: the preference, hidden automatically below RIGHT_PANEL_AUTO_HIDE_WIDTH unless the user
- * explicitly revealed it there (⌘⇧C).
+ * Whether the right panel should render: the preference, hidden automatically below the window's auto-hide width (1180, a session
+ * window's 931) unless the user explicitly revealed it there (⌘⇧C).
  */
 export function selectRightPanelVisible(s: Pick<UiState, 'rightPanelOpen' | 'rightPanelForced' | 'windowWidth'>): boolean {
   if (!s.rightPanelOpen) return false;
-  return s.windowWidth >= RIGHT_PANEL_AUTO_HIDE_WIDTH || s.rightPanelForced;
+  return s.windowWidth >= rightPanelAutoHideWidth() || s.rightPanelForced;
 }
 
 /** True when any overlay from this store is open (palette, switcher, sign-in, New session, New workspace). */

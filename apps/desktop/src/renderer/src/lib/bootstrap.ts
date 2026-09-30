@@ -6,16 +6,17 @@ import { useAccountsStore } from '../state/accountsStore';
 import { useAppStore } from '../state/appStore';
 import { useBrowserStore } from '../state/browserStore';
 import { useComputerStore } from '../state/computerStore';
+import { useEditorStore } from '../state/editorStore';
 import { useProjectsStore } from '../state/projectsStore';
 import { useRemoteStore } from '../state/remoteStore';
 import { useRoutinesStore } from '../state/routinesStore';
-import { useUiStore } from '../state/uiStore';
+import { initialRightPanelOpen, useUiStore } from '../state/uiStore';
 import { useUsageStore } from '../state/usageStore';
 import { useWindowsStore } from '../state/windowsStore';
 import { pushAgentActivity } from './agentActivity';
 import { pushBrowserCursor, pushBrowserFrame } from './browserFrames';
 import { onMuxEvent } from './events';
-import { hasBridge } from './api';
+import { api, hasBridge } from './api';
 import { installDropGuard } from './dropGuard';
 import { connectMenuActions } from './menuActions';
 import { parseHash, routeConversationId, routeProjectId, subscribeLocation, type Route } from './router';
@@ -136,6 +137,24 @@ function openFromNotification(route: Route): void {
   ui.navigate(route);
 }
 
+/**
+ * The edited dot in the window's close button (DESIGN §6.20): on while the Files editor has unsaved edits in this window, in every
+ * window (windows.setEdited). Returns the unsubscribe.
+ */
+export function followEditedDot(): () => void {
+  let edited = false;
+  const update = () => {
+    const now = useEditorStore.getState().dirtyTabs().length > 0;
+    if (now === edited) return;
+    edited = now;
+    api.windows.setEdited(now).catch(() => undefined);
+  };
+  update();
+  return useEditorStore.subscribe((s, prev) => {
+    if (s.byCwd !== prev.byCwd) update();
+  });
+}
+
 /** Subscribe the foundation stores to MuxEvents. Returns an unsubscribe function. */
 export function connectStoreEvents(subscribe: (cb: (e: MuxEvent) => void) => () => void = onMuxEvent): () => void {
   return subscribe(applyEventToStores);
@@ -155,7 +174,8 @@ export async function loadInitialData(): Promise<void> {
     useWindowsStore.getState().load(),
   ]);
   const settings = useAppStore.getState().settings;
-  if (settings) useUiStore.setState({ rightPanelOpen: settings.rightPanelOpen });
+  // A session window starts with the session windows' own right panel state (uiStore SESSION_RIGHT_PANEL_OPEN_KEY), else main's.
+  if (settings) useUiStore.setState({ rightPanelOpen: initialRightPanelOpen(settings.rightPanelOpen) });
 }
 
 function syncSelection(): void {
@@ -174,6 +194,7 @@ export function startApp(): () => void {
   cleanups.push(connectStoreEvents());
   // Session windows (§5.10): forget what left this window, take over what waits for it (at boot and on every windows.changed).
   cleanups.push(startSessionHandover());
+  cleanups.push(followEditedDot());
 
   cleanups.push(subscribeLocation((loc) => {
     useUiStore.getState().setLocation(loc);

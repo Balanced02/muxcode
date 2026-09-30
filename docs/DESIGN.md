@@ -66,9 +66,13 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
 - **Right panel:** width 280–640 px, default 360. Drag its left edge; dragging below 220 hides it.
 - **Right panel split** between Changes and two docks — the in-app browser above (§6.14; 180 px up to 75% of the panel, default 300, ⌘⇧J; 180 because its header, toolbar and a usable page need it) and the terminal below it (120 px up to 75%, default 336, ⌘J). Terminal keeps the bottom so its muscle memory is untouched. Drag either divider; double-click to reset. Each dock collapses to its own 32 px header row (icon, name, the page Claude is on or the folder, chevron), and each steps aside on its own session tab — "In the Browser tab" / "In the Terminal tab" — rather than showing the same thing twice.
 - **Git tab and Files tab** (list | preview): list width 220–520, default 300.
-- **Sizes persist per window** (localStorage, wrapped in try/catch).
+- **Sizes persist per window kind** (localStorage, wrapped in try/catch): the main window keeps its own, and session windows (§6.20)
+  share a set of their own, so resizing a pane in one never moves the main window's. A session window's right panel open or closed is
+  its own too (shared by session windows); toggling it there never changes the main window's.
 - **Handle look:** a 1 px border line, with a 6 px invisible hit area and a `col-resize`/`row-resize` cursor. On hover or drag the line shows in `primary` at 40%. It is keyboard-accessible: focusable, with arrow keys moving it 10 px.
 - **Size limits:** the main column is never narrower than 520 px. When the window shrinks, the right panel hides first, then the sidebar.
+  A session window (§6.20) is at least 560 × 480 and has no sidebar: its right panel hides below 931 px (1180 less the default sidebar
+  and its handle, so the main column keeps the same room), and ⌘⇧C still reveals it.
 
 **R3: a clear way back from full-page views (Mission Control, Accounts, Settings).**
 - **Keep the normal sidebar** on these routes (AppShell with the Sidebar and the same resizable width). The matching footer row (Mission Control / Accounts / Settings) shows as active, and clicking any session in the sidebar returns to it.
@@ -1789,6 +1793,15 @@ carries a line of explanation. This section grows as each part is built; what is
   copy too. **Not kept:** the transcript's scroll position (it opens at the bottom), the Files filter, the Agents view and scope. A
   session window keeps what goes with it up to date in the app as you type (at once, then at most five times a second), so closing it
   with the red button, ⌘W or ⌘⇧W, or its page crashing, loses at most the last fifth of a second of typing.
+- **Its own sizes.** The session windows share their pane sizes and right panel state, apart from the main window's (R2); the right
+  panel hides below 931 px. Near its 560 px minimum the session header keeps the title readable: the running-agents pill steps aside
+  (the Agents tab counts them) and the meta line clips instead of running under the chips.
+- **Save first.** Moving a session while the Files editor has unsaved edits in its folder asks first (the edits live in this window's
+  editor and cannot go with it): **Save 2 files in Harbor before moving “Fix flaky login test”?** · "The Files editor has unsaved
+  changes in this project. They’re saved first, then the session opens in its own window." · the files in mono, bulleted · **[Cancel]**
+  **[Save and open in new window]** (primary, the window-with-an-arrow glyph). A save that fails (the file changed on disk, or could
+  not be written) keeps the question open and the session where it is; Cancel or Esc moves nothing. The files, saved, go with it.
+- **The edited dot.** The red close button of any MuxCode window shows the edited dot while its Files editor has unsaved edits.
 - **Gone.** A session archived or deleted while it is out, when its window stays open (it had unsaved edits), shows an empty state in
   place of the session: an archive glyph, "This session was archived", "“Fix flaky login test” was archived while it was out here. It’s
   in Settings › Storage › Archived, where you can restore it.", **[Close window]** (primary) and **[Open Archived]** (ghost, opens
