@@ -27,7 +27,7 @@ import { COMPUTER_DISCONNECTED_MESSAGE, COMPUTER_UNKNOWN_TOOL_MESSAGE } from '..
 import type { EffortLevel } from '@shared/models';
 import type { GetSettingsResponse, InitializeResponse } from '@shared/protocol';
 import { effortForModel, isEffortLevel, switchEffort } from '@shared/effort';
-import type { ContinueOnOptions, CreateConversationOptions, EarlierHistory, MuxApi, MuxEvent, OpenConversationResult, RemoveWorktreeOptions, SendOptions } from '@shared/ipc';
+import type { ContinueOnOptions, CreateConversationOptions, EarlierHistory, InterruptOptions, MuxApi, MuxEvent, OpenConversationResult, RemoveWorktreeOptions, SendOptions } from '@shared/ipc';
 import {
   applyFrame, CONTINUE_PROMPT, createTranscriptState, itemsFromRecords, takeRemovedIds, type ToolImageSink, type TranscriptState,
 } from '@shared/transcript/reducer';
@@ -359,6 +359,11 @@ interface Live {
   respawning?: Promise<void>;
   /** Messages sent while a turn ran, held until it ends (§5.8 message queue); mirrored to state.queuedMessages. */
   queue: QueuedMessage[];
+  /**
+   * An interrupt with `holdQueue` (a window that does not hold the session stopped it, §6 session windows): no turn end, idle or respawn
+   * sends the queue. The owner's next send (queued or not) ends it, and so does an empty queue.
+   */
+  queueHeld?: boolean;
   /** The slash commands of the latest process (initialize.commands, replaced by system/commands_changed); kept after it exits. */
   commands?: SlashCommandInfo[];
 }
@@ -733,14 +738,26 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     return taken.map((m) => m.text);
   }
 
-  async interrupt(conversationId: string): Promise<void> {
+  /**
+   * `holdQueue` (§5.8): what is queued stays queued when the interrupted turn ends, instead of going out as the next turn — a stop from a
+   * window that does not hold the session, which cannot take the queue into that window's draft first (§6 session windows).
+   */
+  async interrupt(conversationId: string, o: InterruptOptions = {}): Promise<void> {
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
     if (!live || !this.procAlive(live)) return;
     live.turnNotify = false;   // the owner stopped this turn themselves: they do not need telling it stopped
     live.awaitingStart = false;   // whatever the CLI answers an interrupt with ends the turn, even before it said it started
     this.cancelComputerAsks(live);
-    await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS);
+    const held = live.queueHeld;
+    // Before the request: the interrupted turn's result may come before the request's own answer.
+    if (o.holdQueue === true && live.queue.length) live.queueHeld = true;
+    try {
+      await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS);
+    } catch (e) {
+      live.queueHeld = held;   // nothing was stopped: the queue goes when the turn ends, as it would have
+      throw e;
+    }
     // The CLI withdraws its pending asks (control_cancel_request); drop them here as well.
     if (live.state.pendingPermissions.length) {
       live.state.pendingPermissions = [];
@@ -3569,25 +3586,30 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     } else {
       live.queue.push(message);
     }
+    live.queueHeld = false;   // the owner sent again: what an interrupt held goes with it, in order
     this.syncQueueState(live);
     this.emitState(live, { summaries: false });
   }
 
   private syncQueueState(live: Live): void {
     if (live.queue.length) live.state.queuedMessages = live.queue.map((m) => ({ ...m }));
-    else delete live.state.queuedMessages;
+    else {
+      delete live.state.queuedMessages;
+      live.queueHeld = false;
+    }
   }
 
   /**
    * §5.8: sends what the queue holds once no turn runs — an "interrupt and send" message alone (it answers the interruption), otherwise
    * everything queued at once (the CLI merges queued prompts into one turn, TF 5.4). Nothing goes out without a process, during a turn, a
-   * start, a stop, a switch or a respawn, nor — unless `force` (the user's own send) — while limited, in error or signed out: the next turn
-   * end, respawn or send retries. Each message keeps its queue id as the frame uuid (the transcript item id).
+   * start, a stop, a switch or a respawn, nor — unless `force` (the user's own send) — while limited, in error, signed out or held by an
+   * interrupt (`queueHeld`): the next turn end, respawn or send retries. Each message keeps its queue id as the frame uuid (the transcript
+   * item id).
    */
   private flushQueue(live: Live, o: { force?: boolean } = {}): void {
     if (!live.queue.length || this.disposed || live.stopping || live.switching || live.respawning || live.pendingRespawn) return;
     if (!this.procAlive(live) || this.isTurnActive(live) || live.state.phase === 'starting') return;
-    if (!o.force && (live.state.phase === 'limited' || live.state.phase === 'error' || live.authFailed)) return;
+    if (!o.force && (live.state.phase === 'limited' || live.state.phase === 'error' || live.authFailed || live.queueHeld)) return;
     const batch = live.queue[0]!.interrupt ? live.queue.slice(0, 1) : live.queue.slice();
     for (const m of batch) {
       live.queue.splice(live.queue.indexOf(m), 1);

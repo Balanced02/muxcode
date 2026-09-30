@@ -47,6 +47,13 @@ export interface ContinueOnOptions { mode: HandoffMode; message?: string; acknow
 export interface SendOptions { interrupt?: boolean }
 
 /**
+ * conversations.interrupt options (ARCHITECTURE §5.8 message queue). `holdQueue` keeps what is queued from going out when the interrupted
+ * turn ends: it stays queued (and shown in the composer of the window that holds the session) until the owner sends there, or takes it
+ * back. A window that does not hold the session interrupts this way (§6 session windows), so its Stop never starts the queued turn.
+ */
+export interface InterruptOptions { holdQueue?: boolean }
+
+/**
  * git.removeWorktree options. `force` deletes changed and ignored files, but only those the user reviewed: `expected` is the
  * WorktreeRemovalPreview the confirmation listed (required with `force`). Main refuses when the worktree now holds a changed or
  * ignored path that is not in it ("The worktree changed since you reviewed it").
@@ -136,7 +143,7 @@ export interface MuxApi {
     remove(id: string, opts?: RemoveConversationOptions): Promise<RemoveConversationResult>;  // no opts: app record only (transcripts/worktrees stay). opts: also the worktree, then the session's files, then the record. The result says what was really deleted and what was left behind
     send(id: string, text: string, opts?: SendOptions): Promise<void>;  // queued while a turn runs (LiveSessionState.queuedMessages); opts.interrupt interrupts it and sends first
     dequeue(id: string, messageId?: string): Promise<string[]>;        // takes one queued message (all when omitted) back out; returns the texts, oldest first
-    interrupt(id: string): Promise<void>;
+    interrupt(id: string, opts?: InterruptOptions): Promise<void>;   // opts.holdQueue: the interrupted turn's end sends nothing queued (§5.8)
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
     listModels(id: string): Promise<AccountModel[]>;                    // list_models control request on the live process (falls back to the account's cached models)

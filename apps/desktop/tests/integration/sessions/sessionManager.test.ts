@@ -483,6 +483,43 @@ describe('message queue (§5.8)', () => {
     expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time']);
   });
 
+  it("a plain interrupt's turn end sends what was queued (the phone's Stop, computer control's Stop)", async () => {
+    const { id, sent } = await slowTurn('20000');
+    await H.sm.send(id, 'Then deploy to staging');
+    await H.sm.interrupt(id);
+    await H.waitFor(() => ofKind(H.items(id), 'turn_result').length === 2 && H.state(id)?.phase === 'idle', 'the queued turn');
+    expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time', 'Then deploy to staging']);
+  });
+
+  it("with holdQueue an interrupt's turn end sends nothing queued; the owner's next send takes it along, in order", async () => {
+    const { id, sent } = await slowTurn('20000');
+    await H.sm.send(id, 'Then deploy to staging');
+    await H.sm.interrupt(id, { holdQueue: true });
+    await H.waitFor(() => H.state(id)?.phase === 'idle' && ofKind(H.items(id), 'turn_result').length === 1, 'the interrupted turn');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ofKind(H.items(id), 'turn_result')[0]!.isError).toBe(true);
+    expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time']);   // no new turn: the agent stopped
+    expect(H.state(id)?.queuedMessages?.map((m) => m.text)).toEqual(['Then deploy to staging']);
+
+    await H.sm.send(id, 'Now carry on');
+    await H.waitFor(() => H.state(id)?.phase === 'idle' && ofKind(H.items(id), 'turn_result').length === 3, 'the two sent turns');
+    expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time', 'Then deploy to staging', 'Now carry on']);
+    expect(H.state(id)?.queuedMessages).toBeUndefined();
+  });
+
+  it('an interrupt with holdQueue that the CLI refuses holds nothing: the queue goes when the turn ends', async () => {
+    const { id, sent } = await slowTurn('1500');
+    await H.sm.send(id, 'Then deploy to staging');
+    const request = ClaudeProcess.prototype.request;
+    vi.spyOn(ClaudeProcess.prototype, 'request').mockImplementation(function (this: ClaudeProcess, subtype: string, ...rest: unknown[]) {
+      if (subtype === 'interrupt') return Promise.reject(new Error('no answer'));
+      return (request as (...a: unknown[]) => Promise<unknown>).call(this, subtype, ...rest);
+    } as never);
+    await expect(H.sm.interrupt(id, { holdQueue: true })).rejects.toThrow('no answer');
+    await H.waitFor(() => ofKind(H.items(id), 'turn_result').length === 2 && H.state(id)?.phase === 'idle', 'the queued turn');
+    expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time', 'Then deploy to staging']);
+  });
+
   it('a stop keeps the queue without sending it; the next send goes out after what was queued, in order', async () => {
     const { id, sent } = await slowTurn('20000');
     await H.sm.send(id, 'First follow-up');

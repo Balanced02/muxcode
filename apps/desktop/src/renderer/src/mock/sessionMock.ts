@@ -537,8 +537,11 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
       }
       return ctx.reply(taken.map((m) => m.text));
     },
-    interrupt: (id) => {
-      interruptTurn(ctx.findConversation(id));
+    // As SessionManager: the interrupted turn's end sends what is queued, unless `holdQueue` keeps it for the owner's next send.
+    interrupt: (id, opts) => {
+      const c = ctx.findConversation(id);
+      interruptTurn(c);
+      if (opts?.holdQueue !== true) flushQueue(c);
       return ctx.reply(undefined);
     },
     stop: (id) => {

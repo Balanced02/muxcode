@@ -399,7 +399,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       },
       send: (id, text, opts) => sessions.send(id, text, { interrupt: opts?.interrupt === true }),
       dequeue: (id, messageId) => sessions.dequeue(id, typeof messageId === 'string' ? messageId : undefined),
-      interrupt: (id) => sessions.interrupt(id),
+      interrupt: (id, opts) => sessions.interrupt(id, { holdQueue: opts?.holdQueue === true }),
       stop: (id) => sessions.stop(id),
       setModel: (id, model) => sessions.setModel(id, model),
       listModels: (id) => sessions.listModels(id),

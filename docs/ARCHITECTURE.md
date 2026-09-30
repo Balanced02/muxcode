@@ -1154,7 +1154,7 @@ export interface MuxApi {
     remove(id: string, opts?: RemoveConversationOptions): Promise<RemoveConversationResult>;  // no opts: app record only, nothing on disk is touched. With opts, in this order: the app-created worktree (forced, against the lists the owner reviewed), then the session's whole per-profile footprint, then the record. A transcript another conversation also lists, or one outside every managed profile, is never unlinked. The result says what really went and what stayed
     send(id: string, text: string, opts?: SendOptions): Promise<void>;  // SendOptions { interrupt?: boolean }. While a turn runs the message is QUEUED (LiveSessionState.queuedMessages) and sent when the turn ends; interrupt: true interrupts the turn and sends it first (§5.8)
     dequeue(id: string, messageId?: string): Promise<string[]>;        // takes one queued message (every one when omitted) back out of the queue; returns the texts, oldest first ([] when none)
-    interrupt(id: string): Promise<void>;
+    interrupt(id: string, opts?: InterruptOptions): Promise<void>;   // InterruptOptions { holdQueue?: boolean }. holdQueue: the interrupted turn's end sends nothing queued; it stays queued until the owner's next send, or is taken back (§5.8)
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
     listModels(id: string): Promise<AccountModel[]>;                    // list_models control request on the live process; falls back to the account's cached Account.models (§5.8 · §5.5, TF 5.6)
@@ -2160,7 +2160,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   open(conversationId: string, opts?: { limit?: number }): Promise<OpenConversationResult>;   // limit: historyWindow page + earlier
   send(conversationId: string, text: string, opts?: SendOptions): Promise<void>;   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile); queues while a turn runs (message queue below)
   dequeue(conversationId: string, messageId?: string): Promise<string[]>;         // message queue: takes one queued message (all when omitted) back out, texts oldest first
-  interrupt(conversationId: string): Promise<void>;
+  interrupt(conversationId: string, o?: InterruptOptions): Promise<void>;   // o.holdQueue: the queue is held (live.queueHeld) through the interrupted turn's end (message queue below)
   stop(conversationId: string): Promise<void>;                         // interrupt if running, closeInput, wait, release lock
   setModel(conversationId: string, model: string): Promise<void>;
   listModels(conversationId: string): Promise<AccountModel[]>;         // list_models on the live process (mapped like the probe); no live process -> the account's cached Account.models
@@ -2661,8 +2661,14 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   - A `send` with no turn running on a session whose queue still holds messages (their turn ended while nothing could go out, e.g. the
     process exited or was stopped) appends the new message and sends the whole queue first, in order.
   - `dequeue(id, messageId?)` takes one message (or all) back out and returns the texts, oldest first — the composer's Edit / Remove, ↑, and
-    Stop (the renderer store's `interrupt` dequeues everything into the draft BEFORE interrupting, so a stop never starts the queued turn;
-    `stop`, `continueOn` and respawns keep the queue).
+    Stop (`stop`, `continueOn` and respawns keep the queue).
+  - A stop from a window never starts the queued turn. The renderer store's `interrupt`, in the window that holds the session, dequeues
+    everything into the draft BEFORE interrupting. In another window (the main window's Inbox for a session out in its own window, §6
+    session windows) it cannot — the draft is that window's — so it calls `interrupt(id, { holdQueue: true })`: `live.queueHeld` is set
+    (only when something is queued, before the control request; put back if the request fails), and `flushQueue` sends nothing without
+    `force` while it is — not at the interrupted turn's end, an idle, or a respawn. The chips stay in the session's own window. The owner's
+    next `send` (queued or not: `enqueue` clears it) takes them along, in order, and an emptied queue (Edit, Remove, ↑) ends the hold. A
+    plain `interrupt` (the phone's Stop, computer control's Stop) leaves the queue to go when the interrupted turn ends.
   - Every host `user` frame carries `priority: "later"` (TF 5.4): with no turn running it starts one at once, and a race with MuxCode's own
     turn tracking can never fold a message into a turn that has just started.
 - **Slash commands (TF 5.6).** `spawnProcess` maps the `initialize` response's `commands` (`commandsFromList`) into `live.commands`, and a
@@ -7335,9 +7341,11 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   with interrupt), **Edit** (`dequeue` into the draft, after what is typed) and **Remove** (`dequeue`). ↑ on an empty composer takes every
   queued message back into the draft. Stop / esc (and the palette's Stop / Interrupt) go through `sessionStore.interrupt`, which puts the
   queued texts back into the draft before what is typed and only then interrupts — in the window that holds the session only
-  (`hostsHere`): another window's interrupt (the main window's Inbox for a session out in its own window, §6 session windows) interrupts
-  and leaves the queue to main, which sends it when the turn ends; it never lands in a draft of a window that shows no composer for the
-  session (one composer and one draft per session). The mock queues and flushes the same way.
+  (`hostsHere`): another window's interrupt (the main window's Inbox for a session out in its own window, §6 session windows) calls
+  `conversations.interrupt(id, { holdQueue: true })`, so main holds the queue through the interrupted turn's end (§5.8) and its chips stay
+  in the session's own window until the owner sends there, or edits or removes them; it never lands in a draft of a window that shows no
+  composer for the session (one composer and one draft per session). Either way a stop never starts the queued turn. The mock queues,
+  flushes and holds the same way.
 - **Composer prompt history (renderer-session; `session/Composer` + `lib/historyBrowse`; §5.18 · DESIGN §4, TF 5.12).** The composer loads
   `api.prompts.history(conversationId)` when it mounts or the session changes and on textarea focus (not while browsing). Keys, after the
   "/" and @ menus (which keep ↑ / ↓ while they show) and Esc:

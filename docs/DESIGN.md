@@ -319,7 +319,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     `surface` fill — `surface-2` in light): a 11 px clock glyph (text-3) and "Queued" 10.5/500 text-3 — or a `primary` return glyph and
     "Next" for one that interrupted the turn — then the message in 12 text-2 truncated to one line, and 20 px ghost icon buttons: **Send now**
     (return glyph; only while a turn runs; interrupts it), **Edit** (pencil; back into the input) and **Remove** (x). ↑ in an empty input
-    takes them all back for editing, and Stop puts them back into the input instead of sending them.
+    takes them all back for editing, and Stop puts them back into the input instead of sending them. A session out in its own window
+    stopped from the main window's Inbox (§6.8, §6.20) keeps its rows here instead: held, not sent when the turn ends, they go with the next
+    message sent from this composer.
   - **Prompt history (MuxCode addition; ARCHITECTURE §5.18 · §6, TF 5.12):** like the Claude Code CLI, ↑ (or ⌃P) with the caret on the
     input's first row brings back the message sent before, with its attachment chips and the caret at the end; repeated ↑ walks older
     messages, this session's first, then the project's other sessions'. ↓ (or ⌃N) on the last row walks back, and past the newest the text
@@ -980,8 +982,8 @@ unchanged apart from that toggle.
   answer from here as ever (the first answer wins). `r` for a reply, `1` to continue on another account, and the session bar's Continue
   on another account… raise its window instead (`1` at the handoff to the best account, so the handoff runs there); the legend reads
   "show window" and "reply in its window". The session bar's **Interrupt** stops its turn from here, and leaves the messages queued in
-  its window where they are: they go when the turn ends, as queued messages do (only that window's own Stop takes them back into its
-  draft). The main window never moves.
+  its window where they are: they are held, not sent as the next turn, and go with the next message sent there (or are edited or removed
+  there as ever; only that window's own Stop takes them back into its draft). The main window never moves.
 - **After a decision** the item moves to CLEARED TODAY, a polite live region says what happened, and the selection advances to the next
   thing that needs the owner — unless they moved first. A note typed for a request that has since been replaced is marked as written for
   the previous request: it can be sent as a message, or edited to use it on the request now on screen; it never answers the new one as it

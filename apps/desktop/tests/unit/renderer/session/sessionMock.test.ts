@@ -102,6 +102,34 @@ describe('session mock', () => {
     expect(items.at(-1)).toMatchObject({ kind: 'system_note', text: 'Interrupted by user' });
   });
 
+  it("an interrupt sends what is queued when the turn ends, as main does; with holdQueue it stays queued until the owner's next send", async () => {
+    const queuedTexts = async (mux: ReturnType<typeof createMockMux>) => (await mux.conversations.open('conv-token-sweep')).live.queuedMessages?.map((m) => m.text);
+    const userTexts = async (mux: ReturnType<typeof createMockMux>) =>
+      (await mux.conversations.open('conv-token-sweep')).items.flatMap((i) => (i.kind === 'user' ? [i.text] : []));
+
+    const plain = createMockMux();
+    await plain.conversations.send('conv-token-sweep', 'Tighten the header spacing');
+    await vi.advanceTimersByTimeAsync(900);
+    await plain.conversations.send('conv-token-sweep', 'Then deploy to staging');
+    await plain.conversations.interrupt('conv-token-sweep');
+    expect(await queuedTexts(plain)).toBeUndefined();
+    expect((await userTexts(plain)).at(-1)).toBe('Then deploy to staging');
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    const held = createMockMux();
+    await held.conversations.send('conv-token-sweep', 'Tighten the header spacing');
+    await vi.advanceTimersByTimeAsync(900);
+    await held.conversations.send('conv-token-sweep', 'Then deploy to staging');
+    await held.conversations.interrupt('conv-token-sweep', { holdQueue: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await queuedTexts(held)).toEqual(['Then deploy to staging']);
+    expect(await userTexts(held)).not.toContain('Then deploy to staging');
+    await held.conversations.send('conv-token-sweep', 'Now carry on');
+    expect(await queuedTexts(held)).toBeUndefined();
+    expect((await userTexts(held)).slice(-2)).toEqual(['Then deploy to staging', 'Now carry on']);
+    await vi.advanceTimersByTimeAsync(20_000);
+  });
+
   it('refuses to send on a limited or disconnected session account', async () => {
     await expect(createMockMux().conversations.send('conv-carer-home', 'hi')).rejects.toThrow("claude-work isn't available for new requests");
     await expect(createMockMux({ scenario: 'disconnected' }).conversations.send('conv-carer-home', 'hi')).rejects.toThrow('claude-work needs to be connected again');

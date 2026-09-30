@@ -76,7 +76,10 @@ export interface SessionStoreState {
   send(conversationId: string, text: string, opts?: SendOptions): Promise<boolean>;
   /** conversations.dequeue: takes one queued message (all when omitted) back out; resolves the texts, oldest first ([] on failure). */
   dequeue(conversationId: string, messageId?: string): Promise<string[]>;
-  /** Interrupts the running turn. Messages queued behind it come back into the draft first, so a stop never starts them (§5.8). */
+  /**
+   * Interrupts the running turn; a stop never starts the messages queued behind it (§5.8). In the window that holds the session they come
+   * back into the draft first; in another window (the main window's Inbox for a session out in its own window) main holds them queued.
+   */
   interrupt(conversationId: string): Promise<void>;
   stop(conversationId: string): Promise<void>;
   /** Removes the request optimistically (the next queued one shows at once); restored when the call fails. */
@@ -249,10 +252,15 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
 
     async interrupt(conversationId) {
       try {
-        // The queued texts go back into the draft of the window that holds the session only: one composer and one draft per session
-        // (G7). Another window's Interrupt (the main window's Inbox for a session out in its own window) interrupts and leaves the
-        // queue to main, which sends it when the turn ends, as queued messages always go: never into a draft nobody here can see.
-        if (hostsHere(conversationId) && get().sessions[conversationId]?.live?.queuedMessages?.length) {
+        // A stop never starts the queued turn (§5.8). The window that holds the session takes the queued texts back into its draft
+        // first. Another window's Interrupt (the main window's Inbox for a session out in its own window) cannot: one composer and one
+        // draft per session (G7), never a draft nobody here can see. So main holds the queue instead (holdQueue), and its chips stay in
+        // the session's own window until the owner sends there, or edits or removes them.
+        if (!hostsHere(conversationId)) {
+          await api.conversations.interrupt(conversationId, { holdQueue: true });
+          return;
+        }
+        if (get().sessions[conversationId]?.live?.queuedMessages?.length) {
           const texts = await api.conversations.dequeue(conversationId);
           const draft = get().drafts[conversationId] ?? '';
           if (texts.length) get().setDraft(conversationId, [...texts, draft].filter((t) => t.trim()).join('\n\n'));

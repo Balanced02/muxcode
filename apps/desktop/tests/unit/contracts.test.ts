@@ -39,7 +39,7 @@ import type {
 } from '@shared/browser';
 import type {
   ContinueOnOptions, CreateConversationOptions, EarlierHistory, IpcChannel, LoginAttemptInfo, MenuAction, MuxApi, MuxEvent, MuxHandlers, MuxLocalKey,
-  OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, SendOptions, ShellAliasPreview, TerminalOpenOptions,
+  InterruptOptions, OpenConversationResult, ProjectPatch, RemoveWorktreeOptions, SendOptions, ShellAliasPreview, TerminalOpenOptions,
 } from '@shared/ipc';
 import { IPC_CHANNELS, splitChannel } from '@shared/ipc';
 import type { AttachmentUpload } from '@shared/ipc';
@@ -305,6 +305,9 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<SendOptions>().toEqualTypeOf<{ interrupt?: boolean }>();
     expectTypeOf<C['send']>().toEqualTypeOf<(id: string, text: string, opts?: SendOptions) => Promise<void>>();
     expectTypeOf<C['dequeue']>().toEqualTypeOf<(id: string, messageId?: string) => Promise<string[]>>();
+    // holdQueue: the interrupted turn's end sends nothing queued (a window that does not hold the session stops it, §6 session windows)
+    expectTypeOf<InterruptOptions>().toEqualTypeOf<{ holdQueue?: boolean }>();
+    expectTypeOf<C['interrupt']>().toEqualTypeOf<(id: string, opts?: InterruptOptions) => Promise<void>>();
     // slash command suggestions: the session's initialize.commands, else the account's probed list
     expectTypeOf<C['slashCommands']>().toEqualTypeOf<(id: string) => Promise<SlashCommandInfo[]>>();
     expectTypeOf<SlashCommandInfo>().toEqualTypeOf<{ name: string; description?: string; argumentHint?: string; aliases?: string[] }>();
@@ -871,7 +874,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       { mode: HandoffMode; to: Account; fromId: string | undefined }>();
     expectTypeOf<M['send']>().toEqualTypeOf<(conversationId: string, text: string, opts?: SendOptions) => Promise<void>>();
     expectTypeOf<M['dequeue']>().toEqualTypeOf<(conversationId: string, messageId?: string) => Promise<string[]>>();
-    expectTypeOf<M['interrupt']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
+    expectTypeOf<M['interrupt']>().toEqualTypeOf<(conversationId: string, o?: InterruptOptions) => Promise<void>>();
     expectTypeOf<M['stop']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
     expectTypeOf<M['setModel']>().toEqualTypeOf<(conversationId: string, model: string) => Promise<void>>();
     expectTypeOf<M['listModels']>().toEqualTypeOf<(conversationId: string) => Promise<AccountModel[]>>();
