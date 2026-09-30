@@ -1914,7 +1914,8 @@ carries a line of explanation. This section grows as each part is built; what is
 - **`prefers-reduced-motion`** turns transitions off entirely and clamps every animation to 1 ms. A 1 ms *infinite* loop would flicker
   rather than stop, so these are the exceptions: an unlayered media rule sets `animation-name: none` on `sheen-fill` / `sheen-text` and pins
   `background-position`, leaving a still primary→purple gradient that still reads (a `background-clip: text` label may never go blank),
-  and sets `animation-name: none` on `mux-live-pulse` and `mux-ghost-breathe`.
+  and sets `animation-name: none` on `mux-live-pulse` and `mux-ghost-breathe`, and on **`mux-return-pulse`**, the one-shot 1.6 s
+  primary-40 % fill of a session row back from its own window (§6.20), which under the clamp would flash for 1 ms instead of not showing.
 - **The Agents views' motion budget** (§6.1; one hook, three levels). **animate** — the Office renders on demand, at most **30 frames a
   second** and only while something moves (a clip that is not held, a spawn ring's breath, a camera glide, a clip cross-fade), never at
   the display's rate and never on an idle timer; overview ↔ close-up is a 480 ms ease-in-out glide; the Graph eases the zoom buttons, the
