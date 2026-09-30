@@ -115,6 +115,16 @@ export function buildGroups({ projects, summaries, accounts, query = '', groupQu
   return groups;
 }
 
+/**
+ * The list as it was when a session drag started (DESIGN §6.20 tear-off), with each session's data brought up to date: the same groups,
+ * rows and order, so the dragged row stays where it is and mounted (a row that unmounts mid-drag never hears its dragend). A session that
+ * went meanwhile keeps its last data until the drag ends.
+ */
+export function freezeGroups(frozen: readonly SidebarGroup[], summaries: readonly SessionSummary[]): SidebarGroup[] {
+  const byId = new Map(summaries.map((s) => [s.conversation.id, s]));
+  return frozen.map((g) => ({ project: g.project, sessions: g.sessions.map((s) => byId.get(s.conversation.id) ?? s) }));
+}
+
 /** The first `limit` sessions (all when expanded), plus the selected one when it would be hidden, and how many stay hidden. */
 export function visibleSessions(sessions: SessionSummary[], o: { expanded?: boolean; selectedId?: string; limit?: number } = {}): { shown: SessionSummary[]; hidden: number } {
   const limit = o.limit ?? SESSIONS_PER_GROUP;

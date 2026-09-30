@@ -32,6 +32,7 @@ import { PopOutButton } from './components/windows/PopOutButton';
 import { PoppedPlaceholder } from './components/windows/PoppedPlaceholder';
 import { SaveFirstDialog } from './components/windows/SaveFirstDialog';
 import { SessionWindowShell } from './components/windows/SessionWindowShell';
+import { TearOffGhost } from './components/windows/TearOffGhost';
 import { plural } from './lib/format';
 import { routeConversationId, type Route } from './lib/router';
 import { sessionWindowId } from './lib/windowMode';
@@ -264,6 +265,8 @@ function Overlays() {
       )}
       {!sessionWindow && <NewWorkspaceDialog open={newWorkspaceOpen} onOpenChange={setNewWorkspaceOpen} />}
       {!sessionWindow && <SaveFirstDialog />}
+      {/* The tear-off's drag image (DESIGN §6.20): only the main window has sessions to drag out. */}
+      {!sessionWindow && <TearOffGhost />}
     </>
   );
 }

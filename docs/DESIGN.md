@@ -30,7 +30,7 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
      - **A session in its own window** (§6.20) keeps its row and its mark, and gains a second line under the title: the **In its own
        window** badge (the window glyph and words, primary-text on primary-soft with a primary ring, 18 px) and its status in words in
        text-3 ("Awaiting you", "Running", "Idle"). A click shows its card in the main window; ⌘-click on any other row opens that session
-       in a new window. A session that has just come back says "↩ Back from its window" on that line for 2.4 s, and its row fills once
+       in a new window, and so does dragging it out of the window (§6.20). A session that has just come back says "↩ Back from its window" on that line for 2.4 s, and its row fills once
        with primary at 40 % and fades (1.6 s; no fill under reduced motion).
      - Groups show 8 sessions and then "Show N more".
   4. An **"Add project…"** row at the end of the list (also: drop a folder onto the sidebar).
@@ -1775,6 +1775,22 @@ carries a line of explanation. This section grows as each part is built; what is
   is submitting or regenerating, §6.3), "Not available in the preview" (the Electron preview on mock data). A session already in its own
   window never gets a second one: its row's menu offers **Show Window** ("Switches to the desktop it's on") and **Move Back to Main
   Window** ("Closes its window. Nothing is lost."), and its row says where it is ("In its own window" and its status, R1).
+- **Dragging it out** (samples png/b-2, b-2b). Press on a session row, or the title-bar pop-out button, and move: the drag starts after
+  macOS's own threshold, so a click, a double-click rename and the arrow keys are unchanged. The pointer carries a **ghost card**, 240 ×
+  150: a mini title bar with three window dots, the session's mark, its title and its account's monogram; quiet lines and a narrow right
+  panel; when the session waits on you, its status on an amber chip ("Awaiting you"). While it is dragged the row dims, the sidebar keeps
+  its order and its rows (nothing moves or goes under the drag), a 28 px chip at the bottom of the sidebar (primary-soft, a primary
+  hairline) says "Drop outside the window to open it on its own", and the content area — everything right of the sidebar — shows the
+  **drop zone**: a dashed primary outline inset 8 px (solid tint while the drag is over it) around a centred card (surface, radius 14,
+  600 px wide) with the window glyph on a 40 px primary-soft tile, **Drop here to open in a new window**, "“Fix flaky login test” moves
+  with its chat, files, terminals and browser" and "esc cancels". **Let go on the zone, or outside the window** (the desktop, another
+  app, another display): the window opens with its title bar centred under the pointer, on that display. The zone is how it works when
+  the main window fills the screen (maximised or full screen, where there is no outside to reach). **Let go over the sidebar, a text
+  field or another MuxCode window, or press Esc:** nothing happens (Esc with the pointer already outside the window opens it: macOS
+  reports it like a drop there). The drag carries nothing but the session, so Finder, the Desktop and text apps refuse it: no clipping,
+  no .webloc. A session that cannot move is not dragged, and says why. With unsaved Files edits in its folder, letting it go on the zone
+  or outside asks Save first; answered, the window opens beside the main window (the pointer is on the question by then). Reduced
+  motion: the zone appears without a fade. Only the window the drag started in shows the zone.
 
 - **The window's title bar.** Traffic lights on the left (there is no sidebar, so no sidebar toggle). In the centre, in text-3: a
   window glyph, "Fix flaky login test · Harbor", a hairline divider and the session's account (its monogram and alias, which follow a

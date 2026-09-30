@@ -3,7 +3,7 @@
 // (Enter saves, Esc cancels); right-click / Shift+F10 opens the row menu.
 //
 // Session windows (DESIGN §6.20, direction B): ⌘-click opens the session in a window of its own (Finder's and Safari's "in a new
-// window"). A session out in its own window keeps its row and its status mark, and gains a second line: the "In its own window" badge
+// window"), and so does dragging the row out of the window or onto the drop zone (lib/tearOff.ts; the row dims while it is dragged). A session out in its own window keeps its row and its status mark, and gains a second line: the "In its own window" badge
 // and its status in words ("Awaiting you"). A click on it shows its card in this window (the owner's decision), and so does a ⌘-click:
 // the card's [Show window], the row's menu and the Window and Dock menus are the ways to raise it. A session that has just come back
 // from its window says so for a moment: "↩ Back from its window", and the row fills once with primary at 40 % (not under reduced motion).
@@ -13,6 +13,8 @@ import { forwardRef, useEffect, useRef, useState, type KeyboardEvent, type Mouse
 import type { Account, SessionSummary } from '@shared/models';
 import { cn } from '../../lib/cn';
 import { timeAgo } from '../../lib/format';
+import { startSessionDrag } from '../../lib/tearOff';
+import { useUiStore } from '../../state/uiStore';
 import { useWindowsStore } from '../../state/windowsStore';
 import { AccountMonogram } from '../ui/Account';
 import { PermissionModeBadge, permissionModeBadge } from '../session/PermissionModeBadge';
@@ -35,6 +37,11 @@ export interface SessionRowProps {
   onOpen(): void;
   /** ⌘-click on a session this window holds: open it in a window of its own. Without it a ⌘-click is a click. */
   onOpenInNewWindow?(): void;
+  /**
+   * The row can be dragged out to open its session in a window of its own (DESIGN §6.20 tear-off, lib/tearOff.ts). Never a session
+   * already out: there is nothing to tear off.
+   */
+  tearOff?: boolean;
   onStartRename(): void;
   /** Called with the trimmed title, or undefined when cancelled. */
   onFinishRename(title: string | undefined): void;
@@ -67,13 +74,15 @@ export function useBackFromWindow(conversationId: string): boolean {
 }
 
 export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(function SessionRow(
-  { summary, account, selected, renaming, now, popped = false, onOpen, onOpenInNewWindow, onStartRename, onFinishRename, onMenu },
+  { summary, account, selected, renaming, now, popped = false, onOpen, onOpenInNewWindow, tearOff = false, onStartRename, onFinishRename, onMenu },
   ref,
 ) {
   const { conversation } = summary;
   const title = conversation.title || 'New session';
   const mark = sessionMark(summary);
   const back = useBackFromWindow(conversation.id) && !popped;
+  const dragging = useUiStore((s) => s.sessionDrag?.conversationId === conversation.id);
+  const draggable = tearOff && !popped;
 
   if (renaming) return <RenameInput initial={title} selected={selected} summary={summary} onDone={onFinishRename} />;
 
@@ -159,6 +168,8 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
       data-back={back || undefined}
       aria-current={selected ? 'page' : undefined}
       aria-label={label}
+      draggable={draggable || undefined}
+      onDragStart={draggable ? (e) => startSessionDrag(e.nativeEvent, conversation.id, e.currentTarget) : undefined}
       onClick={onClick}
       onDoubleClick={(e) => {
         e.preventDefault();
@@ -174,6 +185,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
         twoLines ? 'flex-col items-stretch gap-[3px] py-[5px]' : 'h-[30px] items-center gap-2',
         selected ? 'bg-chrome-selected font-semibold text-text' : 'font-medium text-text-2 hover:bg-chrome-hover hover:text-text',
         back && 'mux-return-pulse',
+        dragging && 'opacity-55',
       )}
     >
       {twoLines ? (

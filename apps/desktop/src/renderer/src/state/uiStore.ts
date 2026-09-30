@@ -131,6 +131,9 @@ function backFallback(): Route {
   return own !== undefined ? { name: 'session', conversationId: own, tab: 'chat' } : { name: 'home' };
 }
 
+/** A session being dragged out of this window (DESIGN §6.20 tear-off, lib/tearOff.ts). */
+export interface SessionDrag { conversationId: string }
+
 export interface SwitcherOverlay { conversationId?: string }
 /** `reloginAccountId`: reconnect that account. `namingAccountId`: open straight at Name this account for a connected, unnamed account. */
 export interface SignInOverlay { reloginAccountId?: string; namingAccountId?: string }
@@ -181,6 +184,13 @@ export interface UiState {
   /** requestBypassConfirm(): the composer's ModeChip of `conversationId` runs its "Switch to Bypass?" confirm, so the palette's
    *  bypass commands go through the same first-switch confirmation as ⇧Tab. */
   bypassConfirmRequest: { conversationId: string; seq: number } | null;
+  /**
+   * A session row (or the title-bar pop-out button) is being dragged out of this window, from just after dragstart to dragend: the
+   * drop zone over the content area, the sidebar's hint and its frozen order show while it is set (lib/tearOff.ts).
+   */
+  sessionDrag: SessionDrag | null;
+  /** The session whose ghost card is rendered (off-screen) for the drag image: set synchronously at dragstart, cleared at dragend. */
+  sessionDragGhost: string | null;
 
   setLocation(loc: ParsedLocation): void;
   navigate(route: Route, o?: NavigateOptions): void;
@@ -226,6 +236,8 @@ export interface UiState {
   requestRename(conversationId: string): void;
   /** Ask the composer's ModeChip of `conversationId` to run its Bypass confirmation (palette bypass → the same confirm as ⇧Tab). */
   requestBypassConfirm(conversationId: string): void;
+  setSessionDrag(drag: SessionDrag | null): void;
+  setSessionDragGhost(conversationId: string | null): void;
 }
 
 const clampTo = (v: number, min: number, max: number) => Math.round(Math.min(max, Math.max(min, Number.isFinite(v) ? v : min)));
@@ -267,6 +279,8 @@ export const useUiStore = create<UiState>()((set, get) => {
     composerFocusRequest: null,
     renameRequest: null,
     bypassConfirmRequest: null,
+    sessionDrag: null,
+    sessionDragGhost: null,
 
     setLocation({ route, query }) {
       const prev = get().route;
@@ -441,6 +455,12 @@ export const useUiStore = create<UiState>()((set, get) => {
     },
     requestBypassConfirm(conversationId) {
       set({ bypassConfirmRequest: { conversationId, seq: (get().bypassConfirmRequest?.seq ?? 0) + 1 } });
+    },
+    setSessionDrag(sessionDrag) {
+      if (sessionDrag?.conversationId !== get().sessionDrag?.conversationId) set({ sessionDrag });
+    },
+    setSessionDragGhost(sessionDragGhost) {
+      if (sessionDragGhost !== get().sessionDragGhost) set({ sessionDragGhost });
     },
   };
 });

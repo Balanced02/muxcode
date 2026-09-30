@@ -171,30 +171,50 @@ export function applyCarry(conversationId: string, carry: SessionCarry): void {
   }
 }
 
+/** Where the window opens (PopOutOptions), and, for a drag let go where nothing took it, whether its point was outside this page. */
+export interface PopOutRequest {
+  at?: 'cursor';
+  outside?: true;
+  near?: 'self';
+  /**
+   * A tear-off let go where nothing took it (`outside`): dragend's point was outside this page. Only this window's own reading, never
+   * sent: main decides from the pointer itself. It decides whether to ask the Save-first question at all — a drag let go over this
+   * window, or cancelled with Esc, has nothing to ask about.
+   */
+  pointerLeft?: boolean;
+}
+
 /**
  * The owner moves a session out of this (the main) window into a window of its own: unsaved edits in its folder are saved first (the
  * owner is asked), its carry goes with it, and once the window is open what went is cleared here. Resolves main's answer, or undefined
  * when it did not open (refused, cancelled at the Save-first question, or failed: the owner is told why).
+ *
+ * A tear-off (`at: 'cursor'`) that stopped at the Save-first question opens beside the main window instead of under the pointer: by the
+ * time the question is answered the pointer is on it, not where the drag was let go, so main's placement and its "outside" check would
+ * read the wrong point.
  */
-export async function popOutSession(
-  conversationId: string, o: { at?: 'cursor'; outside?: true; near?: 'self' } = {},
-): Promise<{ opened: boolean; focused?: boolean } | undefined> {
+export async function popOutSession(conversationId: string, o: PopOutRequest = {}): Promise<{ opened: boolean; focused?: boolean } | undefined> {
   const blocked = popOutBlocker(conversationId);
   if (blocked) {
     useAppStore.getState().pushNotice({ level: 'info', message: blocked });
     return undefined;
   }
+  let place: Omit<PopOutRequest, 'pointerLeft'> = {
+    ...(o.at ? { at: o.at } : {}), ...(o.outside ? { outside: o.outside } : {}), ...(o.near ? { near: o.near } : {}),
+  };
   // Save first (DESIGN §6.20): unsaved edits in the session's folder live in this window's editor and cannot go with it.
   const cwd = sessionCwd(conversationId);
   if (cwd && useEditorStore.getState().dirtyTabs().some((t) => t.cwd === cwd)) {
+    if (o.outside && !o.pointerLeft) return undefined;   // let go over this window, or Esc: nothing opens, so nothing to ask
     const summary = useProjectsStore.getState().summaries.find((s) => s.conversation.id === conversationId);
     const project = useProjectsStore.getState().projects.find((p) => p.id === summary?.conversation.projectId);
     const saved = await askSaveFirst({ cwd, projectName: project?.name ?? 'this project', title: titleOf(conversationId) });
     if (!saved) return undefined;
+    if (place.at || place.outside) place = o.near ? { near: o.near } : {};
   }
   const carry = fitCarry(buildCarry(conversationId));
   try {
-    const result = await api.windows.popOut(conversationId, { ...o, ...(carry.hash ? { hash: carry.hash } : {}), carry });
+    const result = await api.windows.popOut(conversationId, { ...place, ...(carry.hash ? { hash: carry.hash } : {}), carry });
     if (result.opened) leaveWindow(conversationId, carry);
     return result;
   } catch (err) {

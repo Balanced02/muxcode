@@ -5,8 +5,13 @@
 //
 // It also tags every drag that STARTS inside the window with INTERNAL_DRAG_TYPE (lib/fileDrop.ts), so a drop zone can tell a
 // transcript image being dragged around from a file dragged in from Finder or a web page: Chromium lists both as "Files".
+//
+// A session being torn off (SESSION_DRAG_TYPE, DESIGN §6.20) is accepted everywhere in every MuxCode window, a text field included: a
+// drag let go where nothing accepted it ends with dropEffect 'none', which is how the tear-off tells "let go outside the window" (the
+// session opens in a window of its own there). A text field that refused it would read as outside. Letting go over the window itself —
+// its sidebar, a field, another MuxCode window — does nothing (only the drop zone over the content area opens a window).
 
-import { INTERNAL_DRAG_TYPE } from './fileDrop';
+import { INTERNAL_DRAG_TYPE, isSessionDrag } from './fileDrop';
 
 const EDITABLE = 'input, textarea, [contenteditable]:not([contenteditable="false"])';
 
@@ -36,6 +41,13 @@ export function tagInternalDrag(e: Event): void {
  */
 export function installDropGuard(target: Pick<Document, 'addEventListener' | 'removeEventListener'> = document): () => void {
   const cancel = (e: Event) => {
+    const dt = (e as DragEvent).dataTransfer;
+    if (isSessionDrag(dt)) {
+      // Taken, wherever it is let go inside MuxCode: never "outside" (above). It moves nothing: the drop does nothing here.
+      e.preventDefault();
+      if (dt && e.type === 'dragover') dt.dropEffect = 'move';
+      return;
+    }
     if (isEditableTarget(e.target) && !carriesFiles(e)) return;   // text into a text field: the default inserts it
     e.preventDefault();
   };

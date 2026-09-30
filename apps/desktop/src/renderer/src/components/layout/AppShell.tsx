@@ -5,6 +5,7 @@ import { SplitPane } from './ResizablePanes';
 import { computeShellLayout } from './shellLayout';
 import { TitleBar, TitleBarSessionTitle } from './TitleBar';
 import { TitleBarSlotProvider } from './TitleBarSlot';
+import { TearOffDropZone } from '../windows/TearOffDropZone';
 
 export interface AppShellProps {
   /** Left sidebar (resizable 200–420, default 248; title-bar toggle). Omit for full-window views (handoff, Mission Control). */
@@ -23,7 +24,8 @@ export interface AppShellProps {
 /**
  * Variant A frame (DESIGN §5, §0 R1/R2): TitleBar 40 · [Sidebar | Main flex (>= 520) | Right panel], both side panes resizable.
  * Dragging the sidebar edge below 160 px closes it, the right panel edge below 220 px hides it; the toggles restore the last width.
- * Views can replace the title-bar centre with <TitleBarCenter> (layout/TitleBarSlot.tsx).
+ * Views can replace the title-bar centre with <TitleBarCenter> (layout/TitleBarSlot.tsx). While a session is dragged out of this window
+ * the tear-off's drop zone covers everything right of the sidebar (DESIGN §6.20; it renders nothing otherwise).
  */
 export function AppShell({ sidebar, rightPanel, children, titleCenter, titleRight, titleBar = 'full', className }: AppShellProps) {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
@@ -68,35 +70,39 @@ export function AppShell({ sidebar, rightPanel, children, titleCenter, titleRigh
           onCollapse={() => setSidebarOpen(false)}
           label="Resize sidebar"
           className="flex-1"
+          fillClassName="relative"
         >
           {layout.sidebar !== null && (
             <aside aria-label="Sidebar" className="flex min-h-0 flex-1 flex-col bg-chrome" data-testid="shell-sidebar">
               {sidebar}
             </aside>
           )}
-          <SplitPane
-            direction="horizontal"
-            side="end"
-            storageKey="rightPanel"
-            size={rightPanelWidth}
-            onSizeChange={setRightPanelWidth}
-            defaultSize={PANE_SIZES.rightPanel.default}
-            minSize={PANE_SIZES.rightPanel.min}
-            maxSize={layout.rightMax}
-            collapseBelow={PANE_SIZES.rightPanel.collapseBelow}
-            onCollapse={() => setRightPanelOpen(false)}
-            label="Resize right panel"
-            className="flex-1"
-          >
-            <main className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="shell-main">
-              {children}
-            </main>
-            {layout.right !== null && (
-              <aside aria-label="Changes and terminal" className="flex min-h-0 flex-1 flex-col bg-surface" data-testid="shell-right">
-                {rightPanel}
-              </aside>
-            )}
-          </SplitPane>
+          <>
+            <SplitPane
+              direction="horizontal"
+              side="end"
+              storageKey="rightPanel"
+              size={rightPanelWidth}
+              onSizeChange={setRightPanelWidth}
+              defaultSize={PANE_SIZES.rightPanel.default}
+              minSize={PANE_SIZES.rightPanel.min}
+              maxSize={layout.rightMax}
+              collapseBelow={PANE_SIZES.rightPanel.collapseBelow}
+              onCollapse={() => setRightPanelOpen(false)}
+              label="Resize right panel"
+              className="flex-1"
+            >
+              <main className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="shell-main">
+                {children}
+              </main>
+              {layout.right !== null && (
+                <aside aria-label="Changes and terminal" className="flex min-h-0 flex-1 flex-col bg-surface" data-testid="shell-right">
+                  {rightPanel}
+                </aside>
+              )}
+            </SplitPane>
+            <TearOffDropZone />
+          </>
         </SplitPane>
       </div>
     </TitleBarSlotProvider>

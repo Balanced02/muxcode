@@ -13,6 +13,7 @@ import type { Conversation, Project, RemoveConversationOptions, RemoveConversati
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { plural } from '../../lib/format';
+import { isSessionDrag } from '../../lib/fileDrop';
 import { formatRoute, routeConversationId } from '../../lib/router';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
@@ -40,7 +41,8 @@ import { RemoveSessionDialog } from './RemoveSessionDialog';
 import { RemoveWorktreeDialog } from './RemoveWorktreeDialog';
 import { ProjectGroup } from './ProjectGroup';
 import {
-  buildGroups, mostRecentProjectId, readCollapsedGroups, readGroupSorts, writeCollapsedGroups, writeGroupSorts, type SessionSort,
+  buildGroups, freezeGroups, mostRecentProjectId, readCollapsedGroups, readGroupSorts, writeCollapsedGroups, writeGroupSorts, type SessionSort,
+  type SidebarGroup,
 } from './sidebarModel';
 
 type MenuState =
@@ -75,6 +77,7 @@ export function Sidebar() {
   const route = useUiStore((s) => s.route);
   const navigate = useUiStore((s) => s.navigate);
   const popped = useWindowsStore((s) => s.popped);
+  const sessionDrag = useUiStore((s) => s.sessionDrag);
   const searchFocusRequest = useUiStore((s) => s.searchFocusRequest);
   const newSessionOpen = useUiStore((s) => !!s.newSession);
   // Highlight the row only while the popover hangs off it (not when it was opened from a group + or the project overview).
@@ -114,10 +117,17 @@ export function Sidebar() {
     searchRef.current?.select();
   }, [searchFocusRequest]);
 
-  const groups = useMemo(
+  const liveGroups = useMemo(
     () => buildGroups({ projects, summaries, accounts, query, groupQueries: filters, sorts }),
     [projects, summaries, accounts, query, filters, sorts],
   );
+  // A session being dragged out (DESIGN §6.20 tear-off): the list keeps the order and the rows it had when the drag started, so the
+  // dragged row never moves or unmounts under the drag (a resort, "Show N more", a session going away); only their data stays live.
+  const frozen = useRef<SidebarGroup[] | null>(null);
+  useEffect(() => {
+    if (!sessionDrag) frozen.current = null;
+  }, [sessionDrag]);
+  const groups = frozen.current ? freezeGroups(frozen.current, summaries) : liveGroups;
   const searching = query.trim().length > 0;
 
   const toggleCollapsed = (id: string) => {
@@ -249,6 +259,12 @@ export function Sidebar() {
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col"
+      onDragStart={(e) => {
+        if (isSessionDrag(e.dataTransfer)) frozen.current = liveGroups;
+      }}
+      onDragEnd={() => {
+        frozen.current = null;
+      }}
       onDragEnter={onDragEnter}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
@@ -369,6 +385,7 @@ export function Sidebar() {
                 onProjectMenu={(point) => openMenu({ kind: 'project', project: g.project, point })}
                 onOpenSession={openSession}
                 onOpenInNewWindow={openInNewWindow}
+                tearOff
                 onStartRename={(s) => setRenamingId(s.conversation.id)}
                 onFinishRename={(s, title) => void finishRename(s, title)}
                 onSessionMenu={(s, point) => openMenu({ kind: 'session', summary: s, point })}
@@ -388,6 +405,16 @@ export function Sidebar() {
           </div>
         )}
       </nav>
+
+      {sessionDrag && (
+        <div
+          role="status"
+          className="mx-2 mb-2 flex h-7 shrink-0 items-center justify-center rounded-control border border-[color-mix(in_srgb,var(--mux-primary)_55%,transparent)] bg-primary-soft px-2 text-[11.5px] font-medium whitespace-nowrap text-primary-text"
+          data-testid="tearoff-hint"
+        >
+          <span className="truncate">Drop outside the window to open it on its own</span>
+        </div>
+      )}
 
       <div className="flex shrink-0 flex-col gap-px border-t border-border-soft px-2.5 py-2">
         <NavRow

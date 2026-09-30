@@ -35,6 +35,8 @@ export interface ProjectGroupProps {
   onOpenSession(s: SessionSummary): void;
   /** ⌘-click on a row: the session in a window of its own. */
   onOpenInNewWindow?(s: SessionSummary): void;
+  /** Rows can be dragged out into windows of their own (DESIGN §6.20 tear-off). */
+  tearOff?: boolean;
   onStartRename(s: SessionSummary): void;
   onFinishRename(s: SessionSummary, title: string | undefined): void;
   onSessionMenu(s: SessionSummary, point: MenuPoint): void;
@@ -43,7 +45,7 @@ export interface ProjectGroupProps {
 export function ProjectGroup({
   group, accounts, collapsed, searching, expanded, sort, filter, selectedId, renamingId, popped, now,
   onToggleCollapsed, onToggleExpanded, onSortChange, onFilterChange, onNewSession, onProjectMenu, onOpenSession, onOpenInNewWindow,
-  onStartRename, onFinishRename, onSessionMenu,
+  tearOff, onStartRename, onFinishRename, onSessionMenu,
 }: ProjectGroupProps) {
   const { project, sessions } = group;
   const open = !collapsed || searching;
@@ -170,6 +172,7 @@ export function ProjectGroup({
                     now={now}
                     onOpen={() => onOpenSession(s)}
                     onOpenInNewWindow={onOpenInNewWindow ? () => onOpenInNewWindow(s) : undefined}
+                    tearOff={tearOff}
                     onStartRename={() => onStartRename(s)}
                     onFinishRename={(title) => onFinishRename(s, title)}
                     onMenu={(point) => onSessionMenu(s, point)}

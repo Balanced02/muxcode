@@ -8,6 +8,13 @@
 /** Added to every drag that starts inside the window (dropGuard's dragstart listener). Custom types are only visible to the page. */
 export const INTERNAL_DRAG_TYPE = 'application/x-muxcode-internal';
 
+/**
+ * A session dragged out of a window to open in a window of its own (DESIGN §6.20 tear-off, lib/tearOff.ts). The drag carries this type
+ * (its value the conversation id) and the internal tag, never text/plain or text/uri-list: Finder, the Desktop and text apps refuse it,
+ * so no clipping or .webloc is made, and every MuxCode window, whichever started it, accepts it (lib/dropGuard.ts).
+ */
+export const SESSION_DRAG_TYPE = 'application/x-muxcode-session';
+
 /** The part of a DataTransfer these read: `types` always, `items` / `files` when the event exposes them. */
 export interface DragData {
   types?: ArrayLike<string> | Iterable<string> | null;
@@ -33,6 +40,11 @@ export function isFileDrag(dt: DragData | null | undefined): boolean {
 /** The drag started inside this window (dropGuard tags every dragstart). */
 export function isInternalDrag(dt: DragData | null | undefined): boolean {
   return typesOf(dt).map((t) => t.toLowerCase()).includes(INTERNAL_DRAG_TYPE);
+}
+
+/** A session being torn off (SESSION_DRAG_TYPE). Readable during dragover (types only), so the drop zones and dropGuard can tell. */
+export function isSessionDrag(dt: DragData | null | undefined): boolean {
+  return typesOf(dt).map((t) => t.toLowerCase()).includes(SESSION_DRAG_TYPE);
 }
 
 /** Files dragged in from outside the app: the only drag the composer's drop zones take. */
