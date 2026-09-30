@@ -2668,8 +2668,11 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     session windows) it cannot — the draft is that window's — so it calls `interrupt(id, { holdQueue: true })`: `live.queueHeld` is set
     (only when something is queued, before the control request; put back if the request fails), and `flushQueue` sends nothing without
     `force` while it is — not at the interrupted turn's end, an idle, or a respawn. The chips stay in the session's own window. The owner's
-    next `send` (queued or not: `enqueue` clears it) takes them along, in order, and an emptied queue (Edit, Remove, ↑) ends the hold. A
-    plain `interrupt` (the phone's Stop, computer control's Stop) leaves the queue to go when the interrupted turn ends.
+    next `send` (queued or not: `enqueue` clears it) takes them along, in order, and an emptied queue (Edit, Remove, ↑) ends the hold.
+    **Computer control's Stop** (Esc twice, the Stop pill, the menu-bar item, Settings, a phone's `computer.stop`: `ComputerService.stop`,
+    §5.21) interrupts with `holdQueue` too (services.ts): an emergency stop never starts the queued turn, which could ask for the Mac
+    again at once and, in bypass mode or by a standing rule, be granted with no card. A plain `interrupt` (the phone's composer Stop)
+    leaves the queue to go when the interrupted turn ends.
   - Every host `user` frame carries `priority: "later"` (TF 5.4): with no turn running it starts one at once, and a race with MuxCode's own
     turn tracking can never fold a message into a turn that has just started.
 - **Slash commands (TF 5.6).** `spawnProcess` maps the `initialize` response's `commands` (`commandsFromList`) into `live.commands`, and a
@@ -6620,7 +6623,8 @@ swallow every Esc; the source scan forbids `globalShortcut` in `src/main/compute
 while the overlay shows, which needs Accessibility (or Input Monitoring) — so in view-only it is normally unavailable, `OverlayModel.esc`
 is false and the tab says to use the button. `stop(id?, by)`, **first and before anything is awaited**: every in-flight call of the
 session is aborted and answers `STOPPED`; its grants go (standing rules stay); a waiting card goes with its call; the lock and the overlay
-go; audited `stopped by <by>`; **then** the helper's `stop` and the turns' interrupts (the queue stays) go out together
+go; audited `stopped by <by>`; **then** the helper's `stop` and the turns' interrupts (`holdQueue`, §5.8: what is queued stays queued
+and never starts a new turn — the agent is not back on the Mac a second after the Stop) go out together
 (`Promise.allSettled`) and are waited for at most `STOP_SETTLE_MS` (2 s), so a slow, hung or throwing helper or CLI holds up neither
 another session nor the Stop's caller. **The helper's `stop` is helper-wide** — it cuts short whatever action the helper has, whoever's
 — so a Stop for one session sends it only when that session has an action at the helper (`acting`) or holds the lock (then no other

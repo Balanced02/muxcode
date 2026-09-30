@@ -483,7 +483,8 @@ describe('message queue (§5.8)', () => {
     expect(userFrames(sent).map((f) => f.message.content)).toEqual(['Take your time']);
   });
 
-  it("a plain interrupt's turn end sends what was queued (the phone's Stop, computer control's Stop)", async () => {
+  // Computer control's Stop holds the queue instead (services.ts; tests/integration/computer/stopHoldsQueue.test.ts).
+  it("a plain interrupt's turn end sends what was queued (the phone's composer Stop)", async () => {
     const { id, sent } = await slowTurn('20000');
     await H.sm.send(id, 'Then deploy to staging');
     await H.sm.interrupt(id);

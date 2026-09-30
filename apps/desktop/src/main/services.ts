@@ -623,7 +623,10 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     rules: computerRules,
     audit: computerAudit,
     ...(o.computer?.ui ? { ui: o.computer.ui } : {}),
-    interrupt: (conversationId) => sessionsRef?.interrupt(conversationId) ?? Promise.resolve(),
+    // The emergency Stop never starts what the owner queued (§5.8, §5.21): the interrupted turn's end sends nothing, so a queued message
+    // cannot become a new turn that asks for the Mac again at once (granted with no card in bypass mode or by a standing rule). It stays
+    // queued, shown in the session's composer, until the owner sends again or takes it back.
+    interrupt: (conversationId) => sessionsRef?.interrupt(conversationId, { holdQueue: true }) ?? Promise.resolve(),
     activity: (e) => {
       const conversation = store.getConversation(e.conversationId);
       activityRef?.add({

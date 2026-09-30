@@ -132,7 +132,10 @@ export interface ComputerServiceOptions {
   audit?: ComputerAudit;
   /** The overlay windows and the menu-bar item (electronOverlay.ts); absent headless. */
   ui?: ComputerUiBindings;
-  /** Stop interrupts the session's turn (SessionManager.interrupt); the queue stays. */
+  /**
+   * Stop interrupts the session's turn (SessionManager.interrupt with holdQueue, services.ts): what is queued stays queued, and the
+   * interrupted turn's end never sends it as a new turn.
+   */
   interrupt?: (conversationId: string) => Promise<void>;
   /** One activity entry when a session stops using the Mac. */
   activity?: (entry: { conversationId: string; accountId: string; text: string }) => void;
@@ -2006,7 +2009,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
   /**
    * Stop (Esc Esc, the Stop bar, the chip, the menu-bar item, Settings, a phone): the session's calls answer STOPPED, its grants are
    * taken back (standing rules stay), a waiting card goes, the lock and the overlay go, and it is audited — all at once, before anything
-   * is awaited; then the helper lets go of everything and the turn is interrupted (the queue stays). A call still waiting on the helper
+   * is awaited; then the helper lets go of everything and the turn is interrupted (the queue is held: nothing queued starts a new turn,
+   * `interrupt`). A call still waiting on the helper
    * wakes up aborted (`ask`): it records no grant, asks for no picture and redraws no overlay after this (security review). Without an
    * id: every session using the computer or holding any of it — viewing, a call in flight, the lock, or a grant (a session that was
    * allowed an app and has not looked yet is about to) — and all of them are taken back in that first pass, before any one of them is

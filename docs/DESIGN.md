@@ -320,8 +320,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     "Next" for one that interrupted the turn — then the message in 12 text-2 truncated to one line, and 20 px ghost icon buttons: **Send now**
     (return glyph; only while a turn runs; interrupts it), **Edit** (pencil; back into the input) and **Remove** (x). ↑ in an empty input
     takes them all back for editing, and Stop puts them back into the input instead of sending them. A session out in its own window
-    stopped from the main window's Inbox (§6.8, §6.20) keeps its rows here instead: held, not sent when the turn ends, they go with the next
-    message sent from this composer.
+    stopped from the main window's Inbox (§6.8, §6.20), and any session stopped by computer control's Stop (§6.19: the pill, Esc twice,
+    the menu-bar item, a phone), keeps its rows here instead: held, not sent when the turn ends, they go with the next message sent from
+    this composer.
   - **Prompt history (MuxCode addition; ARCHITECTURE §5.18 · §6, TF 5.12):** like the Claude Code CLI, ↑ (or ⌃P) with the caret on the
     input's first row brings back the message sent before, with its attachment chips and the caret at the end; repeated ↑ walks older
     messages, this session's first, then the project's other sessions'. ↓ (or ⌃N) on the last row walks back, and past the newest the text
@@ -1589,7 +1590,8 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   refused this turn is dimmed, with an `error-soft` chip "Never: password managers" / "Not offered: default limit". When the session may click an
   app and something stands in the way, the **click note** under the rows (below, the card's). Active: a full-width 44-tall
   `error` **Stop Claude** and "Ends this turn and takes back every app above." (+ " One session controls your Mac at a time, across all your
-  accounts." unless viewing, which holds no lock). Footer: the switch "Let Claude use apps on this Mac in this session", disabled with
+  accounts." unless viewing, which holds no lock). Every Stop (this one, the banner's, the overlay's pill, Esc twice, the menu-bar item, a
+  phone's) leaves what you queued in the composer, held: it never starts as the next turn (§4 the queue rows). Footer: the switch "Let Claude use apps on this Mac in this session", disabled with
   exactly what is left of setup (`lib/computer.ts` `setupLeft`, never "… first" to someone nearly done): nothing installed — "Set up computer
   control first." + **Set up computer control…**; the helper installed or running but Screen Recording not on — "Finish setup: one step
   left — Screen Recording for the helper." + **Finish setup…**; Screen Recording on and main not yet recording it (a moment) — "Finish
