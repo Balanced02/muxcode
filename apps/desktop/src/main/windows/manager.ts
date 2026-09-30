@@ -578,9 +578,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       },
       closed: () => {},
       refused: () => {
-        // Its page kept it open (unsaved edits): a "Move back" is called off. An archived session's window stays gone.
-        const role = registry.roleOf(owner());
-        if (role?.kind === 'session') showOnClose.delete(role.conversationId);
+        // Its page kept it open (unsaved edits) and asks the owner. A "Move back" waits for the answer: Save All or Don't Save closes the
+        // window and main comes forward at the session; Cancel calls it off (keepOpen). An archived session's window stays gone.
         closedByQuit.delete(owner());   // it stays: a later close is the owner's own
         giveBackFocus(owner());
       },
@@ -698,6 +697,11 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       const carry = carries.take(conversationId);
       if (before) announce();
       return carry;
+    },
+    keepOpen(owner) {
+      // Cancel in the window's unsaved-edits question: nothing closes, and a Move back that asked is called off (a later close is quiet).
+      const role = registry.roleOf(owner);
+      if (role?.kind === 'session') showOnClose.delete(role.conversationId);
     },
     setEdited(owner, on) {
       const win = windowOf(owner);

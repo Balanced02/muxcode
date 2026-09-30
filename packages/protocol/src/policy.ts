@@ -300,6 +300,7 @@ export const REMOTE_POLICY = {
   'windows:stash': { mode: 'never', reason: NEVER.desktopWindows },
   'windows:takeCarry': { mode: 'never', reason: NEVER.desktopWindows },
   'windows:setEdited': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:keepOpen': { mode: 'never', reason: NEVER.desktopWindows },
 
   // ---- remote ------------------------------------------------------------------------------------------------------------------
   // The whole group, at any capability. A device that could reach any of these could pair a second device or arm its own `shell`

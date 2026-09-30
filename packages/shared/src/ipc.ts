@@ -274,6 +274,7 @@ export interface MuxApi {
     stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the window that holds the session only: its carry, for whichever window holds it next
     takeCarry(conversationId: string): Promise<SessionCarry | null>;                 // the window that holds the session only; read once
     setEdited(edited: boolean): Promise<void>;                                       // the calling window's close button shows unsaved edits
+    keepOpen(): Promise<void>;                                                       // Cancel in the calling window's unsaved-edits question: a Move back that asked to close it is called off
   };
 
   remote: {                                                            // docs/REMOTE.md: the LAN listener, pairing and paired devices
@@ -573,6 +574,7 @@ export const IPC_CHANNELS = [
   'windows:stash',
   'windows:takeCarry',
   'windows:setEdited',
+  'windows:keepOpen',
 
   'remote:getState',
   'remote:setEnabled',

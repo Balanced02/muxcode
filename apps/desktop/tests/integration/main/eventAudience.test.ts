@@ -42,7 +42,7 @@ let heard: { e: MuxEvent; to: Audience }[];
 
 const binding: WindowsBinding = {
   popOut: async () => ({ opened: true }), dock: async () => {}, focus: async () => true, showMain: async () => {},
-  list: () => ({ popped: [...hosts.keys()], handover: [] }), stash: () => {}, takeCarry: () => null, setEdited: () => {},
+  list: () => ({ popped: [...hosts.keys()], handover: [] }), stash: () => {}, takeCarry: () => null, setEdited: () => {}, keepOpen: () => {},
   hostOwner: (id) => hosts.get(id) ?? MAIN, closeFor: () => {}, restored: () => {},
 };
 

@@ -269,8 +269,8 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 40, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 5, storage: 3, remote: 7, computer: 15, windows: 8 });
-    expect(IPC_CHANNELS).toHaveLength(159);
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 40, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 5, storage: 3, remote: 7, computer: 15, windows: 9 });
+    expect(IPC_CHANNELS).toHaveLength(160);
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -490,6 +490,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<W['stash']>().toEqualTypeOf<(conversationId: string, carry: SessionWindows.SessionCarry) => Promise<void>>();
     expectTypeOf<W['takeCarry']>().toEqualTypeOf<(conversationId: string) => Promise<SessionWindows.SessionCarry | null>>();
     expectTypeOf<W['setEdited']>().toEqualTypeOf<(edited: boolean) => Promise<void>>();
+    expectTypeOf<W['keepOpen']>().toEqualTypeOf<() => Promise<void>>();
     expectTypeOf<MuxApi['terminal']['adopt']>().toEqualTypeOf<(conversationId: string) => Promise<SessionWindows.AdoptedTerminal[]>>();
     expectTypeOf<SessionWindows.AdoptedTerminal>().toEqualTypeOf<{
       terminalId: string; kind: 'shell' | 'claude'; label?: string; cols: number; rows: number; snapshot: string; offset: number;

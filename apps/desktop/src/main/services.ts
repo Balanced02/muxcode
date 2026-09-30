@@ -139,6 +139,11 @@ export interface WindowsBinding {
   takeCarry(conversationId: string): SessionCarry | null;
   /** The owner's window shows unsaved edits in its close button. */
   setEdited(owner: string, edited: boolean): void;
+  /**
+   * The owner answered Cancel to the unsaved-edits question in the owner's window: the close is called off, and so is a Move back that
+   * asked for it (the window's later close is a plain one). Its Save All or Don't Save closes the window instead, and the Move back goes on.
+   */
+  keepOpen(owner: string): void;
   /** The owner key of the window that holds the session: its own window, else the main window; null when neither exists. */
   hostOwner(conversationId: string): string | null;
   /**

@@ -1,7 +1,10 @@
 // Unsaved edits survive closing the window or quitting (ARCHITECTURE §6 Files tab): while an editor tab has unsaved edits, the window's
-// beforeunload is refused and this dialog asks what to do — save them all and close, close without saving, or stay.
+// beforeunload is refused and this dialog asks what to do — save them all and close, close without saving, or stay. Staying (Cancel, or
+// the dialog dismissed) tells main (windows.keepOpen): a session window's Move back that asked for the close is called off, while Save
+// All and Don't Save let it go on (main comes forward at the session, DESIGN §6.20).
 
 import { useEffect, useRef, useState } from 'react';
+import { api } from '../../lib/api';
 import { useEditorStore } from '../../state/editorStore';
 import { Button } from '../ui/Button';
 import { Dialog } from '../ui/Dialog';
@@ -29,11 +32,15 @@ export function UnsavedChangesGuard() {
     setAsking(false);
     window.close();
   };
+  const stay = () => {
+    setAsking(false);
+    api.windows.keepOpen().catch(() => undefined);   // no windows binding (a headless graph): nothing was asked of main
+  };
 
   return (
     <Dialog
       open={asking}
-      onOpenChange={(o) => !o && setAsking(false)}
+      onOpenChange={(o) => !o && stay()}
       title={dirty.length === 1 ? 'Save your changes before closing?' : `Save changes to ${dirty.length} files before closing?`}
       description="Files with unsaved edits in the Files tab:"
       showTitle
@@ -43,7 +50,7 @@ export function UnsavedChangesGuard() {
         <>
           <Button variant="secondary" onClick={closeWindow} data-testid="unsaved-discard">Don't Save</Button>
           <span className="flex-1" />
-          <Button variant="secondary" onClick={() => setAsking(false)}>Cancel</Button>
+          <Button variant="secondary" onClick={stay} data-testid="unsaved-cancel">Cancel</Button>
           <Button
             variant="primary"
             disabled={saving}

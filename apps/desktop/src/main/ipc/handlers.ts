@@ -814,6 +814,9 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         assertHost(c.id);
         return w.takeCarry(c.id);
       },
+      async keepOpen() {
+        windowsOrThrow().keepOpen(scope.owner);
+      },
       async setEdited(edited) {
         windowsOrThrow().setEdited(scope.owner, edited === true);
       },

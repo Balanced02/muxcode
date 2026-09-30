@@ -339,7 +339,7 @@ describe('how the session comes back', () => {
     expect(main.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-1' });
   });
 
-  it('a move back the page refuses (unsaved edits) moves nothing, and a later plain close stays quiet', async () => {
+  it('a move back the page refuses (unsaved edits) waits for the answer: Save All or Don\'t Save moves it back with main forward', async () => {
     const w = world();
     const main = w.main();
     await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
@@ -350,10 +350,33 @@ describe('how the session comes back', () => {
     await w.m.binding.dock('conv-1', { show: true });
     expect(win.destroyed).toBe(false);
     expect(w.m.registry.popped()).toEqual(['conv-1']);
+    expect(main.calls).toEqual([]);
+    // The owner answers Save All (or Don't Save): the page closes the window itself, and the move back goes on.
     win.refuse = false;
     win.close();
+    expect(win.destroyed).toBe(true);
+    expect(main.calls).toEqual(['focus']);
+    expect(main.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-1' });
+  });
+
+  it('a move back the page refuses and the owner cancels moves nothing, and a later plain close stays quiet', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.refuse = true;
+    main.calls.length = 0;
+    await w.m.binding.dock('conv-1', { show: true });
+    w.m.binding.keepOpen(win.owner);       // Cancel
+    expect(win.destroyed).toBe(false);
+    win.refuse = false;
+    win.close();                           // saved later, then the red button: an ordinary close
     expect(main.calls).toEqual([]);
     expect(main.sent.filter((e) => e.type === 'session.open')).toEqual([]);
+    // keepOpen from the main window, or a window that asked for nothing, changes nothing.
+    w.m.binding.keepOpen(main.owner);
+    w.m.binding.keepOpen('999');
   });
 
   it("a crashed session window: parked first, its frame saved, destroyed, and main says so without coming forward", async () => {

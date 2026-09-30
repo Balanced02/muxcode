@@ -54,5 +54,6 @@ export function createWindowsMock(ctx: MockContext): MuxApi['windows'] {
       return ctx.reply(carry);
     },
     setEdited: () => ctx.reply(undefined),
+    keepOpen: () => ctx.reply(undefined),
   };
 }

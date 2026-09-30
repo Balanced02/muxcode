@@ -1890,7 +1890,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   window had been closed, it opens again here, on this desktop, showing the session.
 - **Move back to main window** closes it the same way, then brings the main window forward at the session (an explicit act: if the main
   window is on another desktop, macOS goes there). A window with unsaved Files edits asks first ("Save your changes before closing?");
-  Cancel keeps it open and moves nothing.
+  Save All or Don't Save closes it and the move back goes on, the main window coming forward at the session; Cancel keeps it open and
+  moves nothing (closing it later is an ordinary close, which stays quiet).
 - **When it cannot open.** A window whose page has not loaded after 15 seconds, or fails its first load, is closed, the session stays in
   the main window, and the main window says so in an error toast: "Couldn’t open “Fix flaky login test” in its own window."
 - **When it stops.** A session window whose page crashes closes, and the main window says so in a warning toast: "The window for “Fix

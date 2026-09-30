@@ -1283,6 +1283,7 @@ export interface MuxApi {
     stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the session's host only, never for an archived session ("This session was archived"); parseSessionCarry first (§2d)
     takeCarry(conversationId: string): Promise<SessionCarry | null>;                 // the session's host only; read once
     setEdited(edited: boolean): Promise<void>;                                       // the calling window's close button shows unsaved edits
+    keepOpen(): Promise<void>;                                                       // Cancel in the calling window's unsaved-edits question: a Move back that asked for its close is called off
   };
 
   remote: {                                                            // §5.20, docs/REMOTE.md — every channel is `never` remotely
@@ -1366,7 +1367,7 @@ The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a met
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
 (`MuxLocalKey`) needs preload code. Channel counts, pinned by `tests/unit/contracts.test.ts` (which fails before this line can drift again):
 app 7, setup 3, accounts 14, usage 3, projects 8, conversations 40, git 8, files 9, activity 1, routines 5, browser 21, prompts 2,
-terminal 5, storage 3, remote 7, computer 15, windows 8 — 159 channels. (The `windows` group and `terminal.adopt` are the session windows,
+terminal 5, storage 3, remote 7, computer 15, windows 9 — 160 channels. (The `windows` group and `terminal.adopt` are the session windows,
 §2d, §5.10; with them came three events, `windows.changed`, `window.navigate` and `settings.changed`, three additive fields,
 `notice.conversationId`, `terminal.data.offset` and `terminal.open`'s `moved`, and one menu action, `toggleSessionWindow`, 32 event types and
 18 actions in all. `conversations` gained `setComputer`, §5.8; the new `computer` group is §5.21, which then
@@ -1393,7 +1394,7 @@ anything else opens its chat), `showMain`'s hash is an app route (`#/…`, one l
 `parseSessionCarry` ("Bad session carry"). **Only the session's host** — its own window when it is out, else the main window
 (`WindowsBinding.hostOwner`) — may `stash` a carry, `takeCarry` it or `terminal.adopt` its terminals ("This session is in another
 window"), so no window can take another's terminals, even while that one reloads. Without the binding (a headless graph: the integration
-tests, the preview mock) `popOut`, `dock`, `focus`, `showMain`, `stash` and `setEdited` reject with "Not available", `list` answers
+tests, the preview mock) `popOut`, `dock`, `focus`, `showMain`, `stash`, `setEdited` and `keepOpen` reject with "Not available", `list` answers
 `{ popped: [], handover: [] }` (plus any session with terminals parked), `takeCarry` null, and `terminal.adopt` what is parked. A window's
 `terminal.open` for a session another window holds is refused ("This session is in another window"); one that resolves after its session
 moved answers `{ terminalId, moved: true }` (the terminal waits parked for the window that holds the session now, and this one drops the
@@ -3466,6 +3467,7 @@ export interface WindowsBinding {                                   // `owner`: 
   takeCarry(conversationId: string): SessionCarry | null;           // once
   setEdited(owner: string, edited: boolean): void;
   hostOwner(conversationId: string): string | null;                 // the window that holds the session: its own, else main; null when neither exists
+  keepOpen(owner: string): void;                                    // Cancel in the owner's unsaved-edits question: a Move back waiting on it is called off
   closeFor(conversationId: string): void;                           // archived or deleted: its carry goes; its window closes giving nothing back
   restored(conversationId: string): void }                          // unarchived: a window of it that stayed open (its page refused) is its session's window again
 export type WindowsAudience = Pick<AudienceContext, 'main' | 'focused' | 'sessionWindowOf'>;   // index.ts's part of an event's audience
@@ -4071,8 +4073,10 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   it went (nothing of this while a quit is under way):
   - **closed** (the red button, ⌘W or ⌘⇧W, `window.close()`): **quietly** — main does not come forward and you stay on the desktop you
     are on (owner decision). **Move back** (`windows.dock(id, { show: true })`) closes it the same guarded way and then brings main
-    forward at the session (`focusHost`); a move back its page refuses (unsaved edits: `refused`) is called off, and its later plain
-    close stays quiet. With **no main window open**, one is made here (`show: 'active'`) and shown at the session (`session.open`,
+    forward at the session (`focusHost`). A move back its page refuses (unsaved edits: `refused`) waits for the owner's answer to the
+    question the page asks: Save All or Don't Save closes the window (`window.close()`, a plain close that finds the move back still
+    standing) and main comes forward at the session; Cancel, or the dialog dismissed, sends `windows.keepOpen()`, which calls it off,
+    and a later close is quiet. (The refusal cannot decide it: it comes before the owner answers.) With **no main window open**, one is made here (`show: 'active'`) and shown at the session (`session.open`,
     held until it loads): the session is never left with no window (owner decision 3).
   - **crashed** (`render-process-gone`): the session goes back at once and the dead window is destroyed; main says so, "The window for
     “<title>” stopped. The session is back in the main window." (warn), and is made **inactive** at the session if it was closed.
@@ -7420,7 +7424,8 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   - **Keys:** ⌘S saves (Monaco); ⌘W is the menu's `closeTab` (`lib/menuActions`: the active tab of the Files tab on screen, else `window.close()`);
     inside the editor ⌘F and ⌘[ stay Monaco's (`EDITOR_OWNED_SHORTCUTS` in `lib/shortcuts`: search and back skip events from `.monaco-editor`).
   - **Unsaved edits on close** (`UnsavedChangesGuard` in App): while any tab is dirty `beforeunload` is refused and a dialog lists the files:
-    Save All (then closes the window), Don't Save (closes), Cancel.
+    Save All (then closes the window), Don't Save (closes), Cancel (or the dialog dismissed: `windows.keepOpen()`, which calls off a
+    session window's Move back that asked for the close; §5.10).
   - **Mock:** `files.*` edit an in-memory copy of the mock tree (`sessionMock`), with FILE_CHANGED_MESSAGE on a stale hash.
 - **List | preview** (renderer-panels/renderer-session Git tab; the Files tab uses the same split for tree | editor), self-persisting, one key per tab:
   ```tsx
