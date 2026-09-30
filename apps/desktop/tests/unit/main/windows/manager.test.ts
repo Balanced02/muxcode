@@ -437,6 +437,27 @@ describe('how the session comes back', () => {
     w.m.binding.closeFor('conv-2');
   });
 
+  it('an archived session whose window stashes on its way out (Save All) still gives nothing back: no carry waits, none is taken', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    w.m.binding.stash('conv-1', carry('typed while out'));
+    win.refuse = true;
+    w.m.binding.closeFor('conv-1');        // archived; its page keeps it (unsaved edits)
+    expect(w.m.binding.list().handover).toEqual([]);
+    // The owner answers Save All: the saved files change its carry, and its beforeunload flush stashes it again.
+    w.m.binding.stash('conv-1', carry('saved on the way out'));
+    win.refuse = false;
+    main.sent.length = 0;
+    win.close();
+    expect(w.m.binding.list()).toEqual({ popped: [], handover: [] });
+    expect(w.m.binding.takeCarry('conv-1')).toBeNull();
+    await tick();
+    expect(changed(main).at(-1)).toEqual({ type: 'windows.changed', popped: [], handover: [] });
+  });
+
   it('an archived session restored while its window stayed open is out again: its close makes main, and Move back brings main forward', async () => {
     const w = world();
     const main = w.main();

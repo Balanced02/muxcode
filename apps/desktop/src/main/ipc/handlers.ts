@@ -800,6 +800,8 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       async stash(conversationId, carry) {
         const w = windowsOrThrow();
         const c = conversationOrThrow(conversationId);
+        // §5.10 gone: nothing of an archived session comes back to the main window, a carry included.
+        if (c.archived) throw new Error('This session was archived');
         assertHost(c.id);
         const parsed = parseSessionCarry(carry);
         if (!parsed) throw new Error('Bad session carry');

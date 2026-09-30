@@ -1897,7 +1897,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   taking the focus. **The main window stopping** reloads it, with "The main window stopped and was reloaded."; one that stops three times
   in a minute closes instead, and a click on the Dock icon opens a new one.
 - **Archived or deleted while out** (from any window, or from the phone): its window closes and nothing comes back to the main window. A
-  window with unsaved edits stays open instead, and still gives nothing back when it is closed. Restored from Settings › Storage ›
+  window with unsaved edits stays open instead, and still gives nothing back when it is closed — not its draft, its commit message or
+  the files it saved on the way out either. Restored from Settings › Storage ›
   Archived while that window is still open, the session is back in it, and the window is an ordinary session window again.
 - **Quitting.** A quit closes every session window with the rest, and **nothing reopens at the next launch**: every session is in the
   main window then (the owner's decision). Each session's window opens next time where it last was. **A quit you call off** (a window

@@ -9,6 +9,7 @@
 //     STASH_THROTTLE_MS), and once more on beforeunload and pagehide. So a window closed natively (the red button, ⌘W) or crashed never
 //     loses more than its last STASH_THROTTLE_MS of typing, and only if that last flush loses its race with the page going: the stash is
 //     kept up to date instead of trusted to a single unload (the P0 spike did not run; this is correct either way, owner-checklist S10).
+//     A window whose session is gone (archived or deleted while out, lib/sessionGone) stashes nothing until the session is restored.
 //   - Taking a carry over (applyCarry, lib/sessionHandover) never overwrites: a draft already here is joined with the carried one by a
 //     blank line (as Interrupt joins queued messages), chips are merged, a commit message already written is kept and the carried one
 //     appended. The docks and the route follow only in a window showing the session.
@@ -26,6 +27,7 @@ import { useUiStore } from '../state/uiStore';
 import { hostsHere, useWindowsStore } from '../state/windowsStore';
 import { api, errorMessage, hasBridge, isMock } from './api';
 import { formatRoute, parseHash, routeConversationId } from './router';
+import { sessionGone } from './sessionGone';
 import { isSessionWindow } from './windowMode';
 import { askSaveFirst } from '../components/windows/SaveFirstDialog';
 
@@ -256,6 +258,12 @@ export function startCarryStash(conversationId: string, now: () => number = () =
   const send = () => {
     if (timer !== undefined) clearTimeout(timer);
     timer = undefined;
+    if (sessionGone(conversationId)) {
+      // Archived or deleted while out here: main dropped its carry and gives nothing of it back, so nothing is stashed. Restored, the
+      // whole carry is stashed again (`last` forgotten: main no longer holds what was sent before).
+      last = '';
+      return;
+    }
     const carry = fitCarry(buildCarry(conversationId));
     const json = JSON.stringify(carry);
     if (json === last) return;
@@ -272,7 +280,8 @@ export function startCarryStash(conversationId: string, now: () => number = () =
   };
   const offs = [
     useSessionStore.subscribe((s, p) => {
-      if (s.drafts[conversationId] !== p.drafts[conversationId] || s.attachments[conversationId] !== p.attachments[conversationId]) schedule();
+      if (s.drafts[conversationId] !== p.drafts[conversationId] || s.attachments[conversationId] !== p.attachments[conversationId]
+        || s.sessions[conversationId]?.conversation?.archived !== p.sessions[conversationId]?.conversation?.archived) schedule();
     }),
     useGitStore.subscribe((s, p) => {
       if (s.commitMessages !== p.commitMessages) schedule();

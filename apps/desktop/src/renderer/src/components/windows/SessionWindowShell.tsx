@@ -8,6 +8,7 @@
 import { AppWindow, Archive, SearchX } from 'lucide-react';
 import { useEffect } from 'react';
 import { routeConversationId, type Route } from '../../lib/router';
+import { goneReason, type SessionGone } from '../../lib/sessionGone';
 import { moveBackToMain } from '../../lib/sessionWindows';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccount } from '../../state/accountsStore';
@@ -41,14 +42,12 @@ export function sessionWindowTitle(title: string | undefined, project: string | 
   return project ? `${t} · ${project}` : t;
 }
 
-/** Why the session this window holds is no longer there: archived or deleted while it was out (null while it is there). */
-export function useSessionGone(conversationId: string): 'archived' | 'deleted' | null {
+/** Why the session this window holds is no longer there: archived or deleted while it was out (null while it is there; lib/sessionGone). */
+export function useSessionGone(conversationId: string): SessionGone {
   const listed = useProjectsStore((s) => s.summaries.some((x) => x.conversation.id === conversationId));
-  const ready = useProjectsStore((s) => s.status.summaries === 'ready');
+  const listReady = useProjectsStore((s) => s.status.summaries === 'ready');
   const archived = useSessionStore((s) => s.sessions[conversationId]?.conversation?.archived === true);
-  if (archived) return 'archived';
-  if (ready && !listed) return 'deleted';
-  return null;
+  return goneReason({ archived, listed, listReady });
 }
 
 export function SessionWindowShell({ conversationId }: { conversationId: string }) {

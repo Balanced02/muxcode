@@ -1280,7 +1280,7 @@ export interface MuxApi {
     focus(conversationId: string, opts?: { hash?: string }): Promise<boolean>;       // raises the window that holds the session, at `hash` when given (else it stays where it is); for an explicit act of the owner only (raising a window on another desktop switches to it)
     showMain(opts?: { hash?: string; action?: MenuAction }): Promise<void>;          // a session window hands an app route (a `#/…` hash, ≤ 2,048 characters, one line) or an app-level menu action to the main window
     list(): Promise<WindowsList>;                                                    // popped: out in windows of their own; handover: terminals or a carry waiting for a window
-    stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the session's host only; parseSessionCarry first (§2d)
+    stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the session's host only, never for an archived session ("This session was archived"); parseSessionCarry first (§2d)
     takeCarry(conversationId: string): Promise<SessionCarry | null>;                 // the session's host only; read once
     setEdited(edited: boolean): Promise<void>;                                       // the calling window's close button shows unsaved edits
   };
@@ -4079,7 +4079,10 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   - **given up** (the load watchdog): as crashed, with "Couldn’t open “<title>” in its own window." (error).
   - **gone** (`closeFor`: the session was archived or deleted — from any window or a phone — after the handler closed its terminals,
     parked ones included): its carry is dropped and its window closes giving nothing back; main is neither made nor moved. Its page may
-    refuse (unsaved edits): the window then stays, and still gives nothing back when it finally closes — unless the session is restored
+    refuse (unsaved edits): the window then stays, and still gives nothing back when it finally closes: a carry it stashes meanwhile (its
+    Save All changes the open files, and the beforeunload flush sends it) is refused by the handler for an archived session and ignored
+    by `stash` for a gone one, and whatever carry is left when it goes is dropped before the registry's `windows.changed` is read, so
+    no window lists or takes it — unless the session is restored
     meanwhile (`conversations.unarchive` calls `restored`, which clears the mark): the window, showing the live session again, is then an
     ordinary session window, whose close gives the session back (making main when it was closed) and whose Move back brings main
     forward.
@@ -7615,7 +7618,9 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   commit message stays while another session this window holds shares the folder; the handoff draft closes). `startCarryStash(id)` (a
   session window, started only after its boot takeover so it never replaces the carry it has not taken): `windows.stash` at once after a
   quiet spell, then at most every `STASH_THROTTLE_MS` (200 ms), never the same JSON twice, and on `beforeunload` and `pagehide` — the
-  eager stash that makes a native close lose at most the last 200 ms whatever the unload ordering turns out to be.
+  eager stash that makes a native close lose at most the last 200 ms whatever the unload ordering turns out to be. Nothing while its
+  session is gone (`lib/sessionGone.ts` `sessionGone`: archived, or no longer in the loaded session list; the window's gone state reads
+  the same through `goneReason`); restored, the whole carry is stashed again (the last JSON sent is forgotten, main having dropped it).
 - **Taking over** (`lib/sessionHandover.ts`): `takeOver(id, { carry })` takes the carry (`windows.takeCarry`), applies it, then adopts the
   terminals in its layout. Nothing is taken over before the session list has loaded (a carry needs its session's folder). A session
   window takes its own carry only at boot (after that the carry main holds for it is its own stash) and sets `windowsStore.tookOver`;

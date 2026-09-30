@@ -234,6 +234,29 @@ describe('a session window keeps its carry in main (startCarryStash)', () => {
     stop();
   });
 
+  it('stashes nothing while its session is gone (archived while out), and the whole carry again once it is restored', async () => {
+    vi.useFakeTimers();
+    const stash = vi.spyOn(api.windows, 'stash').mockResolvedValue(undefined);
+    useSessionStore.getState().setDraft(ID, 'kept');
+    const stop = startCarryStash(ID);
+    expect(stash).toHaveBeenCalledTimes(1);
+    const entry = useSessionStore.getState().sessions[ID];
+    const conversation = useProjectsStore.getState().summaries.find((x) => x.conversation.id === ID)!.conversation;
+    const archive = (archived: boolean) => useSessionStore.setState((s) => ({
+      sessions: { ...s.sessions, [ID]: { ...(entry ?? s.sessions[ID]!), conversation: { ...conversation, archived } } as never },
+    }));
+    archive(true);
+    useSessionStore.getState().setDraft(ID, 'kept, then saved');
+    await vi.advanceTimersByTimeAsync(STASH_THROTTLE_MS);
+    window.dispatchEvent(new Event('beforeunload'));   // Save All, then the close: nothing goes to main
+    expect(stash).toHaveBeenCalledTimes(1);
+    archive(false);                                     // restored from Settings › Storage › Archived
+    await vi.advanceTimersByTimeAsync(STASH_THROTTLE_MS);
+    expect(stash).toHaveBeenCalledTimes(2);
+    expect(stash.mock.calls[1]![1]).toMatchObject({ draft: 'kept, then saved' });
+    stop();
+  });
+
   it('takes its own carry at boot before it ever stashes, then shows its session', async () => {
     setWindowModeForTests({ kind: 'session', conversationId: ID });
     let give!: (c: SessionCarry | null) => void;

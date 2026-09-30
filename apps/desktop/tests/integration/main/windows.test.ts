@@ -247,6 +247,14 @@ describe('with a windows binding', () => {
     await popped.windows.stash(id, { ...carry(), extra: 1 } as SessionCarry);
     expect(w.calls.filter((c) => c.method === 'stash').map((c) => c.args)).toEqual([[id, carry('from main')], [id, carry()]]);
     expect(await main.windows.list()).toEqual({ popped: [id], handover: [id] });
+
+    // Archived while out (its window kept open for unsaved edits): nothing of it comes back, so its window stashes nothing.
+    await main.conversations.archive(id);
+    await expect(popped.windows.stash(id, carry('saved on the way out'))).rejects.toThrow('This session was archived');
+    expect(w.calls.filter((c) => c.method === 'stash')).toHaveLength(2);
+    await main.conversations.unarchive(id);
+    await popped.windows.stash(id, carry('restored'));
+    expect(w.calls.filter((c) => c.method === 'stash')).toHaveLength(3);
   });
 
   it('setEdited names the calling window', async () => {

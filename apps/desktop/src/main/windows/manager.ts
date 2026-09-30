@@ -469,7 +469,12 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     if (role?.kind !== 'session') return;
     const id = role.conversationId;
     const show = showOnClose.delete(id);
-    if (gone.delete(id)) return;   // archived or deleted: nothing comes back, and main is left alone
+    if (gone.delete(id)) {
+      // Archived or deleted: nothing comes back, and main is left alone. Nor does a carry it stashed on its way out (a Save All in its
+      // unsaved-edits question changes it): dropped before the registry's windows.changed is read, so no window ever lists it.
+      carries.drop(id);
+      return;
+    }
     if (deps.quitPhase() === 'asking') {
       returnedInAsk.push(id);   // a call-off puts it in the main window (quitCalledOff); a quit that goes on kills its terminals
       return;
@@ -681,7 +686,9 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     },
     list,
     stash(conversationId, carry) {
-      // Only the session's host stashes (the handler checked it): its carry is its own until its page goes, and waits for nobody.
+      // Only the session's host stashes (the handler checked it): its carry is its own until its page goes, and waits for nobody. A
+      // session archived or deleted while out (closeFor) keeps none: its window, still open for its unsaved edits, gives nothing back.
+      if (gone.has(conversationId)) return;
       const before = waiting(conversationId);
       carries.set(conversationId, carry, registry.hostOwner(conversationId) ?? undefined);
       if (waiting(conversationId) !== before) announce();
