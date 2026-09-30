@@ -49,6 +49,8 @@ describe('index.ts wires the session windows (§5.10)', () => {
     // holding its session has the focus.
     expect(source).toMatch(/\(target\) => windows\.openTarget\(target\),/);
     expect(block('focusedHolds: (conversationId) => {')).toMatch(/windowRegistry\.hostOwner\(conversationId\) === ownerOf\(focused\)/);
+    // A click with nowhere to go (the Settings "Test" sample) raises the main window, never the first window in the list.
+    expect(source).toMatch(/^      focusApp: \(\) => void windows\.showMainWindow\(\),$/m);
     expect(source).toMatch(/showSession: \(conversationId\) => void windows\.focusHost\(conversationId\),/);
     for (const launch of source.match(/launchTarget[^\n]*/g) ?? []) expect(launch).not.toMatch(/showMainWindow/);
     expect(source.match(/windows\.openTarget\(/g)).toHaveLength(3);   // the click, a launch click before and after the main window exists

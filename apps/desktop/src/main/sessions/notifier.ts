@@ -104,6 +104,12 @@ export interface ElectronNotificationApi {
    * any focused window counts, as before session windows.
    */
   focusedHolds?(conversationId: string): boolean;
+  /**
+   * A clicked notification with nowhere to go (the Settings "Test" sample): the main window, brought forward (made when closed; under
+   * NEVER_ACTIVATE only shown). Never the first of getAllWindows(), which may be a session window on another desktop. Without it, the
+   * first open window, as before session windows.
+   */
+  focusApp?(): void;
 }
 
 export interface NotificationServiceOptions {
@@ -334,7 +340,7 @@ export function launchNotificationTarget(launchInfo: unknown): NotificationTarge
 /**
  * The Electron side: shows a native notification and, when one is clicked, calls `onClick` with what it opens (notificationTarget),
  * which raises the window that holds it (§5.10: never an arbitrary first window, which could switch desktops twice). A notification
- * with nowhere to go (the Settings "Test" sample) only brings the app forward.
+ * with nowhere to go (the Settings "Test" sample) brings the main window forward (`focusApp`), where the owner pressed Test.
  *
  * Every notification it shows is HELD until it is clicked or fails. Electron forgets a Notification object's `click` once the object
  * is garbage collected — the notification can stay in Notification Center, and clicking it then only brings the app forward. There is
@@ -357,6 +363,10 @@ export function electronNotificationHost(
       release();
       if (target && onClick) {
         onClick(target);
+        return;
+      }
+      if (electron.focusApp) {
+        electron.focusApp();
         return;
       }
       const win = electron.BrowserWindow.getAllWindows().find((w) => !w.isDestroyed());

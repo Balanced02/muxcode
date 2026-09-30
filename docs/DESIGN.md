@@ -1918,7 +1918,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   that asked stays open.
 - **Nothing switches your desktop for nothing.** Only an act of yours raises a window on another desktop: a notification you click (it
   raises the window that holds that session — its own, or the main window — and never opens the session a second time in the main
-  window), the menu-bar item's "Show session…", "Show window", Move back. **A click on the Dock icon** opens the main window only when
+  window; the Settings "Test" sample brings the main window forward, where you pressed Test), the menu-bar item's "Show session…", "Show
+  window", Move back. **A click on the Dock icon** opens the main window only when
   there is none, or when no MuxCode window is on screen at all; otherwise it leaves every window where it is. **Opening MuxCode again**
   (a second launch) raises the window you used last. **Notifications** stay quiet about a session only while you are in the window that
   holds it (§6.16).

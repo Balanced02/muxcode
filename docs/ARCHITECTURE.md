@@ -3119,7 +3119,8 @@ archives a session can still find it again.
 
 What MuxCode says out loud when the owner is not watching the window, so a session that needs them does not sit waiting. The module
 has no `electron` import (SessionManager and its tests load it in plain node): `index.ts` passes the Electron pieces in as
-`electronNotificationHost({ Notification, BrowserWindow, dock: app.dock, focusedHolds }, (target) => windows.openTarget(target))`, and
+`electronNotificationHost({ Notification, BrowserWindow, dock: app.dock, focusedHolds, focusApp }, (target) => windows.openTarget(target))`
+(`focusApp`: `windows.showMainWindow()`), and
 `services.ts` builds the service with the same `settings()` everything else reads.
 
 **Quiet only in the window that holds the session** (§5.10 session windows, owner decision 5). "Focused" is asked per event:
@@ -3168,7 +3169,8 @@ export function targetFromNotificationId(id: string): NotificationTarget | undef
 export function notificationGroup(target: NotificationTarget): string;                             // "session:<id>" | "routine:<routineId>": the Notification Center thread
 export function launchNotificationTarget(launchInfo: unknown): NotificationTarget | undefined;     // app 'ready' launchInfo → the click that launched the app
 export type NotificationHost = Pick<NotificationServiceOptions, 'focused' | 'show' | 'badge' | 'bounce'>;   // focused(conversationId?: string): the window holding it
-// ElectronNotificationApi (additive): focusedHolds?(conversationId): the focused app window holds this session (without it: any focused window)
+// ElectronNotificationApi (additive): focusedHolds?(conversationId): the focused app window holds this session (without it: any focused window);
+//   focusApp?(): a click with nowhere to go (the Test sample) — the main window, brought forward (without it: the first open window)
 export interface NotificationService extends SessionNotifications {
   test(): void;            // Settings › Notifications "Test": the real path, ignoring the `approvals` switch alone
   refresh(): void;         // re-read the settings and bring the dock badge in line
@@ -3230,11 +3232,13 @@ must not decide what a Mac it is not sitting at chimes about.
 is out, which is only raised and never opened a second time in main, else the main window, made again if it was closed) and, when
 that is the main window, sends it `{ type: 'session.open', conversationId }`, queued until the page has loaded (a window re-created by
 the click starts empty); it does it for every path below. The host no longer shows and focuses "the first window" before that: with session windows that could
-switch desktops twice. Only a notification with nowhere to go (the Settings sample) brings the app forward that way. A routine's
+switch desktops twice. A notification with nowhere to go (the Settings sample) calls `focusApp`: the main window, where Settings is,
+brought forward (made when closed; under NEVER_ACTIVATE only shown), never the first of the app's windows, which may be a session window
+on another desktop. A routine's
 notice with no session (skipped, or failed before its session existed, §5.17) carries `SessionNotification.routineId` and sends
 `{ type: 'routines.open', routineId }`: the renderer sets the Runs tab's filter to that routine (a filter left from earlier must not hide
-the run) and shows Routines › Runs, where the run is listed with its reason. The Settings "Test" sample has neither and only focuses the
-app. The renderer closes the palette, the account switcher and the New session popover before it navigates (they would cover the
+the run) and shows Routines › Runs, where the run is listed with its reason. The Settings "Test" sample has neither and brings the
+main window forward. The renderer closes the palette, the account switcher and the New session popover before it navigates (they would cover the
 session); sign-in and New project stay, as they hold work in progress. A `session.open` for a session missing from the loaded summaries
 (archived or deleted since) opens nothing and says "That session is no longer open in MuxCode" instead; before the summaries have loaded
 (a click that launched the app) it just opens.

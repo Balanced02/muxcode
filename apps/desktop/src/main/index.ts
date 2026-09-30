@@ -420,6 +420,8 @@ async function startServices(): Promise<Services> {
         const focused = focusedAppWindow();
         return !!focused && windowRegistry.hostOwner(conversationId) === ownerOf(focused);
       },
+      // The Settings "Test" sample, which goes nowhere: the main window, where Settings is (never whichever window comes first).
+      focusApp: () => void windows.showMainWindow(),
     },
     (target) => windows.openTarget(target),
   );

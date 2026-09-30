@@ -204,6 +204,7 @@ describe('the Electron host', () => {
     focused?: boolean; supported?: boolean; dock?: boolean; removeGroup?: (groupId: string) => void;
     history?: () => Promise<{ id: string; on(event: string, cb: () => void): unknown }[]>;
     focusedHolds?: (conversationId: string) => boolean;
+    focusApp?: () => void;
   } = {}) {
     const made: Made[] = [];
     const notes: Handlers[] = [];   // one per notification shown, in order: its listeners by event
@@ -222,6 +223,7 @@ describe('the Electron host', () => {
       BrowserWindow: { getFocusedWindow: () => (o.focused ? win : null), getAllWindows: () => [win] },
       ...(o.dock === false ? {} : { dock: { setBadge: (t: string) => void badges.push(t), bounce: (t?: string) => (bounces.push(t ?? ''), 1) } }),
       ...(o.focusedHolds ? { focusedHolds: o.focusedHolds } : {}),
+      ...(o.focusApp ? { focusApp: o.focusApp } : {}),
     };
     return { api, made, notes, badges, bounces, win };
   }
@@ -295,6 +297,24 @@ describe('the Electron host', () => {
     expect(e.win.show).toHaveBeenCalledTimes(1);
     expect(e.win.focus).toHaveBeenCalledTimes(1);
     expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it('the Test sample, clicked, brings the main window forward (focusApp), never the first window, which may be a session window', () => {
+    const focusApp = vi.fn();
+    const e = fakeElectron({ focusApp });
+    const onClick = vi.fn();
+    const host = electronNotificationHost(e.api, onClick, ids());
+    host.show(shown({ kind: 'alert', conversationId: '' }));
+    e.notes[0]!.click!();
+    expect(focusApp).toHaveBeenCalledTimes(1);
+    expect(e.win.show).not.toHaveBeenCalled();
+    expect(e.win.focus).not.toHaveBeenCalled();
+    expect(onClick).not.toHaveBeenCalled();
+    // A notification with a target still goes to its target, never to focusApp.
+    host.show(shown());
+    e.notes[1]!.click!();
+    expect(onClick).toHaveBeenCalledWith({ kind: 'session', conversationId: 'conv-1' });
+    expect(focusApp).toHaveBeenCalledTimes(1);
   });
 
   it('holds every notification until it is clicked or fails, however many (on macOS `close` never comes for a banner that times out)', () => {
