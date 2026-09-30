@@ -141,7 +141,10 @@ describe('dragging a row out', () => {
     // Over the content area, right of the sidebar: inside the shell's fill pane, never over the sidebar.
     expect(screen.getByTestId('shell-sidebar').contains(zone)).toBe(false);
     expect(zone.parentElement!.dataset.pane).toBe('fill');
-    expect(screen.getByTestId('tearoff-hint').textContent).toBe('Drop outside the window to open it on its own');
+    const hint = screen.getByTestId('tearoff-hint');
+    expect(hint.textContent).toBe('Drop outside the window to open it on its own');
+    // At the default 248 px sidebar the words wrap onto a second line rather than being cut.
+    expect(hint.outerHTML).not.toMatch(/truncate|whitespace-nowrap|text-ellipsis/);
     expect(row(ID).className).toContain('opacity-55');
 
     dt.dropEffect = 'move';   // taken somewhere in MuxCode

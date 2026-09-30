@@ -25,7 +25,7 @@ export function TearOffGhost() {
     <div
       aria-hidden
       data-tearoff-ghost={conversationId}
-      className="pointer-events-none fixed top-0 left-[-10000px] flex flex-col overflow-hidden rounded-[10px] border border-border-strong bg-surface text-text shadow-float"
+      className="pointer-events-none fixed top-0 left-[-10000px] z-[200] flex flex-col overflow-hidden rounded-[10px] border border-border-strong bg-surface text-text shadow-float"
       style={{ width: GHOST_WIDTH, height: GHOST_HEIGHT }}
     >
       <div className="flex h-[26px] shrink-0 items-center gap-1.5 border-b border-border bg-chrome px-2">
