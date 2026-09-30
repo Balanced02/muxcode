@@ -296,10 +296,33 @@ describe("a session window's page going", () => {
     expect(w.log).toEqual([`release ${win.owner} park (registry: session)`]);
     expect(w.m.registry.hostOwner('conv-1')).toBe(win.owner);
     // Until its page loads again, an event for it waits.
+    win.sent.length = 0;
     w.m.deliver(win, { type: 'window.navigate', hash: '#/s/conv-1/git' });
     expect(win.sent).toEqual([]);
     win.load();
     expect(win.sent).toEqual([{ type: 'window.navigate', hash: '#/s/conv-1/git' }]);
+  });
+
+  it('windows.changed reaches a page that was loading when it changed, once it has loaded, with the latest list only', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    w.session('conv-1').load();
+    w.session('conv-2').load();
+    await tick();
+    // Main's page reloads (a crash, or ⌘R in a dev build); its script pulls windows.list() before did-finish-load…
+    main.page('navigate');
+    main.sent.length = 0;
+    expect(w.m.binding.list().popped).toEqual(['conv-1', 'conv-2']);
+    // …and meanwhile both session windows close: the page must still hear it, or it keeps the sessions popped (their cards).
+    w.session('conv-1').close();
+    await tick();
+    w.session('conv-2').close();
+    await tick();
+    expect(main.sent).toEqual([]);
+    main.load();
+    expect(changed(main)).toEqual([{ type: 'windows.changed', popped: [], handover: [] }]);
   });
 
   it("saves a session window's frame 500 ms after it last moved, into its own record, never main's", () => {
@@ -1063,7 +1086,7 @@ describe('raising a window: only for an act of the owner', () => {
     await w.m.binding.showMain({ hash: '#/settings', action: 'missionControl' });
     expect(main.sent).toEqual([]);
     main.load();
-    expect(main.sent).toEqual([{ type: 'window.navigate', hash: '#/settings' }, { type: 'menu', action: 'missionControl' }]);
+    expect(main.sent.filter((e) => e.type !== 'windows.changed')).toEqual([{ type: 'window.navigate', hash: '#/settings' }, { type: 'menu', action: 'missionControl' }]);
   });
 
   it('a closed main window is made again (active) for an act of the owner; none once a quit is committed', () => {

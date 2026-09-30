@@ -301,14 +301,22 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const list = (): WindowsList => ({ popped: registry.popped(), handover: carries.waiting((id) => registry.hostOwner(id)) });
   const waiting = (conversationId: string): boolean => list().handover.includes(conversationId);
   let announcing = false;
-  /** windows.changed once per turn, with the whole list (the services add the parked terminals'); only to pages that have loaded. */
+  /**
+   * windows.changed once per turn, with the whole list (the services add the parked terminals'), to every window. A page that has not
+   * loaded (a reload, a crashed main window's fresh page, a new window) gets it once it has, the latest list only: a renderer pulls
+   * windows.list() while its script runs, before did-finish-load, so a change between that reply and the load would otherwise never
+   * reach it, and it would keep a session popped that is back (its card, and a carry it never takes over).
+   */
   const announce = (): void => {
     if (announcing) return;
     announcing = true;
     queueMicrotask(() => {
       announcing = false;
       const e: MuxEvent = { type: 'windows.changed', ...(deps.services()?.windowsList() ?? list()) };
-      for (const win of windows()) if (loaded.has(win.owner)) win.send(e);
+      for (const win of windows()) {
+        if (loaded.has(win.owner)) win.send(e);
+        else pending.set(win.owner, [...(pending.get(win.owner) ?? []).filter((q) => q.type !== 'windows.changed'), e]);
+      }
     });
   };
   registry.onChange(announce);

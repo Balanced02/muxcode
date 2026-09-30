@@ -4057,7 +4057,8 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   nothing took it) the window opens only when `pointerOutside(cursor, the calling window's bounds)`, else `{ opened: false }`. Then,
   synchronously and in this order: the carry is held (no `from`); the window is made (`show: 'active'`) and starts loading; the registry
   names it the session's host, so a `terminal.open` that resolves from here on lands with it (Parking); `services.parkTerminals(id)`;
-  its record is saved (its frame, `at` now); every loaded window hears `windows.changed` (once per turn, the whole list:
+  its record is saved (its frame, `at` now); every window hears `windows.changed` (once per turn, the whole list; a page still
+  loading once it has loaded, the latest list only:
   `services.windowsList()`). Placement (`sessionWindowBounds`): under the pointer for `at: 'cursor'`; else the session's own record; else
   cascaded from the main window, or from the calling window for `near: 'self'` (a new session beside the session window it was started
   in); the size is its own last, else the last session window's, else 1100×760.
@@ -4115,7 +4116,10 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   The fresh page takes over whatever waits for it at boot. At most `MAIN_RELOADS_MAX` (3) reloads in `MAIN_RELOAD_WINDOW_MS` (60 s): a
   main window that crashes more often is closed instead, and a Dock click makes a new one.
 - **Events for one window** (`deliver`) wait until its page has loaded (a window made a moment ago is empty) and are flushed in order
-  on its `did-finish-load`; a page that goes stops receiving until it loads again, and a window's queue dies with it. The main window's
+  on its `did-finish-load`; a page that goes stops receiving until it loads again, and a window's queue dies with it. The registry's
+  `windows.changed` waits the same way for a page that has not loaded, one at a time (a newer list replaces the one waiting): a renderer
+  pulls `windows.list()` while its script runs, before `did-finish-load`, so a session window that closes between that reply and the
+  load (a reloaded or crashed main window's page) would otherwise leave that page showing the session's card. The main window's
   loads, and only its, call `mainLoaded` (the startup notices).
 - **Raising a window is an act of the owner** (`focusHost`: `windows.focus`, and a popped session asked for again). The session's own
   window: restored if minimised, shown, focused; with a hash, `window.navigate` to it (without one it stays where it is). A session in
