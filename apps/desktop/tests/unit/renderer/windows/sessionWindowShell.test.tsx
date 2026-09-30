@@ -16,6 +16,7 @@ import { handleShortcutEvent, runShortcut } from '../../../../src/renderer/src/l
 import { readWindowMode, setWindowModeForTests, windowMode } from '../../../../src/renderer/src/lib/windowMode';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
+import { useEditorStore } from '../../../../src/renderer/src/state/editorStore';
 import { DISMISSED_ERRORS_KEY, useMissionStore } from '../../../../src/renderer/src/state/missionStore';
 import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
 import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
@@ -46,6 +47,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   resetSessionStore();
   useUiStore.getState().closeAllOverlays();
+  useEditorStore.setState({ byCwd: {}, closeAsk: undefined });
 });
 afterAll(() => {
   setWindowModeForTests(undefined);
@@ -292,6 +294,41 @@ describe('Move back from the keyboard and the menu', () => {
     useSessionStore.setState({ sessions: { [OWN]: { status: 'ready', conversation: summary.conversation } as never } });
     runMenuAction('toggleSessionWindow');
     expect(dock).toHaveBeenCalledWith(OWN, { show: true });
+  });
+
+  it("in a gone session's window nothing acts on it: no switcher, Interrupt or Rename, and Close Tab closes the window, not a hidden file", () => {
+    const interrupt = vi.spyOn(api.conversations, 'interrupt');
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    const summary = loaded.projects.summaries.find((s) => s.conversation.id === OWN)!;
+    const cwd = summary.conversation.cwd;
+    // Archived while out on its Files tab, with a file open (its unsaved edit is what kept the window open).
+    useUiStore.setState({ route: { name: 'session', conversationId: OWN, tab: 'files' } });
+    useEditorStore.setState({ byCwd: { [cwd]: { tabs: [{ path: 'src/berths.ts', status: 'ready', dirty: true, saving: false }], active: 'src/berths.ts' } }, closeAsk: undefined });
+    useSessionStore.setState({ sessions: { [OWN]: { status: 'ready', conversation: { ...summary.conversation, archived: true, archivedAt: 1 }, live: { phase: 'running' } } as never } });
+    useProjectsStore.setState({ summaries: useProjectsStore.getState().summaries.filter((s) => s.conversation.id !== OWN) });
+    runMenuAction('switchAccount');
+    expect(useUiStore.getState().switcher).toBeNull();
+    runShortcut('switcher');   // ⌘⇧A where the page has the key (the preview; the native menu's item is greyed)
+    expect(useUiStore.getState().switcher).toBeNull();
+    runMenuAction('interruptSession');
+    expect(interrupt).not.toHaveBeenCalled();
+    runMenuAction('renameSession');
+    expect(useUiStore.getState().renameRequest).toBeNull();
+    runMenuAction('closeTab');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState().closeAsk).toBeUndefined();
+    expect(useEditorStore.getState().byCwd[cwd]?.tabs).toHaveLength(1);
+    // Restored while the window stayed open: each acts on its session again.
+    useProjectsStore.setState(loaded.projects, true);
+    useSessionStore.setState({ sessions: { [OWN]: { status: 'ready', conversation: summary.conversation, live: { phase: 'running' } } as never } });
+    runMenuAction('switchAccount');
+    expect(useUiStore.getState().switcher).toEqual({ conversationId: OWN });
+    useUiStore.getState().closeSwitcher();
+    runMenuAction('renameSession');
+    expect(useUiStore.getState().renameRequest?.conversationId).toBe(OWN);
+    runMenuAction('closeTab');
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(useEditorStore.getState().closeAsk).toEqual({ cwd, path: 'src/berths.ts' });
   });
 
   it('a session window never toggles a sidebar or searches one, and the main window’s ⌘⇧O opens a window rather than moving one back', async () => {

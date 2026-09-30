@@ -1879,8 +1879,10 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   in Settings › Storage › Archived, where you can restore it.", **[Close window]** (primary) and **[Open Archived]** (ghost, opens
   Settings at Storage in the main window); for a deleted session "This session was deleted" and [Close window] only. Its title bar
   keeps the session's name and the "2 need you" pill but offers no **Move back** (nothing of it goes back), and neither does its palette:
-  ⌘⇧O does nothing there, and the Session and Window menus' **Move Back to Main Window** are greyed. Close Window (the button, ⌘⇧W or the
-  red button) is the way out. The main window's card for it offers [Show window] only (above).
+  ⌘⇧O does nothing there, and the Session and Window menus' **Move Back to Main Window** are greyed. Nothing else of the session acts
+  there either: Session › **Switch Account…** (⌘⇧A), **Interrupt** and **Rename…** are greyed, and ⌘W closes the window (asking about
+  its unsaved edits) rather than a file of the Files tab the card hides. Close Window (the button, ⌘W, ⌘⇧W or the red button) is the way
+  out. The main window's card for it offers [Show window] only (above).
 - **The window.** Its own macOS window, titled "<session> · <project>" (the Window menu, the Dock's window list and macOS Mission Control
   all name it so), at least **560 × 480** (the main column and its margins: two tile side by side on a 13-inch display). It opens where
   that session's window last was; a session that never had one opens 28 px right of and below the main window (a new session started
@@ -1941,7 +1943,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   window is on it already: it never toggles it off, as ⌘O in the main window does). Everything else (New Session, Close Tab, the panels,
   the palette, the theme, zoom, Switch Account…, Interrupt, Rename…) acts in the window you are in. **Window** lists Minimize, Zoom,
   **Main Window**, in a session window **Move Back to Main Window ⌘⇧O**, and Bring All to Front, then every MuxCode window by its title.
-  In the window of a session that is gone (archived or deleted while it was out) both Move Back items are greyed.
+  In the window of a session that is gone (archived or deleted while it was out) both Move Back items are greyed, and so are Switch
+  Account…, Interrupt and Rename….
   **Right-click the Dock icon** for every window by its title, then **Main Window**.
 
 ## 7. Motion & interaction

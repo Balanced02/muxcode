@@ -139,12 +139,19 @@ describe('application menu', () => {
     expect(items.find((i) => i.id === 'window:moveBack')?.enabled).toBe(false);
     expect(items.find((i) => i.id === 'window:main')?.enabled).toBeUndefined();
     expect(submenu(gone.top('File')).find((i) => i.role === 'close')?.enabled).toBeUndefined();
-    // Not gone (or gone: false), both are enabled.
+    // Nor is there a session to switch, interrupt or rename; Close Tab stays (it closes the window there, asking about its edits).
+    const sessionItems = (b: ReturnType<typeof build>) =>
+      ['switchAccount', 'interruptSession', 'renameSession'].map((id) => b.all.find((i) => i.id === id)?.enabled);
+    expect(sessionItems(gone)).toEqual([false, false, false]);
+    expect(gone.all.find((i) => i.id === 'closeTab')?.enabled).toBeUndefined();
+    // Not gone (or gone: false), all of them are enabled; the main window's never grey.
     for (const flag of [undefined, false]) {
       const out = build(false, true, 'session', flag);
       expect(submenu(out.top('Session'))[0]!.enabled).toBeUndefined();
       expect(submenu(out.top('window')).find((i) => i.id === 'window:moveBack')?.enabled).toBeUndefined();
+      expect(sessionItems(out)).toEqual([undefined, undefined, undefined]);
     }
+    expect(sessionItems(build(false, true, 'main', true))).toEqual([undefined, undefined, undefined]);
   });
 
   it('the Dock menu: Main Window (macOS lists the windows above it)', () => {

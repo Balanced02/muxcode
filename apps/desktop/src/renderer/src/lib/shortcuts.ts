@@ -16,7 +16,7 @@ import { goBack } from './back';
 import { mostRecentProjectId } from '../components/sidebar/sidebarModel';
 import { liveConversationId } from '../state/windowsStore';
 import { popOutSession } from './sessionCarry';
-import { sessionGone } from './sessionGone';
+import { ownSessionGone, sessionGone } from './sessionGone';
 import { moveBackToMain, showMainWindow } from './sessionWindows';
 import { sessionWindowId } from './windowMode';
 
@@ -169,10 +169,12 @@ export function toggleSessionWindow(): void {
 export function runDefaultShortcut(id: ShortcutId): void {
   const ui = useUiStore.getState();
   const tab = (t: SessionTab) => ui.setSessionTab(t);
-  // A session window has no sidebar to search; New project is the main window's (the native menu hands it over, and so does this).
+  // A session window has no sidebar to search; New project is the main window's (the native menu hands it over, and so does this). In
+  // the window of a session that is gone the account switcher does not open: there is no session to switch (its menu item is greyed).
   if (sessionWindowId() !== undefined) {
     if (id === 'search') return;
     if (id === 'newWorkspace') return void showMainWindow({ action: 'newProject' });
+    if (id === 'switcher' && !ui.switcher && ownSessionGone()) return;
   }
   switch (id) {
     case 'palette': return ui.togglePalette();

@@ -3537,7 +3537,7 @@ export interface AppMenuOptions { appName: string; dev: boolean /* Reload, Force
   openExternal(url: string): void;
   sessionWindows?: boolean;   // Session › Open in New Window usable in the main window (greyed without it)
   window?: MenuWindowKind;    // default main; 'session': Move Back to Main Window, Toggle Sidebar greyed
-  sessionGone?: boolean;      // a session window whose session is gone (archived or deleted while out): both Move Back items greyed
+  sessionGone?: boolean;      // a session window whose session is gone (archived or deleted while out): both Move Back items, Switch Account…, Interrupt and Rename… greyed
   showMainWindow(): void;     // Window › Main Window (made when closed, brought forward)
   moveBack(): void }          // Window › Move Back to Main Window (a session window only)
 export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOptions[];
@@ -3913,7 +3913,8 @@ and a turn after `browser-window-blur` (a switch between windows blurs one and f
 menu again). In a session window Session's first item reads **Move Back to Main Window** (enabled: main does it), and **Toggle
 Sidebar** is greyed. Both Move Back items are greyed (`sessionGone: true`) in the window of a session that is gone — archived or deleted
 while out, its page keeping the window open for unsaved edits (`WindowManager.menuSessionGone`): nothing of it goes back, and Close Window
-is the way out; the manager's `menuChanged` makes `syncMenuKind` rebuild the menu when that changes with no change of focus (`closeFor`,
+is the way out — and so are the Session menu's Switch Account…, Interrupt and Rename… (there is no session there to act on; its page
+ignores them too, §6); the manager's `menuChanged` makes `syncMenuKind` rebuild the menu when that changes with no change of focus (`closeFor`,
 `restored`), and its `moveBack` does nothing for a gone session. In the main window it is **Open in New Window** (`toggleSessionWindow`), greyed unless
 `buildAppMenuTemplate({ sessionWindows: true })`, which says the main window's page can hand its session over; `index.ts` passes
 `sessionWindows: !previewMock` (the preview mock has no windows to open), and the page pops out the session on screen (§6.2). Both draw ⌘⇧O with `registerAccelerator: false` (`MENU_DISPLAY_ONLY`,
@@ -7661,8 +7662,12 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   page that never loaded it), and its title bar keeps the name and `NeedYouPill` but no
   `MoveBackButton`: nothing of a gone session goes back (§5.10), so [Close window] is the way out (sample b-7). Its palette has no Move
   back either, since the session list no longer has the session (`buildCommands` gets no summary); ⌘⇧O does nothing
-  (`toggleSessionWindow` reads `sessionGone`), and the native menu greys Session › and Window › Move Back to Main Window
-  (`menuSessionGone`, §5.10). `#/settings/storage` is a Settings
+  (`toggleSessionWindow` reads `sessionGone`), and the native menu greys Session › and Window › Move Back to Main Window, and
+  Session › Switch Account…, Interrupt and Rename… (`menuSessionGone`, §5.10). The page acts on nothing of it either
+  (`lib/sessionGone.ts` `ownSessionGone()`): the menu actions' session (`lib/menuActions` `routeConversation`) is none, so Interrupt and
+  Rename do nothing and **Close Tab closes the window** (`window.close()`, which still asks about its unsaved edits) rather than the
+  Files tab's file the gone card hides; and the account switcher does not open (`runDefaultShortcut('switcher')`, ⌘⇧A where the page
+  has the key). `#/settings/storage` is a Settings
   section route (`SETTINGS_SECTIONS`), like `#/settings/computer-control`.
 - **The desktop tip** (`components/windows/DesktopTip.tsx`, DESIGN §6.20). `SessionWindowShell` mounts `DesktopTip` on its session and
   handoff routes, never in the gone state; the main window never mounts it. It is portalled to the body at `z-[45]` (over the session's

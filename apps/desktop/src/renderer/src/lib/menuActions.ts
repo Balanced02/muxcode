@@ -10,6 +10,7 @@ import { useSessionStore } from '../state/sessionStore';
 import { useUiStore } from '../state/uiStore';
 import { liveConversationId } from '../state/windowsStore';
 import { activeBrowserSurface } from './browserSurfaces';
+import { ownSessionGone } from './sessionGone';
 import { showMainWindow } from './sessionWindows';
 import { runShortcut, type ShortcutId } from './shortcuts';
 import { sessionWindowId } from './windowMode';
@@ -31,8 +32,13 @@ export const MENU_SHORTCUT: Readonly<Partial<Record<MenuAction, ShortcutId>>> = 
   toggleSessionWindow: 'sessionWindow',
 };
 
-/** The conversation on screen (session or handoff route), if any, and only when this window holds it (never a popped session's card). */
+/**
+ * The conversation on screen (session or handoff route), if any, and only when this window holds it (never a popped session's card). None
+ * in a session window whose session is gone (DESIGN §6.20 "Gone"): Interrupt and Rename do nothing there, and Close Tab closes the window
+ * (asking about its unsaved edits), since the gone card hides the Files tab whose file it would close.
+ */
 function routeConversation(): string | undefined {
+  if (ownSessionGone()) return undefined;
   return liveConversationId(useUiStore.getState().route);
 }
 
