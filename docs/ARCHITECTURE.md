@@ -3821,7 +3821,10 @@ walks `IPC_CHANNELS`):
   is opened (`windows.popOut`), raised (`windows.focus`, and asked for again), closed natively (`BrowserWindow.close()`, the red
   button's path), moved back (`windows.dock` with `show`), crashed (`forcefullyCrashRenderer`: the session is back with its toast), and
   closed after the main window was closed (a main window is made again, at the session), with a Dock click (`activate`) and a second
-  launch (`second-instance`) on the way; no window is ever focused, and the app under test is never in front.
+  launch (`second-instance`) on the way; no window is ever focused, and the app under test is never in front. Journey 28 (session
+  windows) samples the same way while it opens session windows from a row's menu and with ⌘-click, answers the desktop tip in one and
+  sees it go from the other (DESIGN §6.20), relaunches, types into the Files editor of a session window and of the main window
+  (`BrowserWindow.isDocumentEdited()`: each window's dot is its own), and reloads a session window's page (its dot goes with its edits).
 
 **Application menu** (`menu.ts`, macOS): **MuxCode** (About, Settings… ⌘,, Services, Hide ⌘H, Hide Others, Show All, Quit ⌘Q) ·
 **File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Tab ⌘W (`closeTab`: the Files tab's active file, else the window), Close
