@@ -44,7 +44,9 @@ describe('.mux-stage', () => {
   });
 
   it('stops the Agents views\' live loops (and the web monitor\'s loading bar) under reduced motion', () => {
-    expect(code).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.mux-live-pulse,\s*\.mux-ghost-breathe,\s*\.mux-web-loading\s*\{\s*animation-name: none;/);
+    expect(code).toMatch(/@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.mux-live-pulse,\s*\.mux-ghost-breathe,\s*\.mux-web-loading,\s*\.mux-return-pulse\s*\{\s*animation-name: none;/);
+    // A session back from its own window (DESIGN §6.20): its row's one-time fill runs once, and not at all under reduced motion.
+    expect(code).toMatch(/@utility mux-return-pulse \{\s*animation: mux-return-pulse 1\.6s ease-out 1;/);
     // The web monitor's loading bar holds still as a 40 % segment (the desk texture paints it that way).
     expect(code).toMatch(/\.mux-web-loading\s*\{\s*width: 40%;\s*transform: none;/);
   });

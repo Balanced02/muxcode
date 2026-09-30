@@ -5,15 +5,15 @@
 // exported for the Routines page's Runs tab, whose rows are the only place a routine's run session is listed.
 
 import {
-  Archive, Copy, FolderOpen, FolderPlus, FolderX, LayoutGrid, Pencil, Plus, RefreshCw, Search, Settings, SquareTerminal, Trash2, Users, X,
-  ArrowLeftRight, SlidersHorizontal, CalendarClock,
+  AppWindow, Archive, Copy, FolderOpen, FolderPlus, FolderX, LayoutGrid, Pencil, Plus, RefreshCw, Search, Settings, SquareTerminal, Trash2,
+  Users, X, ArrowLeftRight, SlidersHorizontal, CalendarClock,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Conversation, Project, RemoveConversationOptions, RemoveConversationResult, SessionSummary } from '@shared/models';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { plural } from '../../lib/format';
-import { routeConversationId } from '../../lib/router';
+import { formatRoute, routeConversationId } from '../../lib/router';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useRoutinesStore } from '../../state/routinesStore';
@@ -21,6 +21,10 @@ import { useAppStore, type NewNotice } from '../../state/appStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useTerminalStore } from '../../state/terminalStore';
 import { useUiStore } from '../../state/uiStore';
+import { useIsPopped, useWindowsStore } from '../../state/windowsStore';
+import { popOutBlocker, popOutSession } from '../../lib/sessionCarry';
+import { moveBackHere, showSessionWindow } from '../../lib/sessionWindows';
+import { AppWindowArrow, AppWindowArrowIn } from '../windows/windowIcons';
 import { ConfirmDialog } from '../home/ConfirmDialog';
 import {
   addDroppedFolders, cssEscape, isFileDrag, newSessionAnchorKey, openNewSessionFor, pickAndAddProject, removeProject,
@@ -70,6 +74,7 @@ export function Sidebar() {
   const routinesActive = useRoutinesStore((s) => s.routines.filter((r) => r.enabled).length);
   const route = useUiStore((s) => s.route);
   const navigate = useUiStore((s) => s.navigate);
+  const popped = useWindowsStore((s) => s.popped);
   const searchFocusRequest = useUiStore((s) => s.searchFocusRequest);
   const newSessionOpen = useUiStore((s) => !!s.newSession);
   // Highlight the row only while the popover hangs off it (not when it was opened from a group + or the project overview).
@@ -143,6 +148,8 @@ export function Sidebar() {
   };
 
   const openSession = (s: SessionSummary) => navigate({ name: 'session', conversationId: s.conversation.id, tab: 'chat' });
+  // ⌘-click (DESIGN §6.20): the session in a window of its own. A reason it cannot go is said, not tried (popOutSession).
+  const openInNewWindow = (s: SessionSummary) => void popOutSession(s.conversation.id);
 
   const newSession = () => {
     if (newSessionFromTop) return useUiStore.getState().closeNewSession();
@@ -351,6 +358,7 @@ export function Sidebar() {
                 filter={filters[g.project.id]}
                 selectedId={selectedId}
                 renamingId={renamingId}
+                popped={popped}
                 now={now}
                 onToggleCollapsed={() => toggleCollapsed(g.project.id)}
                 onToggleExpanded={() =>
@@ -360,6 +368,7 @@ export function Sidebar() {
                 onNewSession={() => openNewSessionFor(g.project.id, `group:${g.project.id}`)}
                 onProjectMenu={(point) => openMenu({ kind: 'project', project: g.project, point })}
                 onOpenSession={openSession}
+                onOpenInNewWindow={openInNewWindow}
                 onStartRename={(s) => setRenamingId(s.conversation.id)}
                 onFinishRename={(s, title) => void finishRename(s, title)}
                 onSessionMenu={(s, point) => openMenu({ kind: 'session', summary: s, point })}
@@ -492,13 +501,42 @@ export function Sidebar() {
 /**
  * The session row menu (DESIGN §0 R1). Also the Runs tab's row menu (DESIGN §6.11): a routine's run session is in no sidebar group, so
  * that row is the only place it can be renamed, archived or deleted from. The host owns rename and the two confirmations.
+ *
+ * It opens with the session's window (DESIGN §6.20, direction B: each item has a line of explanation): **Open in New Window** for a
+ * session this window holds (greyed, the line saying why, while it cannot move), or for a session out in a window of its own **Show
+ * Window** (raises it: an act of the owner, so macOS may switch desktop) and **Move Back to Main Window** (closes it the guarded way;
+ * the main window is where the owner already is, so nothing comes forward). Open in terminal for a session out opens its Terminal tab in
+ * its own window, the only place that tab is.
  */
 export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWorktree }: {
   conversation: Conversation; onRename(): void; onRemove(): void; onRemoveWorktree(): void;
 }) {
   const navigate = useUiStore((s) => s.navigate);
+  const popped = useIsPopped(conversation.id);
+  const blocked = popped ? undefined : popOutBlocker(conversation.id);
   return (
     <>
+      {popped ? (
+        <>
+          <DropdownMenuItem icon={AppWindow} description="Switches to the desktop it’s on" onSelect={() => void showSessionWindow(conversation.id)}>
+            Show Window
+          </DropdownMenuItem>
+          <DropdownMenuItem icon={AppWindowArrowIn} description="Closes its window. Nothing is lost." onSelect={() => void moveBackHere(conversation.id)}>
+            Move Back to Main Window
+          </DropdownMenuItem>
+        </>
+      ) : (
+        <DropdownMenuItem
+          icon={AppWindowArrow}
+          shortcut={shortcutGlyph('sessionWindow')}
+          description={blocked ?? 'Chat, files, terminals and browser go with it'}
+          disabled={!!blocked}
+          onSelect={() => void popOutSession(conversation.id)}
+        >
+          Open in New Window
+        </DropdownMenuItem>
+      )}
+      <DropdownMenuSeparator />
       <DropdownMenuItem icon={Pencil} shortcut="F2" onSelect={onRename}>
         Rename
       </DropdownMenuItem>
@@ -509,7 +547,13 @@ export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWor
       >
         Switch account…
       </DropdownMenuItem>
-      <DropdownMenuItem icon={SquareTerminal} onSelect={() => navigate({ name: 'session', conversationId: conversation.id, tab: 'terminal' })}>
+      <DropdownMenuItem
+        icon={SquareTerminal}
+        onSelect={() => {
+          if (popped) void showSessionWindow(conversation.id, formatRoute({ name: 'session', conversationId: conversation.id, tab: 'terminal' }));
+          else navigate({ name: 'session', conversationId: conversation.id, tab: 'terminal' });
+        }}
+      >
         Open in terminal
       </DropdownMenuItem>
       <DropdownMenuItem icon={Copy} onSelect={() => void copyResumeCommand(conversation.id)}>

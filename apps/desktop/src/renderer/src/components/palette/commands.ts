@@ -1,8 +1,13 @@
 // Command catalogue for the palette (DESIGN §6.6, A hDHZ0): ACCOUNTS / SESSION / PROJECTS / APP. Commands are built from a snapshot of
 // the stores (the session in the route, its project and account) and run against uiStore / the stores / api. Pure builder + a hook.
+//
+// Session windows (DESIGN §6.20): the main window's Session section offers "Open in new window" (⌘⇧O) for the session on screen. A
+// session window's palette is the reduced one: its session's commands (its account's too), "Move back to main window" and "Show main
+// window", the theme and text size, and a GO TO group — Settings, MuxCode Mission Control, Accounts, Routines — whose pages open in the
+// main window, which comes forward. No project commands: projects are the main window's.
 
 import {
-  AppWindowMac, ArrowLeftRight, CalendarClock, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
+  AppWindow, AppWindowMac, ArrowLeftRight, CalendarClock, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
   MessageSquarePlus, Minimize2, Moon, PencilLine, Settings, Shield, SquareTerminal, Sun, UserRoundPlus, Users, ZoomIn, ZoomOut,
   type LucideProps,
 } from 'lucide-react';
@@ -17,6 +22,8 @@ import { effortChoice, effortView, ultracodeView } from '../../lib/effort';
 import { plural, tildify } from '../../lib/format';
 import { modelLabel } from '../../lib/models';
 import { routeProjectId, type Route } from '../../lib/router';
+import { popOutSession } from '../../lib/sessionCarry';
+import { moveBackToMain, showMainWindow } from '../../lib/sessionWindows';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
@@ -27,6 +34,7 @@ import { useSessionStore } from '../../state/sessionStore';
 import { bestSwitchTarget, useSwitcherStore } from '../../state/switcherStore';
 import { selectRightPanelVisible, useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
+import { AppWindowArrow, AppWindowArrowIn } from '../windows/windowIcons';
 
 export interface PaletteCommand extends RankableCommand {
   icon: ComponentType<LucideProps>;
@@ -55,6 +63,10 @@ export interface PaletteContext {
   now?: number;
   /** Messages in the route's session (countMessages), when its transcript is loaded; the handoff command's meta. */
   messageCount?: number;
+  /** This page is a session window (DESIGN §6.20): the reduced palette. */
+  sessionWindow?: boolean;
+  /** Why the session on screen cannot move to a window of its own right now (lib/sessionCarry popOutBlocker). */
+  popOutBlocked?: string;
 }
 
 const ACTIVE_PHASES = new Set(['starting', 'running', 'requires_action', 'switching']);
@@ -205,6 +217,7 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
   const suggested = conversationId ? suggestAccount(c, currentId) : undefined;
   const project = c.project;
   const newSessionIn = (projectId?: string) => () => ui().openNewSession({ projectId: projectId ?? project?.id });
+  const sessionWindow = !!c.sessionWindow;
   const out: PaletteCommand[] = [];
 
   // ---- ACCOUNTS ----
@@ -230,7 +243,7 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       run: () => continueOnBestAccount(c, conversationId),
       runInNewSession: newSessionIn(summary?.conversation.projectId),
     });
-  } else {
+  } else if (!sessionWindow) {
     out.push({
       id: 'default-account',
       section: 'accounts',
@@ -242,16 +255,18 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       run: () => ui().openSwitcher(),
     });
   }
-  out.push({
-    id: 'add-account',
-    section: 'accounts',
-    label: 'Add Claude account',
-    keywords: ['connect', 'sign in', 'login'],
-    meta: 'OAuth',
-    icon: UserRoundPlus,
-    run: () => ui().openSignIn(),
-  });
-  if (c.accounts.length > 0) {
+  if (!sessionWindow) {
+    out.push({
+      id: 'add-account',
+      section: 'accounts',
+      label: 'Add Claude account',
+      keywords: ['connect', 'sign in', 'login'],
+      meta: 'OAuth',
+      icon: UserRoundPlus,
+      run: () => ui().openSignIn(),
+    });
+  }
+  if (c.accounts.length > 0 && !sessionWindow) {
     out.push({
       id: 'rename-alias',
       section: 'accounts',
@@ -357,10 +372,55 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
     }
     out.push(...effortCommands(summary, current));
     out.push(...permissionModeCommands(summary, !!useAppStore.getState().settings?.allowBypassPermissions, !!useAppStore.getState().settings?.bypassConfirmed));
+    if (!sessionWindow) {
+      const blocked = c.popOutBlocked;
+      out.push({
+        id: 'open-in-new-window',
+        section: 'session',
+        label: 'Open in new window',
+        keywords: ['pop out', 'window', 'desktop', 'space', 'separate', 'detach', 'tear off'],
+        meta: blocked ?? 'everything goes with it',
+        icon: AppWindowArrow,
+        shortcut: shortcutGlyph('sessionWindow'),
+        disabled: !!blocked,
+        run: blocked ? () => {} : () => void popOutSession(conversationId),
+      });
+    }
+  }
+  if (sessionWindow && conversationId) {
+    out.push({
+      id: 'move-back-to-main',
+      section: 'session',
+      label: 'Move back to main window',
+      keywords: ['dock', 'return', 'close window', 'main window'],
+      meta: 'closing this window does the same',
+      icon: AppWindowArrowIn,
+      shortcut: shortcutGlyph('sessionWindow'),
+      run: () => moveBackToMain(conversationId),
+    });
+    out.push({
+      id: 'show-main-window',
+      section: 'session',
+      label: 'Show main window',
+      keywords: ['main window', 'sidebar', 'other sessions'],
+      icon: AppWindow,
+      run: () => showMainWindow({}),
+    });
   }
 
-  // ---- PROJECTS ----
-  const ordered = [...c.projects].sort((a, b) => Number(a.id === project?.id) - Number(b.id === project?.id) || (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
+  if (sessionWindow) {
+    // ---- GO TO: the main window's pages, opened there (it comes forward) ----
+    const goTo = (id: string, label: string, hash: string, icon: PaletteCommand['icon'], keywords: string[], shortcut?: string): PaletteCommand =>
+      ({ id, section: 'goto', label, keywords, meta: 'main window', icon, ...(shortcut ? { shortcut } : {}), run: () => showMainWindow({ hash }) });
+    out.push(goTo('settings', 'Settings', '#/settings', Settings, ['preferences'], shortcutGlyph('settings')));
+    // "MuxCode" in front: never to be read as macOS Mission Control (⌃↑), which a session window's tip talks about (DESIGN §6.20).
+    out.push(goTo('mission-control', 'MuxCode Mission Control', '#/mission', LayoutGrid, ['board', 'overview', 'sessions', 'inbox'], shortcutGlyph('mission')));
+    out.push(goTo('accounts', 'Accounts', '#/accounts', Users, ['manage accounts', 'usage']));
+    out.push(goTo('routines', 'Routines', '#/routines', CalendarClock, ['schedule', 'scheduled tasks', 'cron', 'recurring']));
+  }
+
+  // ---- PROJECTS ---- (the main window's: a session window has none)
+  const ordered = sessionWindow ? [] : [...c.projects].sort((a, b) => Number(a.id === project?.id) - Number(b.id === project?.id) || (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0));
   for (const p of ordered) {
     out.push({
       id: `open-project:${p.id}`,
@@ -373,48 +433,50 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       runInNewSession: newSessionIn(p.id),
     });
   }
-  out.push({
-    id: 'new-project',
-    section: 'projects',
-    label: 'New project',
-    keywords: ['clone', 'create', 'workspace'],
-    icon: FolderPlus,
-    shortcut: shortcutGlyph('newWorkspace'),
-    run: () => ui().setNewWorkspaceOpen(true),
-  });
-  out.push({
-    id: 'add-project',
-    section: 'projects',
-    label: 'Add project…',
-    keywords: ['open folder', 'repository', 'workspace'],
-    icon: FolderSearch,
-    run: async () => {
-      try {
-        const path = await api.app.pickDirectory();
-        if (!path) return;
-        const added = await api.projects.add(path);
-        const store = useProjectsStore.getState();
-        if (!store.projects.some((p) => p.id === added.id)) store.applyProjects([...store.projects, added]);
-        ui().navigate({ name: 'workspace', projectId: added.id });
-      } catch (err) {
-        notifyError("Couldn't add the project")(err);
-      }
-    },
-  });
-  out.push({
-    id: 'mission-control',
-    section: 'projects',
-    label: 'Mission Control',
-    keywords: ['board', 'overview', 'sessions'],
-    icon: LayoutGrid,
-    shortcut: shortcutGlyph('mission'),
-    run: () => ui().navigate({ name: 'mission' }),
-  });
+  if (!sessionWindow) {
+    out.push({
+      id: 'new-project',
+      section: 'projects',
+      label: 'New project',
+      keywords: ['clone', 'create', 'workspace'],
+      icon: FolderPlus,
+      shortcut: shortcutGlyph('newWorkspace'),
+      run: () => ui().setNewWorkspaceOpen(true),
+    });
+    out.push({
+      id: 'add-project',
+      section: 'projects',
+      label: 'Add project…',
+      keywords: ['open folder', 'repository', 'workspace'],
+      icon: FolderSearch,
+      run: async () => {
+        try {
+          const path = await api.app.pickDirectory();
+          if (!path) return;
+          const added = await api.projects.add(path);
+          const store = useProjectsStore.getState();
+          if (!store.projects.some((p) => p.id === added.id)) store.applyProjects([...store.projects, added]);
+          ui().navigate({ name: 'workspace', projectId: added.id });
+        } catch (err) {
+          notifyError("Couldn't add the project")(err);
+        }
+      },
+    });
+    out.push({
+      id: 'mission-control',
+      section: 'projects',
+      label: 'Mission Control',
+      keywords: ['board', 'overview', 'sessions'],
+      icon: LayoutGrid,
+      shortcut: shortcutGlyph('mission'),
+      run: () => ui().navigate({ name: 'mission' }),
+    });
 
-  // ---- APP ----
-  out.push({ id: 'accounts', section: 'app', label: 'Accounts', keywords: ['manage accounts', 'usage'], icon: Users, run: () => ui().navigate({ name: 'accounts' }) });
-  out.push({ id: 'routines', section: 'app', label: 'Routines', keywords: ['schedule', 'scheduled tasks', 'cron', 'recurring'], icon: CalendarClock, run: () => ui().navigate({ name: 'routines' }) });
-  out.push({ id: 'settings', section: 'app', label: 'Settings', keywords: ['preferences'], icon: Settings, shortcut: shortcutGlyph('settings'), run: () => ui().navigate({ name: 'settings' }) });
+    // ---- APP ----
+    out.push({ id: 'accounts', section: 'app', label: 'Accounts', keywords: ['manage accounts', 'usage'], icon: Users, run: () => ui().navigate({ name: 'accounts' }) });
+    out.push({ id: 'routines', section: 'app', label: 'Routines', keywords: ['schedule', 'scheduled tasks', 'cron', 'recurring'], icon: CalendarClock, run: () => ui().navigate({ name: 'routines' }) });
+    out.push({ id: 'settings', section: 'app', label: 'Settings', keywords: ['preferences'], icon: Settings, shortcut: shortcutGlyph('settings'), run: () => ui().navigate({ name: 'settings' }) });
+  }
   out.push({
     id: 'toggle-theme',
     section: 'app',

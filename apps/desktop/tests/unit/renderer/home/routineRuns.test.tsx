@@ -232,8 +232,10 @@ describe('Runs tab', () => {
 
 describe("Runs row menu (the sidebar row's, DESIGN §0 R1: a routine's run session is in no sidebar group)", () => {
   const RUNS: Route = { name: 'routines', tab: 'runs' };
+  // Each item's label, without its shortcut or its line of explanation (DESIGN §6.20: Open in New Window has one).
   const menuLabels = (menu: HTMLElement) =>
-    within(menu).getAllByRole('menuitem').map((el) => el.textContent?.replace(/F2|⌘⇧A/g, '').trim());
+    within(menu).getAllByRole('menuitem').map((el) =>
+      el.textContent?.replace(el.querySelector('[data-menu-description]')?.textContent ?? '', '').replace(/F2|⌘⇧A|⌘⇧O/g, '').trim());
   const sessionRow = () => rows('Earlier').find((r) => r.getAttribute('data-state') === 'idle')!;
   const pick = async (row: HTMLElement, item: RegExp | string) => {
     fireEvent.click(moreFor(row));
@@ -258,7 +260,9 @@ describe("Runs row menu (the sidebar row's, DESIGN §0 R1: a routine's run sessi
 
     fireEvent.click(more);
     let menu = await screen.findByRole('menu', { name: 'Session actions' });
-    expect(menuLabels(menu)).toEqual(['Rename', 'Switch account…', 'Open in terminal', 'Copy resume command', 'Archive', 'Delete session and transcripts…']);
+    expect(menuLabels(menu)).toEqual([
+      'Open in New Window', 'Rename', 'Switch account…', 'Open in terminal', 'Copy resume command', 'Archive', 'Delete session and transcripts…',
+    ]);
     expect(more.getAttribute('aria-expanded')).toBe('true');
     expect(more.className).toContain('opacity-100');
     fireEvent.keyDown(menu, { key: 'Escape' });
@@ -267,7 +271,7 @@ describe("Runs row menu (the sidebar row's, DESIGN §0 R1: a routine's run sessi
 
     fireEvent.contextMenu(idle!, { clientX: 120, clientY: 140 });
     menu = await screen.findByRole('menu', { name: 'Session actions' });
-    expect(menuLabels(menu)).toHaveLength(6);
+    expect(menuLabels(menu)).toHaveLength(7);
     fireEvent.keyDown(menu, { key: 'Escape' });
     await act(tick);
 

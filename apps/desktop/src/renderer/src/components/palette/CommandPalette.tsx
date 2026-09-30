@@ -5,6 +5,8 @@
 import { Search } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { errorMessage } from '../../lib/api';
+import { popOutBlocker } from '../../lib/sessionCarry';
+import { isSessionWindow } from '../../lib/windowMode';
 import { cn } from '../../lib/cn';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
@@ -50,7 +52,11 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
     const projectId = paletteProjectId(route, summary, selectedProjectId);
     const project = projects.find((p) => p.id === projectId);
     const messageCount = session?.status === 'ready' ? countMessages(session.items, session.earlier) : undefined;
-    const commands = buildCommands({ route, summary, project, projects, accounts, usage, home, theme, uiScale, messageCount });
+    const commands = buildCommands({
+      route, summary, project, projects, accounts, usage, home, theme, uiScale, messageCount,
+      sessionWindow: isSessionWindow(),
+      ...(conversationId ? { popOutBlocked: popOutBlocker(conversationId) } : {}),
+    });
     const account = accounts.find((a) => a.id === sessionAccountId(summary));
     const chip = summary
       ? { title: summary.conversation.title, alias: account?.alias, color: account?.color }

@@ -563,10 +563,23 @@
   animation: mux-web-loading 1.2s ease-in-out infinite;
 }
 
+/* A session back from its own window (DESIGN §6.20): its sidebar row fills once with primary at 40 % and fades out. Once, never a
+ * loop; reduced motion shows no fill at all (the row's "Back from its window" line still says it). */
+@keyframes mux-return-pulse {
+  0% { background-color: transparent; }
+  20% { background-color: color-mix(in srgb, var(--mux-primary) 40%, transparent); }
+  100% { background-color: transparent; }
+}
+
+@utility mux-return-pulse {
+  animation: mux-return-pulse 1.6s ease-out 1;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mux-live-pulse,
   .mux-ghost-breathe,
-  .mux-web-loading {
+  .mux-web-loading,
+  .mux-return-pulse {
     animation-name: none;
   }
   .mux-web-loading {

@@ -57,6 +57,8 @@ describe('index.ts wires the session windows (§5.10)', () => {
   it('builds the menu for the focused window’s kind, routes every action through the window manager, and gives the Dock Main Window', () => {
     const menu = block('function installMenu(): void {');
     expect(menu).toMatch(/window: menuKind,/);
+    // Session › Open in New Window is on (the page pops its session out), except in the preview mock, which has no windows to open.
+    expect(menu).toMatch(/sessionWindows: !previewMock,/);
     expect(menu).toMatch(/send: \(action: MenuAction\) => windows\.runMenuAction\(action, focusedOwner\(\)\),/);
     expect(menu).toMatch(/showMainWindow: \(\) => void windows\.showMainWindow\(\),/);
     expect(menu).toMatch(/moveBack: \(\) => windows\.moveBack\(focusedOwner\(\)\),/);

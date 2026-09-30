@@ -24,7 +24,7 @@ import { useSessionStore } from '../state/sessionStore';
 import { useTerminalStore } from '../state/terminalStore';
 import { useUiStore } from '../state/uiStore';
 import { hostsHere, useWindowsStore } from '../state/windowsStore';
-import { api, errorMessage } from './api';
+import { api, errorMessage, hasBridge, isMock } from './api';
 import { formatRoute, parseHash, routeConversationId } from './router';
 import { isSessionWindow } from './windowMode';
 import { askSaveFirst } from '../components/windows/SaveFirstDialog';
@@ -45,8 +45,17 @@ function titleOf(conversationId: string): string {
   return useProjectsStore.getState().summaries.find((s) => s.conversation.id === conversationId)?.conversation.title.trim() || 'this session';
 }
 
-/** Why the session cannot move to another window right now, or undefined. */
-export function popOutBlocker(conversationId: string): string | undefined {
+/** The Electron preview mock (MUXCODE_PREVIEW_MOCK): the page talks to the mock although it runs in Electron. */
+export const IN_PREVIEW_MOCK = hasBridge && isMock;
+
+/**
+ * Why the session cannot move to another window right now, or undefined. Every way to pop a session out (the row's menu, ⌘-click, the
+ * palette, ⌘⇧O, the title-bar button, a drag) asks this first and says why instead of trying.
+ */
+export function popOutBlocker(conversationId: string, preview = IN_PREVIEW_MOCK): string | undefined {
+  // The Electron preview mock has one window and a mock backend: there is no main process to open another. A plain browser's mock opens a
+  // tab of its own instead (mock/windowsMock.ts), which is enough to see a session window's layout.
+  if (preview) return 'Not available in the preview';
   const d = useHandoffStore.getState().draft;
   // A handoff that is submitting or regenerating runs in this window: moving the session would leave it with nowhere to land.
   if (d?.conversationId === conversationId && (d.regenerating || d.submit === 'submitting')) return 'Wait for the handoff to finish';

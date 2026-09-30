@@ -23,6 +23,8 @@ export interface ProjectGroupProps {
   filter: string | undefined;
   selectedId?: string;
   renamingId?: string;
+  /** Sessions out in windows of their own (DESIGN §6.20): their rows say so. */
+  popped?: readonly string[];
   now: number;
   onToggleCollapsed(): void;
   onToggleExpanded(): void;
@@ -31,15 +33,17 @@ export interface ProjectGroupProps {
   onNewSession(): void;
   onProjectMenu(point: MenuPoint): void;
   onOpenSession(s: SessionSummary): void;
+  /** ⌘-click on a row: the session in a window of its own. */
+  onOpenInNewWindow?(s: SessionSummary): void;
   onStartRename(s: SessionSummary): void;
   onFinishRename(s: SessionSummary, title: string | undefined): void;
   onSessionMenu(s: SessionSummary, point: MenuPoint): void;
 }
 
 export function ProjectGroup({
-  group, accounts, collapsed, searching, expanded, sort, filter, selectedId, renamingId, now,
-  onToggleCollapsed, onToggleExpanded, onSortChange, onFilterChange, onNewSession, onProjectMenu, onOpenSession, onStartRename,
-  onFinishRename, onSessionMenu,
+  group, accounts, collapsed, searching, expanded, sort, filter, selectedId, renamingId, popped, now,
+  onToggleCollapsed, onToggleExpanded, onSortChange, onFilterChange, onNewSession, onProjectMenu, onOpenSession, onOpenInNewWindow,
+  onStartRename, onFinishRename, onSessionMenu,
 }: ProjectGroupProps) {
   const { project, sessions } = group;
   const open = !collapsed || searching;
@@ -162,8 +166,10 @@ export function ProjectGroup({
                     account={accounts.find((a) => a.id === s.accountId)}
                     selected={s.conversation.id === selectedId}
                     renaming={s.conversation.id === renamingId}
+                    popped={!!popped?.includes(s.conversation.id)}
                     now={now}
                     onOpen={() => onOpenSession(s)}
+                    onOpenInNewWindow={onOpenInNewWindow ? () => onOpenInNewWindow(s) : undefined}
                     onStartRename={() => onStartRename(s)}
                     onFinishRename={(title) => onFinishRename(s, title)}
                     onMenu={(point) => onSessionMenu(s, point)}

@@ -28,6 +28,7 @@ import { GalleryView } from './components/ui/gallery/GalleryView';
 import { EmptyState, Skeleton } from './components/ui/Surfaces';
 import { Toaster } from './components/ui/Toaster';
 import { TooltipProvider } from './components/ui/Tooltip';
+import { PopOutButton } from './components/windows/PopOutButton';
 import { PoppedPlaceholder } from './components/windows/PoppedPlaceholder';
 import { SaveFirstDialog } from './components/windows/SaveFirstDialog';
 import { SessionWindowShell } from './components/windows/SessionWindowShell';
@@ -159,13 +160,17 @@ function RouteView({ route }: { route: Route }) {
       );
     case 'session':
       return (
-        <AppShell sidebar={<Sidebar />} rightPanel={<RightPanel key={route.conversationId} conversationId={route.conversationId} />}>
+        <AppShell
+          sidebar={<Sidebar />}
+          rightPanel={<RightPanel key={route.conversationId} conversationId={route.conversationId} />}
+          titleRight={<PopOutButton conversationId={route.conversationId} />}
+        >
           <SessionView key={route.conversationId} conversationId={route.conversationId} tab={route.tab} />
         </AppShell>
       );
     case 'handoff':
       return (
-        <AppShell>
+        <AppShell titleRight={<PopOutButton conversationId={route.conversationId} />}>
           <HandoffView key={`${route.conversationId}:${route.toAccountId}`} conversationId={route.conversationId} toAccountId={route.toAccountId} />
         </AppShell>
       );

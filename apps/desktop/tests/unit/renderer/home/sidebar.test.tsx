@@ -186,8 +186,12 @@ describe('groups and navigation', () => {
     render(<Sidebar />);
     fireEvent.contextMenu(row('conv-carer-home')!, { clientX: 100, clientY: 100 });
     const menu = await screen.findByRole('menu', { name: 'Session actions' });
-    const labels = within(menu).getAllByRole('menuitem').map((el) => el.textContent?.replace(/F2|⌘⇧A/g, '').trim());
-    expect(labels).toEqual(['Rename', 'Switch account…', 'Open in terminal', 'Copy resume command', 'Archive', 'Delete session and transcripts…']);
+    const labels = within(menu).getAllByRole('menuitem').map((el) =>
+      el.textContent?.replace(el.querySelector('[data-menu-description]')?.textContent ?? '', '').replace(/F2|⌘⇧A|⌘⇧O/g, '').trim());
+    // Open in New Window first (DESIGN §6.20; its tests are in windows/popOutTriggers), then the R1 actions.
+    expect(labels).toEqual([
+      'Open in New Window', 'Rename', 'Switch account…', 'Open in terminal', 'Copy resume command', 'Archive', 'Delete session and transcripts…',
+    ]);
     fireEvent.click(within(menu).getByRole('menuitem', { name: /Copy resume command/ }));
     await act(tick);
     expect(command).toHaveBeenCalledWith('conv-carer-home');

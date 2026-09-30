@@ -545,6 +545,8 @@ function installMenu(): void {
     appName: 'MuxCode',
     dev: DEV,
     window: menuKind,
+    // Session › Open in New Window: the main window's page pops its session out (DESIGN §6.20). The preview mock has no windows to open.
+    sessionWindows: !previewMock,
     send: (action: MenuAction) => windows.runMenuAction(action, focusedOwner()),
     showMainWindow: () => void windows.showMainWindow(),
     moveBack: () => windows.moveBack(focusedOwner()),

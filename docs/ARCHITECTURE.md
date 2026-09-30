@@ -3839,8 +3839,8 @@ cannot change, so `index.ts` rebuilds the menu (`syncMenuKind`) when `browser-wi
 and a turn after `browser-window-blur` (a switch between windows blurs one and focuses the other; with nothing focused it is main's
 menu again). In a session window Session's first item reads **Move Back to Main Window** (always enabled: main does it), and **Toggle
 Sidebar** is greyed. In the main window it is **Open in New Window** (`toggleSessionWindow`), greyed unless
-`buildAppMenuTemplate({ sessionWindows: true })`, which says the main window's page can hand its session over; `index.ts` does not pass
-it yet, because the renderer does nothing with the action yet. Both draw ⌘⇧O with `registerAccelerator: false` (`MENU_DISPLAY_ONLY`,
+`buildAppMenuTemplate({ sessionWindows: true })`, which says the main window's page can hand its session over; `index.ts` passes
+`sessionWindows: !previewMock` (the preview mock has no windows to open), and the page pops out the session on screen (§6.2). Both draw ⌘⇧O with `registerAccelerator: false` (`MENU_DISPLAY_ONLY`,
 §4): the page owns the key, so the Files editor keeps Go to Symbol. **The Dock's menu** (`buildDockMenuTemplate`, set once at ready with
 `app.dock.setMenu`): macOS lists the windows by title, then **Main Window** (`showMainWindow`: made when closed, brought forward). It is
 invisible until the icon is right-clicked, so unlike the badge and the bounce the E2E harness needs no stub for it.
@@ -7552,8 +7552,10 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   overwrites: drafts and commit messages are joined by a blank line (equal text is not doubled), chips merged by path, the handoff draft
   restored (`handoffStore.restore`: `open` then keeps it and asks for no preview) unless another session's handoff is open here, the
   open files opened; the docks follow in a window showing the session, and the main window showing its card navigates (replace) to the
-  carried route. `popOutSession(id, o?)` (the main window's pop-out; its triggers come with the ways to pop a session out): refused with
-  "Wait for the handoff to finish" while the session's handoff submits or regenerates (`popOutBlocker`); sends the fitted carry and its
+  carried route. `popOutSession(id, o?)` (the main window's pop-out; every trigger below runs it): refused with "Not available in the
+  preview" in the Electron preview mock (`IN_PREVIEW_MOCK`: the bridge is there but the page runs on the mock) and with "Wait for the
+  handoff to finish" while the session's handoff submits or regenerates (`popOutBlocker(id, preview?)`, which every trigger shows before
+  trying); sends the fitted carry and its
   route with `windows.popOut`; on `{ opened: true }` forgets the terminals and clears what went (a draft typed since stays; the folder's
   commit message stays while another session this window holds shares the folder; the handoff draft closes). `startCarryStash(id)` (a
   session window, started only after its boot takeover so it never replaces the carry it has not taken): `windows.stash` at once after a
@@ -7580,9 +7582,27 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   run npm test", "Asked a question · 11m", "Has a plan ready", "Hit a usage limit", "Stopped with an error"), account monogram, and where
   it is ("Main window" / "Own window"); choosing one calls `showSessionWindow(id)`. Hidden when nothing needs the owner.
 - **⌘⇧O** is the page's (`SHORTCUTS.sessionWindow`, in `EDITOR_OWNED_SHORTCUTS`, not in `MENU_OWNED_SHORTCUTS`): inside the Files
-  editor Monaco keeps it (Go to Symbol). `toggleSessionWindow()` moves a session window's session back (`moveBackToMain`); the main
-  window's half comes with the ways to pop a session out. `MENU_SHORTCUT.toggleSessionWindow = 'sessionWindow'`, so Session › Move Back
-  and `runMenuAction('toggleSessionWindow')` run the same path. In a session window ⌘F does nothing (no sidebar), ⌘N and Add Project…
+  editor Monaco keeps it (Go to Symbol). `toggleSessionWindow()` moves a session window's session back (`moveBackToMain`); in the main
+  window it pops out `liveConversationId(route)` (`popOutSession`), so on a popped session's card it does nothing (no key in the main
+  window raises or closes another window). `MENU_SHORTCUT.toggleSessionWindow = 'sessionWindow'`, so Session › Open in New Window / Move
+  Back and `runMenuAction('toggleSessionWindow')` run the same path.
+- **The ways to pop a session out** (the main window; each runs `popOutSession`, and each shows `popOutBlocker` instead of trying):
+  - `SessionMenuItems` (the sidebar row's and the Runs row's menu) opens with **Open in New Window** (`AppWindowArrow`, ⌘⇧O, greyed with
+    the blocker as its line), or for a popped session **Show Window** (`showSessionWindow`) and **Move Back to Main Window**
+    (`moveBackHere`: `windows.dock(id)` without `show`), then a separator; **Open in terminal** on a popped session is
+    `showSessionWindow(id, '#/s/<id>/terminal')`. `DropdownMenuItem` gains `description` (a second line, the item's
+    `aria-describedby`).
+  - `SessionRow`: `isNewWindowClick(e)` (⌘ alone, primary button) calls `onOpenInNewWindow` for a session this window holds; on a
+    popped row a ⌘-click is a click (its card). `popped` (from `windowsStore.popped`) adds the second line, `OwnWindowBadge` and
+    `SESSION_MARK_LABEL[mark]`, and "In its own window" in the row's label. `useBackFromWindow(id)` is true for `RETURN_PULSE_MS`
+    (2400) after the id leaves `popped` while the row is mounted (never at boot): "↩ Back from its window" and `mux-return-pulse` (one
+    1.6 s primary-40 % fill; `animation-name: none` under reduced motion).
+  - `PopOutButton` (`components/windows/PopOutButton.tsx`) is main's `titleRight` on the session and handoff routes it holds (a popped
+    session's card has none): `aria-disabled` with the blocker in its tooltip and label while it cannot move.
+  - The palette (`buildCommands`, `PaletteContext.sessionWindow` and `popOutBlocked`): main's Session section has `open-in-new-window`.
+    A session window's palette is reduced: the session's account commands, its Session commands plus `move-back-to-main` and
+    `show-main-window`, theme and text size, and the `goto` section (`PaletteSectionId`, titled "Go to"): Settings, MuxCode Mission
+    Control, Accounts, Routines, each `showMainWindow({ hash })`; no projects, New project, Add project, Add account or alias rename. In a session window ⌘F does nothing (no sidebar), ⌘N and Add Project…
   go to the main window (`showMainWindow({ action })`), and so does anything else that opens New project (`uiStore.setNewWorkspaceOpen(true)`,
   the palette's "New project": the dialog is not mounted there), and Toggle Sidebar does nothing.
 

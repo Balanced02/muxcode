@@ -14,6 +14,8 @@ import { useProjectsStore } from '../state/projectsStore';
 import { BACK_ROUTES, selectAnyOverlayOpen, selectRightPanelVisible, useUiStore } from '../state/uiStore';
 import { goBack } from './back';
 import { mostRecentProjectId } from '../components/sidebar/sidebarModel';
+import { liveConversationId } from '../state/windowsStore';
+import { popOutSession } from './sessionCarry';
 import { moveBackToMain, showMainWindow } from './sessionWindows';
 import { sessionWindowId } from './windowMode';
 
@@ -70,8 +72,9 @@ export const SHORTCUTS: Readonly<Record<ShortcutId, ShortcutSpec>> = {
   tabTerminal: spec('tabTerminal', '5', 'Digit5', '⌘5', 'Terminal'),
   tabAgents: spec('tabAgents', '6', 'Digit6', '⌘6', 'Agents'),
   tabBrowser: spec('tabBrowser', '7', 'Digit7', '⌘7', 'Browser'),
-  // Session windows (DESIGN §6.20): in a session window, Move back to main window. The page owns the key, not the native menu, so the
-  // Files editor keeps ⌘⇧O for Go to Symbol while it has the focus (EDITOR_OWNED_SHORTCUTS; the menu item only shows the glyph).
+  // Session windows (DESIGN §6.20): in the main window, Open in new window; in a session window, Move back to main window. The page owns
+  // the key, not the native menu, so the Files editor keeps ⌘⇧O for Go to Symbol while it has the focus (EDITOR_OWNED_SHORTCUTS; the menu
+  // item only shows the glyph).
   sessionWindow: spec('sessionWindow', 'o', 'KeyO', '⌘⇧O', 'Open in new window', true),
   // Zoom cannot use spec(): each combo answers to more than one character and more than one physical key. On a US layout ⌘+ is
   // literally ⌘⇧=, so `anyShift` is what makes both ⌘= and ⌘⇧= mean "zoom in"; the numpad is a second physical key again.
@@ -145,13 +148,16 @@ export function useShortcut(id: ShortcutId, handler: Handler, enabled = true): v
 }
 
 /**
- * ⌘⇧O and Session › Open in New Window / Move Back to Main Window (DESIGN §6.20): a session window moves its session back to the main
- * window, which comes forward at it. The main window's half (open the session on screen in a new window) comes with the ways to pop a
- * session out.
+ * ⌘⇧O and Session › Open in New Window / Move Back to Main Window (DESIGN §6.20). A session window moves its session back to the main
+ * window, which comes forward at it. The main window opens the session on screen in a window of its own (asking first about unsaved
+ * edits, like every way to pop a session out) — only a session it holds: on a popped session's card the key does nothing, as ⌘1–7 do
+ * nothing there, so no key pressed in the main window ever raises a window on another desktop.
  */
 export function toggleSessionWindow(): void {
   const own = sessionWindowId();
-  if (own !== undefined) void moveBackToMain(own);
+  if (own !== undefined) return void moveBackToMain(own);
+  const id = liveConversationId(useUiStore.getState().route);
+  if (id !== undefined) void popOutSession(id);
 }
 
 /** Default global actions (uiStore). */

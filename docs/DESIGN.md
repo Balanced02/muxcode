@@ -14,7 +14,9 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
 - **Title bar:** no workspace/branch selector in the middle, and no "Connected" status. It's a quiet 40 px drag region with:
   - left: traffic lights and a sidebar toggle;
   - centre: the current session title and project name in text-3 (e.g. `Carer home layout pass · Harbor`), or nothing;
-  - right: a right-panel toggle and the ⌘K pill.
+  - right: a right-panel toggle and the ⌘K pill. On a session's route (and its handoff) the main window adds the **pop-out button** left
+    of the toggle: the window-with-an-arrow-leaving glyph, tooltip "Open in new window ⌘⇧O"; greyed, its tooltip saying why, while the
+    session cannot move (§6.20). A session window has its own title bar (§6.20).
 - **The UI says "Project", not "Workspace":** "New project", "Add project…", "Project default". The code type stays `Project`.
 - **Sidebar** (see the reference below), top to bottom:
   1. A **New session** row (`+` icon, "New session", ⌘⇧N; it opens the New session popover for the current project) and a **Search** row (⌘F).
@@ -25,6 +27,11 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
      - Title: 13 px, text when selected, text-2 otherwise, truncated with an ellipsis.
      - On the right, a small account monogram badge. Relative time replaces the badge on hover.
      - Selected row: `chrome-selected` fill (`surface-3` in dark), radius 8.
+     - **A session in its own window** (§6.20) keeps its row and its mark, and gains a second line under the title: the **In its own
+       window** badge (the window glyph and words, primary-text on primary-soft with a primary ring, 18 px) and its status in words in
+       text-3 ("Awaiting you", "Running", "Idle"). A click shows its card in the main window; ⌘-click on any other row opens that session
+       in a new window. A session that has just come back says "↩ Back from its window" on that line for 2.4 s, and its row fills once
+       with primary at 40 % and fades (1.6 s; no fill under reduced motion).
      - Groups show 8 sessions and then "Show N more".
   4. An **"Add project…"** row at the end of the list (also: drop a folder onto the sidebar).
   5. **Footer:** Accounts, Routines (§6.11), Mission Control ⌘O, Settings ⌘,.
@@ -32,7 +39,11 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
   - Generated automatically: the CLI's `ai-title` for the session; before that exists, the first prompt trimmed to one line.
   - Renamable: double-click the title (sidebar row or session header), or choose Rename in the row's context menu. Enter saves; Esc cancels.
   - A user rename becomes a custom title that auto-titles never overwrite. It's persisted in MuxCode, and also written to the session through the CLI's `rename_session` control request when the session is live.
-  - Context menu on a session row: Rename, Switch account… (⌘⇧A), Open in terminal, Copy resume command, Archive, Remove worktree… (only for a worktree MuxCode created), Delete session and transcripts… (destructive: the record, what Claude keeps for the session on disk — transcripts, the subagent files beside them and the `file-history/` copies of the owner's own source files — and an app-created worktree). The Routines page's Runs rows have the same menu (§6.11).
+  - Context menu on a session row: first the session's window (§6.20), each item with a line of explanation in 12 px text-3 under its
+    label — **Open in New Window** ⌘⇧O "Chat, files, terminals and browser go with it" (greyed, the line saying why, while it cannot
+    move), or for a session in its own window **Show Window** "Switches to the desktop it's on" and **Move Back to Main Window** "Closes
+    its window. Nothing is lost." — then a separator, then Rename, Switch account… (⌘⇧A), Open in terminal (for a session in its own
+    window: its Terminal tab there), Copy resume command, Archive, Remove worktree… (only for a worktree MuxCode created), Delete session and transcripts… (destructive: the record, what Claude keeps for the session on disk — transcripts, the subagent files beside them and the `file-history/` copies of the owner's own source files — and an app-created worktree). The Routines page's Runs rows have the same menu (§6.11).
     **Archive is not a trapdoor.** It takes the session out of the sidebar and deletes nothing, so its notice names where it went — Settings › Storage › Archived (§6.18) — and that list is the only place it appears, with Restore and the same delete beside it.
     **Delete asks about the working tree** rather than deciding: a worktree holds files the owner wrote, and `git worktree remove` takes the ignored ones without asking, so it is two radio cards (delete it too, recommended / keep it) plus a “Commit changes first” course when it has uncommitted changes.
   - **Remove worktree…** opens a danger confirmation that names the folder and the branch that stays, then lists what is lost: "Uncommitted changes that are lost" and "Ignored files that are deleted too" (mono lists in a `surface-2` box, 160 px max, with counts). The action reads "Delete files and remove" when either list has entries, else "Remove worktree". It deletes the worktree only: the session and its transcripts stay.
@@ -896,11 +907,17 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Search input.** A context chip on the right shows the session title and account.
 - **Sections:**
   - **ACCOUNTS:** Switch account for this session ⌘⇧A (meta `claude-work → claude`); Continue session with another account (meta "carries local context"); Add Claude account ("OAuth"); Rename account alias.
-  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show the browser ⌘⇧J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt.
+  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show the browser ⌘⇧J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt; **Open in new window** ⌘⇧O (meta "everything goes with it", or why it cannot go: "Wait for the handoff to finish"; §6.20).
   - **WORKSPACES:** Open workspace — <name> (mono path); New workspace ⌘N; Mission Control ⌘O.
   - **APP:** Accounts, Settings ⌘,, Toggle theme; Increase text size ⌘+, Decrease text size ⌘−, Actual size ⌘0 (meta: the current
     percentage, reading "90% — smallest" / "150% — largest" at the ends of the ladder, where running the command is a no-op).
 - **Footer:** "✱ 10 commands" on the left; on the right "↵ Run", "⌘↵ Run in new session" and "esc Close".
+- **In a session window (§6.20)** the palette is its session's: ACCOUNTS keeps the session's two (Switch account for this session,
+  Continue session with another account); SESSION keeps every command above but Open in new window, and adds **Move back to main
+  window** ⌘⇧O (meta "closing this window does the same") and **Show main window**; APP keeps the theme and the three text-size
+  commands; and a **GO TO** group lists Settings ⌘,, **MuxCode Mission Control** ⌘O (never "Mission Control" alone there: the window's
+  tip is about macOS Mission Control), Accounts and Routines, each with the meta "main window": they open in the main window, which
+  comes forward. No WORKSPACES section: projects are the main window's.
 
 ### 6.7 Accounts (C `GGacX` + B `SPkXQ`)
 - **Header:** "Accounts" with "4 connected · 1 needs attention" and **+ Add account**.
@@ -1751,6 +1768,14 @@ every export): the row says "In its own window" with its status, the main window
 [Show window] / [Move back here], the session window has a labelled **Move back** button and a "2 need you" pill, and each menu item
 carries a line of explanation. This section grows as each part is built; what is below is what MuxCode does today.
 
+- **Opening a session in its own window**, from the main window, all the same act: the row's menu **Open in New Window ⌘⇧O**
+  ("Chat, files, terminals and browser go with it"); **⌘-click** on the row; **⌘⇧O** or Session › Open in New Window for the session
+  on screen; the palette's **Open in new window** (§6.6); and the title bar's **pop-out button** (R1). Each asks first about unsaved
+  edits (Save first, below), and while the session cannot move says why instead of trying: "Wait for the handoff to finish" (its handoff
+  is submitting or regenerating, §6.3), "Not available in the preview" (the Electron preview on mock data). A session already in its own
+  window never gets a second one: its row's menu offers **Show Window** ("Switches to the desktop it's on") and **Move Back to Main
+  Window** ("Closes its window. Nothing is lost."), and its row says where it is ("In its own window" and its status, R1).
+
 - **The window's title bar.** Traffic lights on the left (there is no sidebar, so no sidebar toggle). In the centre, in text-3: a
   window glyph, "Fix flaky login test · Harbor", a hairline divider and the session's account (its monogram and alias, which follow a
   switch). On the right: a labelled **Move back** button (the window-with-an-arrow-coming-in glyph; tooltip "Move back to main window
@@ -1762,11 +1787,14 @@ carries a line of explanation. This section grows as each part is built; what is
   11m"), the account's monogram and where it is ("Main window", "Own window"); the footer says "Choosing one brings its window forward".
   Choosing one raises the window that holds it — an act of yours, so macOS may switch desktop. No pill when nothing needs you.
 - **Only its session.** The window shows its session's tabs and its handoff route and nothing else: Settings, Mission Control,
-  Accounts, Routines, another session or an app link open in the main window, which comes forward. Back and ⌘[ never leave the session;
+  Accounts, Routines, another session or an app link open in the main window, which comes forward. Its palette is the session's (§6.6):
+  its commands, Move back to main window, Show main window, the theme and text size, and a Go to group of the main window's pages. Back and ⌘[ never leave the session;
   with nothing to go back to they land on its Chat tab. ⌘F does nothing (there is no sidebar to search), and ⌘N (New project, from the palette
   too) opens in the main window.
-- **⌘⇧O** in a session window moves it back (the Move back button and Session › Move Back to Main Window do the same); inside the Files
-  editor ⌘⇧O stays Go to Symbol, and the button and the menu item still work there.
+- **⌘⇧O** in a session window moves it back (the Move back button and Session › Move Back to Main Window do the same); in the main
+  window it opens the session on screen in a new window, and on the card of a session already out it does nothing (no key in the main
+  window raises or closes another window). Inside the Files editor ⌘⇧O stays Go to Symbol, and the buttons and the menu items still
+  work there.
 - **The main window while it is out.** The main window never shows that session a second time. Whatever opens it there — its row
   (the owner's decision: a click shows this card, it does not raise the other window), a Mission Control card, the palette, a link,
   Back — shows a card centred in the content area (610 px wide, surface, radius 14, the floating shadow; the sidebar stays usable):
@@ -1847,8 +1875,7 @@ carries a line of explanation. This section grows as each part is built; what is
   Add Project… and Mission Control open in the main window, which comes forward. Everything else (New Session, Close Tab, the panels,
   the palette, the theme, zoom, Switch Account…, Interrupt, Rename…) acts in the window you are in. **Window** lists Minimize, Zoom,
   **Main Window**, in a session window **Move Back to Main Window ⌘⇧O**, and Bring All to Front, then every MuxCode window by its title.
-  **Right-click the Dock icon** for every window by its title, then **Main Window**. (The in-app context menus with a line of explanation
-  under each item come with the ways to pop a session out.)
+  **Right-click the Dock icon** for every window by its title, then **Main Window**.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
@@ -1889,7 +1916,8 @@ carries a line of explanation. This section grows as each part is built; what is
   | ⌘, | Settings |
   | ⌘+ / ⌘− | Increase / decrease text size — the whole UI, 90%–150% in 7 steps (held down, it keeps stepping; the ladder clamps) |
   | ⌘0 | Actual size (100%) |
-  | ⌘⇧O | In a session window: Move back to main window (§6.20); in the Files editor, Go to Symbol |
+  | ⌘⇧O | Open in new window: the session on screen (§6.20); in a session window, Move back to main window; on the main window's card for a session in its own window, nothing; in the Files editor, Go to Symbol |
+  | ⌘-click | On a session row: open it in a new window (§6.20); on the row of a session already in its own window, its card, like a click |
   | ⌘1…7 | Chat / Files / Git / Tasks / Terminal / Agents / Browser (nothing on the main window's card for a session in its own window, §6.20) |
   | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
   | ⌘↵ | While a turn runs: interrupt it and send the message |
@@ -1931,7 +1959,7 @@ buttons — and nowhere else; outside it every key keeps its app meaning.
 - **The page keeps** every other key while it has the keyboard: letters, ↵, Tab, Esc, the arrows, F-keys, ⌘A, ⌘Z / ⇧⌘Z, ⌘B, and also ⌘K
   and ⌘F (a web app's own palette and find, as the code editor keeps ⌘F). Held keys repeat in the page; a held ⌘W, ⌘T or ⌘L acts once.
   IME, the emoji picker and dictation type into the page.
-- **MuxCode keeps** ⌘1–⌘7, ⌘J, ⌘⇧J, ⌘⇧C, ⌘O, ⌘,, ⌘⇧A, ⌘N, ⌘⇧N, ⌘+ / ⌘− / ⌘0 (they zoom MuxCode, never the page), and the system's ⌘Q,
+- **MuxCode keeps** ⌘1–⌘7, ⌘J, ⌘⇧J, ⌘⇧C, ⌘O, ⌘,, ⌘⇧A, ⌘N, ⌘⇧N, ⌘⇧O (§6.20), ⌘+ / ⌘− / ⌘0 (they zoom MuxCode, never the page), and the system's ⌘Q,
   ⌘H, ⌥⌘H, ⌘M, ⇧⌘W, ⌃⌘F, ⌘` and ⌃⌘Space.
 - **The way out:** Tab and Esc belong to the page, so the keyboard leaves it with ⌘L or F6 (the page's hidden hint says so to a screen
   reader: "Keys go to the page. ⌘L goes to the address bar, F6 leaves the page."). Esc anywhere in the browser — the page, the address bar

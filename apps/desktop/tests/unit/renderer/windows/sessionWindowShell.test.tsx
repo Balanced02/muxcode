@@ -244,7 +244,7 @@ describe('Move back from the keyboard and the menu', () => {
     expect(dock).toHaveBeenLastCalledWith(OWN, { show: true });
   });
 
-  it('does nothing in the main window yet, and a session window never toggles a sidebar or searches one', () => {
+  it('a session window never toggles a sidebar or searches one, and the main window’s ⌘⇧O opens a window rather than moving one back', async () => {
     const dock = vi.spyOn(api.windows, 'dock');
     const showMain = vi.spyOn(api.windows, 'showMain');
     const sidebarOpen = useUiStore.getState().sidebarOpen;
@@ -263,9 +263,13 @@ describe('Move back from the keyboard and the menu', () => {
     expect(showMain).toHaveBeenCalledWith({ action: 'newProject' });
     expect(useUiStore.getState().newWorkspaceOpen).toBe(false);
 
+    // In the main window the same action opens the session on screen in a window of its own (popOutTriggers.test.tsx has the rest).
+    const popOut = vi.spyOn(api.windows, 'popOut').mockResolvedValue({ opened: true });
     setWindowModeForTests({ kind: 'main' });
     runMenuAction('toggleSessionWindow');
+    await act(async () => {});
     expect(dock).not.toHaveBeenCalled();
+    expect(popOut.mock.calls[0]?.[0]).toBe(OWN);
   });
 });
 

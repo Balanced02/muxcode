@@ -7,7 +7,8 @@ import { fuzzyScoreFields } from '../components/palette/fuzzy';
 export const PALETTE_RECENT_KEY = 'muxcode.palette.recent';
 export const PALETTE_RECENT_MAX = 5;
 
-export type PaletteSectionId = 'recent' | 'accounts' | 'session' | 'projects' | 'app';
+/** `goto`: a session window's pages of the main window (DESIGN §6.6, §6.20: Settings, Mission Control, Accounts, Routines open there). */
+export type PaletteSectionId = 'recent' | 'accounts' | 'session' | 'projects' | 'app' | 'goto';
 
 export const PALETTE_SECTION_TITLES: Record<PaletteSectionId, string> = {
   recent: 'Recent',
@@ -15,6 +16,7 @@ export const PALETTE_SECTION_TITLES: Record<PaletteSectionId, string> = {
   session: 'Session',
   projects: 'Projects',
   app: 'App',
+  goto: 'Go to',
 };
 
 /** The fields ranking needs; components/palette/commands.ts adds icons and actions. */
@@ -34,7 +36,7 @@ export interface RankedSection<C extends RankableCommand> {
   commands: C[];
 }
 
-const SECTION_ORDER: Exclude<PaletteSectionId, 'recent'>[] = ['accounts', 'session', 'projects', 'app'];
+const SECTION_ORDER: Exclude<PaletteSectionId, 'recent'>[] = ['accounts', 'session', 'projects', 'app', 'goto'];
 
 /**
  * Order commands for display.
