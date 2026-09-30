@@ -7535,7 +7535,7 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   Mission Control card, the palette, `session.open`, Back) lands on the card, and nothing but the card's **[Show window]**
   (`showSessionWindow(id)` → `windows.focus`) raises another window, so no key and no settled promise switches desktop. **[Move back
   here]** is `moveBackHere(id)` → `windows.dock(id)`. The card's status is `poppedStatus(classify(summary, live))`, the Inbox's
-  classification. `setSessionTab` (⌘1–7) returns on a route whose session this window does not hold. `liveConversationId(route)` is
+  classification, with a `hint` for the footer when it waits on the owner (answer / continue / reply in its window). `setSessionTab` (⌘1–7) returns on a route whose session this window does not hold. `liveConversationId(route)` is
   what the palette's context, `openSwitcher`'s default and the menu's Interrupt / Rename / Close Tab act on, and `lib/back.ts`
   `routeUsable` is false for a session another window holds (Back skips it). A unit test pins that nothing in the renderer but
   `lib/router.ts` writes `location.hash` (or pushes history), so the gate has one door.

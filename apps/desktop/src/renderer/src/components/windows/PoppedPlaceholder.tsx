@@ -34,8 +34,10 @@ export interface PoppedStatus {
   headline?: string;
   /** A second line in mono (the command a permission would run). */
   detail?: string;
-  /** It waits on the owner: the card says to answer it in its window. */
+  /** It waits on the owner: the card's footer says where to act ("Answer it in its window"). */
   needsYou: boolean;
+  /** The footer's words when it waits on the owner. */
+  hint?: string;
 }
 
 /** The card's status from the Inbox's classification of the session (one rule for both, @shared/inbox/model). */
@@ -45,17 +47,17 @@ export function poppedStatus(item: InboxItem, now: number): PoppedStatus {
   switch (item.kind) {
     case 'permission':
       return {
-        label: 'Awaiting you · permission', tone: 'warning', time, needsYou: true,
+        label: 'Awaiting you · permission', tone: 'warning', time, needsYou: true, hint: 'Answer it in its window',
         headline: item.request ? requestTitle(item.request) : 'Claude asks for permission', detail: line.text || undefined,
       };
     case 'plan':
-      return { label: 'Awaiting you · plan', tone: 'warning', time, needsYou: true, headline: 'Claude has a plan ready', detail: undefined };
+      return { label: 'Awaiting you · plan', tone: 'warning', time, needsYou: true, hint: 'Answer it in its window', headline: 'Claude has a plan ready', detail: undefined };
     case 'question':
-      return { label: 'Awaiting you · question', tone: 'warning', time, needsYou: true, headline: line.text || 'Claude asked a question' };
+      return { label: 'Awaiting you · question', tone: 'warning', time, needsYou: true, hint: 'Answer it in its window', headline: line.text || 'Claude asked a question' };
     case 'limit':
-      return { label: 'Hit a usage limit', tone: 'warning', time, needsYou: true, headline: line.text || undefined };
+      return { label: 'Hit a usage limit', tone: 'warning', time, needsYou: true, hint: 'Continue it in its window', headline: line.text || undefined };
     case 'error':
-      return { label: 'Stopped with an error', tone: 'error', time, needsYou: true, headline: undefined, detail: line.text || undefined };
+      return { label: 'Stopped with an error', tone: 'error', time, needsYou: true, hint: 'Reply in its window', headline: undefined, detail: line.text || undefined };
     case 'review':
       return { label: 'Ready to review', tone: 'purple', time, needsYou: false, headline: `Finished · ${line.text}${line.tail ? ` ${line.tail}` : ''}` };
     case 'running':
@@ -184,7 +186,7 @@ export function PoppedPlaceholder({ conversationId }: { conversationId: string }
             Move back here
           </Button>
           <span className="flex-1" />
-          {status?.needsYou && <span className="text-[11.5px] text-text-3">Answer it in its window</span>}
+          {status?.needsYou && status.hint && <span className="text-[11.5px] text-text-3" data-testid="popped-hint">{status.hint}</span>}
         </div>
       </section>
     </main>

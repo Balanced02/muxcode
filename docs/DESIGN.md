@@ -1777,7 +1777,8 @@ carries a line of explanation. This section grows as each part is built; what is
   waits for ("Allow Claude to use Bash?" and the command in mono), and a meta line: project · branch · the account's monogram and alias
   · running agents. Under it **[Show window]** (primary, the window glyph) raises the window that holds it — the one thing on the card
   that may switch your desktop — and **[Move back here]** (secondary) closes that window the guarded way, putting the session back here;
-  when it waits on you the footer ends with "Answer it in its window". ⌘1–7 do nothing on the card, Back and ⌘[ skip the session, and
+  when it waits on you the footer ends with where to act: "Answer it in its window" (a permission, a plan, a question), "Continue it in
+  its window" (a usage limit), "Reply in its window" (an error). ⌘1–7 do nothing on the card, Back and ⌘[ skip the session, and
   the palette's session commands, Interrupt, Rename and the account switcher's default never act on it.
 - **Terminals go with it.** Its shells and its Claude TUI keep running as it moves, in either direction: the window it lands in shows
   each one's screen as it was (a full-screen program such as vim or less included, with its keys and paste mode), then carries on from

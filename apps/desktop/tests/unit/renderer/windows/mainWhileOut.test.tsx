@@ -74,6 +74,8 @@ describe('the main window shows a popped session as its card', () => {
     expect(screen.getByText('“Carer home layout pass” is in its own window')).toBeTruthy();
     expect(screen.getByText('Its chat, files, terminals and browser are there. Closing that window brings it back here.')).toBeTruthy();
     expect(screen.getByTestId('popped-status')).toBeTruthy();
+    // The mock session is at its usage limit: the card says where to go on with it.
+    expect(screen.getByTestId('popped-hint').textContent).toBe('Continue it in its window');
     expect(screen.getByTestId('shell-sidebar')).toBeTruthy();
     expect(screen.queryByTestId('shell-right')).toBeNull();
     expect(screen.queryByRole('textbox', { name: /message/i })).toBeNull();
@@ -197,11 +199,14 @@ describe('the card says what the session is doing', () => {
 
   it('waiting on the owner: the label, what it waits for, and "Answer it in its window"', () => {
     expect(poppedStatus(item({ request, since: now - 2 * 60_000 }), now)).toEqual({
-      label: 'Awaiting you · permission', tone: 'warning', time: '2m', needsYou: true,
+      label: 'Awaiting you · permission', tone: 'warning', time: '2m', needsYou: true, hint: 'Answer it in its window',
       headline: 'Allow Claude to use Bash?', detail: 'npx playwright test tests/login.spec.ts --repeat-each 50',
     });
     expect(poppedStatus(item({ kind: 'plan' }), now)).toMatchObject({ label: 'Awaiting you · plan', headline: 'Claude has a plan ready', needsYou: true });
-    expect(poppedStatus(item({ kind: 'error', errorText: 'API Error: 500' }), now)).toMatchObject({ label: 'Stopped with an error', tone: 'error', detail: 'API Error: 500' });
+    expect(poppedStatus(item({ kind: 'error', errorText: 'API Error: 500' }), now)).toMatchObject({
+      label: 'Stopped with an error', tone: 'error', detail: 'API Error: 500', hint: 'Reply in its window',
+    });
+    expect(poppedStatus(item({ kind: 'limit' }), now)).toMatchObject({ label: 'Hit a usage limit', hint: 'Continue it in its window' });
   });
 
   it('working, or idle: no "Answer it"', () => {
