@@ -8,6 +8,7 @@ import { useAppStore } from '../state/appStore';
 import { useEditorStore } from '../state/editorStore';
 import { useSessionStore } from '../state/sessionStore';
 import { useUiStore } from '../state/uiStore';
+import { liveConversationId } from '../state/windowsStore';
 import { activeBrowserSurface } from './browserSurfaces';
 import { showMainWindow } from './sessionWindows';
 import { runShortcut, type ShortcutId } from './shortcuts';
@@ -30,10 +31,9 @@ export const MENU_SHORTCUT: Readonly<Partial<Record<MenuAction, ShortcutId>>> = 
   toggleSessionWindow: 'sessionWindow',
 };
 
-/** The conversation on screen (session or handoff route), if any. */
+/** The conversation on screen (session or handoff route), if any, and only when this window holds it (never a popped session's card). */
 function routeConversation(): string | undefined {
-  const route = useUiStore.getState().route;
-  return route.name === 'session' || route.name === 'handoff' ? route.conversationId : undefined;
+  return liveConversationId(useUiStore.getState().route);
 }
 
 export function runMenuAction(action: MenuAction): void {
@@ -74,7 +74,8 @@ export function runMenuAction(action: MenuAction): void {
       }
       // The Files tab's open file closes (asking first when it has unsaved edits); anywhere else ⌘W closes the window, as before.
       const route = ui.route;
-      const cwd = route.name === 'session' && route.tab === 'files' ? useSessionStore.getState().sessions[route.conversationId]?.conversation?.cwd : undefined;
+      const live = routeConversation();
+      const cwd = route.name === 'session' && route.tab === 'files' && live ? useSessionStore.getState().sessions[live]?.conversation?.cwd : undefined;
       const active = cwd ? useEditorStore.getState().byCwd[cwd]?.active : undefined;
       if (cwd && active) useEditorStore.getState().requestClose(cwd, active);
       else window.close();
@@ -82,7 +83,8 @@ export function runMenuAction(action: MenuAction): void {
     }
     case 'renameSession': {
       const route = ui.route;
-      if (route.name === 'session') ui.requestRename(route.conversationId);   // the header shows on every tab
+      // The header shows on every tab; a popped session's card in the main window has none (its own window renames it).
+      if (route.name === 'session' && routeConversation() === route.conversationId) ui.requestRename(route.conversationId);
       return;
     }
     default:

@@ -17,6 +17,7 @@ import {
 import { api, errorMessage } from '../lib/api';
 import { sessionWindowId } from '../lib/windowMode';
 import { useAppStore } from './appStore';
+import { hostsHere, liveConversationId } from './windowsStore';
 
 /** DESIGN §5: the right panel hides automatically below this window width. */
 export const RIGHT_PANEL_AUTO_HIDE_WIDTH = 1180;
@@ -160,7 +161,7 @@ export interface UiState {
    * home when the stack has nothing usable.
    */
   back(usable?: (route: Route) => boolean): void;
-  /** ⌘1…5: switch the tab of the current session route (no-op elsewhere). */
+  /** ⌘1…7: switch the tab of the current session route (no-op elsewhere, and on a session another window holds). */
   setSessionTab(tab: SessionTab): void;
 
   setPaletteOpen(open: boolean): void;
@@ -290,6 +291,8 @@ export const useUiStore = create<UiState>()((set, get) => {
     },
     setSessionTab(tab) {
       const r = get().route;
+      // ⌘1–7 on a popped session's card in the main window do nothing: that session's tabs are in its own window (DESIGN §6.20).
+      if ((r.name === 'session' || r.name === 'handoff') && !hostsHere(r.conversationId)) return;
       if (r.name === 'session' && r.tab !== tab) navigateHash({ ...r, tab });
       else if (r.name === 'handoff') navigateHash({ name: 'session', conversationId: r.conversationId, tab });
     },
@@ -301,7 +304,8 @@ export const useUiStore = create<UiState>()((set, get) => {
       get().setPaletteOpen(!get().paletteOpen);
     },
     openSwitcher(o = {}) {
-      set({ ...NO_SWAPPABLE_OVERLAY, switcher: { conversationId: o.conversationId ?? routeConversationId(get().route) } });
+      // Its default is the session on screen only when this window holds it: never a popped session's card in the main window.
+      set({ ...NO_SWAPPABLE_OVERLAY, switcher: { conversationId: o.conversationId ?? liveConversationId(get().route) } });
     },
     closeSwitcher() {
       set({ switcher: null });

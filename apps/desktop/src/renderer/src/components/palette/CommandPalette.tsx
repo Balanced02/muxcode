@@ -6,7 +6,6 @@ import { Search } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
-import { routeConversationId } from '../../lib/router';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import { flattenSections, rankCommands, usePaletteStore } from '../../state/paletteStore';
@@ -14,6 +13,7 @@ import { useProjectsStore } from '../../state/projectsStore';
 import { countMessages, useSessionStore } from '../../state/sessionStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
+import { liveConversationId, useWindowsStore } from '../../state/windowsStore';
 import { Dialog, DialogSearchHeader } from '../ui/Dialog';
 import { buildCommands, paletteProjectId, sessionAccountId, type PaletteCommand } from './commands';
 import { consumeKey, isOtherControl, keepInputFocus } from './listKeys';
@@ -30,7 +30,9 @@ const TEXT_KEY = 'text-[color-mix(in_srgb,var(--mux-text-2)_56%,var(--mux-text-3
 /** Snapshot of everything the command list depends on (only recomputed while open). */
 function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?: { title: string; alias?: string; color?: string } } {
   const route = useUiStore((s) => s.route);
-  const conversationId = routeConversationId(route);
+  // The session on screen only when this window holds it: the main window's card for a popped session offers none of its commands.
+  const popped = useWindowsStore((s) => s.popped);
+  const conversationId = liveConversationId(route, popped);
   const summaries = useProjectsStore((s) => s.summaries);
   const projects = useProjectsStore((s) => s.projects);
   const selectedProjectId = useProjectsStore((s) => s.selectedProjectId);

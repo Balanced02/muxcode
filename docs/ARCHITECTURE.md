@@ -7508,6 +7508,17 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   the shell then shows the gone state ("This session was archived" · [Close window] `window.close()` · [Open Archived]
   `showMain({ hash: '#/settings/storage' })`; "…deleted" · [Close window]). `#/settings/storage` is a Settings section route
   (`SETTINGS_SECTIONS`), like `#/settings/computer-control`.
+- **The main window never shows a popped session twice.** `RouteView` renders `PoppedPlaceholder` (`components/windows/
+  PoppedPlaceholder.tsx`) for a session or handoff route whose session another window holds (`useSessionHost(id) === 'elsewhere'`), and
+  a `BootSkeleton` for those routes while `windowsStore` is still `loading` (so nothing of a session is mounted before main has said
+  which are out). Navigation itself is not gated in the main window: every way to a popped session (a row — the owner's decision —, a
+  Mission Control card, the palette, `session.open`, Back) lands on the card, and nothing but the card's **[Show window]**
+  (`showSessionWindow(id)` → `windows.focus`) raises another window, so no key and no settled promise switches desktop. **[Move back
+  here]** is `moveBackHere(id)` → `windows.dock(id)`. The card's status is `poppedStatus(classify(summary, live))`, the Inbox's
+  classification. `setSessionTab` (⌘1–7) returns on a route whose session this window does not hold. `liveConversationId(route)` is
+  what the palette's context, `openSwitcher`'s default and the menu's Interrupt / Rename / Close Tab act on, and `lib/back.ts`
+  `routeUsable` is false for a session another window holds (Back skips it). A unit test pins that nothing in the renderer but
+  `lib/router.ts` writes `location.hash` (or pushes history), so the gate has one door.
 - **`NeedYouPill`** (`useNeedsYou(exclude)`): `buildInbox`'s Needs you section over the summaries and this window's live states, less the
   window's own session, re-read every 15 s. "N need you" (compact: N) opens a list: status mark, title, project, `needLine` ("Wants to
   run npm test", "Asked a question · 11m", "Has a plan ready", "Hit a usage limit", "Stopped with an error"), account monogram, and where

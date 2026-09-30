@@ -173,9 +173,9 @@ describe('SessionWindowShell', () => {
     act(() => useWindowsStore.getState().apply({ popped: [OWN], handover: [] }));
     renderShell();
     const pill = await screen.findByTestId('need-you-pill');
-    expect(pill.textContent).toMatch(/^\d+ need you$/);
     fireEvent.click(pill);
     const rows = await screen.findAllByTestId('need-you-row');
+    expect(pill.textContent).toBe(rows.length === 1 ? '1 needs you' : `${rows.length} need you`);
     expect(rows.map((r) => r.getAttribute('data-conversation-id'))).not.toContain(OWN);
     expect(rows[0]!.textContent).toContain('Main window');
     expect(screen.getByText('Choosing one brings its window forward')).toBeTruthy();

@@ -1740,7 +1740,7 @@ carries a line of explanation. This section grows as each part is built; what is
   ⌘⇧O", "Closing this window does the same"), the **"2 need you"** pill, the right-panel toggle and the ⌘K pill. Below 760 px wide the
   title bar is compact: the name only in the centre, the Move back glyph alone, and the pill shows just the number.
 - **"2 need you".** An amber pill (warning-soft, a warning-border ring; a warning ring while open) counting the other sessions the
-  Inbox would put under Needs you — a permission, a plan, a question, a usage limit, an error. It opens a list headed "2 sessions need
+  Inbox would put under Needs you — a permission, a plan, a question, a usage limit, an error ("1 needs you" for one). It opens a list headed "2 sessions need
   you": each row has the amber mark, the title and project, what it waits for ("Wants to run npm run migrate", "Asked a question ·
   11m"), the account's monogram and where it is ("Main window", "Own window"); the footer says "Choosing one brings its window forward".
   Choosing one raises the window that holds it — an act of yours, so macOS may switch desktop. No pill when nothing needs you.
@@ -1750,6 +1750,18 @@ carries a line of explanation. This section grows as each part is built; what is
   main window.
 - **⌘⇧O** in a session window moves it back (the Move back button and Session › Move Back to Main Window do the same); inside the Files
   editor ⌘⇧O stays Go to Symbol, and the button and the menu item still work there.
+- **The main window while it is out.** The main window never shows that session a second time. Whatever opens it there — its row
+  (the owner's decision: a click shows this card, it does not raise the other window), a Mission Control card, the palette, a link,
+  Back — shows a card centred in the content area (610 px wide, surface, radius 14, the floating shadow; the sidebar stays usable):
+  a 40 px primary-soft tile with the window glyph, **“Fix flaky login test” is in its own window**, "Its chat, files, terminals and
+  browser are there. Closing that window brings it back here."; then a box with its **live status** (the Inbox's reading of it): an
+  uppercase label with its dot — "Awaiting you · permission" (amber, with how long it has waited, "2m"), "· plan", "· question", "Hit a
+  usage limit", "Stopped with an error" (red), "Working" (green), "Ready to review" (purple), "Idle" — then, with the Claude mark, what it
+  waits for ("Allow Claude to use Bash?" and the command in mono), and a meta line: project · branch · the account's monogram and alias
+  · running agents. Under it **[Show window]** (primary, the window glyph) raises the window that holds it — the one thing on the card
+  that may switch your desktop — and **[Move back here]** (secondary) closes that window the guarded way, putting the session back here;
+  when it waits on you the footer ends with "Answer it in its window". ⌘1–7 do nothing on the card, Back and ⌘[ skip the session, and
+  the palette's session commands, Interrupt, Rename and the account switcher's default never act on it.
 - **Gone.** A session archived or deleted while it is out, when its window stays open (it had unsaved edits), shows an empty state in
   place of the session: an archive glyph, "This session was archived", "“Fix flaky login test” was archived while it was out here. It’s
   in Settings › Storage › Archived, where you can restore it.", **[Close window]** (primary) and **[Open Archived]** (ghost, opens
@@ -1834,7 +1846,7 @@ carries a line of explanation. This section grows as each part is built; what is
   | ⌘+ / ⌘− | Increase / decrease text size — the whole UI, 90%–150% in 7 steps (held down, it keeps stepping; the ladder clamps) |
   | ⌘0 | Actual size (100%) |
   | ⌘⇧O | In a session window: Move back to main window (§6.20); in the Files editor, Go to Symbol |
-  | ⌘1…7 | Chat / Files / Git / Tasks / Terminal / Agents / Browser |
+  | ⌘1…7 | Chat / Files / Git / Tasks / Terminal / Agents / Browser (nothing on the main window's card for a session in its own window, §6.20) |
   | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
   | ⌘↵ | While a turn runs: interrupt it and send the message |
   | ⌘S | Files tab editor: save the file |

@@ -28,13 +28,15 @@ import { GalleryView } from './components/ui/gallery/GalleryView';
 import { EmptyState, Skeleton } from './components/ui/Surfaces';
 import { Toaster } from './components/ui/Toaster';
 import { TooltipProvider } from './components/ui/Tooltip';
+import { PoppedPlaceholder } from './components/windows/PoppedPlaceholder';
 import { SessionWindowShell } from './components/windows/SessionWindowShell';
 import { plural } from './lib/format';
-import type { Route } from './lib/router';
+import { routeConversationId, type Route } from './lib/router';
 import { sessionWindowId } from './lib/windowMode';
 import { useAppStore } from './state/appStore';
 import { useProjectsStore } from './state/projectsStore';
 import { useUiStore } from './state/uiStore';
+import { useSessionHost, useWindowsStore } from './state/windowsStore';
 
 export default function App() {
   const own = sessionWindowId();
@@ -118,6 +120,21 @@ function SessionWindowRoutes({ conversationId }: { conversationId: string }) {
 
 function RouteView({ route }: { route: Route }) {
   const navigate = useUiStore((s) => s.navigate);
+  const conversationId = routeConversationId(route);
+  // The main window never shows a session another window holds (DESIGN §6.20): its route shows the popped session's card instead, and
+  // until main's list of popped sessions has arrived nothing of a session is mounted (it may be one of them).
+  const host = useSessionHost(conversationId);
+  const listing = useWindowsStore((s) => s.status === 'loading');
+  if (conversationId !== undefined && (route.name === 'session' || route.name === 'handoff')) {
+    if (listing) return <BootSkeleton />;
+    if (host === 'elsewhere') {
+      return (
+        <AppShell sidebar={<Sidebar />}>
+          <PoppedPlaceholder key={conversationId} conversationId={conversationId} />
+        </AppShell>
+      );
+    }
+  }
   switch (route.name) {
     case 'onboarding':
       return (

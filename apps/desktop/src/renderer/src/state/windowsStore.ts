@@ -73,9 +73,9 @@ export function useIsPopped(conversationId: string | undefined): boolean {
  * The session a route shows, only when this window holds it: what the palette, the menu's Interrupt / Rename / Close Tab and the account
  * switcher's default act on. The main window showing a popped session's placeholder acts on none.
  */
-export function liveConversationId(route: Route): string | undefined {
+export function liveConversationId(route: Route, popped: readonly string[] = useWindowsStore.getState().popped): string | undefined {
   const id = routeConversationId(route);
-  return id !== undefined && hostsHere(id) ? id : undefined;
+  return id !== undefined && hostsHere(id, popped) ? id : undefined;
 }
 
 /** Tests: back to an empty, unloaded store. */

@@ -74,7 +74,7 @@ export function NeedYouPill({ exclude }: { exclude?: string }) {
           data-testid="need-you-pill"
         >
           <span aria-hidden className="size-[7px] shrink-0 rounded-full bg-warning" />
-          {compact ? n : `${n} need you`}
+          {compact ? n : n === 1 ? '1 needs you' : `${n} need you`}
           {!compact && <ChevronDown aria-hidden size={12} strokeWidth={2.2} />}
         </button>
       </PopoverTrigger>

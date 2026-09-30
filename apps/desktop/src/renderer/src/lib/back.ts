@@ -4,11 +4,17 @@
 import { routeConversationId, sameRoute, type Route } from './router';
 import { useProjectsStore } from '../state/projectsStore';
 import { useUiStore } from '../state/uiStore';
+import { hostsHere } from '../state/windowsStore';
 
-/** False for a session or project that is gone (removed / archived); unknown while the lists are still loading counts as usable. */
+/**
+ * False for a session or project that is gone (removed / archived), and for a session another window holds (Back and ⌘[ in the main
+ * window skip a popped session; in a session window, every session but its own). Unknown while the lists are still loading counts as
+ * usable.
+ */
 export function routeUsable(route: Route): boolean {
   const p = useProjectsStore.getState();
   const conversationId = routeConversationId(route);
+  if (conversationId && !hostsHere(conversationId)) return false;
   if (conversationId && p.status.summaries === 'ready' && !p.summaries.some((s) => s.conversation.id === conversationId)) return false;
   if (route.name === 'workspace' && p.status.projects === 'ready' && !p.projects.some((x) => x.id === route.projectId)) return false;
   return true;
