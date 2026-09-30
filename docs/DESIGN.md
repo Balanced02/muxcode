@@ -13,7 +13,8 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
 **R1: Claude Code-style navigation, no workspace selector.**
 - **Title bar:** no workspace/branch selector in the middle, and no "Connected" status. It's a quiet 40 px drag region with:
   - left: traffic lights and a sidebar toggle;
-  - centre: the current session title and project name in text-3 (e.g. `Carer home layout pass · Harbor`), or nothing;
+  - centre: the current session title and project name in text-3 (e.g. `Carer home layout pass · Harbor`), or nothing (as on the card of
+    a session that is in its own window, §6.20: the card names it);
   - right: a right-panel toggle and the ⌘K pill. On a session's route (and its handoff) the main window adds the **pop-out button** left
     of the toggle: the window-with-an-arrow-leaving glyph, tooltip "Open in new window ⌘⇧O"; greyed, its tooltip saying why, while the
     session cannot move (§6.20). A session window has its own title bar (§6.20).
@@ -1822,7 +1823,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   work there.
 - **The main window while it is out.** The main window never shows that session a second time. Whatever opens it there — its row
   (the owner's decision: a click shows this card, it does not raise the other window), a Mission Control card, the palette, a link,
-  Back — shows a card centred in the content area (610 px wide, surface, radius 14, the floating shadow; the sidebar stays usable):
+  Back — shows a card centred in the content area (610 px wide, surface, radius 14, the floating shadow; the sidebar stays usable; the
+  title bar's centre stays empty, sample b-4):
   a 40 px primary-soft tile with the window glyph, **“Fix flaky login test” is in its own window**, "Its chat, files, terminals and
   browser are there. Closing that window brings it back here."; then a box with its **live status** (the Inbox's reading of it): an
   uppercase label with its dot — "Awaiting you · permission" (amber, with how long it has waited, "2m"), "· plan", "· question", "Hit a

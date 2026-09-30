@@ -133,8 +133,9 @@ function RouteView({ route }: { route: Route }) {
   if (conversationId !== undefined && (route.name === 'session' || route.name === 'handoff')) {
     if (listing) return <BootSkeleton />;
     if (host === 'elsewhere') {
+      // Nothing in the title bar's centre (sample b-4): the session lives in another window, and only the card below names it.
       return (
-        <AppShell sidebar={<Sidebar />}>
+        <AppShell sidebar={<Sidebar />} titleCenter={null}>
           <PoppedPlaceholder key={conversationId} conversationId={conversationId} />
         </AppShell>
       );

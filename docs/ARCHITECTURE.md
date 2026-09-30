@@ -7608,7 +7608,8 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   inside the card set the key. It is not an `AppSettings` field: like the pane sizes it is this Mac's screen state, which no phone reads
   or changes.
 - **The main window never shows a popped session twice.** `RouteView` renders `PoppedPlaceholder` (`components/windows/
-  PoppedPlaceholder.tsx`) for a session or handoff route whose session another window holds (`useSessionHost(id) === 'elsewhere'`), and
+  PoppedPlaceholder.tsx`), with an empty title-bar centre (`titleCenter={null}`: not the route's session title), for a session or
+  handoff route whose session another window holds (`useSessionHost(id) === 'elsewhere'`), and
   a `BootSkeleton` for those routes while `windowsStore` is still `loading` (so nothing of a session is mounted before main has said
   which are out). Navigation itself is not gated in the main window: every way to a popped session (a row — the owner's decision —, a
   Mission Control card, the palette, `session.open`, Back) lands on the card, and nothing but the card's **[Show window]**

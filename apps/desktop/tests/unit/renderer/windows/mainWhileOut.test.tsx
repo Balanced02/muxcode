@@ -124,6 +124,16 @@ describe('the main window shows a popped session as its card', () => {
     expect(dock).toHaveBeenCalledWith(OUT);
   });
 
+  it('its title bar names nothing while the card shows (the session lives in another window), and names it again once it is back', async () => {
+    render(<App />);
+    await screen.findByTestId('popped-placeholder');
+    expect(screen.getByTestId('titlebar-center').textContent).toBe('');
+    expect(screen.queryByTestId('titlebar-session')).toBeNull();
+    act(() => useWindowsStore.getState().apply({ popped: [], handover: [] }));
+    const title = loaded.projects.summaries.find((x) => x.conversation.id === OUT)!.conversation.title;
+    expect((await screen.findByTestId('titlebar-session')).textContent).toContain(title);
+  });
+
   it('[Move back here] that its window refuses (unsaved edits there) says so here, with Show window, until the session is back', async () => {
     const dock = vi.spyOn(api.windows, 'dock').mockResolvedValue({ refused: true });
     const focus = vi.spyOn(api.windows, 'focus').mockResolvedValue(true);
