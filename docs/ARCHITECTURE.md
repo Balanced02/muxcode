@@ -9522,3 +9522,35 @@ twice, so 17 distinct fixes). Each fix is its own commit on `session-windows`, w
   broken on purpose first (without main's park its shell was gone before the Cancel). One earlier run of journey 28 saw the app under
   test frontmost in 7 samples of its out-and-back case while the frontmost app changed four times (someone at the Mac); that case alone
   then passed 4 of 4 with none, and the three journeys together 11 of 11.
+
+### 9.44 Session windows: the second review's findings
+
+A second round of three skeptics reviewed the fixes of §9.43; 15 findings were upheld by at least two, several naming the same defect,
+so 7 distinct fixes. Each is its own commit on `session-windows`, with its docs and a test broken on purpose until it failed:
+
+- **A quit called off by a session window re-created the main window empty** (medium). Asked all at once, a clean main window agreed and
+  was destroyed while a dirty session window still asked; 23cfddb kept its terminals, but its composer drafts, commit messages, open
+  files, route and desktop were gone after the Cancel. A prevented `close` cannot hold it (Electron calls the whole quit off, and the
+  page's own question is skipped), so the quit now asks in two passes (§5.10 the quit sequence, `firstPass` / `windowClosed`): the
+  session windows first, before-quit prevented and their closes a turn later (a close inside the quit Apple event's before-quit let the
+  continuation clear Electron's quit: journey 23 caught it); then Electron's own quit for the main window. Journey 23 now finds the same
+  main window after the Cancel, with its draft and shell, through ⌘Q, SIGTERM and the quit Apple event, and quits through both passes.
+- **The Inbox's Interrupt on a popped session sent what was queued** as the next turn (medium; three findings). `conversations.interrupt`
+  takes `InterruptOptions { holdQueue }`: main holds the queue (`live.queueHeld`) through the interrupted turn's end until the owner
+  sends in that session's window, or empties the queue; a stop from any window never starts the queued turn (§5.8).
+- **A gone session's window** still offered Move Back to Main Window in the Session and Window menus and on ⌘⇧O (four findings): both
+  items are greyed (`AppMenuOptions.sessionGone`, `WindowManager.menuSessionGone`, `menuChanged`), the manager's `moveBack` and the
+  page's `toggleSessionWindow` do nothing for it; and it now keeps the session's name in its title bar and on its card
+  (`useWindowConversation`: the loaded conversation when the list no longer has it; two findings).
+- **[Move back here]** clicked again while the other window asks shows one notice per session and keeps one watch, which ends with the
+  notice however it goes (three findings); answered Save All or Don't Save there, it brings main forward at the session as Move back
+  does, since the owner may have followed Show window to another desktop; and §6.2 lists every explicit act that raises a window.
+- Contracts that changed: `conversations.interrupt(id, opts?: InterruptOptions)` (the phone's calls are unchanged; no policy change);
+  `SessionManager.interrupt(id, o?)`; `AppMenuOptions.sessionGone`; `WindowManagerDeps.menuChanged`; `WindowManager.menuSessionGone`;
+  `QuitSequenceOptions.firstPass`, `QuitWindow.close`, `QuitSequence.windowClosed`.
+- **Left for the owner at the Mac** (`designs/exports/popout/build/owner-checklist.md`, section "Review round 2"): ⌘Q with a dirty session
+  window on another desktop and a draft in main (Cancel, then the Dock's Quit), the Inbox's Interrupt with a message queued in a session
+  window, a gone window's menu, and a [Move back here] answered on another desktop; still the phase-0 spike.
+- Results: typecheck at every commit; the desktop suite at every commit, 5,018 of 5,019 at the last fix (the installed-Chrome spec
+  `interactive.test.ts` C2–C4, as on the branch point; once a `remote/calls.test.ts` 501 under load, which passed alone); protocol 283;
+  check:privacy clean. E2E journeys 22, 23 and 28: 11 of 11.
