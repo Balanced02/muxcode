@@ -846,6 +846,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - The card only shows for the summary option; for full history, show a compact line instead.
 - **Cross-organisation notice**, when moving between a personal and an organisation account: a warning-tinted row with a checkbox, "I understand this conversation's history is sent to <organisation>". It is required before continuing.
 - **Footer bar:** 🛡 "Accounts stay separate. Credentials are never shared or displayed." on the left; **Cancel** and **Continue as claude ↵** (primary) on the right.
+- **Session windows (§6.20):** a handoff in progress goes with its session to a window of its own and back — the mode, the checklist,
+  the edited or regenerated summary, the acknowledgement — and the window it lands in asks for no new preview (a regenerate costs a
+  request on the target account). While the handoff submits or regenerates, the session cannot move ("Wait for the handoff to finish").
 
 ### 6.4 Workspace home (A `J0H63`)
 - **Top:** sidebar header shows the user (from git name) and "N accounts connected". Main area: greeting "Good morning, <first name>" (from git `user.name`; fall back to "Welcome back"), with a subline "Three workspaces open. Last session 18 minutes ago as claude-work." and a **New workspace ⌘N** primary button.
@@ -1768,6 +1771,14 @@ carries a line of explanation. This section grows as each part is built; what is
   come back as they were, with their output and "Process exited with code 1", and a Claude TUI's usage-limit banner comes back unless you
   had dismissed it; the tab order, the split and the active tab stay. Closing an exited tab lets it go for good (it does not return on
   the next move).
+- **What goes with it, both ways.** The composer's draft and its attachment chips, the Git tab's commit message, a handoff in progress
+  (§6.3), the terminal tabs (above), whether the terminal and browser docks are open, the Files tab's open files without unsaved edits,
+  and the tab or route it was on. Nothing is overwritten where it lands: a draft already there (typed in the Inbox, say) is joined to
+  the one that came with it by a blank line, chips are merged, a commit message already written is kept and the carried one added after
+  it. The commit message is the folder's: when another session in the main window works in the same folder, the main window keeps its
+  copy too. **Not kept:** the transcript's scroll position (it opens at the bottom), the Files filter, the Agents view and scope. A
+  session window keeps what goes with it up to date in the app as you type (at once, then at most five times a second), so closing it
+  with the red button, ⌘W or ⌘⇧W, or its page crashing, loses at most the last fifth of a second of typing.
 - **Gone.** A session archived or deleted while it is out, when its window stays open (it had unsaved edits), shows an empty state in
   place of the session: an archive glyph, "This session was archived", "“Fix flaky login test” was archived while it was out here. It’s
   in Settings › Storage › Archived, where you can restore it.", **[Close window]** (primary) and **[Open Archived]** (ghost, opens

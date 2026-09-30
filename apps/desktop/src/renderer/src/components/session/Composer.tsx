@@ -23,6 +23,7 @@ import { useFileDrop } from './useFileDrop';
 
 /** An attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
 export type ComposerAttachment = PromptAttachment;
+const NO_ATTACHMENTS: ComposerAttachment[] = [];
 
 export interface ComposerProps {
   conversationId: string;
@@ -72,7 +73,13 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   const dequeue = useSessionStore((s) => s.dequeue);
   // §5.8 message queue: what was sent while the turn runs, waiting for it to end.
   const queued = useSessionStore((s) => s.sessions[conversationId]?.live?.queuedMessages);
-  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  // In the session store, not this component: they stay across tab switches like the draft, and go with the session to another window.
+  const attachments = useSessionStore((s) => s.attachments[conversationId] ?? NO_ATTACHMENTS);
+  const setAttachments = useCallback((next: ComposerAttachment[] | ((list: ComposerAttachment[]) => ComposerAttachment[])) => {
+    const store = useSessionStore.getState();
+    const cur = store.attachments[conversationId] ?? NO_ATTACHMENTS;
+    store.setAttachments(conversationId, typeof next === 'function' ? next(cur) : next);
+  }, [conversationId]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);

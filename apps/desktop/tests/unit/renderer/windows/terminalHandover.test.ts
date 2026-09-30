@@ -15,6 +15,7 @@ import { setWindowModeForTests } from '../../../../src/renderer/src/lib/windowMo
 import {
   attachScreen, exitLine, resetTerminalStoreForTests, selectGroupSessions, useTerminalStore,
 } from '../../../../src/renderer/src/state/terminalStore';
+import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
 import { resetWindowsStoreForTests, useWindowsStore } from '../../../../src/renderer/src/state/windowsStore';
 
 const CONV = 'conv-carer-home';
@@ -253,6 +254,8 @@ describe('following main\'s lists (lib/sessionHandover)', () => {
   it('a session window takes its own session over at boot, listed or not (a reload), and nothing else', async () => {
     setWindowModeForTests({ kind: 'session', conversationId: CONV });
     adoptSpy.mockResolvedValue([adopted({ terminalId: 'pty-7' })]);
+    // Nothing is taken over before the session list is in (a carry needs its session's folder).
+    useProjectsStore.setState({ status: { ...useProjectsStore.getState().status, summaries: 'ready' } });
     const stop = startSessionHandover();
     useWindowsStore.getState().apply({ popped: [CONV], handover: [OTHER] });
     await vi.waitFor(() => expect(store().groups[CONV]?.tabs).toHaveLength(1));

@@ -279,6 +279,15 @@ describe('App in a session window', () => {
     }
   });
 
+  it('shows its skeleton until it has taken its session over (its carry and terminals), then the session', async () => {
+    useWindowsStore.setState({ status: 'ready', tookOver: false });
+    render(<App />);
+    expect(screen.getByLabelText('Loading')).toBeTruthy();
+    expect(screen.queryByTestId('session-window-move-back')).toBeNull();
+    act(() => useWindowsStore.setState({ tookOver: true }));
+    expect(await screen.findByTestId('session-window-move-back')).toBeTruthy();
+  });
+
   it('loads without a sidebar skeleton', () => {
     const status = useAppStore.getState().status;
     useAppStore.setState({ status: 'loading' });

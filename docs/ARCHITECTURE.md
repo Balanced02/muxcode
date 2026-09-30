@@ -6805,6 +6805,7 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     - `useGitStore`: `filters` per cwd (`all`/`staged`/`unstaged`; `setFilter(cwd, filter)`, `useGitFilter(cwd)`: a session's filter never carries into another folder), `load`, `commit(cwd, message, paths?, opts?)` (never throws; a failure sets `commitError` with ANSI escapes stripped; one commit per cwd at a time, a second call resolves `{ ok: false, error: COMMIT_IN_PROGRESS }` without calling git), `loadDiff`.
     - `filterChanges`: `staged` lists `staged` files, `unstaged` lists `unstaged` files (a partly staged file is in both).
     - Pure helpers: `filterChanges`, `sumChanges`, `splitChangePath`, `printablePath`, `cleanGitOutput`, `changeStats`, `commitPlan`, `suggestCommitMessage`.
+    - `commitMessages[cwd]` / `setCommitMessage(cwd, text)`: the commit message being written, per folder (every `CommitBox` of the folder shows it; carried between windows, §6.2); a successful commit clears it.
     - `CommitBox {cwd, status, sessionTitle?, className?, focusable?, filter?}`: a `focusable` box (the Git tab's) focuses its message once per `uiStore.focusCommitMessage()` request, also when it mounts right after the request. `filter` defaults to the cwd's Changes filter; the Git tab passes `all` (it lists every file). A successful commit with `warnings` shows a warning notice "Git warned about this commit" with them as its detail.
     - `commitPlan` passes the listed files' paths, so a file that changed after the last refresh is never committed unseen; only filter `all` with more than `COMMIT_EXPLICIT_PATHS_LIMIT` (1000) files commits every change. Filter `staged` plans `{ staged: true }` without paths: the commit takes the index as it is.
     - `ui/DiffView` shows `ParsedDiff.headerNotes` for a patch without content lines instead of "No changes": "Made executable (100644 → 100755)" / "No longer executable (…)" / "File mode changed (…)", "New empty file", "Deleted an empty file", "Renamed with no content changes". The Git tab's diff says "Renamed from <old path>" above a renamed file's diff and tildifies the folder of "Not a git repository".
@@ -6840,7 +6841,7 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
       `@shared/sessionWindows`: main's parked-shell sweep uses the same, §5.10). Claude TUI terminals are never closed by it.
   - `DiffDrawer` shows a change's `git.diff` over the main column. Its "Open in Git tab" button navigates to `#/s/<id>/git?file=<repo-relative path>`.
 - **Session state (renderer-session, additive).**
-  - `state/sessionStore.ts`: `useSessionStore` holds `sessions[conversationId] = { status, error?, conversation?, items, index, live?, earlier?, loadingEarlier?, answeredPermissions? }`, `drafts` and `sending`.
+  - `state/sessionStore.ts`: `useSessionStore` holds `sessions[conversationId] = { status, error?, conversation?, items, index, live?, earlier?, loadingEarlier?, answeredPermissions? }`, `drafts`, `attachments` (the composer's chips per conversation, `setAttachments(id, list)`: kept across tab switches like the draft and carried between windows, §6.2) and `sending`.
     - `open(id, { force? })` calls `conversations.open(id, { limit: HISTORY_PAGE_ITEMS })` and keeps `earlier`. A `session.items` `reset` replaces the items and sets `earlier` to the event's (none: everything was sent). `session.items` / `session.state` / `conversation.updated` that arrive while it is in flight are replayed on top of the snapshot.
     - `session.items` `removedIds` are dropped first (`removeItems`, pure, `@shared/transcript/items` — the folding of `session.items` is shared with every other client). While `earlier` is set, an update for an unknown id older than the first loaded item belongs to the unloaded part and is not appended.
     - `loadEarlier(id)` (→ `Promise<boolean>`) prepends `conversations.loadEarlier(id, firstItemId)` (duplicates dropped) and replaces `earlier`; a failure pushes an error notice and reopens the newest page. `countMessages(items, earlier?)` and `sessionTasks(items, earlier)` include the unloaded part.
@@ -7540,6 +7541,25 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   closed, main parked them) and takes over every `handover` id this window holds (`takeOver(id)` → `terminalStore.adopt`, one at a time
   per session). A session window also takes its own session over once at boot whether or not main lists it (its page may be a reload of
   the window that held it). The terminalStore rules are in §6.1 (terminalStore).
+- **The carry** (`lib/sessionCarry.ts`, `SessionCarry` §2). `buildCarry(id)`: the draft and `attachments` (sessionStore), the folder's
+  `commitMessages[cwd]` (gitStore), `handoffStore.carryOf(id)` (the draft without `regenerating`, `submit`, `submitError`), the
+  terminal `layoutOf(id)` with `dockOpen`, `browserDockOpen`, the folder's clean open files (`editor.openPaths`, `active`; dirty ones
+  stay behind the Save-first gate), and `hash` when the window shows that session. `fitCarry` keeps it inside the guard's bounds, leaving
+  the open files, then the handoff draft, then the layout behind, and a draft over its bound here. `applyCarry(id, carry)` never
+  overwrites: drafts and commit messages are joined by a blank line (equal text is not doubled), chips merged by path, the handoff draft
+  restored (`handoffStore.restore`: `open` then keeps it and asks for no preview) unless another session's handoff is open here, the
+  open files opened; the docks follow in a window showing the session, and the main window showing its card navigates (replace) to the
+  carried route. `popOutSession(id, o?)` (the main window's pop-out; its triggers come with the ways to pop a session out): refused with
+  "Wait for the handoff to finish" while the session's handoff submits or regenerates (`popOutBlocker`); sends the fitted carry and its
+  route with `windows.popOut`; on `{ opened: true }` forgets the terminals and clears what went (a draft typed since stays; the folder's
+  commit message stays while another session this window holds shares the folder; the handoff draft closes). `startCarryStash(id)` (a
+  session window, started only after its boot takeover so it never replaces the carry it has not taken): `windows.stash` at once after a
+  quiet spell, then at most every `STASH_THROTTLE_MS` (200 ms), never the same JSON twice, and on `beforeunload` and `pagehide` — the
+  eager stash that makes a native close lose at most the last 200 ms whatever the unload ordering turns out to be.
+- **Taking over** (`lib/sessionHandover.ts`): `takeOver(id, { carry })` takes the carry (`windows.takeCarry`), applies it, then adopts the
+  terminals in its layout. Nothing is taken over before the session list has loaded (a carry needs its session's folder). A session
+  window takes its own carry only at boot (after that the carry main holds for it is its own stash) and sets `windowsStore.tookOver`;
+  `SessionWindowRoutes` shows its skeleton until then, so the handoff draft and the composer are in place before their views mount.
 - **`NeedYouPill`** (`useNeedsYou(exclude)`): `buildInbox`'s Needs you section over the summaries and this window's live states, less the
   window's own session, re-read every 15 s. "N need you" (compact: N) opens a list: status mark, title, project, `needLine` ("Wants to
   run npm test", "Asked a question · 11m", "Has a plan ready", "Hit a usage limit", "Stopped with an error"), account monogram, and where

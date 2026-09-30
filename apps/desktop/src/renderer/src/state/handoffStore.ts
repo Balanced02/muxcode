@@ -56,6 +56,11 @@ export interface HandoffDraft extends HandoffDraftCarry {
   regenerating: boolean;
   submit: SubmitPhase;
   submitError?: string;
+  /**
+   * Brought from another window with its session (the carry): the handoff view that opens on it keeps it as it is — the edited
+   * sections, the mode, the acknowledgement — and asks for no new preview (a regenerate costs a request on the target account).
+   */
+  restored?: boolean;
 }
 
 const EMPTY_SECTIONS: HandoffSections = { project: '', objective: '', decisions: '', next: '' };
@@ -123,6 +128,10 @@ export interface HandoffState {
   modeRequests: Record<string, HandoffMode>;
 
   requestMode(conversationId: string, mode: HandoffMode): void;
+  /** Puts back a draft that came with its session from another window (`restored`: the next `open` keeps it). */
+  restore(conversationId: string, carry: HandoffDraftCarry): void;
+  /** The session's draft as it goes to another window, without what only means something here (a regenerate, a submit); undefined when none. */
+  carryOf(conversationId: string): HandoffDraftCarry | undefined;
   /** Start (or restart) a draft for this conversation and target and load the preview. */
   open(conversationId: string, toAccountId: string): Promise<void>;
   reload(): Promise<void>;
@@ -207,10 +216,35 @@ export const useHandoffStore = create<HandoffState>()((set, get) => {
       set({ modeRequests: { ...get().modeRequests, [conversationId]: mode } });
     },
 
+    restore(conversationId, carry) {
+      const { status } = carry;
+      set({
+        draft: {
+          ...carry, conversationId, restored: true, regenerating: false, submit: 'idle',
+          // A preview still loading in the other window is loaded again here; one that had loaded (or failed) stays as it was.
+          status: status === 'ready' && !carry.preview ? 'idle' : status,
+        },
+      });
+    },
+
+    carryOf(conversationId) {
+      const d = get().draft;
+      if (!d || d.conversationId !== conversationId) return undefined;
+      const { conversationId: _id, regenerating: _r, submit: _s, submitError: _e, restored: _x, ...rest } = d;
+      void _id; void _r; void _s; void _e; void _x;
+      return rest;
+    },
+
     async open(conversationId, toAccountId) {
       // A remount while continueOn is in flight keeps that draft: resetting it would re-enable Continue (double submit).
       const current = get().draft;
       if (sameDraft(current, conversationId, toAccountId) && current!.submit === 'submitting') return;
+      // A draft that came with its session from another window is kept as it was (no new preview request), unless it has none to show.
+      if (sameDraft(current, conversationId, toAccountId) && current!.restored) {
+        set({ draft: { ...current!, restored: false } });
+        if (current!.status !== 'ready') await load(conversationId, toAccountId);
+        return;
+      }
       const { [conversationId]: requested, ...rest } = get().modeRequests;
       set({
         modeRequests: rest,

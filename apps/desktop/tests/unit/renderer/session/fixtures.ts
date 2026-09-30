@@ -35,7 +35,7 @@ export function installDomShims(): void {
 }
 
 export function resetSessionStore(): void {
-  useSessionStore.setState({ sessions: {}, drafts: {}, sending: {} });
+  useSessionStore.setState({ sessions: {}, drafts: {}, attachments: {}, sending: {} });
 }
 
 const account = (id: string, alias: string, color: string, monogram: string): Account => ({

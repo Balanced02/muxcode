@@ -8,7 +8,7 @@ import { useMemo } from 'react';
 import { create } from 'zustand';
 import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory, MuxApi, MuxEvent, SendOptions } from '@shared/ipc';
-import type { Conversation, EffortLevel, LiveSessionState, PermissionMode, TaskItem } from '@shared/models';
+import type { Conversation, EffortLevel, LiveSessionState, PermissionMode, PromptAttachment, TaskItem } from '@shared/models';
 import { effortChoiceState, type EffortChoice } from '@shared/effort';
 import { applyItemsEvent, removeItems, upsertItems } from '@shared/transcript/items';
 import { tasksFromItems } from '@shared/transcript/tasks';
@@ -44,6 +44,11 @@ export interface SessionStoreState {
   sessions: Record<string, SessionEntry>;
   /** Unsent composer text per conversation (kept across tab switches). */
   drafts: Record<string, string>;
+  /**
+   * The composer's attachment chips per conversation, kept like the draft (across tab switches, and between windows in the carry:
+   * ARCHITECTURE §6.2). Sent with the next message, then cleared.
+   */
+  attachments: Record<string, PromptAttachment[]>;
   /** A send is in flight. */
   sending: Record<string, boolean>;
 
@@ -57,6 +62,7 @@ export interface SessionStoreState {
   applyConversation(conversation: Conversation): void;
 
   setDraft(conversationId: string, text: string): void;
+  setAttachments(conversationId: string, attachments: PromptAttachment[]): void;
   /**
    * Resolves true when main took the message: sent to the CLI, or queued while a turn runs (LiveSessionState.queuedMessages; `interrupt`
    * stops that turn and sends it first). The user item arrives through `session.items` once it is sent, never optimistically.
@@ -108,6 +114,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
   return {
     sessions: {},
     drafts: {},
+    attachments: {},
     sending: {},
 
     async open(conversationId, o = {}) {
@@ -194,6 +201,15 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
     setDraft(conversationId, text) {
       if ((get().drafts[conversationId] ?? '') === text) return;
       set({ drafts: { ...get().drafts, [conversationId]: text } });
+    },
+
+    setAttachments(conversationId, attachments) {
+      const cur = get().attachments[conversationId] ?? [];
+      if (cur === attachments || (cur.length === 0 && attachments.length === 0)) return;
+      const next = { ...get().attachments };
+      if (attachments.length) next[conversationId] = attachments;
+      else delete next[conversationId];
+      set({ attachments: next });
     },
 
     async send(conversationId, text, opts) {

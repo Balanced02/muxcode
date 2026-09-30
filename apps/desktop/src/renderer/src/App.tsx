@@ -99,6 +99,8 @@ function SessionWindowRoutes({ conversationId }: { conversationId: string }) {
   const status = useAppStore((s) => s.status);
   const error = useAppStore((s) => s.error);
   const reload = useAppStore((s) => s.load);
+  // Its carry (the draft, a handoff in progress) and its terminals are taken over before the session's views mount (lib/sessionHandover).
+  const takingOver = useWindowsStore((s) => s.status !== 'idle' && !s.tookOver);
   if (status === 'error') {
     return (
       <AppShell titleCenter={null}>
@@ -114,7 +116,7 @@ function SessionWindowRoutes({ conversationId }: { conversationId: string }) {
       </AppShell>
     );
   }
-  if (status !== 'ready') return <BootSkeleton sidebar={false} />;
+  if (status !== 'ready' || takingOver) return <BootSkeleton sidebar={false} />;
   return <SessionWindowShell conversationId={conversationId} />;
 }
 

@@ -36,8 +36,14 @@ export interface GitState {
   byCwd: Record<string, GitCwdState>;
   /** Changes panel filter per cwd (all / staged / unstaged; absent: all); also decides what the panel's "Commit N files" commits. */
   filters: Record<string, GitFilter>;
+  /**
+   * The commit message being written per cwd (every CommitBox of the folder shows the same one). Kept here, not in the box, so it goes
+   * with a session to another window (the carry, ARCHITECTURE §6.2); cleared by a successful commit.
+   */
+  commitMessages: Record<string, string>;
 
   setFilter(cwd: string, filter: GitFilter): void;
+  setCommitMessage(cwd: string, message: string): void;
   /** git.status(cwd). Concurrent loads for one cwd: only the newest answer is applied. */
   load(cwd: string): Promise<void>;
   /** Debounced load (git.changed). */
@@ -74,10 +80,19 @@ export const useGitStore = create<GitState>()((set, get) => {
   return {
     byCwd: {},
     filters: {},
+    commitMessages: {},
 
     setFilter(cwd, filter) {
       if (filter === (get().filters[cwd] ?? 'all')) return;
       set({ filters: { ...get().filters, [cwd]: filter } });
+    },
+
+    setCommitMessage(cwd, message) {
+      if ((get().commitMessages[cwd] ?? '') === message) return;
+      const next = { ...get().commitMessages };
+      if (message) next[cwd] = message;
+      else delete next[cwd];
+      set({ commitMessages: next });
     },
 
     async load(cwd) {
@@ -175,7 +190,7 @@ export function resetGitStoreForTests(): void {
   loadSeq.clear();
   detachEvents?.();
   detachEvents = null;
-  useGitStore.setState({ byCwd: {}, filters: {} });
+  useGitStore.setState({ byCwd: {}, filters: {}, commitMessages: {} });
 }
 
 /** Watches `cwd` while mounted and returns its state (EMPTY_GIT_STATE until the first load starts). */

@@ -19,6 +19,11 @@ export interface WindowsState {
   /** Sessions whose terminals or carry wait for the window that holds them to take them over. */
   handover: string[];
   status: LoadStatus;
+  /**
+   * A session window has taken its own session over at boot (its carry and its terminals, lib/sessionHandover): until then it shows
+   * its loading skeleton, so its handoff draft and composer are in place before their views mount. Always true in the main window.
+   */
+  tookOver: boolean;
   load(): Promise<void>;
   /** windows.changed (and the answer of windows.list). */
   apply(list: WindowsList): void;
@@ -31,6 +36,7 @@ export const useWindowsStore = create<WindowsState>()((set, get) => ({
   popped: [],
   handover: [],
   status: 'idle',
+  tookOver: false,
 
   async load() {
     set({ status: get().status === 'ready' ? 'ready' : 'loading' });
@@ -80,5 +86,5 @@ export function liveConversationId(route: Route, popped: readonly string[] = use
 
 /** Tests: back to an empty, unloaded store. */
 export function resetWindowsStoreForTests(): void {
-  useWindowsStore.setState({ popped: [], handover: [], status: 'idle' });
+  useWindowsStore.setState({ popped: [], handover: [], status: 'idle', tookOver: false });
 }

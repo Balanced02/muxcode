@@ -1,5 +1,5 @@
 import { CircleAlert, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
 import type { GitStatus } from '@shared/models';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../state/appStore';
@@ -41,8 +41,11 @@ export function CommitBox({ cwd, status, sessionTitle, className, focusable, fil
 
   const suggestion = suggestCommitMessage(sessionTitle);
   // The field starts empty: a session title (often a whole prompt) is only a placeholder hint, so Commit stays disabled until the user
-  // writes a message or takes the title with "Use session title".
-  const [draft, setDraft] = useState('');
+  // writes a message or takes the title with "Use session title". The message is the folder's (gitStore), so it survives the box and goes
+  // with the session to another window.
+  const draft = useGitStore((s) => s.commitMessages[cwd] ?? '');
+  const setMessage = useGitStore((s) => s.setCommitMessage);
+  const setDraft = (text: string) => setMessage(cwd, text);
   const message = draft;
   const plan = commitPlan({ status, filter, message, committing: git.committing });
   const fieldRef = useRef<HTMLTextAreaElement>(null);
