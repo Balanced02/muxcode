@@ -214,14 +214,14 @@ describe('leaving a window', () => {
     expect(closeSpy).not.toHaveBeenCalled();
   });
 
-  it('pagehide in a session window closes nothing (main parks its terminals); in the main window it still closes them', async () => {
+  it('pagehide closes nothing in either kind of window: main closes or parks what the page held (§5.10), the page cannot tell which', async () => {
     await store().open(CONV);
     setWindowModeForTests({ kind: 'session', conversationId: CONV });
     window.dispatchEvent(new Event('pagehide'));
     expect(closeSpy).not.toHaveBeenCalled();
     setWindowModeForTests({ kind: 'main' });
     window.dispatchEvent(new Event('pagehide'));
-    expect(closeSpy).toHaveBeenCalledWith('pty-1');
+    expect(closeSpy).not.toHaveBeenCalled();
   });
 });
 

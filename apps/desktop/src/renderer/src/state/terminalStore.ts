@@ -23,7 +23,6 @@ import { IDLE_TERMINAL_CLOSE_MS, type AdoptedTerminal, type SessionCarry } from 
 import { api, errorMessage } from '../lib/api';
 import { onMuxEvent } from '../lib/events';
 import { routeConversationId } from '../lib/router';
-import { isSessionWindow } from '../lib/windowMode';
 import { useUiStore } from './uiStore';
 
 export type TerminalStatus = 'opening' | 'running' | 'exited' | 'error';
@@ -260,23 +259,14 @@ function holdOrphan(terminalId: string, e: MuxEvent): void {
 function ensureEvents(): void {
   if (detachEvents) return;
   const off = onMuxEvent((e) => useTerminalStore.getState().applyEvent(e));
-  // A reload or a closed window drops this store, but the ptys live in main: close them, or a claude terminal would keep the
-  // session's single-writer lock (ARCHITECTURE §0 rule 6) with no view left to close it. Best effort (the IPC is not awaited).
-  // Not in a session window: main parks its terminals when its page goes, for the window that holds the session next (§5.10), and a
-  // close sent now would kill the very shells the session takes back with it.
-  const onPageHide = () => {
-    if (isSessionWindow()) return;
-    for (const s of Object.values(useTerminalStore.getState().sessions)) {
-      if (s.terminalId) api.terminal.close(s.terminalId).catch(() => undefined);
-    }
-  };
-  const win = typeof window !== 'undefined' ? window : undefined;
-  win?.addEventListener('pagehide', onPageHide);
+  // A reload or a closed window drops this store, but the ptys live in main, and main decides what becomes of them when the page goes
+  // (ARCHITECTURE §5.10 Per window, Parking): it closes them, so a claude terminal never keeps the session's single-writer lock (§0
+  // rule 6) with no view left to close it, or parks them — a session window's always, the main window's while a quit asks, which a
+  // page cannot know and another window may yet call off. So the page closes nothing on its way out.
   const sweep = setInterval(() => void sweepIdleTerminals(), IDLE_SWEEP_INTERVAL_MS);
   detachEvents = () => {
     off();
     clearInterval(sweep);
-    win?.removeEventListener('pagehide', onPageHide);
   };
 }
 

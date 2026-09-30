@@ -21,7 +21,8 @@
 // keeps crashing is closed (a Dock click makes a new one). Its fresh page takes over whatever waits for it, like any page at boot.
 //
 // A quit asks every window at once (quitSequence.ts). A session window it closes gives its session back without a word and makes no main
-// window: if the quit goes on, its parked terminals are killed with the rest. If a page refuses and the quit is called off
+// window: if the quit goes on, its parked terminals are killed with the rest. The main window it closes parks its terminals too (not
+// closed: another window's page may still call the quit off, and nothing stops until it no longer can). If a page refuses and the quit is called off
 // (quitCalledOff), what the quit closed is put back: the sessions it took out of their windows are in the main window, and a main window
 // it closed opens again without the focus (showing the last of those sessions). Nothing reopens at the next launch (the owner's decision):
 // a quit only saves each window's frame, where that session's window opens next time. A window the quit asked may still close after the
@@ -338,6 +339,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const makeMain = (show: ShowMode): ManagedWindow => {
     let win!: ManagedWindow;
     const owner = () => win.owner;
+    /** A quit asked this window to close and its page has not refused (whatever order Electron's `closed` and `destroyed` come in). */
+    let askedByQuit = false;
     const hooks: AppWindowHooks = {
       loaded: () => {
         loaded.add(owner());
@@ -347,14 +350,21 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       pageGone: (reason: PageGoneReason) => {
         loaded.delete(owner());
         pageLeft(win, reason);
-        // Main's own terminals close with its page, as they always have; a session's parked terminals are not main's.
-        void deps.services()?.releaseOwner(owner());
+        // Main's own terminals close with its page, as they always have; a session's parked terminals are not main's. Except for a
+        // page that goes while a quit asks, or that the quit closed: a quit may still be called off by another window's page, and
+        // nothing stops until it no longer can (§5.10 the quit sequence), so they are parked. Called off, the main window made again
+        // takes them over at boot, as it does everything it hosts; a quit that goes on kills them with the rest (dispose).
+        const park = deps.quitPhase() === 'asking' || askedByQuit;
+        void deps.services()?.releaseOwner(owner(), park ? { parkTerminals: true } : undefined);
         if (reason === 'crash') mainCrashed(win);
       },
       destroyed: () => void pending.delete(owner()),
       closing: () => {
         saveMain(win);
-        if (deps.quitPhase() === 'asking') closedByQuit.add(owner());
+        if (deps.quitPhase() === 'asking') {
+          closedByQuit.add(owner());
+          askedByQuit = true;
+        }
       },
       closed: () => {
         const current = mainWin === win;
@@ -365,7 +375,10 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
         if (deps.quitPhase() === 'asking') mainClosedInAsk = true;
         else if (deps.quitPhase() === 'idle') makeMain('inactive');
       },
-      refused: () => void closedByQuit.delete(owner()),
+      refused: () => {
+        closedByQuit.delete(owner());
+        askedByQuit = false;   // it stays: a later close is the owner's own
+      },
       focused: () => registry.noteFocus(owner()),
       frameChanged: () => saveMain(win),
     };

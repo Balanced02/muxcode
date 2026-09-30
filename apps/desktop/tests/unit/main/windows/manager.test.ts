@@ -711,8 +711,10 @@ describe('a quit (§5.10: nothing reopens at launch; a quit called off puts back
     two.close();
     expect(main.calls.filter((c) => c !== 'close')).toEqual([]);
     main.refuse = false;
+    w.log.length = 0;
     main.close();
     expect(w.m.main()).toBeNull();
+    expect(w.log).toContain(`release ${main.owner} (registry: main)`);   // the owner's own close: main's terminals close with it
   });
 
   it('called off after it closed main too: main opens again without the focus, showing the last session it closed', async () => {
@@ -802,7 +804,10 @@ describe('a quit (§5.10: nothing reopens at launch; a quit called off puts back
     const one = w.session('conv-1');
     w.m.quitAsked();
     w.setPhase('asking');
+    w.log.length = 0;
     main.close();
+    // Nothing stops while the quit may still be called off: main's own terminals are parked, not closed.
+    expect(w.log).toContain(`release ${main.owner} park (registry: main)`);
     one.refuse = true;
     one.close();
     w.setPhase('idle');
@@ -813,6 +818,34 @@ describe('a quit (§5.10: nothing reopens at launch; a quit called off puts back
     again.load();
     expect(opened(again)).toEqual([]);
     expect(w.m.registry.popped()).toEqual(['conv-1']);
+  });
+
+  it('a main window the quit asked that goes after the call-off parks its terminals too, whatever order Electron tells it in', async () => {
+    for (const order of ['destroyed first', 'closed first'] as const) {
+      const w = world();
+      const main = w.main();
+      await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+      const one = w.session('conv-1');
+      w.m.quitAsked();
+      w.setPhase('asking');
+      main.hooks.closing();      // asked; its page answers later
+      one.refuse = true;
+      one.close();
+      w.setPhase('idle');
+      w.m.quitCalledOff();
+      w.log.length = 0;
+      main.destroyed = true;     // main agrees now
+      if (order === 'destroyed first') {
+        main.hooks.pageGone('destroyed');
+        main.hooks.closed();
+      } else {
+        main.hooks.closed();
+        main.hooks.pageGone('destroyed');
+      }
+      expect(w.log.filter((l) => l.startsWith(`release ${main.owner}`)), order).toEqual([expect.stringMatching(/ park /)]);
+      const again = w.m.main() as FakeWin;
+      expect(again.spec, order).toEqual({ kind: 'main', show: 'inactive' });
+    }
   });
 
   it('the window that said no is the owner’s again: closing it later is an ordinary close (main made active, at the session)', async () => {

@@ -3621,7 +3621,9 @@ noticing: a terminal is never moved straight from one window to another, it is *
 (`PARKED_OWNER` = `'parked'`: in no scope map, no handlers), and taken from there by whichever window next shows its session.
 - **Parked:** at a pop-out, `Services.parkTerminals(id)` (index.ts, right after its registry names the new window): every terminal and
   tombstone of the session a window holds, each remembering that window (`parkedFrom`); when a session window's page goes (a close, a
-  crash, a reload, a close during a quit), `releaseOwner(owner, { parkTerminals: true })`: everything it held. That park is the release's
+  crash, a reload, a close during a quit), and when the main window's page goes while a quit asks or after the quit asked it to close
+  (the quit may still be called off: the main window made again takes them over), `releaseOwner(owner, { parkTerminals: true })`:
+  everything it held. The main window's page going at any other time closes its terminals, as it always has. That park is the release's
   first, synchronous step, before any await (and before index.ts updates its registry), so an adopt issued right after always finds them,
   even while the release still waits on a slow browser unwatch. Never parked: a terminal whose close has started (`isClosing`: a tab the
   owner has just closed never comes back) and a phone's (a `remote:` scope: its terminals are its own, REMOTE.md §1.4).
@@ -3750,15 +3752,19 @@ walks `IPC_CHANNELS`):
   and Electron calls the whole quit off there: no `will-quit`, and the next `app.quit()` starts again at `before-quit`. An `app.quit()`
   while a quit is under way does nothing at all, not even `before-quit`; with no window open, `will-quit` follows `before-quit` at once. The off-screen page-snapshot windows (§5.8f) close with the rest (and are destroyed with any window that never answers) but are never saved as window state: `onAsk` goes through `appWindows()`, which leaves them out.
   So the veto lands after `before-quit` and before `will-quit`. (Stopping the services at `before-quit`, as the app once did, left a
-  called-off quit with a window open on sessions, terminals, the agent browser and the remote listener that were all gone.) Phases:
+  called-off quit with a window open on sessions, terminals, the agent browser and the remote listener that were all gone. For the same
+  reason a window that agrees parks its terminals rather than closing them, the main window's included, below.) Phases:
   - `before-quit` (`asking`): save the window state (`onAsk`: `windows.quitAsked()`, every window's frame by kind); arm the answer bound, `QUIT_ANSWER_TIMEOUT_MS` = 5 s. A `will-prevent-unload` while
     asking calls the quit off: back to `idle`, the bound cleared. Nothing was stopped, nothing armed, no timer is left, and the next quit
     asks again. It is read in a microtask, after every listener: a later listener that overrides the refusal (`preventDefault`, as
-    journey 11's `afterAll` does) lets the quit go on. A window whose page agreed has closed by then, as for any window closed by hand
-    (its terminals and watches released), and one that agrees later still closes (every window was asked at once). A standing refusal
+    journey 11's `afterAll` does) lets the quit go on. A window whose page agreed has closed by then (its watches released), and one that
+    agrees later still closes (every window was asked at once); its terminals are **parked**, not closed, whichever kind of window it
+    is (a session window's as always; the main window's because the quit asked it, `askedByQuit`), so none stops before the quit can no
+    longer be called off. A standing refusal
     then runs `onCalledOff` (once per ask, after the phase is `idle`; a throw is logged): `windows.quitCalledOff()` puts back what the
     quit closed — the sessions of session windows it closed are in the main window with their terminals, and a main window it closed
-    opens again without the focus (§5.10 session windows, A quit). **A renderer that never answers:** Chromium goes on
+    opens again without the focus and takes its own terminals back at boot, the same ptys (§5.10 session windows, A quit). **A renderer
+    that never answers:** Chromium goes on
     with the close after about a second by itself, but waits forever while a debugger is attached (DevTools, Playwright), and Electron
     only emits `unresponsive` 5 s in. When the bound runs out, the windows still open are destroyed (no `beforeunload`), which lets the
     quit go on: a Mac shutting down never waits on a hung renderer.
@@ -4073,11 +4079,16 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   window whose `close` comes while the quit asks is the quit's (`closedByQuit`), whenever it goes. A session window the quit closes gives
   its session back like any close (its terminals parked first, its frame saved) but without a word and without making a main window:
   if the quit goes on, `dispose` kills its parked terminals with the rest. **Nothing reopens at the next launch** (owner decision 4): a
-  quit only saves each window's frame, where that session's window opens next time. **If a page refuses and the quit is called off**,
+  quit only saves each window's frame, where that session's window opens next time. **The main window the quit closes parks its
+  terminals too** (its page going while the quit asks, or later once the quit asked it: `askedByQuit`, cleared if its page refuses,
+  read whatever order Electron's `closed` and `destroyed` come in): with more than one window, the window that refuses need not be
+  main, so a clean main window that agreed must not take its shells and a Claude TUI mid-turn down with it; `dispose` kills them if
+  the quit goes on. The renderer closes nothing on `pagehide` (§6). **If a page refuses and the quit is called off**,
   what it closed is put back: the sessions it took out of their windows are in the main window already (the registry's `windows.changed`:
   main takes over their terminals and carries), and a main window it closed, or none when a session came back and main had been closed
   before the quit, is made again **inactive** (`showInactive`: the owner is looking at the window whose page said no), showing the last of
-  those sessions (`session.open`). A window the quit asked that goes after the call-off (Electron asks every window at once, so one may
+  those sessions (`session.open`), and takes over at boot every terminal the closed main window parked, since it hosts every session
+  that is not out (`tests/integration/main/sessionWindows.test.ts`: the same shell and TUI, and a shell main had just taken back). A window the quit asked that goes after the call-off (Electron asks every window at once, so one may
   agree after another refused) is put back the same way, never with the focus. The window whose page said no is the owner's again: its
   later close is an ordinary one.
 - **A crashed main window reloads.** A dead page would stay on screen and never flush an event queued for it, so main's renderer, gone
@@ -6844,9 +6855,10 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     - Only one mounted `TerminalView` renders a conversation's terminals. The Terminal tab wins over the dock, and "Show here" claims them.
     - The xterm instances live in `components/terminal/xtermScreens.ts`, and their DOM moves between views. `close` disposes one; an unmounted view only detaches it.
     - The dock's automatic shell never takes keyboard focus (typing meant for the composer must not reach a shell); the Terminal tab and explicit actions do.
-    - On `pagehide` the main window's store closes every live pty, so a reload never leaves a `claude` terminal holding the session's
-      writer lock. A session window's closes nothing: main parks its terminals when its page goes (§5.10), for the window that holds the
-      session next.
+    - On `pagehide` no store closes anything: main decides when the page goes (§5.10 Per window, Parking). It closes the main window's
+      ptys (a reload never leaves a `claude` terminal holding the session's writer lock), or parks them: a session window's always, for
+      the window that holds the session next, and the main window's while a quit asks or after the quit closed it, which a page cannot
+      know and another window's page may yet call off.
     - Session windows (§5.10, §6.2): `adopt(conversationId, layout?)` takes over what waits for this window (`terminal.adopt`; one call at
       a time per session, idempotent, [] when another window holds it). Each `AdoptedTerminal` becomes a tab: running, or exited with its
       last screen and `exitLine`; its `limit` restores the banner. Its snapshot is written first when its screen attaches

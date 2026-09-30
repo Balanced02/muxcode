@@ -277,6 +277,73 @@ describe('a session in a window of its own, through the real service graph', () 
     expect(pty.calls).toHaveLength(2);
   });
 
+  it("a quit a session window calls off after main agreed: main's own shell and TUI, and those it had just taken back, wait for the main window made again", async () => {
+    await start();
+    m.createMain();
+    const main = mainWindow();
+    const mainApi = s!.handlersFor(main.owner);
+    const id = await session(mainApi);
+    const project = s!.store.getConversation(id)!;
+    // Session Y stays in main: a dev-server shell and a Claude TUI in the middle of its turn.
+    const shell = (await mainApi.terminal.open(id, { cols: 80, rows: 24 })).terminalId;
+    const tui = (await mainApi.terminal.open(id, { cols: 80, rows: 24, kind: 'claude' })).terminalId;
+    const sid = s!.terminals.info(tui)!.sessionId!;
+    const locked = () => expect(s!.sessions.lock.holder(sid)).toBe(`terminal:${tui}`);
+    // Session Z is out in a clean window with a shell of its own; session D is out in a window with unsaved edits.
+    const z = (await mainApi.conversations.create(project.projectId, { accountId: project.initialAccountId! })).id;
+    const zShell = (await mainApi.terminal.open(z, { cols: 80, rows: 24 })).terminalId;
+    await mainApi.windows.popOut(z);
+    const clean = sessionWindow();
+    expect((await s!.handlersFor(clean.owner).terminal.adopt(z)).map((a) => a.terminalId)).toEqual([zShell]);
+    const d = (await mainApi.conversations.create(project.projectId, { accountId: project.initialAccountId! })).id;
+    await mainApi.windows.popOut(d);
+    const dirty = sessionWindow();
+
+    m.quitAsked();
+    phase = 'asking';
+    clean.close();                                   // agrees first: Z is back in main, whose page takes its shell over
+    expect((await mainApi.terminal.adopt(z)).map((a) => a.terminalId)).toEqual([zShell]);
+    main.close();                                    // main agrees: nothing stops, the quit may still be called off
+    expect(m.main()).toBeNull();
+    for (const t of [shell, tui, zShell]) expect(s!.terminals.info(t), t).toBeDefined();
+    locked();
+    dirty.hooks.closing();                           // unsaved edits: Cancel
+    dirty.hooks.refused();
+    phase = 'idle';
+    m.quitCalledOff();
+
+    const again = mainWindow();
+    expect(again).not.toBe(main);
+    expect(again.spec).toEqual({ kind: 'main', show: 'inactive' });
+    const api = s!.handlersFor(again.owner);
+    expect((await api.terminal.adopt(id)).map((a) => a.terminalId).sort()).toEqual([shell, tui].sort());
+    expect((await api.terminal.adopt(z)).map((a) => a.terminalId)).toEqual([zShell]);
+    locked();
+    await api.terminal.write(shell, 'echo still-here\n');
+    await waitFor(() => output(shell).includes('still-here'), 'the same shell');
+    await api.terminal.write(zShell, 'echo z-still-here\n');
+    await waitFor(() => output(zShell).includes('z-still-here'), "Z's same shell");
+    expect(pty.calls).toHaveLength(3);               // nothing was started again
+  });
+
+  it('a quit that goes on after main agreed kills what main parked, with the rest', async () => {
+    await start();
+    m.createMain();
+    const main = mainWindow();
+    const mainApi = s!.handlersFor(main.owner);
+    const id = await session(mainApi);
+    const shell = (await mainApi.terminal.open(id, { cols: 80, rows: 24 })).terminalId;
+    m.quitAsked();
+    phase = 'asking';
+    main.close();
+    expect(s!.terminals.info(shell)).toBeDefined();
+    expect(s!.handover()).toEqual([id]);            // parked, not closed
+    phase = 'stopping';
+    await s!.dispose();
+    expect(s!.terminals.info(shell)).toBeUndefined();
+    s = undefined;
+  });
+
   it('an archived session: its terminals close, its window closes, and the main window is left where it is', async () => {
     await start();
     m.createMain();

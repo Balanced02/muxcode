@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // Adversarial review of renderer-panels (xterm mocked): commit single-flight, hook output clean-up, renames / spaces / control
 // characters in paths, virtualised long change lists (window, keyboard, drawer), terminal focus on auto-open, xterm lifecycle
-// (unmount keeps it, close disposes it, a closed session never creates one), fit guards (size 0, moved wrapper), pagehide cleanup.
+// (unmount keeps it, close disposes it, a closed session never creates one), fit guards (size 0, moved wrapper), pagehide closing nothing.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -444,7 +444,7 @@ describe('terminal focus, lifecycle and fit guards', () => {
     }
   });
 
-  it('pagehide closes every live pty (a reload must not leave a claude terminal holding the session)', async () => {
+  it('pagehide closes no pty: main closes or parks them when the page goes (a quit another window calls off must not lose them)', async () => {
     const shell = await useTerminalStore.getState().open(CONV);
     await useTerminalStore.getState().open(CONV, 'claude');
     const exited = await useTerminalStore.getState().open(CONV_2);
@@ -452,6 +452,6 @@ describe('terminal focus, lifecycle and fit guards', () => {
     expect(useTerminalStore.getState().sessions[exited]?.status).toBe('exited');
     expect(useTerminalStore.getState().sessions[shell]?.status).toBe('running');
     window.dispatchEvent(new Event('pagehide'));
-    expect(vi.mocked(api.terminal.close).mock.calls.map((c) => c[0]).sort()).toEqual(['pty-1', 'pty-2']);
+    expect(vi.mocked(api.terminal.close)).not.toHaveBeenCalled();
   });
 });
