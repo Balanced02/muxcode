@@ -2,7 +2,7 @@
 // with the implementation at the type level (checked by `npm run typecheck`; vitest runs the few runtime checks).
 // If a contract changes, update ARCHITECTURE.md and this file in the same change.
 import { EventEmitter } from 'node:events';
-import type { IpcMainInvokeEvent } from 'electron';
+import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron';
 import type { USAGE_LIMIT_ERROR_PREFIXES as SdkUsageLimitPrefixes } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
@@ -96,6 +96,7 @@ import type * as Handlers from '../../src/main/ipc/handlers';
 import type * as ServicesMod from '../../src/main/services';
 import type * as Register from '../../src/main/ipc/register';
 import type * as AudienceMod from '../../src/main/windows/audience';
+import type * as MenuMod from '../../src/main/menu';
 import type * as Dispatch from '../../src/main/ipc/dispatch';
 import type * as Git from '../../src/main/git/GitService';
 import type * as Files from '../../src/main/files/FileService';
@@ -1603,7 +1604,12 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(carry, ['createCarryStore'])).toEqual([]);
     expect(carry.CARRY_STORE_MAX).toBe(64);
     expect(handlers.EXTERNAL_URL_PROTOCOLS).toEqual(['https:', 'http:', 'mailto:']);
-    expect(fnNames(await import('../../src/main/menu'), ['buildAppMenuTemplate'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/menu'), ['buildAppMenuTemplate', 'buildDockMenuTemplate'])).toEqual([]);
+    expectTypeOf<MenuMod.AppMenuOptions>().toEqualTypeOf<{
+      appName: string; dev: boolean; send(action: MenuAction): void; openExternal(url: string): void; sessionWindows?: boolean;
+      window?: MenuMod.MenuWindowKind; showMainWindow(): void; moveBack(): void }>();
+    expectTypeOf<MenuMod.MenuWindowKind>().toEqualTypeOf<'main' | 'session'>();
+    expectTypeOf<typeof MenuMod.buildDockMenuTemplate>().toEqualTypeOf<(o: Pick<MenuMod.AppMenuOptions, 'showMainWindow'>) => MenuItemConstructorOptions[]>();
     expect(fnNames(await import('../../src/main/git/gitBinary'), ['resolveGitBinary', 'xcodeSelectOk', 'gitSearchDirs'])).toEqual([]);
     const windowState = await import('../../src/main/windowState');
     expect(fnNames(windowState, ['restoreBounds', 'migrateWindowState', 'withMainFrame', 'withSessionRecord', 'sessionWindowRecord', 'lastSessionWindowSize'])).toEqual([]);
