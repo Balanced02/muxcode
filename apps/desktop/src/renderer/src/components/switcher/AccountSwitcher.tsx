@@ -11,12 +11,15 @@ import { api, errorMessage } from '../../lib/api';
 import { accountFill, accountStroke, accountText } from '../../lib/accountColor';
 import { cn } from '../../lib/cn';
 import { findModelOption, modelAvailableOn, modelOptionName } from '../../lib/models';
+import { formatRoute } from '../../lib/router';
+import { showSessionWindow } from '../../lib/sessionWindows';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import { useProject, useProjectsStore, useSummary } from '../../state/projectsStore';
 import { bestSwitchTarget, nextSelectable, switcherRows, useSwitcherStore, type SwitchScope, type SwitcherRow } from '../../state/switcherStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
+import { hostsHere } from '../../state/windowsStore';
 import { AccountMonogram } from '../ui/Account';
 import { SegmentedControl } from '../ui/Controls';
 import { Dialog, DialogContextChip, DialogSearchHeader } from '../ui/Dialog';
@@ -150,7 +153,11 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
     if (scope === 'session') {
       if (!conversationId) return;
       close();
-      navigate({ name: 'handoff', conversationId, toAccountId: a.id });
+      const handoff = { name: 'handoff' as const, conversationId, toAccountId: a.id };
+      // A session out in its own window (a popped row's Switch account…, here or in Routines › Runs) hands off there: this window
+      // would only show its card (DESIGN §6.20). Picking an account is an explicit act, so raising that window may switch desktop.
+      if (!hostsHere(conversationId)) void showSessionWindow(conversationId, formatRoute(handoff));
+      else navigate(handoff);
       return;
     }
     if (scope === 'project' && !project) return;

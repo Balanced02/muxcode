@@ -10,6 +10,7 @@ import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
 import { nextSelectable, switcherRows, useSwitcherStore } from '../../../../src/renderer/src/state/switcherStore';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
+import { resetWindowsStoreForTests, useWindowsStore } from '../../../../src/renderer/src/state/windowsStore';
 import { account, flush, installDomPolyfills, limitedUsage, loadMockStores } from './helpers';
 
 const NOW = 1_800_000_000_000;
@@ -140,6 +141,24 @@ describe('AccountSwitcher (mock backend)', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
     await flush();
     expect(window.location.hash).toBe('#/s/conv-carer-home/handoff/acc-claude-client');
+  });
+
+  it('This session, for a session out in its own window (a popped row\'s Switch account…): the handoff opens in that window', async () => {
+    const focus = vi.spyOn(api.windows, 'focus').mockResolvedValue(true);
+    useWindowsStore.getState().apply({ popped: ['conv-carer-home'], handover: [] });
+    window.location.hash = '#/mission';
+    try {
+      const { onOpenChange, input } = renderOpen('conv-carer-home');
+      await flush();
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      await flush();
+      // Raised at the handoff route (an explicit act); this window stays where it was, never on the card.
+      expect(focus).toHaveBeenCalledWith('conv-carer-home', { hash: '#/s/conv-carer-home/handoff/acc-claude-client' });
+      expect(window.location.hash).toBe('#/mission');
+    } finally {
+      resetWindowsStoreForTests();
+    }
   });
 
   it('the initial highlight is the account the palette suggests (⌘K meta, ⌘⇧A and the banner agree)', async () => {

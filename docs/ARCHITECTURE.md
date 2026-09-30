@@ -7662,7 +7662,10 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   - `SessionMenuItems` (the sidebar row's and the Runs row's menu) opens with **Open in New Window** (`AppWindowArrow`, ⌘⇧O, greyed with
     the blocker as its line), or for a popped session **Show Window** (`showSessionWindow`) and **Move Back to Main Window**
     (`moveBackHere`: `windows.dock(id)` without `show`), then a separator; **Open in terminal** on a popped session is
-    `showSessionWindow(id, '#/s/<id>/terminal')`. `DropdownMenuItem` gains `description` (a second line, the item's
+    `showSessionWindow(id, '#/s/<id>/terminal')`, and **Switch account…** opens the switcher with its id as ever, but picking an account
+    for a session this window does not hold (`AccountSwitcher` `pickAccount`, scope `session`, `!hostsHere(id)`) raises its window at
+    the handoff route (`showSessionWindow(id, formatRoute({ name: 'handoff', … }))`) instead of navigating here, where only its card
+    would show. `DropdownMenuItem` gains `description` (a second line, the item's
     `aria-describedby`).
   - `SessionRow`: `isNewWindowClick(e)` (⌘ alone, primary button) calls `onOpenInNewWindow` for a session this window holds; on a
     popped row a ⌘-click is a click (its card). `popped` (from `windowsStore.popped`) adds the second line, `OwnWindowBadge` and
