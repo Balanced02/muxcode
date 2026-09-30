@@ -2,7 +2,8 @@
 // sidebar, around the same SessionView and RightPanel the main window shows — every tab, the docks, the composer, the handoff route —
 // with the window's own title bar: the session's name, project and account in the centre, and on the right a labelled "Move back"
 // button, the "2 need you" pill, the right-panel toggle and the ⌘K pill. It never shows another session or an app page: the route gate
-// (uiStore) hands those to the main window. A session archived or deleted while it is out here says so, with Close window.
+// (uiStore) hands those to the main window. A session archived or deleted while it is out here says so, with Close window. Until the owner
+// says Got it, the window also says once how to give it a desktop of its own (DesktopTip).
 
 import { AppWindow, Archive, SearchX } from 'lucide-react';
 import { useEffect } from 'react';
@@ -22,6 +23,7 @@ import { AccountMonogram } from '../ui/Account';
 import { Button } from '../ui/Button';
 import { EmptyState } from '../ui/Surfaces';
 import { Tooltip } from '../ui/Tooltip';
+import { DesktopTip } from './DesktopTip';
 import { NeedYouPill } from './NeedYouPill';
 import { SESSION_TITLEBAR_COMPACT_WIDTH } from './sessionWindowLayout';
 import { AppWindowArrowIn } from './windowIcons';
@@ -79,12 +81,14 @@ export function SessionWindowShell({ conversationId }: { conversationId: string 
     return (
       <AppShell titleCenter={titleCenter} titleRight={titleRight}>
         <HandoffView key={`${route.conversationId}:${route.toAccountId}`} conversationId={route.conversationId} toAccountId={route.toAccountId} />
+        <DesktopTip />
       </AppShell>
     );
   }
   return (
     <AppShell titleCenter={titleCenter} titleRight={titleRight} rightPanel={<RightPanel key={conversationId} conversationId={conversationId} />}>
       <SessionView key={conversationId} conversationId={conversationId} tab={route.tab} />
+      <DesktopTip />
     </AppShell>
   );
 }

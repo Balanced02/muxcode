@@ -1865,6 +1865,18 @@ carries a line of explanation. This section grows as each part is built; what is
   in a session window: beside that window instead), at the size of the session window used last, else 1100 × 760. A window dragged out
   opens with its title bar centred under the pointer, on that display. It is an ordinary top-level window: never a child of the main
   window, never on every desktop, never merged into tabs by macOS "Prefer tabs", so it can go to any desktop, any display, or full screen.
+- **The desktop tip** (sample png/b-7). MuxCode cannot choose a desktop for a window (macOS lets no app place a window on one), so a
+  session window says once how the owner does it: a card under the traffic lights, over the session's header — 400 px wide (at most the
+  window less 32 px), 16 px from the left and 36 px from the top, elevated, a strong border, radius 12, the popover shadow, fade + 4 px
+  rise. The `layers-2` glyph in primary-text and **Give this window a desktop of its own**; "To put this window on another desktop, open
+  macOS Mission Control (⌃↑) and drag it there, or make it full screen for a desktop of its own."; then two lines in text-2, the ⌃↑ key
+  cap with "macOS Mission Control: drag this window onto a desktop, or onto **+**", and the green traffic light with "Green button › Enter
+  Full Screen: a desktop of its own"; a footer (elevated-footer, a hairline above) with, in text-3, "Leave the Dock icon’s Options ›
+  Assign To at None: “This Desktop” keeps every MuxCode window on one desktop." and **[Got it]** (secondary, small). It takes neither the
+  focus nor the keyboard: the owner can type into the session at once. It shows in every session window until **Got it** (or Esc
+  inside it), in any of them, and then never again, a relaunch included; Got it in one window takes it from the others at once, and a
+  window closed without it says it again in the next one. The main window and the gone state never show it. It always says "macOS
+  Mission Control", never MuxCode's own Mission Control (⌘O).
 - **One window per session.** Asking again for a session that is already out raises its window instead of opening a second.
 - **A new session started in a session window** (⌘⇧N, File › New Session, the palette's New session in <project>) is this window's
   project's: the New session popover floats under the title bar, and Create opens the new session in a window of its own **beside this

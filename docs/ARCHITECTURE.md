@@ -7529,6 +7529,13 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   the shell then shows the gone state ("This session was archived" · [Close window] `window.close()` · [Open Archived]
   `showMain({ hash: '#/settings/storage' })`; "…deleted" · [Close window]). `#/settings/storage` is a Settings section route
   (`SETTINGS_SECTIONS`), like `#/settings/computer-control`.
+- **The desktop tip** (`components/windows/DesktopTip.tsx`, DESIGN §6.20). `SessionWindowShell` mounts `DesktopTip` on its session and
+  handoff routes, never in the gone state; the main window never mounts it. It is portalled to the body at `z-[45]` (over the session's
+  own layers, under dialogs, toasts and menus) and nothing focuses it. `useDesktopTip()` reads `localStorage[DESKTOP_TIP_SEEN_KEY]`
+  (`muxcode.popout.desktopTipSeen`, `'1'` once acknowledged; an unreadable storage reads as not yet) and listens to `storage` for that
+  key, so **Got it** in one session window hides it in the others (every MuxCode window shares the origin's storage). Got it and Esc
+  inside the card set the key. It is not an `AppSettings` field: like the pane sizes it is this Mac's screen state, which no phone reads
+  or changes.
 - **The main window never shows a popped session twice.** `RouteView` renders `PoppedPlaceholder` (`components/windows/
   PoppedPlaceholder.tsx`) for a session or handoff route whose session another window holds (`useSessionHost(id) === 'elsewhere'`), and
   a `BootSkeleton` for those routes while `windowsStore` is still `loading` (so nothing of a session is mounted before main has said
