@@ -28,16 +28,19 @@ import { GalleryView } from './components/ui/gallery/GalleryView';
 import { EmptyState, Skeleton } from './components/ui/Surfaces';
 import { Toaster } from './components/ui/Toaster';
 import { TooltipProvider } from './components/ui/Tooltip';
+import { SessionWindowShell } from './components/windows/SessionWindowShell';
 import { plural } from './lib/format';
 import type { Route } from './lib/router';
+import { sessionWindowId } from './lib/windowMode';
 import { useAppStore } from './state/appStore';
 import { useProjectsStore } from './state/projectsStore';
 import { useUiStore } from './state/uiStore';
 
 export default function App() {
+  const own = sessionWindowId();
   return (
     <TooltipProvider>
-      <Routes />
+      {own !== undefined ? <SessionWindowRoutes conversationId={own} /> : <Routes />}
       <Overlays />
       <Toaster />
       <UnsavedChangesGuard />
@@ -84,6 +87,33 @@ function Routes() {
 
   if (status !== 'ready') return <BootSkeleton />;
   return <RouteView route={route} />;
+}
+
+/**
+ * A session's own window (DESIGN §6.20): its session and nothing else. No onboarding redirect (a session only leaves the main window once
+ * setup is done), no sidebar in the loading skeleton, and every route but its own session's is the main window's (uiStore's gate).
+ */
+function SessionWindowRoutes({ conversationId }: { conversationId: string }) {
+  const status = useAppStore((s) => s.status);
+  const error = useAppStore((s) => s.error);
+  const reload = useAppStore((s) => s.load);
+  if (status === 'error') {
+    return (
+      <AppShell titleCenter={null}>
+        <EmptyState
+          className="flex-1"
+          icon={CircleAlert}
+          tone="error"
+          title="MuxCode couldn't reach its backend"
+          action={<Button variant="secondary" icon={RotateCw} onClick={() => void reload()}>Try again</Button>}
+        >
+          <span className="selectable font-mono text-[11.5px]">{error}</span>
+        </EmptyState>
+      </AppShell>
+    );
+  }
+  if (status !== 'ready') return <BootSkeleton sidebar={false} />;
+  return <SessionWindowShell conversationId={conversationId} />;
 }
 
 function RouteView({ route }: { route: Route }) {
@@ -173,6 +203,8 @@ function Overlays() {
   const closeNewSession = useUiStore((s) => s.closeNewSession);
   const newWorkspaceOpen = useUiStore((s) => s.newWorkspaceOpen);
   const setNewWorkspaceOpen = useUiStore((s) => s.setNewWorkspaceOpen);
+  // A session window has no New project dialog (DESIGN §6.20): New project is the main window's.
+  const sessionWindow = sessionWindowId() !== undefined;
   const selectedProjectId = useProjectsStore((s) => s.selectedProjectId);
   const projects = useProjectsStore((s) => s.projects);
   const projectsReady = useProjectsStore((s) => s.status.projects === 'ready');
@@ -186,9 +218,9 @@ function Overlays() {
   useEffect(() => {
     if (newSession && !newSessionProjectId && ready && projectsReady) {
       closeNewSession();
-      setNewWorkspaceOpen(true);
+      if (!sessionWindow) setNewWorkspaceOpen(true);
     }
-  }, [newSession, newSessionProjectId, ready, projectsReady, closeNewSession, setNewWorkspaceOpen]);
+  }, [newSession, newSessionProjectId, ready, projectsReady, closeNewSession, setNewWorkspaceOpen, sessionWindow]);
 
   if (!ready) return null;
   return (
@@ -205,7 +237,7 @@ function Overlays() {
       {newSessionProjectId && (
         <NewSessionPopover projectId={newSessionProjectId} open={!!newSession} onOpenChange={(o) => !o && closeNewSession()} />
       )}
-      <NewWorkspaceDialog open={newWorkspaceOpen} onOpenChange={setNewWorkspaceOpen} />
+      {!sessionWindow && <NewWorkspaceDialog open={newWorkspaceOpen} onOpenChange={setNewWorkspaceOpen} />}
     </>
   );
 }
@@ -231,9 +263,13 @@ function MissionTitle() {
   return <CenterTitle meta={`${plural(sessions, 'session')} · ${plural(projects, 'project')}`}>Mission control</CenterTitle>;
 }
 
-function BootSkeleton() {
+/** The first paint while the data loads; a session window's has no sidebar (it has none to show). */
+function BootSkeleton({ sidebar = true }: { sidebar?: boolean }) {
   return (
-    <AppShell titleCenter={null} sidebar={<div className="flex flex-col gap-3 p-3"><Skeleton height={14} width="70%" /><Skeleton lines={6} height={10} /></div>}>
+    <AppShell
+      titleCenter={null}
+      sidebar={sidebar ? <div className="flex flex-col gap-3 p-3"><Skeleton height={14} width="70%" /><Skeleton lines={6} height={10} /></div> : undefined}
+    >
       <div className="flex flex-col gap-4 p-8" aria-busy="true" aria-label="Loading">
         <Skeleton height={22} width={280} />
         <Skeleton height={12} width={420} />

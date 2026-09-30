@@ -26,8 +26,11 @@ export type RouteName = Route['name'];
 /** The Routines page's second tab (§6): `#/routines` is the Routines tab, `#/routines/runs` the Runs tab. */
 export type RoutinesTab = 'runs';
 
-/** A Settings section a route scrolls to: `#/settings/computer-control` (plan §6.3; the section's anchor is `settings-<section>`). */
-export const SETTINGS_SECTIONS = ['computer-control'] as const;
+/**
+ * A Settings section a route scrolls to: `#/settings/computer-control` (plan §6.3), `#/settings/storage` (a session window's "Open
+ * Archived", DESIGN §6.20).
+ */
+export const SETTINGS_SECTIONS = ['computer-control', 'storage'] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 const isSettingsSection = (s: string | undefined): s is SettingsSection => !!s && (SETTINGS_SECTIONS as readonly string[]).includes(s);
 

@@ -11,6 +11,7 @@ import { useRemoteStore } from '../state/remoteStore';
 import { useRoutinesStore } from '../state/routinesStore';
 import { useUiStore } from '../state/uiStore';
 import { useUsageStore } from '../state/usageStore';
+import { useWindowsStore } from '../state/windowsStore';
 import { pushAgentActivity } from './agentActivity';
 import { pushBrowserCursor, pushBrowserFrame } from './browserFrames';
 import { onMuxEvent } from './events';
@@ -65,6 +66,9 @@ export function applyEventToStores(e: MuxEvent): void {
       return useComputerStore.getState().apply(e.state);
     case 'conversation.updated':
       return useProjectsStore.getState().applyConversation(e.conversation);
+    case 'windows.changed':
+      // Session windows (§5.10): which sessions are out, and which wait for a window to take them over. Main's list is the truth.
+      return useWindowsStore.getState().apply({ popped: e.popped, handover: e.handover });
     case 'settings.changed':
       // Changed in another window, by a phone or by main (§5.10): the theme, notifications and everything else read here follow at once.
       return useAppStore.getState().applySettings(e.settings);
@@ -147,6 +151,7 @@ export async function loadInitialData(): Promise<void> {
     useBrowserStore.getState().load(),
     useRemoteStore.getState().load(),
     useComputerStore.getState().load(),
+    useWindowsStore.getState().load(),
   ]);
   const settings = useAppStore.getState().settings;
   if (settings) useUiStore.setState({ rightPanelOpen: settings.rightPanelOpen });

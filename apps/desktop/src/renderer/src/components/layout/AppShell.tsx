@@ -14,6 +14,8 @@ export interface AppShellProps {
   children: ReactNode;
   /** Title-bar centre. Default: the current session's title and project (R1). `null` renders nothing. */
   titleCenter?: ReactNode | null;
+  /** Title-bar right, before the right-panel toggle: a session window's Move back button and "need you" pill (DESIGN §6.20). */
+  titleRight?: ReactNode;
   titleBar?: 'full' | 'minimal';
   className?: string;
 }
@@ -23,7 +25,7 @@ export interface AppShellProps {
  * Dragging the sidebar edge below 160 px closes it, the right panel edge below 220 px hides it; the toggles restore the last width.
  * Views can replace the title-bar centre with <TitleBarCenter> (layout/TitleBarSlot.tsx).
  */
-export function AppShell({ sidebar, rightPanel, children, titleCenter, titleBar = 'full', className }: AppShellProps) {
+export function AppShell({ sidebar, rightPanel, children, titleCenter, titleRight, titleBar = 'full', className }: AppShellProps) {
   const sidebarOpen = useUiStore((s) => s.sidebarOpen);
   const rightVisible = useUiStore(selectRightPanelVisible);
   const windowWidth = useUiStore((s) => s.windowWidth);
@@ -51,6 +53,7 @@ export function AppShell({ sidebar, rightPanel, children, titleCenter, titleBar 
           sidebarToggle={!!sidebar}
           rightPanelToggle={!!rightPanel}
           center={titleCenter === undefined ? <TitleBarSessionTitle /> : titleCenter}
+          right={titleRight}
         />
         <SplitPane
           direction="horizontal"

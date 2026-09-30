@@ -7465,6 +7465,59 @@ usage.rankFor) renderer-switching · `windowsMock.ts` (windows.*: main's bookkee
 `MockMuxOptions.openWindow`, which `lib/api.ts` passes only without the Electron bridge — a separate mock world, enough to see a session
 window's layout). `terminal.adopt` answers [] there: no mock window ever leaves a terminal for another.
 
+### 6.2 Session windows in the renderer (`lib/windowMode.ts`, `state/windowsStore.ts`, `lib/sessionWindows.ts`, `components/windows/*`)
+
+The renderer's half of session windows (§5.10 session windows, DESIGN §6.20). One bundle serves both kinds of window; the kind is the
+page's `location.search`, which main writes once and hash navigation never changes.
+
+```ts
+// lib/windowMode.ts
+type WindowMode = { kind: 'main' } | { kind: 'session'; conversationId: string };
+function readWindowMode(search: string): WindowMode;   // `popout=<id>` (a non-empty id) is a session window
+function windowMode(): WindowMode;                      // read from location.search once, the first time anything asks
+function sessionWindowId(): string | undefined;
+function isSessionWindow(): boolean;
+// state/windowsStore.ts: main's lists, fed by windows.list() (loadInitialData) and windows.changed; never written by an action
+interface WindowsState { popped: string[]; handover: string[]; status: LoadStatus; load(); apply(list: WindowsList) }
+function hostsHere(conversationId, popped?): boolean;   // a session window holds its own session only; main every session not out
+function useSessionHost(id): 'here' | 'elsewhere';
+function useIsPopped(id): boolean;
+function liveConversationId(route: Route): string | undefined;   // the route's session, only when this window holds it
+// lib/sessionWindows.ts: the owner's explicit acts (each may bring a window forward, and so switch desktop)
+function showSessionWindow(id, hash?): Promise<boolean>;         // windows.focus
+function moveBackToMain(id): Promise<void>;                      // windows.dock(id, { show: true }), from the session's own window
+function moveBackHere(id): Promise<void>;                        // windows.dock(id), from the main window's card
+function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.showMain
+```
+
+- **The session window's routes** (`uiStore`). `sessionWindowAllows(route, own)`: its own session's tabs and its handoff route, nothing
+  else. `navigate` hands any other route to the main window (`windows.showMain({ hash: formatRoute(route) })`, never onboarding, the
+  gallery or notFound) and leaves the page's hash alone; `setLocation` does the same for a hash nothing navigated to (a stray link) and
+  puts the page back on its session with `replace`; `back()` skips every entry that is not its own and falls back to its session's chat,
+  never home.
+- **`App.tsx`** renders `SessionWindowRoutes` in a session window: no onboarding redirect (main refuses a pop-out before onboarding), a
+  `BootSkeleton` without the sidebar while the data loads, the backend-error state, then `SessionWindowShell`. The overlays are the same
+  but for New project (`NewWorkspaceDialog` is not mounted: New project is the main window's).
+- **`SessionWindowShell`** is `AppShell` without a sidebar around the unchanged `SessionView` and `RightPanel` (or `HandoffView` on the
+  handoff route). `AppShell` gains `titleRight`, passed to `TitleBar`'s `right` slot. Centre: `AppWindow` glyph, "<title> · <project>",
+  a divider and the session's account (monogram and alias); below `SESSION_TITLEBAR_COMPACT_WIDTH` (760) the name only. Right:
+  `MoveBackButton` ("Move back", `AppWindowArrowIn`, tooltip "Move back to main window ⌘⇧O / Closing this window does the same"; the
+  glyph alone when compact) and `NeedYouPill`, then the right-panel toggle and the ⌘K pill. `document.title` is "<title> · <project>"
+  (main's `page-title-updated` lets it through), so the Window menu, the Dock and macOS Mission Control name the window, and it follows a
+  rename. `useSessionGone(id)`: the session was archived (its `Conversation.archived`) or deleted (summaries loaded without it) while out;
+  the shell then shows the gone state ("This session was archived" · [Close window] `window.close()` · [Open Archived]
+  `showMain({ hash: '#/settings/storage' })`; "…deleted" · [Close window]). `#/settings/storage` is a Settings section route
+  (`SETTINGS_SECTIONS`), like `#/settings/computer-control`.
+- **`NeedYouPill`** (`useNeedsYou(exclude)`): `buildInbox`'s Needs you section over the summaries and this window's live states, less the
+  window's own session, re-read every 15 s. "N need you" (compact: N) opens a list: status mark, title, project, `needLine` ("Wants to
+  run npm test", "Asked a question · 11m", "Has a plan ready", "Hit a usage limit", "Stopped with an error"), account monogram, and where
+  it is ("Main window" / "Own window"); choosing one calls `showSessionWindow(id)`. Hidden when nothing needs the owner.
+- **⌘⇧O** is the page's (`SHORTCUTS.sessionWindow`, in `EDITOR_OWNED_SHORTCUTS`, not in `MENU_OWNED_SHORTCUTS`): inside the Files
+  editor Monaco keeps it (Go to Symbol). `toggleSessionWindow()` moves a session window's session back (`moveBackToMain`); the main
+  window's half comes with the ways to pop a session out. `MENU_SHORTCUT.toggleSessionWindow = 'sessionWindow'`, so Session › Move Back
+  and `runMenuAction('toggleSessionWindow')` run the same path. In a session window ⌘F does nothing (no sidebar), ⌘N and Add Project…
+  go to the main window (`showMainWindow({ action })`), and Toggle Sidebar does nothing.
+
 ---
 
 ## 7. Fake CLI for tests (`tests/fixtures/fake-claude.mjs`)

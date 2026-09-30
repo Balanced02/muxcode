@@ -1734,6 +1734,26 @@ every export): the row says "In its own window" with its status, the main window
 [Show window] / [Move back here], the session window has a labelled **Move back** button and a "2 need you" pill, and each menu item
 carries a line of explanation. This section grows as each part is built; what is below is what MuxCode does today.
 
+- **The window's title bar.** Traffic lights on the left (there is no sidebar, so no sidebar toggle). In the centre, in text-3: a
+  window glyph, "Fix flaky login test · Harbor", a hairline divider and the session's account (its monogram and alias, which follow a
+  switch). On the right: a labelled **Move back** button (the window-with-an-arrow-coming-in glyph; tooltip "Move back to main window
+  ⌘⇧O", "Closing this window does the same"), the **"2 need you"** pill, the right-panel toggle and the ⌘K pill. Below 760 px wide the
+  title bar is compact: the name only in the centre, the Move back glyph alone, and the pill shows just the number.
+- **"2 need you".** An amber pill (warning-soft, a warning-border ring; a warning ring while open) counting the other sessions the
+  Inbox would put under Needs you — a permission, a plan, a question, a usage limit, an error. It opens a list headed "2 sessions need
+  you": each row has the amber mark, the title and project, what it waits for ("Wants to run npm run migrate", "Asked a question ·
+  11m"), the account's monogram and where it is ("Main window", "Own window"); the footer says "Choosing one brings its window forward".
+  Choosing one raises the window that holds it — an act of yours, so macOS may switch desktop. No pill when nothing needs you.
+- **Only its session.** The window shows its session's tabs and its handoff route and nothing else: Settings, Mission Control,
+  Accounts, Routines, another session or an app link open in the main window, which comes forward. Back and ⌘[ never leave the session;
+  with nothing to go back to they land on its Chat tab. ⌘F does nothing (there is no sidebar to search), and ⌘N (New project) opens in the
+  main window.
+- **⌘⇧O** in a session window moves it back (the Move back button and Session › Move Back to Main Window do the same); inside the Files
+  editor ⌘⇧O stays Go to Symbol, and the button and the menu item still work there.
+- **Gone.** A session archived or deleted while it is out, when its window stays open (it had unsaved edits), shows an empty state in
+  place of the session: an archive glyph, "This session was archived", "“Fix flaky login test” was archived while it was out here. It’s
+  in Settings › Storage › Archived, where you can restore it.", **[Close window]** (primary) and **[Open Archived]** (ghost, opens
+  Settings at Storage in the main window); for a deleted session "This session was deleted" and [Close window] only.
 - **The window.** Its own macOS window, titled "<session> · <project>" (the Window menu, the Dock's window list and macOS Mission Control
   all name it so), at least **560 × 480** (the main column and its margins: two tile side by side on a 13-inch display). It opens where
   that session's window last was; a session that never had one opens 28 px right of and below the main window (a new session started
@@ -1813,6 +1833,7 @@ carries a line of explanation. This section grows as each part is built; what is
   | ⌘, | Settings |
   | ⌘+ / ⌘− | Increase / decrease text size — the whole UI, 90%–150% in 7 steps (held down, it keeps stepping; the ladder clamps) |
   | ⌘0 | Actual size (100%) |
+  | ⌘⇧O | In a session window: Move back to main window (§6.20); in the Files editor, Go to Symbol |
   | ⌘1…7 | Chat / Files / Git / Tasks / Terminal / Agents / Browser |
   | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
   | ⌘↵ | While a turn runs: interrupt it and send the message |

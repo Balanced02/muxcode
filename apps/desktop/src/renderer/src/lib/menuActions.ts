@@ -9,7 +9,9 @@ import { useEditorStore } from '../state/editorStore';
 import { useSessionStore } from '../state/sessionStore';
 import { useUiStore } from '../state/uiStore';
 import { activeBrowserSurface } from './browserSurfaces';
+import { showMainWindow } from './sessionWindows';
 import { runShortcut, type ShortcutId } from './shortcuts';
+import { sessionWindowId } from './windowMode';
 
 /** Menu actions that are exactly a registry shortcut. */
 export const MENU_SHORTCUT: Readonly<Partial<Record<MenuAction, ShortcutId>>> = {
@@ -24,6 +26,8 @@ export const MENU_SHORTCUT: Readonly<Partial<Record<MenuAction, ShortcutId>>> = 
   zoomIn: 'zoomIn',
   zoomOut: 'zoomOut',
   zoomReset: 'zoomReset',
+  // Display-only in the menu (MENU_DISPLAY_ONLY): the page owns ⌘⇧O, and the menu item runs the same action (DESIGN §6.20).
+  toggleSessionWindow: 'sessionWindow',
 };
 
 /** The conversation on screen (session or handoff route), if any. */
@@ -41,12 +45,15 @@ export function runMenuAction(action: MenuAction): void {
   const ui = useUiStore.getState();
   // Like the shortcuts: nothing opens or navigates underneath a sign-in in progress.
   if (ui.signIn) return;
+  const sessionWindow = sessionWindowId() !== undefined;
   switch (action) {
     case 'addProject':
-      if (ui.route.name !== 'onboarding') void pickAndAddProject();
+      // A session window hands it to the main window (main's menu routing does too, §5.10): projects are added there.
+      if (sessionWindow) void showMainWindow({ action });
+      else if (ui.route.name !== 'onboarding') void pickAndAddProject();
       return;
     case 'toggleSidebar':
-      ui.toggleSidebar();
+      if (!sessionWindow) ui.toggleSidebar();   // a session window has no sidebar
       return;
     case 'toggleTheme':
       void useAppStore.getState().toggleTheme();

@@ -14,6 +14,8 @@ import {
   type RouteQuery,
   type SessionTab,
 } from '../lib/router';
+import { api, errorMessage } from '../lib/api';
+import { sessionWindowId } from '../lib/windowMode';
 import { useAppStore } from './appStore';
 
 /** DESIGN §5: the right panel hides automatically below this window width. */
@@ -79,6 +81,26 @@ const backFields = (backStack: Route[]) => ({ backStack, canGoBack: backStack.le
 
 /** Set by back(): the formatted route it navigates to, so the resulting location change pops instead of pushing. */
 let pendingBack: string | undefined;
+
+/**
+ * A session window shows its own session (its tabs and its handoff route) and nothing else (DESIGN §6.20). Anything else it is asked to
+ * show — Settings, Mission Control, another session, an account page — is the main window's to show: `showMain` hands the route over,
+ * and main comes forward (an act of the owner). Onboarding, the gallery and a route that does not exist are not handed over.
+ */
+export function sessionWindowAllows(route: Route, own: string): boolean {
+  return (route.name === 'session' || route.name === 'handoff') && route.conversationId === own;
+}
+
+function handToMain(route: Route): void {
+  if (route.name === 'onboarding' || route.name === 'gallery' || route.name === 'notFound') return;
+  api.windows.showMain({ hash: formatRoute(route) }).catch((err: unknown) => console.warn('[windows] showMain failed', errorMessage(err)));
+}
+
+/** Where Back ends when nothing on the stack is usable: home, or in a session window its own chat. */
+function backFallback(): Route {
+  const own = sessionWindowId();
+  return own !== undefined ? { name: 'session', conversationId: own, tab: 'chat' } : { name: 'home' };
+}
 
 export interface SwitcherOverlay { conversationId?: string }
 /** `reloginAccountId`: reconnect that account. `namingAccountId`: open straight at Name this account for a connected, unnamed account. */
@@ -219,6 +241,14 @@ export const useUiStore = create<UiState>()((set, get) => {
 
     setLocation({ route, query }) {
       const prev = get().route;
+      const own = sessionWindowId();
+      if (own !== undefined && !sessionWindowAllows(route, own)) {
+        // Backstop: a hash no navigate() wrote (a stray link, history). The main window shows it; this window stays on its session.
+        handToMain(route);
+        pendingBack = undefined;
+        navigateHash(sessionWindowAllows(prev, own) ? prev : backFallback(), { replace: true });
+        return;
+      }
       const target = formatRoute(route);
       if (pendingBack !== undefined && pendingBack === target) {
         pendingBack = undefined;
@@ -234,6 +264,11 @@ export const useUiStore = create<UiState>()((set, get) => {
       set({ route, query, ...backFields(stack) });
     },
     navigate(route, o) {
+      const own = sessionWindowId();
+      if (own !== undefined && !sessionWindowAllows(route, own)) {
+        handToMain(route);
+        return;
+      }
       navigateHash(route, o);
     },
     back(usable) {
@@ -242,10 +277,13 @@ export const useUiStore = create<UiState>()((set, get) => {
       let target: Route | undefined;
       while (stack.length && !target) {
         const r = stack.pop()!;
+        const own = sessionWindowId();
+        // In a session window Back never leaves the session: only its own routes are places to go back to.
+        if (own !== undefined && !sessionWindowAllows(r, own)) continue;
         if (!notRecorded(r) && !sameRoute(r, current) && (!usable || usable(r))) target = r;
       }
       set(backFields(stack));
-      const next = target ?? { name: 'home' };
+      const next = target ?? backFallback();
       if (sameRoute(next, current)) return;
       pendingBack = formatRoute(next);
       navigateHash(next);

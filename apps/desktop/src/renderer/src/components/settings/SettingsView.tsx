@@ -83,13 +83,15 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
   const updateSettings = useAppStore((s) => s.updateSettings);
   const theme = settings.theme;
   const home = appInfo?.home;
-  // `#/settings/computer-control` opens Settings at that section (the chip's "Open Settings", setup's Finish).
+  // `#/settings/computer-control` opens Settings at that section (the chip's "Open Settings", setup's Finish); `#/settings/storage` at
+  // Storage (a session window's "Open Archived", DESIGN §6.20).
   const section = useUiStore((s) => (s.route.name === 'settings' ? s.route.section : undefined));
   useEffect(() => {
-    if (section !== 'computer-control') return;
+    if (!section) return;
+    const anchor = section === 'computer-control' ? `${COMPUTER_SECTION_ID}-section` : 'storage-section';
     // Scroll Settings' own scroller only: scrollIntoView would also scroll the window's root, which hides the title bar.
     const frame = requestAnimationFrame(() => {
-      const el = document.getElementById(`${COMPUTER_SECTION_ID}-section`);
+      const el = document.getElementById(anchor) ?? document.querySelector<HTMLElement>(`[data-testid="${anchor}"]`);
       const scroller = el?.closest<HTMLElement>('[data-testid="settings-view"]');
       if (el && scroller) scroller.scrollTop += el.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 24;
     });

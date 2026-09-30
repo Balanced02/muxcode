@@ -14,11 +14,14 @@ import { useProjectsStore } from '../state/projectsStore';
 import { BACK_ROUTES, selectAnyOverlayOpen, selectRightPanelVisible, useUiStore } from '../state/uiStore';
 import { goBack } from './back';
 import { mostRecentProjectId } from '../components/sidebar/sidebarModel';
+import { moveBackToMain, showMainWindow } from './sessionWindows';
+import { sessionWindowId } from './windowMode';
 
 export type ShortcutId =
   | 'palette' | 'switcher' | 'newSession' | 'newWorkspace' | 'search' | 'terminal' | 'rightPanel' | 'mission' | 'settings' | 'back'
   | 'tabChat' | 'tabFiles' | 'tabGit' | 'tabTasks' | 'tabAgents' | 'tabTerminal' | 'tabBrowser'
   | 'browserDock'
+  | 'sessionWindow'
   | 'zoomIn' | 'zoomOut' | 'zoomReset';
 
 export interface KeyCombo {
@@ -67,6 +70,9 @@ export const SHORTCUTS: Readonly<Record<ShortcutId, ShortcutSpec>> = {
   tabTerminal: spec('tabTerminal', '5', 'Digit5', '⌘5', 'Terminal'),
   tabAgents: spec('tabAgents', '6', 'Digit6', '⌘6', 'Agents'),
   tabBrowser: spec('tabBrowser', '7', 'Digit7', '⌘7', 'Browser'),
+  // Session windows (DESIGN §6.20): in a session window, Move back to main window. The page owns the key, not the native menu, so the
+  // Files editor keeps ⌘⇧O for Go to Symbol while it has the focus (EDITOR_OWNED_SHORTCUTS; the menu item only shows the glyph).
+  sessionWindow: spec('sessionWindow', 'o', 'KeyO', '⌘⇧O', 'Open in new window', true),
   // Zoom cannot use spec(): each combo answers to more than one character and more than one physical key. On a US layout ⌘+ is
   // literally ⌘⇧=, so `anyShift` is what makes both ⌘= and ⌘⇧= mean "zoom in"; the numpad is a second physical key again.
   // Deliberately no layout-guessed codes (QWERTZ 'BracketRight', AZERTY 'Slash'): on US those are ⌘] and ⌘/, which would then
@@ -138,10 +144,25 @@ export function useShortcut(id: ShortcutId, handler: Handler, enabled = true): v
   useEffect(() => (enabled ? registerShortcutHandler(id, (e) => ref.current(e)) : undefined), [id, enabled]);
 }
 
+/**
+ * ⌘⇧O and Session › Open in New Window / Move Back to Main Window (DESIGN §6.20): a session window moves its session back to the main
+ * window, which comes forward at it. The main window's half (open the session on screen in a new window) comes with the ways to pop a
+ * session out.
+ */
+export function toggleSessionWindow(): void {
+  const own = sessionWindowId();
+  if (own !== undefined) void moveBackToMain(own);
+}
+
 /** Default global actions (uiStore). */
 export function runDefaultShortcut(id: ShortcutId): void {
   const ui = useUiStore.getState();
   const tab = (t: SessionTab) => ui.setSessionTab(t);
+  // A session window has no sidebar to search; New project is the main window's (the native menu hands it over, and so does this).
+  if (sessionWindowId() !== undefined) {
+    if (id === 'search') return;
+    if (id === 'newWorkspace') return void showMainWindow({ action: 'newProject' });
+  }
   switch (id) {
     case 'palette': return ui.togglePalette();
     case 'switcher': return ui.switcher ? ui.closeSwitcher() : ui.openSwitcher();
@@ -178,6 +199,7 @@ export function runDefaultShortcut(id: ShortcutId): void {
     case 'tabAgents': return tab('agents');
     case 'tabTerminal': return tab('terminal');
     case 'tabBrowser': return tab('browser');
+    case 'sessionWindow': return toggleSessionWindow();
     // The store clamps to ZOOM_STEPS, so holding ⌘− simply stops at 90 % instead of reaching a size nothing was designed for.
     case 'zoomIn': return void useAppStore.getState().stepUiScale(1);
     case 'zoomOut': return void useAppStore.getState().stepUiScale(-1);
@@ -185,12 +207,8 @@ export function runDefaultShortcut(id: ShortcutId): void {
   }
 }
 
-/**
- * Shortcuts whose accelerator the native application menu owns (MENU_ACCELERATORS in src/shared/ipc.ts; a test keeps them equal). With
- * the Electron bridge the menu fires them, so handleShortcutEvent lets these combos through (setNativeMenuShortcuts(true)).
- */
-/** Shortcuts the Files tab's code editor keeps for itself while it has focus (Monaco's find and outdent). */
-export const EDITOR_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['search', 'back']);
+/** Shortcuts the Files tab's code editor keeps for itself while it has focus (Monaco's find, outdent and Go to Symbol). */
+export const EDITOR_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['search', 'back', 'sessionWindow']);
 
 /**
  * The in-app browser (§5.19a, DESIGN §6.14, §7). Its section carries BROWSER_SURFACE_ATTR; the hidden textarea that stands in for the
@@ -212,6 +230,11 @@ export function inBrowserPage(target: EventTarget | null | undefined): boolean {
   return typeof Element !== 'undefined' && target instanceof Element && !!target.closest(`[${BROWSER_PAGE_ATTR}]`);
 }
 
+/**
+ * Shortcuts whose accelerator the native application menu owns (MENU_ACCELERATORS in src/shared/ipc.ts; a test keeps them equal). With
+ * the Electron bridge the menu fires them, so handleShortcutEvent lets these combos through (setNativeMenuShortcuts(true)). ⌘⇧O is not
+ * one of them: the menu only draws it (MENU_DISPLAY_ONLY), and the page keeps the key (the Files editor's Go to Symbol).
+ */
 export const MENU_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>([
   'palette', 'switcher', 'newSession', 'newWorkspace', 'terminal', 'rightPanel', 'mission', 'settings',
   'zoomIn', 'zoomOut', 'zoomReset',
