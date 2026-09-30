@@ -3994,7 +3994,7 @@ walks `IPC_CHANNELS`):
   crashed (`forcefullyCrashRenderer`: the session is back with its toast), and — with the main window closed — the Dock menu's Main Window
   and a close of the session window each make a main window again (the latter at the session), with a Dock click (`activate`) and a
   second launch (`second-instance`) on the way; no window is ever focused, and the app under test is never in front. Journey 28 (session
-  windows; DESIGN §6.20) samples the same way through four cases. The desktop tip and the edited dot: session windows opened from a row's
+  windows; DESIGN §6.20) samples the same way through five cases. The desktop tip and the edited dot: session windows opened from a row's
   menu and with ⌘-click, the tip answered in one and gone from the other, a relaunch (nothing reopens), the Files editor of a session
   window and of the main window (`BrowserWindow.isDocumentEdited()`: each window's dot is its own), a session window's page reloaded (its
   dot goes with its edits). Out and back: a session opened from its row's menu (its own window: no sidebar, the seven tabs, the title
@@ -4008,11 +4008,16 @@ walks `IPC_CHANNELS`):
   window" and still allows its permission; a notification click raises the session's window and leaves the main window's route. Going:
   unsaved edits keep a closing session window (Cancel), a crash gives the session back with its shell, the Dock menu's Main Window and a
   close with the main window closed each make one (the latter at the session, taking the shell over), and an archive from the main window
-  closes the window with nothing coming back. The harness has the seams (`tests/e2e/support/harness.ts`): `mainPage` and `sessionWindow`
-  (the live window's page, matched by its load's `performance.timeOrigin`, never a page-snapshot or overlay window, never one that has just
-  gone), `windowsOpen`, `closeWindow` / `crashWindow` / `hideWindow` (native), `menuIn` (a menu action as a focused session window gets it:
-  under NEVER_ACTIVATE a clicked menu item always goes to main), `allowUnload` (for every window, later ones too), `dockMenu` /
-  `clickDockMenu`, and `notifications` / `clickNotification` (the stub keeps each notification instead of showing it).
+  closes the window with nothing coming back. Computer control from a session window (§5.21): Claude's card and the chip are that
+  window's while the main window shows the popped card; the overlays stay windows of their own, one per display, drawing the pill where no
+  app window draws any of it, and every `setOverlays` names their window numbers only, never a session window's (a MuxCode window, which
+  the helper never looks through and never acts on: its owner is the peer's pid, and in the built app its bundle id is `app.muxcode`); the
+  chip's Stop in the session window stops Claude, takes the grant back and is audited as the chip's. The harness has the seams
+  (`tests/e2e/support/harness.ts`): `mainPage` and `sessionWindow` (the live window's page, matched by its load's
+  `performance.timeOrigin`, never a page-snapshot or overlay window, never one that has just gone), `windowsOpen`, `closeWindow` /
+  `crashWindow` / `hideWindow` (native), `menuIn` (a menu action as a focused session window gets it: under NEVER_ACTIVATE a clicked menu
+  item always goes to main), `allowUnload` (for every window, later ones too), `dockMenu` / `clickDockMenu`, and `notifications` /
+  `clickNotification` (the stub keeps each notification instead of showing it).
 
 **Application menu** (`menu.ts`, macOS): **MuxCode** (About, Settings… ⌘,, Services, Hide ⌘H, Hide Others, Show All, Quit ⌘Q) ·
 **File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Tab ⌘W (`closeTab`: the Files tab's active file, else the window), Close

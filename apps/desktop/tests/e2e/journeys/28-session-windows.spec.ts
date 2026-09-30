@@ -16,6 +16,10 @@
 //   4. A session window that goes: unsaved edits keep it open (Cancel); a crash gives the session back with its shell; with the main window
 //      closed, the Dock menu's Main Window makes one, and closing the session window makes one at the session with its shell; archiving
 //      the session from the main window closes its window and nothing comes back.
+//   5. Computer control from a session window (§5.21): Claude's card and the chip are that window's, the main window shows the popped
+//      card; the overlays stay windows of their own, one per display, and main tells the helper only their window numbers, never a
+//      session window's (a MuxCode window, which the helper never looks through and never acts on); the chip's Stop in the session
+//      window stops Claude, takes the grant back and is audited as the chip's.
 //
 // The drag itself is an OS drag Playwright cannot make: the tear-off here is the page's own drag events (dragstart on the row, a drop on
 // the zone), which is what the renderer sees of a real one; the drag let go outside the window is the owner's to check (owner checklist
@@ -25,9 +29,10 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  accountsByAlias, addProjectViaApi, allowUnload, assistantReply, clickDockMenu, clickMenu, clickNotification, closeWindow, composer, crashWindow,
-  createSessionViaApi, createWorld, disposeWorld, dockMenu, gotoHash, hideWindow, launch, mainPage, menuIn, mux, notifications, relaunch,
-  sendMessage, sessionWindow, setupAccountsViaApi, shoot, sidebarRow, waitIdle, watchFront, windowsOpen, type Launched, type World,
+  accountsByAlias, addProjectViaApi, allowUnload, assistantReply, clickDockMenu, clickMenu, clickNotification, closeWindow, composer,
+  computerRequests, crashWindow, createSessionViaApi, createWorld, disposeWorld, dockMenu, gotoHash, hideWindow, launch, mainPage, menuIn, mux,
+  notifications, overlayPageWith, relaunch, sendMessage, sessionWindow, setComputerWorld, setupAccountsViaApi, shoot, sidebarRow, waitIdle,
+  watchFront, windowsOpen, type Launched, type World,
 } from '../support/harness';
 
 let w: World | undefined;
@@ -40,14 +45,21 @@ test.afterAll(async () => {
   disposeWorld(w);
 });
 
-/** A fresh world and a launch, with the previous case's world gone (afterAll disposes the last one). */
-async function start(journey: string, front: ReturnType<typeof watchFront>): Promise<{ page: Page; harbor: string; claude: string }> {
+/**
+ * A fresh world and a launch, with the previous case's world gone (afterAll disposes the last one). `o.world` patches the fake helper's
+ * world before the launch, `o.env` adds launch switches, and `o.settings` is stored before the harness reloads the page.
+ */
+async function start(journey: string, front: ReturnType<typeof watchFront>, o: {
+  world?: Record<string, unknown>; env?: Record<string, string>; settings?: Record<string, unknown>;
+} = {}): Promise<{ page: Page; harbor: string; claude: string }> {
   disposeWorld(w);
   w = await createWorld(journey);
-  s = await launch(w);
+  if (o.world) setComputerWorld(w, o.world);
+  s = await launch(w, o.env);
   await front.track(s.app);
   const page = s.page;
   page.on('dialog', () => undefined);
+  if (o.settings) await mux(page, 'app.updateSettings', o.settings);
   await setupAccountsViaApi(page);   // reloads the renderer
   const project = await addProjectViaApi(page, w.repo);
   const accounts = await accountsByAlias(page);
@@ -560,4 +572,73 @@ test('a session window that goes: unsaved edits keep it; a crash, a closed main 
   expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [] });
 
   await finish(front, 'session windows went every way');
+});
+
+test('computer control from a session window: the card and the chip are its own, the overlays stay their own windows, and its chip\'s Stop stops Claude', async () => {
+  test.setTimeout(120_000);
+  const front = watchFront(100);
+  const calls = { 'Look at the report': [
+    { tool: 'request_access', args: { app: 'com.apple.Preview', level: 'see', reason: 'To read the chart.' } },
+    { tool: 'screenshot', args: { app: 'com.apple.Preview' } },
+    { tool: 'wait', args: { seconds: 10 } },   // the longest wait there is: Claude looks for up to 20 s, until the chip stops it
+    { tool: 'wait', args: { seconds: 10 } },
+  ], '*': [] };
+  const { page, harbor, claude } = await start('session-windows-computer', front, {
+    world: { tcc: { screenRecording: 'granted', accessibility: 'denied' } },
+    env: { FAKE_CLAUDE_COMPUTER_CALLS: JSON.stringify(calls) },
+    settings: { computerControl: true, computerSetupDone: true },
+  });
+  const app = s!.app;
+  w!.fx.setScenario(w!.defaultProfile, 'computer');
+  const report = await createSessionViaApi(page, harbor, { accountId: claude, title: 'Harbor report' });
+  await mux(page, 'conversations.setComputer', report.id, true);
+  const grants = async (p: Page) => (await mux<{ live: { computer?: { grants: unknown[] } } }>(p, 'conversations.open', report.id, { limit: 1 }))
+    .live.computer?.grants.length;
+
+  // Out in its own window, Claude asks there: the card and the chip are the session window's; the main window shows the popped card.
+  await page.getByTestId('titlebar-pop-out').click();
+  const out = await sessionWindow(app, report.id);
+  await expect(out.getByTestId('session-window-move-back')).toBeVisible({ timeout: 20_000 });
+  await out.getByTestId('desktop-tip').getByRole('button', { name: 'Got it' }).click();   // it covers the top left until answered
+  await expect(page.getByTestId('popped-placeholder')).toBeVisible();
+  await sendMessage(out, 'Look at the report');
+  await out.getByTestId('computer-card-allow').click({ timeout: 30_000 });
+  await expect(out.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'viewing', { timeout: 15_000 });
+  await expect(page.getByTestId('computer-card-allow')).toHaveCount(0);
+
+  // The overlays are windows of their own, one per display, and draw the pill; no app window draws any of it. Main tells the helper
+  // their window numbers only: a session window is MuxCode's, which the helper never looks through (a point under it is refused as
+  // MuxCode's own: its owner is the peer's pid, and in the built app its bundle id is app.muxcode) and never acts on.
+  const pillPage = await overlayPageWith(app, 'overlay-stop-bar');
+  expect(pillPage.url()).toMatch(/\/overlay\.html$/);
+  await expect(pillPage.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'viewing');
+  await expect(out.getByTestId('overlay-root')).toHaveCount(0);
+  await expect(page.getByTestId('overlay-root')).toHaveCount(0);
+  const numbers = await app.evaluate(({ BrowserWindow, screen }) => {
+    const all = BrowserWindow.getAllWindows().filter((x) => !x.isDestroyed() && !x.webContents.isDestroyed());
+    const number = (x: (typeof all)[number]) => Number(/^window:(\d+):/.exec(x.getMediaSourceId())?.[1]);
+    return {
+      displays: screen.getAllDisplays().length,
+      overlays: all.filter((x) => x.webContents.getURL().endsWith('/overlay.html')).map(number).sort((a, b) => a - b),
+      app: all.filter((x) => /\/index\.html(?:[?#]|$)/.test(x.webContents.getURL())).map(number),
+    };
+  });
+  expect(numbers.overlays).toHaveLength(numbers.displays);
+  expect(numbers.app).toHaveLength(2);
+  for (const n of [...numbers.overlays, ...numbers.app]) expect(Number.isInteger(n) && n > 0, `window number ${n}`).toBe(true);
+  await expect.poll(() => [...((computerRequests(w!, 'setOverlays').at(-1)?.p.windowIds as number[] | undefined) ?? [])].sort((a, b) => a - b))
+    .toEqual(numbers.overlays);
+  for (const r of computerRequests(w!, 'setOverlays')) for (const n of numbers.app) expect(r.p.windowIds as number[]).not.toContain(n);
+
+  // Stop from the session window's chip: Claude stops, the grant goes, the overlays go off, and the log says the chip did it.
+  await out.getByTestId('computer-chip-stop').click();
+  await waitIdle(out, 30_000);
+  await expect(out.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'idle');
+  await expect(pillPage.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'off', { timeout: 15_000 });
+  await expect.poll(() => grants(out), { timeout: 10_000 }).toBe(0);
+  const log = await mux<{ outcome: string; detail: string; conversationId?: string }[]>(out, 'computer.auditLog', 100);
+  expect(log.some((e) => e.outcome === 'stopped' && e.detail === 'stopped by chip' && e.conversationId === report.id)).toBe(true);
+  expect(await windowsOpen(app)).toEqual([shown('main'), shown(report.id)]);
+
+  await finish(front, 'computer control ran from a session window');
 });
