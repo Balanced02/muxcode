@@ -4009,10 +4009,14 @@ walks `IPC_CHANNELS`):
   unsaved edits keep a closing session window (Cancel), a crash gives the session back with its shell, the Dock menu's Main Window and a
   close with the main window closed each make one (the latter at the session, taking the shell over), and an archive from the main window
   closes the window with nothing coming back. Computer control from a session window (§5.21): Claude's card and the chip are that
-  window's while the main window shows the popped card; the overlays stay windows of their own, one per display, drawing the pill where no
-  app window draws any of it, and every `setOverlays` names their window numbers only, never a session window's (a MuxCode window, which
-  the helper never looks through and never acts on: its owner is the peer's pid, and in the built app its bundle id is `app.muxcode`); the
-  chip's Stop in the session window stops Claude, takes the grant back and is audited as the chip's. The harness has the seams
+  window's, and while the card waits the main window's popped card says "Awaiting you · permission" / "Answer it in its window" and the
+  main window draws no card of its own (looked at before the answer: an answered request has no card anywhere); the overlays stay windows
+  of their own, one per display, drawing the pill where no app window draws any of it, and every `setOverlays` names their window numbers
+  only, never a session window's (a MuxCode window, which the helper never looks through and never acts on: its owner is the peer's pid,
+  and in the built app its bundle id is `app.muxcode`); the chip's Stop in the session window interrupts Claude, takes the grant back and
+  is audited as the chip's. The Stop aborts the wait in flight whatever else happens and nothing refuses a later `wait`, so the case
+  scripts three 10 s waits and holds the interrupt by the turn itself: idle within 8 s of the Stop, its `turn_result` an error, and no
+  closing reply ("Done on the Mac.", which only a turn that ran every wait gives). The harness has the seams
   (`tests/e2e/support/harness.ts`): `mainPage` and `sessionWindow` (the live window's page, matched by its load's
   `performance.timeOrigin`, never a page-snapshot or overlay window, never one that has just gone), `windowsOpen`, `closeWindow` /
   `crashWindow` / `hideWindow` (native), `menuIn` (a menu action as a focused session window gets it: under NEVER_ACTIVATE a clicked menu
@@ -10931,7 +10935,7 @@ No code comment cited session windows' numbers.
   `holdQueue`, §5.8). Journey 28's fifth case holds all of it in the built app (§5.10; 3b3fa2f): the card and the chip in the session
   window, the overlays their own windows, no app window's number in any `setOverlays`, and the chip's Stop there ending the turn, the
   overlays, the grant, audited as the chip's. Broken on purpose: with the built main adding every app window's number to `setOverlays`,
-  the case failed.
+  the case failed. Two of its checks could not fail as first written, the interrupt and the main window's card; §9.64 fixed both.
 - **Verified (2026-09-30) on 3b3fa2f and this entry:** `npm install` for the merged lockfile changed two packages (the SDK and its
   darwin-arm64 binary, 0.3.284), left the lockfile as it was and `node_modules/electron/dist` in place; `npm run check:native` loads
   node-pty under Electron 44.4.1 and runs a pty. `npm run typecheck` passed; the desktop unit and integration tests 5,150 of 5,150 (363
@@ -10940,3 +10944,32 @@ No code comment cited session windows' numbers.
   `tests/live` (nothing here needs a real account), `npm run helper:probe` (no helper code changed on this branch; the dev helper holds
   Accessibility, so its `--negative` run would skip its input half) and `npm run dist` (§9.57 and §9.62 checked each side's built app;
   nothing here changes the packaging). Nothing installed, nothing pushed.
+
+### 9.64 Session windows after the merge: journey 28's fifth case made to fail where it claims
+
+A review of §9.63 upheld two findings, both in journey 28's fifth case (computer control from a session window), both checks that
+could not fail. Neither is a product defect: the product is right, but the built app broken on purpose where each check looks still
+passed the case as first written.
+
+- **The chip's Stop was never seen to interrupt Claude** (medium). The Stop aborts the wait in flight whether or not Claude is
+  interrupted, and nothing refuses a later `wait` (the grant is gone, but `wait` needs none), so with services' `interrupt` doing
+  nothing the fake CLI ran its second 10 s wait, ended with "Done on the Mac." and a normal result, and was idle about 10 s after the
+  Stop: inside the case's 30 s, with the chip idle, the overlays off, no grant and the audit line all written by `stop()` itself. The
+  case now scripts three 10 s waits and holds the interrupt by the turn: idle within 8 s of the Stop, its last `turn_result` an error
+  (the CLI's `error_during_execution`), and no closing reply in the items or on screen.
+- **The main window's "no card of its own" was looked at after the card was answered** (low), when no window draws one. It is looked at
+  now while Claude waits: the session window's card is up, the main window's popped card reads "Awaiting you · permission" and "Answer
+  it in its window" (so the pending request has reached the main window), the main window has no `computer-card-allow`, and only then is
+  Allow clicked in the session window.
+- Broken on purpose, in the built app: with services' `interrupt` a no-op and the popped card drawing an Allow button of its own while
+  a computer request waits, the case as first written passed (15 s). The new case failed on each alone: the interrupt at `waitIdle`'s
+  8 s (and, given 40 s instead, at "the turn ended interrupted"); the card at the main window's `computer-card-allow` count (1, not 0).
+  Restored, it passes, four times of four in a row (under 3 s each, where the old case waited out a scripted wait).
+- Not here: journey 26's Stop case (`26-computer-view.spec.ts`, `main`'s) checks the chip's Stop in the main window the way the fifth
+  case did, and its turn's one `wait` is the one the Stop aborts, so by the same reading (not run) a turn that is never interrupted
+  passes there too. It is left for `main`.
+- Results (2026-09-30): `npm run typecheck` passed (it covers the E2E specs); desktop 5,150 of 5,150 (363 files, 4 workers), protocol
+  283 of 283, mobile 431 of 431; `npm run check:privacy` clean; on a fresh build, journey 28 5 of 5, never seeing MuxCode frontmost.
+  Only the journey and the docs changed. Not run: `tests/live`, `npm run test:helper` and `npm run helper:probe` (no helper code changed;
+  the dev helper holds Accessibility, so a `--negative` probe would skip its input half), `npm run dist`. Nothing installed, nothing
+  pushed.

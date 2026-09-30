@@ -16,10 +16,11 @@
 //   4. A session window that goes: unsaved edits keep it open (Cancel); a crash gives the session back with its shell; with the main window
 //      closed, the Dock menu's Main Window makes one, and closing the session window makes one at the session with its shell; archiving
 //      the session from the main window closes its window and nothing comes back.
-//   5. Computer control from a session window (§5.21): Claude's card and the chip are that window's, the main window shows the popped
-//      card; the overlays stay windows of their own, one per display, and main tells the helper only their window numbers, never a
-//      session window's (a MuxCode window, which the helper never looks through and never acts on); the chip's Stop in the session
-//      window stops Claude, takes the grant back and is audited as the chip's.
+//   5. Computer control from a session window (§5.21): Claude's card and the chip are that window's; while Claude waits on the card,
+//      the main window's popped card says so and the main window draws no card of its own. The overlays stay windows of their own, one
+//      per display, and main tells the helper only their window numbers, never a session window's (a MuxCode window, which the helper
+//      never looks through and never acts on). The chip's Stop in the session window interrupts Claude — the turn ends as an error well
+//      before its next scripted wait could, with no closing reply — takes the grant back and is audited as the chip's.
 //
 // The drag itself is an OS drag Playwright cannot make: the tear-off here is the page's own drag events (dragstart on the row, a drop on
 // the zone), which is what the renderer sees of a real one; the drag let go outside the window is the owner's to check (owner checklist
@@ -580,7 +581,10 @@ test('computer control from a session window: the card and the chip are its own,
   const calls = { 'Look at the report': [
     { tool: 'request_access', args: { app: 'com.apple.Preview', level: 'see', reason: 'To read the chart.' } },
     { tool: 'screenshot', args: { app: 'com.apple.Preview' } },
-    { tool: 'wait', args: { seconds: 10 } },   // the longest wait there is: Claude looks for up to 20 s, until the chip stops it
+    // The longest wait there is, three times: Claude looks for up to 30 s. The chip's Stop aborts the wait in flight at once whether or
+    // not it interrupts Claude, and nothing refuses a later `wait`, so only an interrupt ends the turn before the next wait's 10 s.
+    { tool: 'wait', args: { seconds: 10 } },
+    { tool: 'wait', args: { seconds: 10 } },
     { tool: 'wait', args: { seconds: 10 } },
   ], '*': [] };
   const { page, harbor, claude } = await start('session-windows-computer', front, {
@@ -595,16 +599,22 @@ test('computer control from a session window: the card and the chip are its own,
   const grants = async (p: Page) => (await mux<{ live: { computer?: { grants: unknown[] } } }>(p, 'conversations.open', report.id, { limit: 1 }))
     .live.computer?.grants.length;
 
-  // Out in its own window, Claude asks there: the card and the chip are the session window's; the main window shows the popped card.
+  // Out in its own window, Claude asks there: the card and the chip are the session window's. While the card waits, the main window
+  // knows (its popped card says Claude waits on the owner, there) and draws no card of its own: looked at before the answer, since an
+  // answered request has no card anywhere.
   await page.getByTestId('titlebar-pop-out').click();
   const out = await sessionWindow(app, report.id);
   await expect(out.getByTestId('session-window-move-back')).toBeVisible({ timeout: 20_000 });
   await out.getByTestId('desktop-tip').getByRole('button', { name: 'Got it' }).click();   // it covers the top left until answered
   await expect(page.getByTestId('popped-placeholder')).toBeVisible();
   await sendMessage(out, 'Look at the report');
-  await out.getByTestId('computer-card-allow').click({ timeout: 30_000 });
-  await expect(out.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'viewing', { timeout: 15_000 });
+  await expect(out.getByTestId('computer-card-allow')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('popped-status')).toContainText('Awaiting you · permission', { timeout: 15_000 });
+  await expect(page.getByTestId('popped-hint')).toHaveText('Answer it in its window');
   await expect(page.getByTestId('computer-card-allow')).toHaveCount(0);
+  await expect(out.getByTestId('computer-card-allow')).toBeVisible();   // still waiting: nothing above answered it
+  await out.getByTestId('computer-card-allow').click();
+  await expect(out.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'viewing', { timeout: 15_000 });
 
   // The overlays are windows of their own, one per display, and draw the pill; no app window draws any of it. Main tells the helper
   // their window numbers only: a session window is MuxCode's, which the helper never looks through (a point under it is refused as
@@ -630,9 +640,15 @@ test('computer control from a session window: the card and the chip are its own,
     .toEqual(numbers.overlays);
   for (const r of computerRequests(w!, 'setOverlays')) for (const n of numbers.app) expect(r.p.windowIds as number[]).not.toContain(n);
 
-  // Stop from the session window's chip: Claude stops, the grant goes, the overlays go off, and the log says the chip did it.
+  // Stop from the session window's chip: Claude is interrupted, the grant goes, the overlays go off, and the log says the chip did it.
+  // Interrupted is what the turn shows: idle well inside the next scripted wait's 10 s, ended as an error (the CLI's
+  // error_during_execution), and without Claude's closing reply, which only a turn that ran all its waits would give.
   await out.getByTestId('computer-chip-stop').click();
-  await waitIdle(out, 30_000);
+  await waitIdle(out, 8_000);
+  const ended = await mux<{ items: { kind: string; text?: string; isError?: boolean }[] }>(out, 'conversations.open', report.id, { limit: 50 });
+  expect(ended.items.filter((i) => i.kind === 'turn_result').at(-1)?.isError, 'the turn ended interrupted').toBe(true);
+  expect(ended.items.some((i) => i.kind === 'assistant_text' && i.text?.includes('Done on the Mac.')), 'Claude\'s closing reply').toBe(false);
+  await expect(assistantReply(out, 'Done on the Mac.')).toHaveCount(0);
   await expect(out.getByTestId('computer-chip')).toHaveAttribute('data-phase', 'idle');
   await expect(pillPage.getByTestId('overlay-root')).toHaveAttribute('data-phase', 'off', { timeout: 15_000 });
   await expect.poll(() => grants(out), { timeout: 10_000 }).toBe(0);
