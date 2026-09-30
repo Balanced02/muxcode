@@ -40,6 +40,7 @@ const SAMPLES: { [K in MuxEvent['type']]: EventOf<K> } = {
   menu: { type: 'menu', action: 'settings' },
   'windows.changed': { type: 'windows.changed', popped: ['conv-out'], handover: [] },
   'window.navigate': { type: 'window.navigate', hash: '#/settings' },
+  'window.quitRefused': { type: 'window.quitRefused', conversationId: 'conv-out' },
   'settings.changed': { type: 'settings.changed', settings: any },
 };
 
@@ -107,8 +108,9 @@ describe('event audience', () => {
     expect(set(eventAudience(SAMPLES.menu, ctx()))).toEqual(['8']);
     expect(set(eventAudience(SAMPLES.menu, ctx({ focused: null })))).toEqual(['1']);
     expect(set(eventAudience(SAMPLES['window.navigate'], ctx()))).toEqual([]);   // only ever sent to one window, by name
+    expect(set(eventAudience(SAMPLES['window.quitRefused'], ctx()))).toEqual([]);   // the same: the manager sends it to main
     const targeted = new Set(['terminal.data', 'terminal.exit', 'terminal.limit', 'session.items', 'session.background', 'browser.frame',
-      'session.agentActivity', 'notice', 'session.open', 'routines.open', 'menu', 'window.navigate']);
+      'session.agentActivity', 'notice', 'session.open', 'routines.open', 'menu', 'window.navigate', 'window.quitRefused']);
     for (const e of Object.values(SAMPLES)) {
       if (!targeted.has(e.type)) expect(eventAudience(e, ctx()), e.type).toBe('all');
     }

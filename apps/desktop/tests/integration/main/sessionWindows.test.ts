@@ -34,6 +34,7 @@ class FakeWin implements ManagedWindow {
   isDestroyed() { return this.destroyed; }
   isVisible() { return !this.destroyed; }
   isMinimized() { return false; }
+  isFocused() { return false; }
   isMaximized() { return false; }
   isFullScreen() { return false; }
   show() { this.calls.push('show'); }

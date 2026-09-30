@@ -169,6 +169,7 @@ function managed(win: BrowserWindow): ManagedWindow {
     isDestroyed: () => win.isDestroyed(),
     isVisible: () => win.isVisible(),
     isMinimized: () => win.isMinimized(),
+    isFocused: () => win.isFocused(),
     isMaximized: () => win.isMaximized(),
     isFullScreen: () => win.isFullScreen(),
     show: () => win.show(),

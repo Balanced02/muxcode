@@ -34,6 +34,7 @@ describe('filterEvent', () => {
     const events: MuxEvent[] = [
       { type: 'windows.changed', popped: ['conv-1'], handover: [] },
       { type: 'window.navigate', hash: '#/s/conv-1/git' },
+      { type: 'window.quitRefused', conversationId: 'conv-1' },
       { type: 'settings.changed', settings: {} as Extract<MuxEvent, { type: 'settings.changed' }>['settings'] },
     ];
     for (const e of events) {

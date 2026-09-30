@@ -32,7 +32,8 @@
 // a main window closed while it asked opens again without the focus (showing the last of those sessions), taking its own terminals back
 // at boot — which only the owner's own close can cause now (the quit asks main last, when no other window is left to refuse), as can a
 // main window closed before the quit, made for the sessions that came back.
-// Nothing reopens at the next launch (the owner's decision):
+// A session window that refuses when it is not the key window (the quit was asked for elsewhere: its question may be on another desktop,
+// or minimised) has the main window say so (window.quitRefused), raising nothing. Nothing reopens at the next launch (the owner's decision):
 // a quit only saves each window's frame, where that session's window opens next time. A window the quit asked may still close after the
 // quit was called off (it agreed later than the refusal): it is put back the same way, never with the focus.
 //
@@ -118,6 +119,8 @@ export interface ManagedWindow {
   isDestroyed(): boolean;
   isVisible(): boolean;
   isMinimized(): boolean;
+  /** It is the key window (never, under NEVER_ACTIVATE). */
+  isFocused(): boolean;
   isMaximized(): boolean;
   isFullScreen(): boolean;
   show(): void;
@@ -624,8 +627,15 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       refused: () => {
         // Its page kept it open (unsaved edits) and asks the owner. A "Move back" waits for the answer: Save All or Don't Save closes the
         // window and main comes forward at the session; Cancel calls it off (keepOpen). An archived session's window stays gone.
-        closedByQuit.delete(owner());   // it stays: a later close is the owner's own
+        const askedByQuit = closedByQuit.delete(owner());   // it stays: a later close is the owner's own
         giveBackFocus(owner());
+        // A quit it called off (its question is in this window, whatever the quit's phase by now: the refusal ended it). Unless the owner
+        // is in this window (⌘Q pressed here), the question may be on another desktop or in a minimised window while the quit visibly did
+        // nothing: the main window says so, with Show window (nothing is raised by itself, §5.10 A quit).
+        const asked = registry.roleOf(owner());
+        if (askedByQuit && asked?.kind === 'session' && !win.isFocused() && alive(mainWin)) {
+          deliver(mainWin, { type: 'window.quitRefused', conversationId: asked.conversationId });
+        }
         // So does the main window's [Move back here] (a dock without `show`) once its window asks: the owner answers there, maybe on
         // another desktop after the notice's Show window, and Save All or Don't Save finishes the move back they asked for with main
         // forward at the session, where it now is. A red-button close that asks (no dock waiting) stays quiet.

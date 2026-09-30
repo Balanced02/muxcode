@@ -309,6 +309,12 @@ test('a quit a session window calls off never closes the main window: its draft,
   expect(await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.getAllWindows().some((x) => !x.isDestroyed() && x.webContents.id === id), mainId)).toBe(true);
   expect(new URL(page.url()).hash).toBe(`#/s/${kept.id}/chat`);
   await expect(composer(page)).toHaveValue(draft);
+  // The owner may not see that window (another desktop, minimised; under NEVER_ACTIVATE no window is the key one): main says where the
+  // question was, with Show window, and raises nothing by itself.
+  const said = page.getByRole('status').filter({ hasText: '“Crane notes” has unsaved edits in its window' });
+  await expect(said).toBeVisible({ timeout: 10_000 });
+  await expect(said).toContainText('Save or discard them there, then quit again.');
+  await expect(said.getByRole('button', { name: 'Show window' })).toBeVisible();
   await expect.poll(() => screenText(dock), { timeout: 20_000 }).toContain(`keep=${keptPid}`);
   await typeInto(page, dock, 'echo again-$((6*7)) keep=$$');
   await expect.poll(() => screenText(dock)).toContain(`again-42keep=${keptPid}`);

@@ -332,6 +332,7 @@ export type MuxEvent =
   | { type: 'menu'; action: MenuAction }                                 // native application menu item (src/main/menu.ts)
   | { type: 'windows.changed'; popped: string[]; handover: string[] }  // session windows (§5.10): which sessions are in windows of their own, and which wait to be taken over
   | { type: 'window.navigate'; hash: string }                           // sent to one window only: show this route (checked there like any navigation)
+  | { type: 'window.quitRefused'; conversationId: string }              // sent to the main window only: that session's window, not the focused one, called a quit off to ask about unsaved edits
   | { type: 'settings.changed'; settings: AppSettings };                // settings changed in some window: every window applies them (theme, notifications, zoom)
 
 /**

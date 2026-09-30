@@ -50,7 +50,7 @@ function subscribed(sub: Subscription, conversationId: string): boolean {
  * Four events are dropped for every device, always: `menu` (a native menu click means nothing remotely), `session.open` and
  * `routines.open` (a notification clicked on the Mac is the Mac's own navigation — the phone shows what its owner is holding) and
  * `login.changed` (it carries a sign-in URL a phone may never act on — sign-in is `never` in the policy). So are the session windows'
- * three (ARCHITECTURE §5.10): `windows.changed` and `window.navigate` are the Mac's own window arrangement, and `settings.changed` is
+ * four (ARCHITECTURE §5.10): `windows.changed`, `window.navigate` and `window.quitRefused` are the Mac's own windows, and `settings.changed` is
  * how one Mac window tells the others; a phone reads settings with `app:getInfo`.
  */
 export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefined {
@@ -62,6 +62,7 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
     case 'login.changed':
     case 'windows.changed':
     case 'window.navigate':
+    case 'window.quitRefused':
     case 'settings.changed':
       return undefined;
     // The listener's own state — which devices are paired, what they may do, whether a pairing window is open. The whole `remote`

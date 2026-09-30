@@ -4,6 +4,7 @@
 // the notice — back, timed out, closed or pushed out — so a Cancel in the other window leaves nothing behind here. Placeholder data only.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../../../../src/renderer/src/lib/api';
+import { applyEventToStores } from '../../../../src/renderer/src/lib/bootstrap';
 import { MOVE_BACK_ASKS_NOTICE_MS, moveBackHere } from '../../../../src/renderer/src/lib/sessionWindows';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { resetWindowsStoreForTests, useWindowsStore } from '../../../../src/renderer/src/state/windowsStore';
@@ -97,5 +98,36 @@ describe('moveBackHere when the window asks about unsaved edits', () => {
     await moveBackHere(OTHER);
     expect(asking()).toEqual([]);
     expect(listeners()).toBe(0);
+  });
+});
+
+describe('a quit called off by a session window the owner is not in (window.quitRefused)', () => {
+  it('says so here with Show window and "then quit again", one notice per session, gone once the session is back', async () => {
+    const focus = vi.spyOn(api.windows, 'focus').mockResolvedValue(true);
+    const listeners = countListeners();
+    applyEventToStores({ type: 'window.quitRefused', conversationId: OUT });
+    expect(asking()).toHaveLength(1);
+    const notice = asking()[0]!;
+    expect(notice).toMatchObject({ level: 'info', message: 'That session has unsaved edits in its window', detail: 'Save or discard them there, then quit again.' });
+    expect(notice.action?.label).toBe('Show window');
+    notice.action!.run();                  // an act of the owner: raising that window may switch desktop
+    expect(focus).toHaveBeenCalledWith(OUT, undefined);
+    expect(focus).toHaveBeenCalledTimes(1);   // nothing is raised by itself
+    // ⌘Q again, called off again: a fresh notice, not a second; a Move back's for the same session is replaced the same way.
+    applyEventToStores({ type: 'window.quitRefused', conversationId: OUT });
+    expect(asking()).toHaveLength(1);
+    vi.spyOn(api.windows, 'dock').mockResolvedValue({ refused: true });
+    await moveBackHere(OUT);
+    expect(asking().map((n) => n.detail)).toEqual(['Save or discard them there, and it comes back here.']);
+    applyEventToStores({ type: 'window.quitRefused', conversationId: OUT });
+    expect(asking().map((n) => n.detail)).toEqual(['Save or discard them there, then quit again.']);
+    expect(listeners()).toBe(2);
+    // Answered there (Don't Save): the window closed and the session is back; the notice and its watch go.
+    useWindowsStore.getState().apply({ popped: [OTHER], handover: [] });
+    expect(asking()).toEqual([]);
+    expect(listeners()).toBe(0);
+    // One for a session that is back already says nothing.
+    applyEventToStores({ type: 'window.quitRefused', conversationId: OUT });
+    expect(asking()).toEqual([]);
   });
 });

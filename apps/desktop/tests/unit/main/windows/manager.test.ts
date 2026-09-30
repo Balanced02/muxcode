@@ -33,6 +33,9 @@ class FakeWin implements ManagedWindow {
   isDestroyed() { return this.destroyed; }
   isVisible() { return this.visible; }
   isMinimized() { return this.minimized; }
+  /** The key window. */
+  focused = false;
+  isFocused() { return this.focused; }
   isMaximized() { return this.maximized; }
   isFullScreen() { return this.fullScreen; }
   show() { this.calls.push('show'); this.visible = true; }
@@ -1102,6 +1105,62 @@ describe('a quit (§5.10: nothing reopens at launch; a quit called off puts back
       const again = w.m.main() as FakeWin;
       expect(again.spec, order).toEqual({ kind: 'main', show: 'inactive' });
     }
+  });
+
+  it('a session window that calls a quit off where the owner is not says so in main (window.quitRefused), raising nothing', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    const one = w.session('conv-1');
+    const two = w.session('conv-2');
+    one.load();
+    two.load();
+    const told = () => main.sent.filter((e) => e.type === 'window.quitRefused');
+    // ⌘Q in main; conv-1's window (on another desktop, say) asks about its unsaved edits and calls the quit off.
+    main.focused = true;
+    main.calls.length = 0;
+    one.calls.length = 0;
+    w.m.quitAsked();
+    w.setPhase('asking');
+    one.refuse = true;
+    one.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();
+    expect(told()).toEqual([{ type: 'window.quitRefused', conversationId: 'conv-1' }]);
+    expect([...main.calls, ...one.calls].filter((c) => c === 'focus' || c === 'show' || c === 'restore')).toEqual([]);
+    // ⌘Q pressed in that window itself: its question is in front of the owner, and main says nothing.
+    main.focused = false;
+    one.focused = true;
+    w.m.quitAsked();
+    w.setPhase('asking');
+    one.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();
+    expect(told()).toHaveLength(1);
+    // Two windows asking (neither focused): one word each. A refusal outside a quit (its red button, a Move back) is not a quit's.
+    one.focused = false;
+    two.refuse = true;
+    w.m.quitAsked();
+    w.setPhase('asking');
+    one.close();
+    two.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();
+    expect(told().slice(1)).toEqual([
+      { type: 'window.quitRefused', conversationId: 'conv-1' }, { type: 'window.quitRefused', conversationId: 'conv-2' }]);
+    one.close();
+    void w.m.binding.dock('conv-2', { show: false });
+    expect(told()).toHaveLength(3);
+    // With no main window open there is nobody to tell, and none is made for it.
+    main.refuse = false;
+    main.close();
+    w.m.quitAsked();
+    w.setPhase('asking');
+    one.close();
+    w.setPhase('idle');
+    w.m.quitCalledOff();
+    expect(w.m.main()).toBeNull();
   });
 
   it('the window that said no is the owner’s again: closing it later is an ordinary close (main made active, at the session)', async () => {

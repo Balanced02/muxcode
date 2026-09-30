@@ -8,7 +8,7 @@
 //   browser.frame, agentActivity      the windows watching that session; every window when none is
 //   notice about a session            the window that holds it, else the focused window; any other notice the focused window, else main
 //   session.open                      the window that holds the session; routines.open the main window; menu the focused window, else main
-//   window.navigate                   nobody: it is only ever sent to one window, by name
+//   window.navigate, quitRefused      nobody: they are only ever sent to one window, by name
 //   everything else                   every window (small, and the "2 need you" pill reads session.state and the summaries)
 
 import type { MuxEvent } from '@shared/ipc';
@@ -69,6 +69,7 @@ export function eventAudience(e: MuxEvent, ctx: AudienceContext): Audience {
     case 'menu':
       return only(ctx.focused ?? ctx.main);
     case 'window.navigate':
+    case 'window.quitRefused':
       return NOBODY;
     case 'session.state':
     case 'conversation.updated':

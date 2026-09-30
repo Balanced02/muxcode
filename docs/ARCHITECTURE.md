@@ -1333,8 +1333,9 @@ export type MuxEvent =
   | { type: 'menu'; action: MenuAction }                                 // native application menu item (§5.10)
   | { type: 'windows.changed'; popped: string[]; handover: string[] }  // session windows (§5.10): WindowsList, after every change
   | { type: 'window.navigate'; hash: string }                           // to one window only: show this route (its router checks it like any navigation)
+  | { type: 'window.quitRefused'; conversationId: string }              // to the main window only: that session's window, not the focused one, called a quit off to ask about unsaved edits (§5.10 A quit)
   | { type: 'settings.changed'; settings: AppSettings };                // settings changed in one window: every window applies them
-                                                                         // (all three are desktop only: coalesce.ts drops them before a paired device)
+                                                                         // (all four are desktop only: coalesce.ts drops them before a paired device)
 
 // native application menu (§5.10)
 export type MenuAction =
@@ -1368,9 +1369,9 @@ to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload
 (`MuxLocalKey`) needs preload code. Channel counts, pinned by `tests/unit/contracts.test.ts` (which fails before this line can drift again):
 app 7, setup 3, accounts 14, usage 3, projects 8, conversations 40, git 8, files 9, activity 1, routines 5, browser 21, prompts 2,
 terminal 5, storage 3, remote 7, computer 15, windows 9 — 160 channels. (The `windows` group and `terminal.adopt` are the session windows,
-§2d, §5.10; with them came three events, `windows.changed`, `window.navigate` and `settings.changed`, three additive fields,
-`notice.conversationId`, `terminal.data.offset` and `terminal.open`'s `moved`, and one menu action, `toggleSessionWindow`, 32 event types and
-18 actions in all. `conversations` gained `setComputer`, §5.8; the new `computer` group is §5.21, which then
+§2d, §5.10; with them came four events, `windows.changed`, `window.navigate`, `window.quitRefused` and `settings.changed`, three additive
+fields, `notice.conversationId`, `terminal.data.offset` and `terminal.open`'s `moved`, and one menu action, `toggleSessionWindow`, 33 event
+types and 18 actions in all. `conversations` gained `setComputer`, §5.8; the new `computer` group is §5.21, which then
 gained `installHelper`/`removeHelper` when the helper moved out of MuxCode.app into ~/Applications. `conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`,
 §5.8, `listModels`, §5.5/§5.8, `watchAgents`/`unwatchAgents`, §5.8e, and `saveAttachment`, §5.12b. `browser` gained `watch`/`unwatch`
 and then the in-app browser's `setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`
@@ -4015,8 +4016,8 @@ export interface CarryStore { set(conversationId: string, carry: unknown, from?:
   session window; `browser.frame` and `session.agentActivity` to the windows watching that session, every window when none is; a
   `notice` with a `conversationId` to the window that holds the session, else the focused window, and any other notice to the focused
   window, else main (and every window when there is none, so a notice is never lost); `session.open` to the session's host,
-  `routines.open` to main, `menu` to the focused window else main, and `window.navigate` to nobody, since it is only ever sent to one
-  window by name. Everything else (small, and the "2 need you" pill reads `session.state` and the summaries) goes to every window. The
+  `routines.open` to main, `menu` to the focused window else main, and `window.navigate` and `window.quitRefused` to nobody, since
+  each is only ever sent to one window by name. Everything else (small, and the "2 need you" pill reads `session.state` and the summaries) goes to every window. The
   startup notices go to main only (`startupAudience`). The switch lists every event type, so a new one fails the typecheck until
   someone decides who hears it. **Wired:** `index.ts` hands `createEventSender` its app windows as `{ owner, contents }` and
   `services.eventAudience(e, windowsAudience)`. `WindowsAudience` is index.ts's part (`main`: the registry's main window; `focused`:
@@ -4052,7 +4053,7 @@ export function pageSearch(spec, previewMock?: string): string;   // popout=<id>
 // windows/manager.ts
 export const LOAD_WATCHDOG_MS = 15_000; export const RECORD_SAVE_DEBOUNCE_MS = 500;
 export const MAIN_RELOAD_DELAY_MS = 500; export const MAIN_RELOADS_MAX = 3; export const MAIN_RELOAD_WINDOW_MS = 60_000;
-export interface ManagedWindow { owner: string /* String(webContents.id) */; isDestroyed; isVisible; isMinimized; isMaximized; isFullScreen;
+export interface ManagedWindow { owner: string /* String(webContents.id) */; isDestroyed; isVisible; isMinimized; isFocused; isMaximized; isFullScreen;
   show; showInactive; focus; restore; close; destroy; getBounds; getNormalBounds; setDocumentEdited(edited); reload() /* webContents */;
   setFocusable(focusable); send(e: MuxEvent) }
 export type WindowSpec = { kind: 'main'; show: ShowMode } | { kind: 'session'; conversationId; hash; bounds; maximized; title; show };
@@ -4166,7 +4167,13 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   those sessions (`session.open`), and takes over at boot every terminal the closed main window parked, since it hosts every session
   that is not out (`tests/integration/main/sessionWindows.test.ts`: the same shell and TUI, and a shell main had just taken back). A window the quit asked that goes after the call-off (a pass asks its windows at once, so one may
   agree after another refused) is put back the same way, never with the focus. The window whose page said no is the owner's again: its
-  later close is an ordinary one.
+  later close is an ordinary one. **Where the question is:** a session window the quit asked (`closedByQuit`) whose page refuses, when
+  it is not the key window (`ManagedWindow.isFocused`: ⌘Q or the Dock's Quit was pressed elsewhere, so its question may be on another
+  desktop or in a minimised window, and the quit would seem to do nothing), has the main window told so, `window.quitRefused` with the
+  session (`deliver` to main only; nothing is raised, and no main window is made for it); main's page says "“<title>” has unsaved edits
+  in its window" · "Save or discard them there, then quit again." · Show window (§6 `sayWindowAsks`). Refused in the key window — ⌘Q
+  pressed there, the question in front of the owner — nothing is said; a refusal outside a quit (the red button, a Move back) is not a
+  quit's.
 - **A crashed main window reloads.** A dead page would stay on screen and never flush an event queued for it, so main's renderer, gone
   by a crash while no quit is under way, releases as before (its own terminals close, a non-goal) and its page is reloaded
   `MAIN_RELOAD_DELAY_MS` later (`webContents.reload()`), with a warn notice once it loads: "The main window stopped and was reloaded."
@@ -6884,7 +6891,7 @@ Like AccountService, the mock rejects an import selection with an invalid or cla
 | `lib/menuActions.ts` | Integration: `MENU_SHORTCUT` (menu action → shortcut id: settings, newSession, newProject → newWorkspace, toggleRightPanel → rightPanel, toggleTerminal → terminal, missionControl → mission, commandPalette → palette, switchAccount → switcher, `zoomIn` / `zoomOut` / `zoomReset` → the shortcut ids of the same name, and `toggleSessionWindow` → `sessionWindow`, display-only in the menu), `runMenuAction(action)` (shortcut actions via `runShortcut`; `addProject` → `pickAndAddProject`, in a session window `showMainWindow({ action })` (projects are added in the main window); `toggleSidebar` (nothing in a session window, which has none), `toggleTheme`, `interruptSession` (the session on screen, only when this window holds it: `liveConversationId`, never a popped session's card), `renameSession` → `uiStore.requestRename` (the same: never the card), `closeTab` → with the keyboard in an in-app browser (`activeBrowserSurface()`), its viewed tab — never the window — unless ⌘W already ran there within 500 ms (§5.19a, the native menu's backstop); else the Files tab's active file of the session this window holds (`editorStore.requestClose`, which asks about unsaved edits) or `window.close()`; nothing while a sign-in is open), `connectMenuActions(onEvent)` (bootstrap subscribes it to `window.mux.onEvent`, also under a forced `?mock=`) |
 | `lib/models.ts` | Integration: model names only from `Account.models` (CLI initialize) and `LiveSessionState.model` (system/init), never a hardcoded list. `findModelOption(models, value)` (value, else family + `[1m]` suffix, else family), `modelOptionName` ("Default (recommended)" → "Default"), `modelLabel(chosen, running, models)` (header pill), `selectedModelValue`, `modelAvailableOn(account, model)` (same rule as `SwitchPreview.modelAvailable`), `DEFAULT_MODEL_VALUE` |
 | `lib/back.ts` | R3: `goBack()` = `uiStore.back(routeUsable)`; `routeUsable(route)` (false for a session no longer in `summaries` or a removed project, once those lists loaded); `backTarget()` (the route goBack opens, undefined = home) |
-| `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)`. `browser.frame` and `browser.cursor` go past the stores to `lib/browserFrames.ts`; `browser.view`, `browser.favicon` and `browser.activity` to `browserStore` (`applyView` / `applyFavicon` / `applyActivity`). `settings.changed` → `appStore.applySettings` (the theme re-resolves at once). `window.navigate` (§5.10: main shows this window a route, a session's own or an app page a session window handed over) → parsed by the router and navigated like a notification's `session.open` (the palette, the switcher and the New session popover close first); a route the router does not know, and onboarding, are not followed. A `notice` becomes a toast through `noticeMessage(e, route, summaries)`: one with a `conversationId` starts with that session's title, “Fix flaky login test”: …, unless the route is that session's (a tab or its handoff); an unknown id, or none, leaves the message as it is |
+| `lib/bootstrap.ts` | `startApp()` (main.tsx): store events, router → uiStore, theme → `<html data-theme>`, window width, shortcuts, initial load; with the Electron bridge also `setNativeMenuShortcuts(true)` + `connectMenuActions(window.mux.onEvent)`. `browser.frame` and `browser.cursor` go past the stores to `lib/browserFrames.ts`; `browser.view`, `browser.favicon` and `browser.activity` to `browserStore` (`applyView` / `applyFavicon` / `applyActivity`). `settings.changed` → `appStore.applySettings` (the theme re-resolves at once). `window.navigate` (§5.10: main shows this window a route, a session's own or an app page a session window handed over) → parsed by the router and navigated like a notification's `session.open` (the palette, the switcher and the New session popover close first); a route the router does not know, and onboarding, are not followed. `window.quitRefused` (§5.10 A quit: main only) → `sayWindowAsks(id, 'quit')`, the "has unsaved edits in its window" toast with Show window. A `notice` becomes a toast through `noticeMessage(e, route, summaries)`: one with a `conversationId` starts with that session's title, “Fix flaky login test”: …, unless the route is that session's (a tab or its handoff); an unknown id, or none, leaves the message as it is |
 | `lib/browserFrames.ts` | The in-app browser's frames and page cursor (§5.19a), deliberately NOT a store (up to 60 frames a second through zustand would re-render the session on each): `onBrowserFrame(conversationId, cb)` / `pushBrowserFrame`, `onBrowserCursor(conversationId, cb)` / `pushBrowserCursor`; the surface paints the canvas and sets its cursor itself |
 | `lib/browserSurfaces.ts` | The mounted browser surfaces (§5.19a): `registerBrowserSurface(el, run)` → `{ handle, unregister }` (`handle.run(command)`, `noteRan(action)`, `ranRecently(action, ms)`), `activeBrowserSurface()` (the one containing `document.activeElement`), `BrowserCommand` (`focusAddress` · `reload` · `hardReload` · `newTab` · `closeTab` · `back` · `forward`). The native menu's Close Tab and the sink's Edit-menu clipboard events use it to act once, never twice within 500 ms of the key |
 | `lib/format.ts`, `lib/diff.ts`, `lib/highlight.ts`, `lib/accountColor.ts`, `lib/cn.ts` | display formatters (`timeAgo`, `formatLineStats`, …; `formatResetTime` / `formatDuration` / `formatPct` delegate to `shared/usage/format`, `windowPct(w, now)` = `effectiveUsedPct`), patch/string diff rows (hunks read by their declared line counts; the patch parser itself is `@shared/diff`, only `diffStrings` needs the `diff` package), lazy shiki tokens (CodeBlock skips > `MAX_HIGHLIGHT_CHARS`), account tints, `cn` |
@@ -7640,6 +7647,8 @@ function moveBackHere(id): Promise<void>;                        // windows.dock
                                                                  // one per session (a click while it shows replaces it), none when the session is back by the answer;
                                                                  // its watch of windowsStore and appStore ends with the notice, however it goes (back, timed out,
                                                                  // closed, pushed out), so a Cancel in the other window leaves no listener behind
+function sayWindowAsks(id, about: 'moveBack' | 'quit'): void;   // that notice: moveBackHere's ("…and it comes back here."), and window.quitRefused's from bootstrap
+                                                                 // ("Save or discard them there, then quit again."), one per session whichever asked last
 function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.showMain
 ```
 

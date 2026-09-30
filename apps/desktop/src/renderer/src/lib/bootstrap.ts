@@ -21,6 +21,7 @@ import { installDropGuard } from './dropGuard';
 import { connectMenuActions } from './menuActions';
 import { parseHash, routeConversationId, routeProjectId, subscribeLocation, type Route } from './router';
 import { startSessionHandover } from './sessionHandover';
+import { sayWindowAsks } from './sessionWindows';
 import { installGlobalShortcuts, setNativeMenuShortcuts } from './shortcuts';
 
 /** Apply one MuxEvent to the foundation stores. Session/git/terminal events are handled by their own views/stores. */
@@ -101,6 +102,11 @@ export function applyEventToStores(e: MuxEvent): void {
       if (route.name !== 'notFound' && route.name !== 'onboarding') openFromNotification(route);
       return;
     }
+    case 'window.quitRefused':
+      // A quit the owner asked for elsewhere (⌘Q in this window, the Dock's Quit) was called off by that session's window, which asks
+      // about its unsaved edits where the owner may not see it (§5.10 A quit): say so here, with Show window.
+      sayWindowAsks(e.conversationId, 'quit');
+      return;
     case 'routines.open':
       // A routine's notification with no session (it was skipped, or didn't start): the Runs tab, showing that routine's runs — the
       // run is there with its reason, and a filter left over from earlier must not hide it.

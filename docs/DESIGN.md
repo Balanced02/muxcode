@@ -1931,7 +1931,10 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   with their terminals. The quit itself never closes the main window before a Cancel (it asks the main window last, when nothing else
   is left to say no), so it opens again only when **you closed it** while a session window was still asking, or when it was already
   closed before you quit and sessions came back: then it opens without taking the focus, showing the last of them. The window that
-  asked stays open.
+  asked stays open. When you quit from somewhere else (⌘Q in the main window, the Dock's Quit) and the window that asks is not the one
+  you are in — it may be on another desktop or minimised, so the quit would seem to do nothing — the main window says so in an info
+  toast: **“Fix flaky login test” has unsaved edits in its window** · "Save or discard them there, then quit again." · **Show window**
+  (the same toast as [Move back here]'s, one per session). Nothing comes forward by itself.
 - **Nothing switches your desktop for nothing.** Only an act of yours raises a window on another desktop: a notification you click (it
   raises the window that holds that session — its own, or the main window — and never opens the session a second time in the main
   window; the Settings "Test" sample brings the main window forward, where you pressed Test), the menu-bar item's "Show session…", "Show

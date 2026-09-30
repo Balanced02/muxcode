@@ -508,6 +508,7 @@ describe('ARCHITECTURE §4 IPC', () => {
       ref: { terminalId: string } | { local: { label: string; error?: string } }; label?: string; limitDismissed?: boolean }>();
     expectTypeOf<Extract<MuxEvent, { type: 'windows.changed' }>>().toEqualTypeOf<{ type: 'windows.changed'; popped: string[]; handover: string[] }>();
     expectTypeOf<Extract<MuxEvent, { type: 'window.navigate' }>>().toEqualTypeOf<{ type: 'window.navigate'; hash: string }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'window.quitRefused' }>>().toEqualTypeOf<{ type: 'window.quitRefused'; conversationId: string }>();
     expectTypeOf<Extract<MuxEvent, { type: 'settings.changed' }>>().toEqualTypeOf<{ type: 'settings.changed'; settings: AppSettings }>();
     expectTypeOf<Extract<MuxEvent, { type: 'notice' }>>().toEqualTypeOf<
       { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; conversationId?: string }>();
