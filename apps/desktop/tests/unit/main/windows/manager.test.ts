@@ -412,6 +412,49 @@ describe('how the session comes back', () => {
     expect(answer).toEqual({});
   });
 
+  it("[Move back here] that its window asks about, answered Save All or Don't Save there, brings main forward at the session; Cancel does not", async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.refuse = true;
+    main.calls.length = 0;
+    expect(await w.m.binding.dock('conv-1', { show: false })).toEqual({ refused: true });   // the card's [Move back here]
+    expect(main.calls).toEqual([]);        // nothing moves while the question waits (the notice's Show window takes the owner there)
+    // Answered there: the page closes the window itself, and the owner is brought to the session, in main.
+    win.refuse = false;
+    win.close();
+    expect(win.destroyed).toBe(true);
+    expect(main.calls).toEqual(['focus']);
+    expect(main.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-1' });
+
+    // Cancel there calls it off: a later close stays quiet.
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const again = w.session('conv-1');
+    again.load();
+    again.refuse = true;
+    await w.m.binding.dock('conv-1', { show: false });
+    w.m.binding.keepOpen(again.owner);
+    again.refuse = false;
+    main.calls.length = 0;
+    main.sent.length = 0;
+    again.close();
+    expect(main.calls).toEqual([]);
+    expect(main.sent.filter((e) => e.type === 'session.open')).toEqual([]);
+
+    // A red-button close that asks (no move back waiting), then Don't Save: quiet, as every plain close.
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const plain = w.session('conv-1');
+    plain.load();
+    plain.refuse = true;
+    plain.close();
+    plain.refuse = false;
+    plain.close();
+    expect(plain.destroyed).toBe(true);
+    expect(main.calls).toEqual([]);
+  });
+
   it('a move back the page refuses and the owner cancels moves nothing, and a later plain close stays quiet', async () => {
     const w = world();
     const main = w.main();

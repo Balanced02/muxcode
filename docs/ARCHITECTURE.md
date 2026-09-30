@@ -4107,7 +4107,11 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
     standing) and main comes forward at the session; Cancel, or the dialog dismissed, sends `windows.keepOpen()`, which calls it off,
     and a later close is quiet. (The refusal cannot decide it: it comes before the owner answers.) `dock` answers the window that asked
     once the window has gone, or `{ refused: true }` as soon as its page refuses: the main window's **[Move back here]** (and the row's
-    Move Back to Main Window) then says where the question is, since that window may be on another desktop (§6 `moveBackHere`). With **no main window open**, one is made here (`show: 'active'`) and shown at the session (`session.open`,
+    Move Back to Main Window) then says where the question is, since that window may be on another desktop (§6 `moveBackHere`). A refusal
+    with a dock waiting marks that move back like Move back's (`showOnClose`), whether it asked for `show` or not: the owner answers the
+    question in that window — maybe on its desktop, after the notice's Show window — and Save All or Don't Save brings main forward at the
+    session, where it now is, rather than leaving them on a desktop with no MuxCode window; Cancel (`keepOpen`) calls it off. A red-button
+    close that asks has no dock waiting, and stays quiet. With **no main window open**, one is made here (`show: 'active'`) and shown at the session (`session.open`,
     held until it loads): the session is never left with no window (owner decision 3).
   - **crashed** (`render-process-gone`): the session goes back at once and the dead window is destroyed; main says so, "The window for
     “<title>” stopped. The session is back in the main window." (warn), and is made **inactive** at the session if it was closed.
@@ -7651,9 +7655,13 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   handoff route whose session another window holds (`useSessionHost(id) === 'elsewhere'`), and
   a `BootSkeleton` for those routes while `windowsStore` is still `loading` (so nothing of a session is mounted before main has said
   which are out). Navigation itself is not gated in the main window: every way to a popped session (a row — the owner's decision —, a
-  Mission Control card, the palette, `session.open`, Back) lands on the card, and nothing but the card's **[Show window]**
-  (`showSessionWindow(id)` → `windows.focus`) raises another window, so no key and no settled promise switches desktop. **[Move back
-  here]** is `moveBackHere(id)` → `windows.dock(id)`. The card's status is `poppedStatus(classify(summary, live))`, the Inbox's
+  Mission Control card, the palette, `session.open`, Back) lands on the card: navigation (a row, a key that changes routes or tabs, a
+  promise that settles) never raises another window, so none of it switches desktop. Only explicit acts of the owner do, each through
+  `showSessionWindow(id)` → `windows.focus` (or main's `focusHost`): the card's **[Show window]**, the Move-back-here notice's Show
+  window, the row menu's Show Window and Open in terminal, a switcher pick for a popped session (`AccountSwitcher.pickAccount`, at the
+  handoff), the Inbox's `o` / `r` / `1`, its Show window and Continue, the "need you" pill, and a notification click (§5.10). **[Move back
+  here]** is `moveBackHere(id)` → `windows.dock(id)`: it raises nothing, unless its window asks about unsaved edits and the owner answers
+  Save All or Don't Save there (main then comes forward at the session, §5.10). The card's status is `poppedStatus(classify(summary, live))`, the Inbox's
   classification, with a `hint` for the footer when it waits on the owner (answer / continue / reply in its window). `setSessionTab` (⌘1–7) returns on a route whose session this window does not hold. `liveConversationId(route)` is
   what the palette's context, `openSwitcher`'s default and the menu's Interrupt / Rename / Close Tab act on, and `lib/back.ts`
   `routeUsable` is false for a session another window holds (Back skips it). A unit test pins that nothing in the renderer but

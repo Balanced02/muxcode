@@ -13,7 +13,9 @@
 // drops it and every window hears windows.changed. The main window takes over what waits for it. How the owner hears of it depends on
 // why the window went:
 //   closed        quietly: main never comes forward (you stay on your desktop), unless it was "Move back to main window" (dock with
-//                 `show`), which brings main forward at the session; with no main window open, one is made here showing the session;
+//                 `show`), which brings main forward at the session, or a [Move back here] (dock without it) whose window asked about
+//                 unsaved edits and was answered Save All or Don't Save, which does the same; with no main window open, one is made here
+//                 showing the session;
 //   crashed       the window is destroyed, and main says so ("The window for “X” stopped…"), made (inactive) if it was closed;
 //   given up      its page never loaded: main says "Couldn’t open “X” in its own window.";
 //   gone          its session was archived or deleted (closeFor): nothing goes back and main is left alone.
@@ -618,6 +620,11 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
         // window and main comes forward at the session; Cancel calls it off (keepOpen). An archived session's window stays gone.
         closedByQuit.delete(owner());   // it stays: a later close is the owner's own
         giveBackFocus(owner());
+        // So does the main window's [Move back here] (a dock without `show`) once its window asks: the owner answers there, maybe on
+        // another desktop after the notice's Show window, and Save All or Don't Save finishes the move back they asked for with main
+        // forward at the session, where it now is. A red-button close that asks (no dock waiting) stays quiet.
+        const role = registry.roleOf(owner());
+        if (role?.kind === 'session' && dockAnswers.has(owner())) showOnClose.add(role.conversationId);
         answerDocks(owner(), { refused: true });   // the window that asked says where the question is (the main window's card)
       },
       focused: () => registry.noteFocus(owner()),
