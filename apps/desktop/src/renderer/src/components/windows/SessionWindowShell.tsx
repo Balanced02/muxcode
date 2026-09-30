@@ -7,6 +7,7 @@
 
 import { AppWindow, Archive, SearchX } from 'lucide-react';
 import { useEffect } from 'react';
+import type { Conversation } from '@shared/models';
 import { routeConversationId, type Route } from '../../lib/router';
 import { goneReason, type SessionGone } from '../../lib/sessionGone';
 import { moveBackToMain } from '../../lib/sessionWindows';
@@ -42,6 +43,16 @@ export function sessionWindowTitle(title: string | undefined, project: string | 
   return project ? `${t} · ${project}` : t;
 }
 
+/**
+ * The session as this window knows it: the session list's summary, else the conversation it loaded. A session archived or deleted while
+ * out is no longer listed, and its window still names it (DESIGN §6.20 "Gone": the title bar keeps its name, and the card says it).
+ */
+export function useWindowConversation(conversationId: string): Conversation | undefined {
+  const listed = useSummary(conversationId)?.conversation;
+  const loaded = useSessionStore((s) => s.sessions[conversationId]?.conversation);
+  return listed ?? loaded;
+}
+
 /** Why the session this window holds is no longer there: archived or deleted while it was out (null while it is there; lib/sessionGone). */
 export function useSessionGone(conversationId: string): SessionGone {
   const listed = useProjectsStore((s) => s.summaries.some((x) => x.conversation.id === conversationId));
@@ -52,10 +63,10 @@ export function useSessionGone(conversationId: string): SessionGone {
 
 export function SessionWindowShell({ conversationId }: { conversationId: string }) {
   const route = sessionWindowRoute(useUiStore((s) => s.route), conversationId);
-  const summary = useSummary(conversationId);
-  const project = useProject(summary?.conversation.projectId);
+  const conversation = useWindowConversation(conversationId);
+  const project = useProject(conversation?.projectId);
   const gone = useSessionGone(conversationId);
-  const title = sessionWindowTitle(summary?.conversation.title, project?.name);
+  const title = sessionWindowTitle(conversation?.title, project?.name);
 
   useEffect(() => {
     if (title) document.title = title;
@@ -74,7 +85,7 @@ export function SessionWindowShell({ conversationId }: { conversationId: string 
     // window, in the empty state, is the only way out. The pill stays: other sessions may still need the owner.
     return (
       <AppShell titleCenter={titleCenter} titleRight={<NeedYouPill exclude={conversationId} />}>
-        <SessionWindowGone conversationId={conversationId} reason={gone} title={summary?.conversation.title} />
+        <SessionWindowGone conversationId={conversationId} reason={gone} title={conversation?.title} />
       </AppShell>
     );
   }
@@ -97,11 +108,12 @@ export function SessionWindowShell({ conversationId }: { conversationId: string 
 /** Title-bar centre: the window glyph, "Fix flaky login test · Harbor", then the session's account (compact: the name only). */
 function SessionWindowTitle({ conversationId }: { conversationId: string }) {
   const summary = useSummary(conversationId);
-  const project = useProject(summary?.conversation.projectId);
+  const conversation = useWindowConversation(conversationId);
+  const project = useProject(conversation?.projectId);
   const liveAccountId = useSessionStore((s) => s.sessions[conversationId]?.live?.accountId);
   const account = useAccount(liveAccountId ?? summary?.accountId);
   const compact = useUiStore((s) => s.windowWidth < SESSION_TITLEBAR_COMPACT_WIDTH);
-  const title = summary?.conversation.title;
+  const title = conversation?.title;
   if (!title) return null;
   const full = sessionWindowTitle(title, project?.name);
   return (

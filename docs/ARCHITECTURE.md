@@ -7627,9 +7627,13 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   `MoveBackButton` ("Move back", `AppWindowArrowIn`, tooltip "Move back to main window ⌘⇧O / Closing this window does the same"; the
   glyph alone when compact) and `NeedYouPill`, then the right-panel toggle and the ⌘K pill. `document.title` is "<title> · <project>"
   (main's `page-title-updated` lets it through), so the Window menu, the Dock and macOS Mission Control name the window, and it follows a
-  rename. `useSessionGone(id)`: the session was archived (its `Conversation.archived`) or deleted (summaries loaded without it) while out;
-  the shell then shows the gone state ("This session was archived" · [Close window] `window.close()` · [Open Archived]
-  `showMain({ hash: '#/settings/storage' })`; "…deleted" · [Close window]), and its title bar keeps the name and `NeedYouPill` but no
+  rename. The name, project and title come from `useWindowConversation(id)`: the session list's summary, else the conversation the window
+  loaded (`sessionStore.sessions[id].conversation`) — a gone session is no longer listed (`projectsStore.applyConversation` drops an
+  archived one, a deleted one is not in `summaries.changed`), and its window still names it. `useSessionGone(id)`: the session was
+  archived (its `Conversation.archived`) or deleted (summaries loaded without it) while out; the shell then shows the gone state
+  ("This session was archived" · [Close window] `window.close()` · [Open Archived] `showMain({ hash: '#/settings/storage' })`;
+  "…deleted" · [Close window]; the body names it, "“<title>” was archived while it was out here.", and says "This session…" only for a
+  page that never loaded it), and its title bar keeps the name and `NeedYouPill` but no
   `MoveBackButton`: nothing of a gone session goes back (§5.10), so [Close window] is the way out (sample b-7). Its palette has no Move
   back either, since the session list no longer has the session (`buildCommands` gets no summary); ⌘⇧O does nothing
   (`toggleSessionWindow` reads `sessionGone`), and the native menu greys Session › and Window › Move Back to Main Window

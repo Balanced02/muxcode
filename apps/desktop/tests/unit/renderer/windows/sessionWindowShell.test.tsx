@@ -221,6 +221,10 @@ describe('SessionWindowShell', () => {
     });
     expect(screen.getByText('This session was archived')).toBeTruthy();
     expect(screen.getByTestId('session-window-gone').textContent).toContain('Settings › Storage › Archived');
+    // It is no longer listed, and still says which session it was: the title bar keeps its name, and so does the card (sample b-7).
+    expect(useProjectsStore.getState().summaries.some((x) => x.conversation.id === OWN)).toBe(false);
+    expect(screen.getByTestId('titlebar-session').textContent).toContain(`${c.title}·`);
+    expect(screen.getByTestId('session-window-gone').textContent).toMatch(new RegExp(`^“${c.title}” was archived while it was out here`));
     // Nothing goes back from a gone session: no Move back in its title bar (Close window is the way out).
     expect(screen.queryByTestId('session-window-move-back')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Open Archived' }));
@@ -232,12 +236,20 @@ describe('SessionWindowShell', () => {
     expect(close).toHaveBeenCalled();
     unmount();
 
-    resetSessionStore();
+    // Deleted: the window loaded it, and the session list no longer has it.
+    act(() => useSessionStore.getState().applyConversation(c));
     useProjectsStore.setState({ summaries: useProjectsStore.getState().summaries.filter((s) => s.conversation.id !== OWN) });
     renderShell();
     expect(screen.getByText('This session was deleted')).toBeTruthy();
+    expect(screen.getByTestId('titlebar-session').textContent).toContain(c.title);
+    expect(screen.getByTestId('session-window-gone').textContent).toBe(`“${c.title}” was deleted while it was out here.`);
     expect(screen.queryByRole('button', { name: 'Open Archived' })).toBeNull();
     expect(screen.queryByTestId('session-window-move-back')).toBeNull();
+    // A page that never loaded it (nothing to name) says "This session".
+    cleanup();
+    resetSessionStore();
+    renderShell();
+    expect(screen.getByTestId('session-window-gone').textContent).toBe('This session was deleted while it was out here.');
   });
 });
 
