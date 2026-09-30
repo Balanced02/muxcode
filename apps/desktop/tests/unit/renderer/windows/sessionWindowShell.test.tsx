@@ -257,6 +257,11 @@ describe('Move back from the keyboard and the menu', () => {
     runShortcut('newWorkspace');
     expect(showMain).toHaveBeenLastCalledWith({ action: 'newProject' });
     expect(useUiStore.getState().newWorkspaceOpen).toBe(false);
+    // Anything else that asks for New project (the palette's "New project") hands it over the same way: no dialog opens here.
+    showMain.mockClear();
+    useUiStore.getState().setNewWorkspaceOpen(true);
+    expect(showMain).toHaveBeenCalledWith({ action: 'newProject' });
+    expect(useUiStore.getState().newWorkspaceOpen).toBe(false);
 
     setWindowModeForTests({ kind: 'main' });
     runMenuAction('toggleSessionWindow');

@@ -352,6 +352,11 @@ export const useUiStore = create<UiState>()((set, get) => {
       set({ newSession: null });
     },
     setNewWorkspaceOpen(newWorkspaceOpen) {
+      if (newWorkspaceOpen && isSessionWindow()) {
+        // New project is the main window's (a session window has no such dialog, DESIGN §6.20): it opens there, brought forward.
+        api.windows.showMain({ action: 'newProject' }).catch((err: unknown) => console.warn('[windows] showMain failed', errorMessage(err)));
+        return;
+      }
       set(newWorkspaceOpen ? { ...NO_SWAPPABLE_OVERLAY, newWorkspaceOpen } : { newWorkspaceOpen });
     },
     closeAllOverlays() {

@@ -7583,7 +7583,8 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   editor Monaco keeps it (Go to Symbol). `toggleSessionWindow()` moves a session window's session back (`moveBackToMain`); the main
   window's half comes with the ways to pop a session out. `MENU_SHORTCUT.toggleSessionWindow = 'sessionWindow'`, so Session › Move Back
   and `runMenuAction('toggleSessionWindow')` run the same path. In a session window ⌘F does nothing (no sidebar), ⌘N and Add Project…
-  go to the main window (`showMainWindow({ action })`), and Toggle Sidebar does nothing.
+  go to the main window (`showMainWindow({ action })`), and so does anything else that opens New project (`uiStore.setNewWorkspaceOpen(true)`,
+  the palette's "New project": the dialog is not mounted there), and Toggle Sidebar does nothing.
 
 ---
 

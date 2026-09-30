@@ -1763,8 +1763,8 @@ carries a line of explanation. This section grows as each part is built; what is
   Choosing one raises the window that holds it — an act of yours, so macOS may switch desktop. No pill when nothing needs you.
 - **Only its session.** The window shows its session's tabs and its handoff route and nothing else: Settings, Mission Control,
   Accounts, Routines, another session or an app link open in the main window, which comes forward. Back and ⌘[ never leave the session;
-  with nothing to go back to they land on its Chat tab. ⌘F does nothing (there is no sidebar to search), and ⌘N (New project) opens in the
-  main window.
+  with nothing to go back to they land on its Chat tab. ⌘F does nothing (there is no sidebar to search), and ⌘N (New project, from the palette
+  too) opens in the main window.
 - **⌘⇧O** in a session window moves it back (the Move back button and Session › Move Back to Main Window do the same); inside the Files
   editor ⌘⇧O stays Go to Symbol, and the button and the menu item still work there.
 - **The main window while it is out.** The main window never shows that session a second time. Whatever opens it there — its row
