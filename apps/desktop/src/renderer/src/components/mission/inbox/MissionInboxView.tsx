@@ -22,6 +22,9 @@ import { useSessionStore, type PermissionDecision } from '../../../state/session
 import { bestSwitchTarget } from '../../../state/switcherStore';
 import { selectAnyOverlayOpen, useUiStore } from '../../../state/uiStore';
 import { useUsageStore } from '../../../state/usageStore';
+import { hostsHere, useWindowsStore } from '../../../state/windowsStore';
+import { formatRoute } from '../../../lib/router';
+import { showSessionWindow } from '../../../lib/sessionWindows';
 import { BackButton } from '../../layout/BackButton';
 import { SplitPane } from '../../layout/ResizablePanes';
 import { sessionAvailability } from '../../session/AvailabilityBanner';
@@ -151,6 +154,7 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
   const selectedAccount = accountOf(selected);
   // The session's own availability (what the composer is disabled by): an error on a limited account continues elsewhere.
   const selectedLimited = !!selected && sessionAvailability(selectedAccount, selectedAccount && usage[selectedAccount.id], selected.live, now)?.kind === 'limited';
+  const selectedPopped = useWindowsStore((s) => !!selected && !hostsHere(selected.conversationId, s.popped));
   const selectedBest = selected && (selected.kind === 'limit' || selected.kind === 'scheduled' || (selected.kind === 'error' && selectedLimited))
     ? bestFor(selected) : undefined;
   const questionCount = selected?.kind === 'question' && selected.request ? (questionsOf(selected.request)?.[0]?.options.length ?? 0) : 0;
@@ -164,7 +168,8 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
     accountDisconnected: !!selectedAccount && accountAvailability(selectedAccount, usage[selectedAccount.id], undefined, now).kind === 'disconnected',
     accountLimited: selectedLimited,
     pane: paneKind,
-  }), [selected, selectedBest, now, question, questionCount, selectedAccount, selectedLimited, usage, paneKind]);
+    popped: selectedPopped,
+  }), [selected, selectedBest, now, question, questionCount, selectedAccount, selectedLimited, usage, paneKind, selectedPopped]);
   const bindingsRef = useRef<readonly KeyBinding[]>(bindings);
   bindingsRef.current = bindings;
 
@@ -383,8 +388,12 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
     }
   };
 
+  // A session out in a window of its own (DESIGN §6.20): "Show window" raises that window (an act of the owner, so macOS may switch
+  // desktop); its reply box and its handoff are there, never a second composer here.
   const openSession = () => {
-    if (selected) useUiStore.getState().navigate({ name: 'session', conversationId: selected.conversationId, tab: 'chat' });
+    if (!selected) return;
+    if (!hostsHere(selected.conversationId)) void showSessionWindow(selected.conversationId);
+    else useUiStore.getState().navigate({ name: 'session', conversationId: selected.conversationId, tab: 'chat' });
   };
 
   const focusIn = (selector: string) => {
@@ -407,7 +416,10 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
         const mode = replyMode(item.kind);
         if (mode === 'denyNote' || mode === 'planFeedback') return focusIn('[data-inbox-reply]');
         if (mode === 'other') return focusIn(`[data-question-other="${question?.active ?? 0}"]`);
-        if (mode === 'composer') return focusIn('textarea[data-permission-keys="composer"]');
+        if (mode === 'composer') {
+          if (!hostsHere(item.conversationId)) return void showSessionWindow(item.conversationId);   // its reply box is in its window
+          return focusIn('textarea[data-permission-keys="composer"]');
+        }
         return;
       }
       case 'focusOther': return focusIn(`[data-question-other="${question?.active ?? 0}"]`);
@@ -415,6 +427,11 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
       case 'continueOn': {
         if (!item) return;
         const best = bestFor(item);
+        if (!hostsHere(item.conversationId)) {
+          // The handoff runs in the session's own window: raise it there, at the handoff to the best account when there is one.
+          const route = best ? formatRoute({ name: 'handoff', conversationId: item.conversationId, toAccountId: best.id }) : undefined;
+          return void showSessionWindow(item.conversationId, route);
+        }
         if (best) useUiStore.getState().navigate({ name: 'handoff', conversationId: item.conversationId, toAccountId: best.id });
         else useUiStore.getState().openSwitcher({ conversationId: item.conversationId });
         return;

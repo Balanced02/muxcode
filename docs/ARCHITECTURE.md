@@ -7560,6 +7560,12 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   terminals in its layout. Nothing is taken over before the session list has loaded (a carry needs its session's folder). A session
   window takes its own carry only at boot (after that the carry main holds for it is its own stash) and sets `windowsStore.tookOver`;
   `SessionWindowRoutes` shows its skeleton until then, so the handoff draft and the composer are in place before their views mount.
+- **Mission Control's Inbox for a popped session** (`useSessionHost(id) === 'elsewhere'`): `InboxRow` shows `OwnWindowBadge` ("Own
+  window"), `DetailHeader` "In its own window" and **Show window** for **Open session**; `InboxDetail` renders `PoppedReplyRow`
+  (`components/windows/PoppedReplyRow.tsx`, "Reply in its window" · [Show window]) instead of its `Composer` (after the `DecisionNote`,
+  which still answers a request), and its session bar's Continue raises the window. `MissionInboxView`: `open` (o) and `focusReply` (r) on
+  a composer-mode item call `showSessionWindow(id)`, `continueOn` (1) calls it with the handoff route to the best account (else no hash);
+  `keyMapFor`'s `KeyMapContext.popped` relabels the legend ("show window", "reply in its window"). One composer and one draft per session.
 - **`NeedYouPill`** (`useNeedsYou(exclude)`): `buildInbox`'s Needs you section over the summaries and this window's live states, less the
   window's own session, re-read every 15 s. "N need you" (compact: N) opens a list: status mark, title, project, `needLine` ("Wants to
   run npm test", "Asked a question · 11m", "Has a plan ready", "Hit a usage limit", "Stopped with an error"), account monogram, and where

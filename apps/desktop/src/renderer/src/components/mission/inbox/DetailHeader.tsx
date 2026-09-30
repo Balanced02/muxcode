@@ -2,7 +2,7 @@
 // session o" and a menu of what else exists (copy the resume command; dismiss an error), then project · branch · account · mode ·
 // "waiting 6m" (omitted when unknown). When the request was answered somewhere else, it says so here instead of moving on.
 
-import { ArrowLeft, ArrowUpRight, ChevronDown, ChevronUp, Clock, Copy, Ellipsis, GitBranch, Info, Shield, X } from 'lucide-react';
+import { AppWindow, ArrowLeft, ArrowUpRight, ChevronDown, ChevronUp, Clock, Copy, Ellipsis, GitBranch, Info, Shield, X } from 'lucide-react';
 import type { ReactNode, Ref } from 'react';
 import type { Account, PermissionMode } from '@shared/models';
 import { MODE_META } from '@shared/permissionModes';
@@ -15,6 +15,8 @@ import { Tooltip } from '../../ui/Tooltip';
 import { PermissionModeBadge, permissionModeBadge } from '../../session/PermissionModeBadge';
 import { KIND_LABEL, SECTION_LABEL, type InboxItem } from '@shared/inbox/model';
 import { BAR_TONE, CAPS_LABEL, KIND_TONE } from './inboxStyles';
+import { useSessionHost } from '../../../state/windowsStore';
+import { OwnWindowBadge } from '../../windows/OwnWindowBadge';
 
 export interface DetailHeaderProps {
   item: InboxItem;
@@ -75,6 +77,8 @@ export function DetailHeader({
 }: DetailHeaderProps) {
   const c = item.summary.conversation;
   const mode = item.live?.permissionMode ?? c.permissionMode;
+  // Out in a window of its own (DESIGN §6.20): "Open session" is "Show window" (it raises that window), and the row says where it is.
+  const popped = useSessionHost(item.conversationId) === 'elsewhere';
   return (
     <div className="flex flex-col">
       {onBackToQueue && (
@@ -104,8 +108,8 @@ export function DetailHeader({
           {c.title}
         </h2>
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          <Button variant="secondary" size="sm" icon={ArrowUpRight} onClick={onOpen} aria-keyshortcuts="O" data-testid="inbox-open-session">
-            Open session
+          <Button variant="secondary" size="sm" icon={popped ? AppWindow : ArrowUpRight} onClick={onOpen} aria-keyshortcuts="O" data-testid="inbox-open-session">
+            {popped ? 'Show window' : 'Open session'}
             <ButtonKey>o</ButtonKey>
           </Button>
           <DropdownMenu>
@@ -143,6 +147,11 @@ export function DetailHeader({
             <span className={cn(META_ITEM, 'shrink-0 gap-[5px] text-warning-text')} data-testid="inbox-waiting">
               <Clock size={12} aria-hidden />
               {waiting}
+            </span>
+          )}
+          {popped && (
+            <span className={cn(META_ITEM, 'shrink-0')}>
+              <OwnWindowBadge />
             </span>
           )}
         </div>

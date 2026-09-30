@@ -9,6 +9,9 @@ import { modelLabel } from '../../../lib/models';
 import { useMissionStore } from '../../../state/missionStore';
 import { useSessionEntry, useSessionStore, useSessionTasks } from '../../../state/sessionStore';
 import { useUiStore } from '../../../state/uiStore';
+import { useSessionHost } from '../../../state/windowsStore';
+import { showSessionWindow } from '../../../lib/sessionWindows';
+import { PoppedReplyRow } from '../../windows/PoppedReplyRow';
 import { composerDisabledReason, sessionAvailability } from '../../session/AvailabilityBanner';
 import { SessionChatProvider } from '../../session/chat/SessionContext';
 import { Composer } from '../../session/Composer';
@@ -72,6 +75,9 @@ export function InboxDetail(props: InboxDetailProps) {
   const [noteMode, setNoteMode] = useState<'denyNote' | 'planFeedback'>('denyNote');
   const [noteBusy, setNoteBusy] = useState(false);
   const mode = replyMode(item.kind);
+  // In a window of its own (DESIGN §6.20): its reply box is there — one composer and one draft per session — and continuing on another
+  // account happens there too. Answers to a request (allow, deny with a note, plan feedback, a question) still go from here.
+  const popped = useSessionHost(id) === 'elsewhere';
   const answersRequest = mode === 'denyNote' || mode === 'planFeedback';
   const requestId = item.request?.requestId;
   const noteReplaced = answersRequest && note.trim() !== '' && noteFor !== requestId;
@@ -180,7 +186,10 @@ export function InboxDetail(props: InboxDetailProps) {
                 onSendAsMessage={() => void sendAsMessage()}
                 busy={noteBusy}
               />
-            ) : mode === 'composer' ? (
+            ) : null}
+            {popped ? (
+              <PoppedReplyRow conversationId={id} kind={item.kind} />
+            ) : !(answersRequest || staleNote) && mode === 'composer' ? (
               <div className="mt-4" data-testid="inbox-composer">
                 <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold text-text-2">
                   Reply
@@ -215,7 +224,7 @@ export function InboxDetail(props: InboxDetailProps) {
           modelText={modelText}
           onInterrupt={() => void useSessionStore.getState().interrupt(id)}
           onStop={() => void useSessionStore.getState().stop(id)}
-          onContinue={() => useUiStore.getState().openSwitcher({ conversationId: id })}
+          onContinue={() => (popped ? void showSessionWindow(id) : useUiStore.getState().openSwitcher({ conversationId: id }))}
           onArchive={props.onArchive}
         />
       </section>

@@ -53,6 +53,8 @@ export interface KeyMapContext {
   accountLimited?: boolean;
   /** `two` panes, or at one-pane widths the `queue` or the `detail`. */
   pane: 'two' | 'queue' | 'detail';
+  /** The session is out in a window of its own (DESIGN §6.20): `o` shows that window, and a reply is written there. */
+  popped?: boolean;
 }
 
 const b = (key: string, action: InboxAction, glyph: string, legend: string, o: Partial<KeyBinding> = {}): KeyBinding =>
@@ -71,7 +73,7 @@ const NAV: KeyBinding[] = [
 export function keyMapFor(item: InboxItem | undefined, ctx: KeyMapContext): KeyBinding[] {
   const out: KeyBinding[] = [...NAV];
   const tail = (openRow = false) => {
-    if (item) out.push(b('o', 'open', 'o', ctx.pane === 'queue' ? 'open session' : 'open', { rowKey: openRow }));
+    if (item) out.push(b('o', 'open', 'o', ctx.popped ? 'show window' : ctx.pane === 'queue' ? 'open session' : 'open', { rowKey: openRow }));
     out.push(b('?', 'help', '?', 'all keys'));
     return out;
   };
@@ -113,23 +115,23 @@ export function keyMapFor(item: InboxItem | undefined, ctx: KeyMapContext): KeyB
       // another account, takes the reply's place rather than pointing the owner at a disabled box.
       if (ctx.accountDisconnected) out.push(b('1', 'reconnect', '1', 'reconnect', { rowKey: true }));
       else if (ctx.accountLimited) out.push(b('1', 'continueOn', '1', ctx.bestAlias ? `continue on ${ctx.bestAlias}` : 'continue elsewhere', { rowKey: true }));
-      else out.push(b('r', 'focusReply', 'r', 'reply', { rowKey: true }));
+      else out.push(b('r', 'focusReply', 'r', ctx.popped ? 'reply in its window' : 'reply', { rowKey: true }));
       out.push(b('x', 'dismiss', 'x', 'dismiss', { decision: true }));
       return tail(true);
     case 'review':
       out.push(b('c', 'focusCommit', 'c', 'commit', { rowKey: true }));
-      out.push(b('r', 'focusReply', 'r', 'reply'));
+      out.push(b('r', 'focusReply', 'r', ctx.popped ? 'reply in its window' : 'reply'));
       break;
     case 'scheduled':
       out.push(b('1', 'continueOn', '1', ctx.bestAlias ? `continue on ${ctx.bestAlias} now` : 'continue elsewhere', { rowKey: true }));
       out.push(b('2', 'cancelResume', '2', 'cancel resume', { decision: true, rowKey: true }));
-      out.push(b('r', 'focusReply', 'r', 'reply'));
+      out.push(b('r', 'focusReply', 'r', ctx.popped ? 'reply in its window' : 'reply'));
       break;
     case 'running':
-      out.push(b('r', 'focusReply', 'r', 'queues a reply'));
+      out.push(b('r', 'focusReply', 'r', ctx.popped ? 'reply in its window' : 'queues a reply'));
       break;
     case 'idle':
-      out.push(b('r', 'focusReply', 'r', 'reply'));
+      out.push(b('r', 'focusReply', 'r', ctx.popped ? 'reply in its window' : 'reply'));
       break;
   }
   return tail();
