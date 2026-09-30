@@ -6,8 +6,10 @@
 //
 // With session windows (§5.10) the menu is built for the kind of window that has the focus (index.ts rebuilds it when that kind changes):
 // in a session window Session's first item reads Move Back to Main Window, Toggle Sidebar is greyed (there is no sidebar), and the
-// Window menu adds Move Back to Main Window. Where each action goes is windows/manager.ts menuRoute. The Dock's menu is
-// buildDockMenuTemplate: macOS lists the windows by title above it.
+// Window menu adds Move Back to Main Window. Both Move Back items are greyed in the window of a session that is gone (archived or
+// deleted while it was out, kept open for its unsaved edits): nothing of it goes back (DESIGN §6.20 "Gone"), and Close Window is the way
+// out. Where each action goes is windows/manager.ts menuRoute. The Dock's menu is buildDockMenuTemplate: macOS lists the windows by title
+// above it.
 
 import type { MenuItemConstructorOptions } from 'electron';
 import { MENU_ACCELERATORS, MENU_ALT_ACCELERATORS, MENU_DISPLAY_ONLY, type MenuAction } from '@shared/ipc';
@@ -32,6 +34,8 @@ export interface AppMenuOptions {
   sessionWindows?: boolean;
   /** The focused window's kind (default: main). */
   window?: MenuWindowKind;
+  /** A session window only: its session is gone (archived or deleted while out, windows/manager.ts closeFor). Move Back is greyed. */
+  sessionGone?: boolean;
   /** Window › Main Window: the main window, brought forward (made when it was closed). */
   showMainWindow(): void;
   /** Window › Move Back to Main Window (a session window only): its session goes back to the main window, which comes forward at it. */
@@ -40,6 +44,7 @@ export interface AppMenuOptions {
 
 export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOptions[] {
   const inSession = o.window === 'session';
+  const canMoveBack = inSession && o.sessionGone !== true;
   const item = (label: string, action: MenuAction): MenuItemConstructorOptions => {
     const accelerator = MENU_ACCELERATORS[action];
     // `id` lets index.ts grey Zoom In / Zoom Out out at the ends of the ladder. A display-only accelerator is drawn beside the label and
@@ -126,7 +131,7 @@ export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOpti
       label: 'Session',
       submenu: [
         inSession
-          ? item('Move Back to Main Window', 'toggleSessionWindow')
+          ? { ...item('Move Back to Main Window', 'toggleSessionWindow'), ...(canMoveBack ? {} : { enabled: false }) }
           : { ...item('Open in New Window', 'toggleSessionWindow'), enabled: o.sessionWindows === true },
         sep,
         item('Switch Account…', 'switchAccount'),
@@ -146,7 +151,7 @@ export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOpti
         ...(inSession
           ? [{
               id: 'window:moveBack', label: 'Move Back to Main Window', accelerator: MENU_ACCELERATORS.toggleSessionWindow,
-              registerAccelerator: false, click: () => o.moveBack(),
+              registerAccelerator: false, ...(canMoveBack ? {} : { enabled: false }), click: () => o.moveBack(),
             } satisfies MenuItemConstructorOptions]
           : []),
         sep,

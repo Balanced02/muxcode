@@ -16,6 +16,7 @@ import { goBack } from './back';
 import { mostRecentProjectId } from '../components/sidebar/sidebarModel';
 import { liveConversationId } from '../state/windowsStore';
 import { popOutSession } from './sessionCarry';
+import { sessionGone } from './sessionGone';
 import { moveBackToMain, showMainWindow } from './sessionWindows';
 import { sessionWindowId } from './windowMode';
 
@@ -149,13 +150,17 @@ export function useShortcut(id: ShortcutId, handler: Handler, enabled = true): v
 
 /**
  * ⌘⇧O and Session › Open in New Window / Move Back to Main Window (DESIGN §6.20). A session window moves its session back to the main
- * window, which comes forward at it. The main window opens the session on screen in a window of its own (asking first about unsaved
- * edits, like every way to pop a session out) — only a session it holds: on a popped session's card the key does nothing, as ⌘1–7 do
- * nothing there, so no key pressed in the main window ever raises a window on another desktop.
+ * window, which comes forward at it — unless its session is gone (archived or deleted while out): nothing of it goes back, so the key
+ * does nothing there (its menu item is greyed; Close window is the way out). The main window opens the session on screen in a window of
+ * its own (asking first about unsaved edits, like every way to pop a session out) — only a session it holds: on a popped session's card
+ * the key does nothing, as ⌘1–7 do nothing there, so no key pressed in the main window ever raises a window on another desktop.
  */
 export function toggleSessionWindow(): void {
   const own = sessionWindowId();
-  if (own !== undefined) return void moveBackToMain(own);
+  if (own !== undefined) {
+    if (sessionGone(own)) return;
+    return void moveBackToMain(own);
+  }
   const id = liveConversationId(useUiStore.getState().route);
   if (id !== undefined) void popOutSession(id);
 }

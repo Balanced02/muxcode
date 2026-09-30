@@ -7,13 +7,14 @@ import { buildAppMenuTemplate, buildDockMenuTemplate, HELP_URL, type MenuWindowK
 type Item = MenuItemConstructorOptions;
 const submenu = (item: Item | undefined) => (item?.submenu ?? []) as Item[];
 
-function build(dev = false, sessionWindows?: boolean, window?: MenuWindowKind) {
+function build(dev = false, sessionWindows?: boolean, window?: MenuWindowKind, sessionGone?: boolean) {
   const sent: MenuAction[] = [];
   const opened: string[] = [];
   const asked: string[] = [];   // Window › Main Window and Move Back, which main does itself
   const template = buildAppMenuTemplate({
     appName: 'MuxCode', dev, send: (a) => sent.push(a), openExternal: (u) => opened.push(u), ...(sessionWindows !== undefined ? { sessionWindows } : {}),
-    ...(window ? { window } : {}), showMainWindow: () => asked.push('mainWindow'), moveBack: () => asked.push('moveBack'),
+    ...(window ? { window } : {}), ...(sessionGone !== undefined ? { sessionGone } : {}),
+    showMainWindow: () => asked.push('mainWindow'), moveBack: () => asked.push('moveBack'),
   });
   const top = (label: string) => template.find((t) => t.label === label || t.role === label);
   const click = (item: Item) => (item.click as unknown as () => void)();
@@ -128,6 +129,22 @@ describe('application menu', () => {
     session.click(back);
     session.click(inSession.find((i) => i.id === 'window:main')!);
     expect(session.asked).toEqual(['moveBack', 'mainWindow']);
+  });
+
+  it("a gone session's window greys both Move Back items (nothing of it goes back); Main Window and Close Window still work", () => {
+    const gone = build(false, true, 'session', true);
+    const first = submenu(gone.top('Session'))[0]!;
+    expect([first.id, first.label, first.enabled]).toEqual(['toggleSessionWindow', 'Move Back to Main Window', false]);
+    const items = submenu(gone.top('window'));
+    expect(items.find((i) => i.id === 'window:moveBack')?.enabled).toBe(false);
+    expect(items.find((i) => i.id === 'window:main')?.enabled).toBeUndefined();
+    expect(submenu(gone.top('File')).find((i) => i.role === 'close')?.enabled).toBeUndefined();
+    // Not gone (or gone: false), both are enabled.
+    for (const flag of [undefined, false]) {
+      const out = build(false, true, 'session', flag);
+      expect(submenu(out.top('Session'))[0]!.enabled).toBeUndefined();
+      expect(submenu(out.top('window')).find((i) => i.id === 'window:moveBack')?.enabled).toBeUndefined();
+    }
   });
 
   it('the Dock menu: Main Window (macOS lists the windows above it)', () => {

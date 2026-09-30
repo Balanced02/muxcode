@@ -165,6 +165,11 @@ export interface WindowManagerDeps {
   /** The main window's page finished loading (the startup notices go to it). */
   mainLoaded?(win: ManagedWindow): void;
   /**
+   * What the native menu shows for a window changed without a change of focus: a session window's session went (closeFor, its page kept
+   * the window open) or was restored. index.ts rebuilds the menu (menuSessionGone greys Move Back).
+   */
+  menuChanged?(): void;
+  /**
    * While a session window closes, no other MuxCode window may become the key window (setFocusable(false), put back
    * CLOSE_REFOCUS_DELAY_MS after it has gone, at once if its page refused to close). Off unless asked for: it stops AppKit making another
    * MuxCode window key, which with "When switching to an application, switch to a Space with open windows" can move the owner to that
@@ -220,9 +225,17 @@ export interface WindowManager {
   secondInstance(): void;
   /** The kind of window the native menu is for: the focused window's (`focusedOwner`, an app window's owner key), else main. */
   menuKind(focusedOwner: string | null): WindowRole['kind'];
+  /**
+   * The focused window is a session window whose session is gone (archived or deleted while out, closeFor, and its page kept it open):
+   * the menu greys Move Back to Main Window, and moveBack does nothing — nothing of it goes back (DESIGN §6.20 "Gone").
+   */
+  menuSessionGone(focusedOwner: string | null): boolean;
   /** A native menu action, routed by menuRoute from the focused window (`focusedOwner`); held for a page that has not loaded. */
   runMenuAction(action: MenuAction, focusedOwner: string | null): void;
-  /** Window › Move Back to Main Window: the focused window's session goes back, and main comes forward at it. A no-op for main. */
+  /**
+   * Window › Move Back to Main Window: the focused window's session goes back, and main comes forward at it. A no-op for main, and for a
+   * session that is gone.
+   */
   moveBack(focusedOwner: string | null): void;
 }
 
@@ -702,10 +715,12 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       if (!alive(win)) return;
       gone.add(conversationId);
       win.close();
+      // Still open (its page asks about unsaved edits): its menu no longer offers Move Back.
+      if (alive(win)) deps.menuChanged?.();
     },
     restored(conversationId) {
       // Unarchived while a window of it stayed open (its page refused closeFor's close): it is an ordinary session window again.
-      gone.delete(conversationId);
+      if (gone.delete(conversationId)) deps.menuChanged?.();
     },
     async focus(conversationId, o) {
       return focusHost(conversationId, o.hash);
@@ -762,8 +777,10 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   };
   const moveBack = (focusedOwner: string | null): void => {
     const role = roleOfFocused(focusedOwner)?.role;
+    // Nothing of a session that is gone goes back (its menu item is greyed): Close Window is the way out.
+    if (role?.kind !== 'session' || gone.has(role.conversationId)) return;
     // The same guarded close as the red button (its page may still refuse), then main comes forward at the session.
-    if (role?.kind === 'session') void binding.dock(role.conversationId, { show: true });
+    void binding.dock(role.conversationId, { show: true });
   };
 
   const saveFrames = (): void => {
@@ -783,6 +800,10 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     binding,
     openTarget,
     menuKind: (focusedOwner) => roleOfFocused(focusedOwner)?.role.kind ?? 'main',
+    menuSessionGone(focusedOwner) {
+      const role = roleOfFocused(focusedOwner)?.role;
+      return role?.kind === 'session' && gone.has(role.conversationId);
+    },
     moveBack,
     runMenuAction(action, focusedOwner) {
       const focused = roleOfFocused(focusedOwner);

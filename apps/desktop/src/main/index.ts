@@ -216,6 +216,8 @@ const windows = createWindowManager({
   mainLoaded: (win) => {
     if (services) sendStartupNotices(win, services);   // the main window only (startupAudience), at every load of its page
   },
+  // A session window's session went (or came back) while the window stayed: its menu's Move Back greys (or comes back).
+  menuChanged: () => syncMenuKind(),
   // The owner's spike (owner-checklist S11): no other MuxCode window may become key while a session window closes. Off unless asked for
   // in a build from the checkout.
   keepDesktopOnClose: DEV && process.env.MUXCODE_KEEP_DESKTOP_ON_CLOSE === '1',
@@ -536,6 +538,8 @@ function sendEvent(win: BrowserWindow, e: MuxEvent): void {
 
 /** The kind of window the application menu was built for (§5.10): the focused window's, main's when none has the focus. */
 let menuKind: MenuWindowKind = 'main';
+/** The menu was built for a session window whose session is gone (Move Back greyed, windows.menuSessionGone). */
+let menuGone = false;
 
 /**
  * The application menu, for the focused window's kind. Each action is routed by the window manager (menuRoute): to the focused window,
@@ -547,6 +551,7 @@ function installMenu(): void {
     appName: 'MuxCode',
     dev: DEV,
     window: menuKind,
+    sessionGone: menuGone,
     // Session › Open in New Window: the main window's page pops its session out (DESIGN §6.20). The preview mock has no windows to open.
     sessionWindows: !previewMock,
     send: (action: MenuAction) => windows.runMenuAction(action, focusedOwner()),
@@ -560,12 +565,16 @@ function installMenu(): void {
 
 /**
  * Rebuilds the application menu when the focused window's kind changes: a menu item's label cannot change once it is built, and the
- * Session item reads Open in New Window in the main window and Move Back to Main Window in a session window.
+ * Session item reads Open in New Window in the main window and Move Back to Main Window in a session window — greyed in the window of a
+ * session that is gone (the manager says when that changes without a change of focus: menuChanged).
  */
 function syncMenuKind(): void {
-  const kind = windows.menuKind(focusedOwner());
-  if (kind === menuKind) return;
+  const owner = focusedOwner();
+  const kind = windows.menuKind(owner);
+  const gone = windows.menuSessionGone(owner);
+  if (kind === menuKind && gone === menuGone) return;
   menuKind = kind;
+  menuGone = gone;
   installMenu();
 }
 

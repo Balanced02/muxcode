@@ -59,6 +59,8 @@ describe('index.ts wires the session windows (§5.10)', () => {
   it('builds the menu for the focused window’s kind, routes every action through the window manager, and gives the Dock Main Window', () => {
     const menu = block('function installMenu(): void {');
     expect(menu).toMatch(/window: menuKind,/);
+    // A gone session's window greys Move Back (the manager knows which session is gone).
+    expect(menu).toMatch(/sessionGone: menuGone,/);
     // Session › Open in New Window is on (the page pops its session out), except in the preview mock, which has no windows to open.
     expect(menu).toMatch(/sessionWindows: !previewMock,/);
     expect(menu).toMatch(/send: \(action: MenuAction\) => windows\.runMenuAction\(action, focusedOwner\(\)\),/);
@@ -67,7 +69,11 @@ describe('index.ts wires the session windows (§5.10)', () => {
     // A rebuild keeps Zoom In / Zoom Out greyed at the ends of the ladder.
     expect(menu).toMatch(/greyZoomItems\(/);
     // Rebuilt when the focused window's kind changes, and checked again a turn after a window loses the focus.
-    expect(block('function syncMenuKind(): void {')).toMatch(/windows\.menuKind\(focusedOwner\(\)\)[\s\S]*installMenu\(\)/);
+    const sync = block('function syncMenuKind(): void {');
+    expect(sync).toMatch(/const owner = focusedOwner\(\);\s*const kind = windows\.menuKind\(owner\);\s*const gone = windows\.menuSessionGone\(owner\);/);
+    expect(sync).toMatch(/if \(kind === menuKind && gone === menuGone\) return;[\s\S]*installMenu\(\)/);
+    // …and when the focused session window's session goes or comes back with no change of focus (closeFor, restored).
+    expect(block('const windows = createWindowManager({')).toMatch(/menuChanged: \(\) => syncMenuKind\(\),/);
     expect(source).toMatch(/app\.on\('browser-window-focus', \(\) => syncMenuKind\(\)\);/);
     expect(source).toMatch(/app\.on\('browser-window-blur', \(\) => void setImmediate\(syncMenuKind\)\);/);
     // The focused window is never a snapshot or an overlay window (focusedAppWindow), and nothing sends a menu event around the manager.

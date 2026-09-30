@@ -1610,7 +1610,7 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/menu'), ['buildAppMenuTemplate', 'buildDockMenuTemplate'])).toEqual([]);
     expectTypeOf<MenuMod.AppMenuOptions>().toEqualTypeOf<{
       appName: string; dev: boolean; send(action: MenuAction): void; openExternal(url: string): void; sessionWindows?: boolean;
-      window?: MenuMod.MenuWindowKind; showMainWindow(): void; moveBack(): void }>();
+      window?: MenuMod.MenuWindowKind; sessionGone?: boolean; showMainWindow(): void; moveBack(): void }>();
     expectTypeOf<MenuMod.MenuWindowKind>().toEqualTypeOf<'main' | 'session'>();
     expectTypeOf<typeof MenuMod.buildDockMenuTemplate>().toEqualTypeOf<(o: Pick<MenuMod.AppMenuOptions, 'showMainWindow'>) => MenuItemConstructorOptions[]>();
     expect(fnNames(await import('../../src/main/git/gitBinary'), ['resolveGitBinary', 'xcodeSelectOk', 'gitSearchDirs'])).toEqual([]);

@@ -82,7 +82,7 @@ function world(o: { neverActivate?: boolean; records?: SessionWindowRecord[]; cu
   let clock = 1_000;
   const timers: { at: number; fn: () => void; id: number }[] = [];
   let timerId = 0;
-  const state = { cursor: o.cursor ?? { x: 900, y: 500 }, services: true };
+  const state = { cursor: o.cursor ?? { x: 900, y: 500 }, services: true, menuChanges: 0 };
   let m!: WindowManager;
   const services = {
     releaseOwner: async (owner: string, r?: { parkTerminals?: boolean }) => {
@@ -110,6 +110,7 @@ function world(o: { neverActivate?: boolean; records?: SessionWindowRecord[]; cu
     },
     neverActivate: o.neverActivate ?? false,
     ...(o.keepDesktopOnClose ? { keepDesktopOnClose: true } : {}),
+    menuChanged: () => void state.menuChanges++,
     quitPhase: () => phase,
     services: () => (state.services ? services : undefined),
     describe: (id) => (id === 'conv-1' ? { title: 'Fix flaky login test', project: 'Harbor' } : id === 'conv-2' ? { title: 'Berth booking' } : undefined),
@@ -531,6 +532,39 @@ describe('how the session comes back', () => {
     expect(w.m.binding.takeCarry('conv-1')).toBeNull();
     await tick();
     expect(changed(main).at(-1)).toEqual({ type: 'windows.changed', popped: [], handover: [] });
+  });
+
+  it("a gone session's window offers no Move back: the menu greys it (menuSessionGone) and moveBack closes nothing; restored, it does again", async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    expect(w.m.menuSessionGone(win.owner)).toBe(false);
+    win.refuse = true;
+    w.m.binding.closeFor('conv-1');        // archived; its page keeps it (unsaved edits)
+    expect(w.m.menuKind(win.owner)).toBe('session');
+    expect(w.m.menuSessionGone(win.owner)).toBe(true);
+    expect(w.m.menuSessionGone(main.owner)).toBe(false);
+    expect(w.m.menuSessionGone(null)).toBe(false);
+    expect(w.state.menuChanges).toBe(1);   // the menu is rebuilt although the focus did not move
+    win.calls.length = 0;
+    w.m.moveBack(win.owner);
+    w.m.runMenuAction('toggleSessionWindow', win.owner);   // Session › Move Back, routed to moveBack
+    expect(win.calls).toEqual([]);          // no close, no second unsaved-edits question
+    w.m.binding.restored('conv-1');
+    expect(w.m.menuSessionGone(win.owner)).toBe(false);
+    expect(w.state.menuChanges).toBe(2);
+    w.m.binding.restored('conv-1');        // not gone: nothing to rebuild
+    expect(w.state.menuChanges).toBe(2);
+    w.m.moveBack(win.owner);
+    expect(win.calls).toEqual(['close']);
+    // A gone session whose window closes at once needs no menu change.
+    win.refuse = false;
+    await w.m.binding.popOut(main.owner, 'conv-2', { hash: '#/s/conv-2' });
+    w.session('conv-2').load();
+    w.m.binding.closeFor('conv-2');
+    expect(w.state.menuChanges).toBe(2);
   });
 
   it('an archived session restored while its window stayed open is out again: its close makes main, and Move back brings main forward', async () => {

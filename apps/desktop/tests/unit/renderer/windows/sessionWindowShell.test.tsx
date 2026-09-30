@@ -263,6 +263,25 @@ describe('Move back from the keyboard and the menu', () => {
     expect(dock).toHaveBeenLastCalledWith(OWN, { show: true });
   });
 
+  it("in a gone session's window (archived or deleted while out) ⌘⇧O and Move Back do nothing: nothing of it goes back", () => {
+    const dock = vi.spyOn(api.windows, 'dock');
+    const key = () => new KeyboardEvent('keydown', { key: 'O', code: 'KeyO', metaKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    useProjectsStore.setState({ summaries: useProjectsStore.getState().summaries.filter((s) => s.conversation.id !== OWN) });   // deleted
+    handleShortcutEvent(key(), true);
+    runMenuAction('toggleSessionWindow');
+    expect(dock).not.toHaveBeenCalled();
+    useProjectsStore.setState(loaded.projects, true);
+    const summary = loaded.projects.summaries.find((s) => s.conversation.id === OWN)!;
+    useSessionStore.setState({ sessions: { [OWN]: { status: 'ready', conversation: { ...summary.conversation, archived: true, archivedAt: 1 } } as never } });
+    handleShortcutEvent(key(), true);
+    runMenuAction('toggleSessionWindow');
+    expect(dock).not.toHaveBeenCalled();
+    // Restored, the key moves it back again.
+    useSessionStore.setState({ sessions: { [OWN]: { status: 'ready', conversation: summary.conversation } as never } });
+    runMenuAction('toggleSessionWindow');
+    expect(dock).toHaveBeenCalledWith(OWN, { show: true });
+  });
+
   it('a session window never toggles a sidebar or searches one, and the main window’s ⌘⇧O opens a window rather than moving one back', async () => {
     const dock = vi.spyOn(api.windows, 'dock');
     const showMain = vi.spyOn(api.windows, 'showMain');

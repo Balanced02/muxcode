@@ -3537,6 +3537,7 @@ export interface AppMenuOptions { appName: string; dev: boolean /* Reload, Force
   openExternal(url: string): void;
   sessionWindows?: boolean;   // Session › Open in New Window usable in the main window (greyed without it)
   window?: MenuWindowKind;    // default main; 'session': Move Back to Main Window, Toggle Sidebar greyed
+  sessionGone?: boolean;      // a session window whose session is gone (archived or deleted while out): both Move Back items greyed
   showMainWindow(): void;     // Window › Main Window (made when closed, brought forward)
   moveBack(): void }          // Window › Move Back to Main Window (a session window only)
 export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOptions[];
@@ -3892,8 +3893,11 @@ which is how the zoom items are greyed at the ends of the ladder (`greyZoomItems
 **The menu is built for the focused window's kind** (`buildAppMenuTemplate({ window: 'main' | 'session' })`): a built item's label
 cannot change, so `index.ts` rebuilds the menu (`syncMenuKind`) when `browser-window-focus` brings a window of the other kind forward,
 and a turn after `browser-window-blur` (a switch between windows blurs one and focuses the other; with nothing focused it is main's
-menu again). In a session window Session's first item reads **Move Back to Main Window** (always enabled: main does it), and **Toggle
-Sidebar** is greyed. In the main window it is **Open in New Window** (`toggleSessionWindow`), greyed unless
+menu again). In a session window Session's first item reads **Move Back to Main Window** (enabled: main does it), and **Toggle
+Sidebar** is greyed. Both Move Back items are greyed (`sessionGone: true`) in the window of a session that is gone — archived or deleted
+while out, its page keeping the window open for unsaved edits (`WindowManager.menuSessionGone`): nothing of it goes back, and Close Window
+is the way out; the manager's `menuChanged` makes `syncMenuKind` rebuild the menu when that changes with no change of focus (`closeFor`,
+`restored`), and its `moveBack` does nothing for a gone session. In the main window it is **Open in New Window** (`toggleSessionWindow`), greyed unless
 `buildAppMenuTemplate({ sessionWindows: true })`, which says the main window's page can hand its session over; `index.ts` passes
 `sessionWindows: !previewMock` (the preview mock has no windows to open), and the page pops out the session on screen (§6.2). Both draw ⌘⇧O with `registerAccelerator: false` (`MENU_DISPLAY_ONLY`,
 §4): the page owns the key, so the Files editor keeps Go to Symbol. **The Dock's menu** (`buildDockMenuTemplate`, set once at ready with
@@ -4035,7 +4039,8 @@ export interface WindowManagerDeps { createWindow(spec: WindowSpec, hooks: AppWi
   quitPhase(): QuitPhase; services(): { releaseOwner; parkTerminals; windowsList } | undefined;
   describe(id): { title: string; project?: string } | undefined; cursor(): Point; workAreas(): Rect[];
   records: { session(id); lastSize(); saveSession(record); saveMain(frame) };   // window-state.json, each kind its own part
-  mainLoaded?(win): void /* the startup notices */; keepDesktopOnClose?: boolean; now?; timers?; log? }
+  mainLoaded?(win): void /* the startup notices */; menuChanged?(): void /* a session window's session went or came back: rebuild the menu */;
+  keepDesktopOnClose?: boolean; now?; timers?; log? }
 export const CLOSE_REFOCUS_DELAY_MS = 150;
 export const DOCK_ANSWER_TIMEOUT_MS = 10_000;                   // binding.dock answers {} for a page that neither closes nor refuses by then
 export type OpenTarget = { kind: 'session'; conversationId: string } | { kind: 'routines'; routineId?: string };
@@ -4057,8 +4062,9 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   activate(): void;                              // a Dock click (dockClickShowsMain)
   secondInstance(): void;                        // the window focused last, raised; else the main window
   menuKind(focusedOwner): 'main' | 'session';    // the kind the native menu is built for: the focused window's, else main
+  menuSessionGone(focusedOwner): boolean;        // the focused window's session is gone (closeFor, its page kept it open): Move Back greyed
   runMenuAction(action: MenuAction, focusedOwner): void;   // menuRoute: the focused window, main (brought forward), a move back, or nothing
-  moveBack(focusedOwner): void }                 // Window › Move Back to Main Window: dock(id, { show: true }) for a focused session window
+  moveBack(focusedOwner): void }                 // Window › Move Back to Main Window: dock(id, { show: true }) for a focused session window; nothing for a gone one
 ```
 - **One factory** (`createAppWindow`). The main window and a session window get the same hardening, so a session window can never miss a
   piece: the sandboxed preload (context isolation, no node integration, no spellcheck), the hidden-inset title bar with the traffic
@@ -7622,7 +7628,9 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   the shell then shows the gone state ("This session was archived" · [Close window] `window.close()` · [Open Archived]
   `showMain({ hash: '#/settings/storage' })`; "…deleted" · [Close window]), and its title bar keeps the name and `NeedYouPill` but no
   `MoveBackButton`: nothing of a gone session goes back (§5.10), so [Close window] is the way out (sample b-7). Its palette has no Move
-  back either, since the session list no longer has the session (`buildCommands` gets no summary). `#/settings/storage` is a Settings
+  back either, since the session list no longer has the session (`buildCommands` gets no summary); ⌘⇧O does nothing
+  (`toggleSessionWindow` reads `sessionGone`), and the native menu greys Session › and Window › Move Back to Main Window
+  (`menuSessionGone`, §5.10). `#/settings/storage` is a Settings
   section route (`SETTINGS_SECTIONS`), like `#/settings/computer-control`.
 - **The desktop tip** (`components/windows/DesktopTip.tsx`, DESIGN §6.20). `SessionWindowShell` mounts `DesktopTip` on its session and
   handoff routes, never in the gone state; the main window never mounts it. It is portalled to the body at `z-[45]` (over the session's
@@ -7690,8 +7698,8 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   run npm test", "Asked a question · 11m", "Has a plan ready", "Hit a usage limit", "Stopped with an error"), account monogram, and where
   it is ("Main window" / "Own window"); choosing one calls `showSessionWindow(id)`. Hidden when nothing needs the owner.
 - **⌘⇧O** is the page's (`SHORTCUTS.sessionWindow`, in `EDITOR_OWNED_SHORTCUTS`, not in `MENU_OWNED_SHORTCUTS`): inside the Files
-  editor Monaco keeps it (Go to Symbol). `toggleSessionWindow()` moves a session window's session back (`moveBackToMain`); in the main
-  window it pops out `liveConversationId(route)` (`popOutSession`), so on a popped session's card it does nothing (no key in the main
+  editor Monaco keeps it (Go to Symbol). `toggleSessionWindow()` moves a session window's session back (`moveBackToMain`), unless its
+  session is gone (`sessionGone(own)`: then nothing, as its greyed menu items say); in the main window it pops out `liveConversationId(route)` (`popOutSession`), so on a popped session's card it does nothing (no key in the main
   window raises or closes another window). `MENU_SHORTCUT.toggleSessionWindow = 'sessionWindow'`, so Session › Open in New Window / Move
   Back and `runMenuAction('toggleSessionWindow')` run the same path.
 - **The ways to pop a session out** (the main window; each runs `popOutSession`, and each shows `popOutBlocker` instead of trying):
