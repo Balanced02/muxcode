@@ -3466,7 +3466,8 @@ export interface WindowsBinding {                                   // `owner`: 
   takeCarry(conversationId: string): SessionCarry | null;           // once
   setEdited(owner: string, edited: boolean): void;
   hostOwner(conversationId: string): string | null;                 // the window that holds the session: its own, else main; null when neither exists
-  closeFor(conversationId: string): void }                          // archived or deleted: its carry goes; its window closes giving nothing back
+  closeFor(conversationId: string): void;                           // archived or deleted: its carry goes; its window closes giving nothing back
+  restored(conversationId: string): void }                          // unarchived: a window of it that stayed open (its page refused) is its session's window again
 export type WindowsAudience = Pick<AudienceContext, 'main' | 'focused' | 'sessionWindowOf'>;   // index.ts's part of an event's audience
 export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
@@ -3676,7 +3677,7 @@ walks `IPC_CHANNELS`):
 | `conversations.create` | `sessions.create(projectId, opts)` — two arguments, never `internal`: a session made over IPC (the renderer or a phone) can't be tagged as a routine's run, and a `routineId` inside `opts` is ignored (§5.17) |
 | `conversations.archive` | close its terminals, `await sessions.stop(id)`, `await sessions.dequeue(id)`, `sessions.releaseBrowser(id)`, `electron.windows?.closeFor(id)` (§5.10: its session window, if it is out, closes and gives nothing back; from a phone too), `notifications.forget(id)`, `store.archiveConversation(id)` |
 | `conversations.clearContext` | `sessions.clearContext(id)` — §5.8d: stop the process, assert no holders, spawn a new session id with no `--resume`, append a `cleared` segment, end the old one `manual`, write the seam, send nothing |
-| `conversations.unarchive` | `store.unarchiveConversation(id)` and nothing else: nothing was deleted, so nothing has to be rebuilt, and nothing is restarted (§5.8c) |
+| `conversations.unarchive` | `store.unarchiveConversation(id)`, then `electron.windows?.restored(id)` (§5.10: a session window whose page kept it open through the archive is an ordinary session window again); nothing else: nothing was deleted, so nothing has to be rebuilt, and nothing is restarted (§5.8c) |
 | `storage.archived` | `sessions.archivedSessions()`: the records, their project names and one `stat` per segment transcript (§5.8c) |
 | `storage.scan` / `storage.remove` | `stale.scan()` / `stale.remove(reviewed)` — a filesystem sweep lives behind a service, never inline in a handler (§5.8c) |
 | `conversations.previewRemove` | `sessions.previewRemove(id)` (unknown id → "Unknown session: <id>") |
@@ -4078,7 +4079,10 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   - **given up** (the load watchdog): as crashed, with "Couldn’t open “<title>” in its own window." (error).
   - **gone** (`closeFor`: the session was archived or deleted — from any window or a phone — after the handler closed its terminals,
     parked ones included): its carry is dropped and its window closes giving nothing back; main is neither made nor moved. Its page may
-    refuse (unsaved edits): the window then stays, and still gives nothing back when it finally closes.
+    refuse (unsaved edits): the window then stays, and still gives nothing back when it finally closes — unless the session is restored
+    meanwhile (`conversations.unarchive` calls `restored`, which clears the mark): the window, showing the live session again, is then an
+    ordinary session window, whose close gives the session back (making main when it was closed) and whose Move back brings main
+    forward.
 - **A quit** (`quitAsked` at `onAsk`, `quitCalledOff` at `onCalledOff`, §5.10 the quit sequence). Every window is asked at once; a
   window whose `close` comes while the quit asks is the quit's (`closedByQuit`), whenever it goes. A session window the quit closes gives
   its session back like any close (its terminals parked first, its frame saved) but without a word and without making a main window:

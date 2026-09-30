@@ -437,6 +437,44 @@ describe('how the session comes back', () => {
     w.m.binding.closeFor('conv-2');
   });
 
+  it('an archived session restored while its window stayed open is out again: its close makes main, and Move back brings main forward', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    win.refuse = true;
+    w.m.binding.closeFor('conv-1');        // archived; its page keeps it (unsaved edits)
+    expect(win.destroyed).toBe(false);
+    w.m.binding.restored('conv-1');        // restored from Settings › Storage › Archived
+    win.refuse = false;
+    main.close();                          // the owner closed main meanwhile
+    expect(w.m.main()).toBeNull();
+    win.close();
+    const again = w.m.main() as FakeWin;
+    expect(again).not.toBeNull();          // made here, at the session: it is never left with no window
+    expect(again.spec).toEqual({ kind: 'main', show: 'active' });
+    again.load();
+    expect(again.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-1' });
+
+    // Move back after a restore brings main forward at the session.
+    await w.m.binding.popOut(again.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const out = w.session('conv-1');
+    out.load();
+    out.refuse = true;
+    w.m.binding.closeFor('conv-1');
+    w.m.binding.restored('conv-1');
+    out.refuse = false;
+    again.calls.length = 0;
+    again.sent.length = 0;
+    await w.m.binding.dock('conv-1', { show: true });
+    expect(out.destroyed).toBe(true);
+    expect(again.calls).toEqual(['focus']);
+    expect(again.sent).toContainEqual({ type: 'session.open', conversationId: 'conv-1' });
+    // restored for a session that was never gone changes nothing.
+    w.m.binding.restored('conv-2');
+  });
+
   it('a crashed main window reloads after 500 ms and says so, at most three times a minute; then it is closed', () => {
     const w = world();
     const main = w.main();

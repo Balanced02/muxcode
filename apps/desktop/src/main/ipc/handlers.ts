@@ -371,6 +371,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       async unarchive(id) {
         conversationOrThrow(id);
         store.unarchiveConversation(id);   // the record only: nothing was deleted, so nothing has to be rebuilt, and nothing is restarted (§5.8)
+        d.electron.windows?.restored(id);  // §5.10: a window of it that stayed open after the archive is its session's window again
       },
       clearContext: (id, opts) => {
         conversationOrThrow(id);

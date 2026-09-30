@@ -37,6 +37,7 @@ function recordingWindows() {
     setEdited: (...a) => record('setEdited', ...a),
     hostOwner: (id) => hosts.get(id) ?? 'window-main',
     closeFor: (...a) => record('closeFor', ...a),
+    restored: (...a) => record('restored', ...a),
   };
   return { binding, calls, hosts, carries };
 }
@@ -156,9 +157,12 @@ describe('with a windows binding', () => {
     const before = w.calls.length;
     await expect(api.windows.popOut(id)).rejects.toThrow('An archived session cannot open in a window of its own');
     await api.conversations.unarchive(id);
+    expect(w.calls.at(-1)).toEqual({ method: 'restored', args: [id] });
+    const restoredAt = w.calls.length;
     await api.app.updateSettings({ onboardingComplete: false });
     await expect(api.windows.popOut(id)).rejects.toThrow('Finish setting up MuxCode first');
-    expect(w.calls.length).toBe(before);
+    expect(w.calls.length).toBe(restoredAt);
+    expect(w.calls.slice(before, -1)).toEqual([]);
   });
 
   it('archiving, deleting or removing the project closes a session window of it, from a window or a phone (§5.10)', async () => {
@@ -171,6 +175,8 @@ describe('with a windows binding', () => {
     await api.conversations.archive(id);
     expect(closed()).toEqual([id]);
     await api.conversations.unarchive(id);
+    // Restored: a window of it that stayed open (its page refused the close) is its session's window again.
+    expect(w.calls.filter((c) => c.method === 'restored').map((c) => c.args[0])).toEqual([id]);
     // A phone's archive is `allow` (REMOTE_POLICY); the handler is the same.
     await s.handlersFor('remote:device-1').conversations.archive(id);
     expect(closed()).toEqual([id, id]);

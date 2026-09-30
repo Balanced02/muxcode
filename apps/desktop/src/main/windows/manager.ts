@@ -22,9 +22,10 @@
 //
 // A quit asks every window at once (quitSequence.ts). A session window it closes gives its session back without a word and makes no main
 // window: if the quit goes on, its parked terminals are killed with the rest. The main window it closes parks its terminals too (not
-// closed: another window's page may still call the quit off, and nothing stops until it no longer can). If a page refuses and the quit is called off
-// (quitCalledOff), what the quit closed is put back: the sessions it took out of their windows are in the main window, and a main window
-// it closed opens again without the focus (showing the last of those sessions). Nothing reopens at the next launch (the owner's decision):
+// closed: another window's page may still call the quit off, and nothing stops until it no longer can). If a page refuses and the quit
+// is called off (quitCalledOff), what the quit closed is put back: the sessions it took out of their windows are in the main window, and
+// a main window it closed opens again without the focus (showing the last of those sessions), taking its own terminals back at boot.
+// Nothing reopens at the next launch (the owner's decision):
 // a quit only saves each window's frame, where that session's window opens next time. A window the quit asked may still close after the
 // quit was called off (it agreed later than the refusal): it is put back the same way, never with the focus.
 //
@@ -245,7 +246,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const endings = new Map<string, 'failed' | 'crashed'>();
   /** Sessions whose window is closing for "Move back to main window": main comes forward at them. */
   const showOnClose = new Set<string>();
-  /** Sessions archived or deleted while out (closeFor): their window goes, and nothing comes back. */
+  /** Sessions archived or deleted while out (closeFor): their window goes, and nothing comes back; until restored (unarchived) meanwhile. */
   const gone = new Set<string>();
   /** When the main window's page was last reloaded after a crash (the newest last). */
   const mainReloads: number[] = [];
@@ -664,6 +665,10 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       if (!alive(win)) return;
       gone.add(conversationId);
       win.close();
+    },
+    restored(conversationId) {
+      // Unarchived while a window of it stayed open (its page refused closeFor's close): it is an ordinary session window again.
+      gone.delete(conversationId);
     },
     async focus(conversationId, o) {
       return focusHost(conversationId, o.hash);

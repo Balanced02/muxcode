@@ -146,6 +146,11 @@ export interface WindowsBinding {
    * giving anything back to the main window. Its page may refuse (unsaved edits); then the window stays and says the session is gone.
    */
   closeFor(conversationId: string): void;
+  /**
+   * The session was restored from the archive (conversations.unarchive). A window of it that stayed open after closeFor (its page refused:
+   * unsaved edits) is its session's window again: its close gives the session back, and Move back brings main forward, as for any other.
+   */
+  restored(conversationId: string): void;
 }
 
 export interface CreateServicesOptions {
