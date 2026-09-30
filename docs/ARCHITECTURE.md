@@ -7494,6 +7494,8 @@ so "Always allow" sends exactly the request's own `suggestions` and a question a
 the selection, the cleared log, dismissed errors and the live-region announcement. Stored in `localStorage` (try/catch, per-run
 preferences): `muxcode.mission.view` (`inbox` | `board`), `muxcode.mission.cleared.v1` (today only, newest first, ≤ 200),
 `muxcode.mission.dismissedErrors.v1` (≤ 100; keyed by conversation, time and text, so a new error resurfaces) and `muxcode.pane.missionQueue`.
+The view hydrates the log and the dismissals on mount, and every window again on a `storage` event for either key (another window wrote
+it, or the storage was cleared), so a session window's "N need you" pill drops an error dismissed in the main window's Inbox at once.
 Races it is written against: a request answered elsewhere (the session, the phone, another window) while selected; a request replaced
 while a deny note was being typed (the note belongs to the request it was typed for, and goes stale rather than denying the new one);
 a control vanishing between mousedown and mouseup; key-repeat (decision and pick keys ignore it; decisions are armed 350 ms after the

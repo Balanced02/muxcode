@@ -1809,7 +1809,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   Inbox would put under Needs you — a permission, a plan, a question, a usage limit, an error ("1 needs you" for one). It opens a list headed "2 sessions need
   you": each row has the amber mark, the title and project, what it waits for ("Wants to run npm run migrate", "Asked a question ·
   11m"), the account's monogram and where it is ("Main window", "Own window"); the footer says "Choosing one brings its window forward".
-  Choosing one raises the window that holds it — an act of yours, so macOS may switch desktop. No pill when nothing needs you.
+  Choosing one raises the window that holds it — an act of yours, so macOS may switch desktop. No pill when nothing needs you. An error
+  dismissed in the main window's Inbox leaves every pill at once.
 - **Only its session.** The window shows its session's tabs and its handoff route and nothing else: Settings, Mission Control,
   Accounts, Routines, another session or an app link open in the main window, which comes forward. Its palette is the session's (§6.6):
   its commands, Move back to main window, Show main window, the theme and text size, and a Go to group of the main window's pages. Back and ⌘[ never leave the session;

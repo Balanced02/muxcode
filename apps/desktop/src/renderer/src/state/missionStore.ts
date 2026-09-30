@@ -36,7 +36,7 @@ export interface MissionStoreState {
   lastDecision?: LastDecision;
   setLastDecision(d: LastDecision | undefined): void;
 
-  /** Re-read the persisted log and dismissals (the view does on mount: another window may have written). */
+  /** Re-read the persisted log and dismissals (the view does on mount, and every window when another one writes them: `storage`). */
   hydrate(now?: number): void;
 }
 
@@ -108,3 +108,12 @@ export const useMissionStore = create<MissionStoreState>()((set, get) => ({
     set({ cleared: parseClearedLog(readStorage(CLEARED_KEY), now), dismissedErrors: readDismissed() });
   },
 }));
+
+// Another window wrote the log or the dismissals (the main window's Inbox dismissing an error, say): every other window reads them again
+// at once (the `storage` event reaches every other window of the app, never the one that wrote), so a session window's "N need you"
+// pill (DESIGN §6.20) never keeps counting an error dismissed elsewhere. `key` null: the storage was cleared.
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e: StorageEvent) => {
+    if (e.key === null || e.key === CLEARED_KEY || e.key === DISMISSED_ERRORS_KEY) useMissionStore.getState().hydrate();
+  });
+}

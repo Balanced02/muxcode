@@ -16,6 +16,7 @@ import { handleShortcutEvent, runShortcut } from '../../../../src/renderer/src/l
 import { readWindowMode, setWindowModeForTests, windowMode } from '../../../../src/renderer/src/lib/windowMode';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
+import { DISMISSED_ERRORS_KEY, useMissionStore } from '../../../../src/renderer/src/state/missionStore';
 import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
 import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
@@ -182,6 +183,21 @@ describe('SessionWindowShell', () => {
     const id = rows[0]!.getAttribute('data-conversation-id')!;
     fireEvent.click(rows[0]!);
     expect(focus).toHaveBeenCalledWith(id, undefined);
+  });
+
+  it('the pill hears an error dismissed in another window at once (its storage event)', () => {
+    useMissionStore.setState({ dismissedErrors: [], cleared: [] });
+    // The main window's Inbox dismisses an error: it writes localStorage, and every other window gets a `storage` event.
+    window.localStorage.setItem(DISMISSED_ERRORS_KEY, JSON.stringify(['conv-berth-allocator:1:Build failed']));
+    act(() => void window.dispatchEvent(new StorageEvent('storage', { key: DISMISSED_ERRORS_KEY })));
+    expect(useMissionStore.getState().dismissedErrors).toEqual(['conv-berth-allocator:1:Build failed']);
+    // Another key changes nothing here; storage cleared reads both again.
+    window.localStorage.setItem(DISMISSED_ERRORS_KEY, JSON.stringify([]));
+    act(() => void window.dispatchEvent(new StorageEvent('storage', { key: 'muxcode.somethingElse' })));
+    expect(useMissionStore.getState().dismissedErrors).toHaveLength(1);
+    act(() => void window.dispatchEvent(new StorageEvent('storage', { key: null })));
+    expect(useMissionStore.getState().dismissedErrors).toEqual([]);
+    window.localStorage.removeItem(DISMISSED_ERRORS_KEY);
   });
 
   it('says what a session waits for in a few words', () => {
