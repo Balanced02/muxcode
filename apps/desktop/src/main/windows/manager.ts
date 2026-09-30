@@ -85,6 +85,8 @@ export function dockClickShowsMain(mainOpen: boolean, windows: readonly Pick<Man
  * The main window comes forward for them (an act of the owner: macOS may switch to its desktop).
  */
 export const MAIN_WINDOW_ACTIONS: ReadonlySet<MenuAction> = new Set<MenuAction>(['settings', 'newProject', 'addProject', 'missionControl']);
+/** Mission Control's route: where a session window's Mission Control (⌘O, View › Mission Control) takes the main window. */
+export const MISSION_CONTROL_HASH = '#/mission';
 
 /**
  * Where a native menu action goes, from the kind of window that has the focus (null: none of MuxCode's windows has it, which is always
@@ -801,7 +803,11 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       }
       // None once a quit is past asking (showMainWindow).
       const main = showMainWindow();
-      if (main) deliver(main, { type: 'menu', action });
+      if (!main) return;
+      // Mission Control asked for in a session window opens it in main: its destination, never main's own ⌘O, which toggles (R3) and
+      // would take main off Mission Control when it is there already. The palette's "MuxCode Mission Control" does the same.
+      if (focused?.role.kind === 'session' && action === 'missionControl') deliver(main, { type: 'window.navigate', hash: MISSION_CONTROL_HASH });
+      else deliver(main, { type: 'menu', action });
     },
     activate() {
       if (dockClickShowsMain(alive(mainWin), windows())) showMainWindow();

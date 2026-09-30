@@ -1922,7 +1922,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, w
   holds it (§6.16).
 - **The menus know which window you are in.** In a session window the Session menu's first item reads **Move Back to Main Window ⌘⇧O**
   (in the main window, **Open in New Window ⌘⇧O**), View › Toggle Sidebar is greyed (there is no sidebar), and Settings…, New Project,
-  Add Project… and Mission Control open in the main window, which comes forward. Everything else (New Session, Close Tab, the panels,
+  Add Project… and Mission Control open in the main window, which comes forward (⌘O there shows Mission Control even when the main
+  window is on it already: it never toggles it off, as ⌘O in the main window does). Everything else (New Session, Close Tab, the panels,
   the palette, the theme, zoom, Switch Account…, Interrupt, Rename…) acts in the window you are in. **Window** lists Minimize, Zoom,
   **Main Window**, in a session window **Move Back to Main Window ⌘⇧O**, and Bring All to Front, then every MuxCode window by its title.
   **Right-click the Dock icon** for every window by its title, then **Main Window**.

@@ -4021,6 +4021,7 @@ export const DOCK_ANSWER_TIMEOUT_MS = 10_000;                   // binding.dock 
 export type OpenTarget = { kind: 'session'; conversationId: string } | { kind: 'routines'; routineId?: string };
 export function dockClickShowsMain(mainOpen: boolean, windows: { isVisible(); isMinimized() }[]): boolean;   // no main, or nothing on screen
 export const MAIN_WINDOW_ACTIONS: ReadonlySet<MenuAction>;       // settings, newProject, addProject, missionControl: a session window hands them to main
+export const MISSION_CONTROL_HASH = '#/mission';                 // a session window's missionControl reaches main as window.navigate here, never the toggle
 export function menuRoute(action: MenuAction, focused: 'main' | 'session' | null): 'focused' | 'main' | 'moveBack' | 'none';
 export function createWindowManager(deps: WindowManagerDeps): WindowManager;
 export interface WindowManager { registry: WindowRegistry; binding: WindowsBinding /* ElectronBindings.windows */;
@@ -4138,7 +4139,7 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
 
   | Action | Main window focused | Session window focused | Nothing focused |
   |---|---|---|---|
-  | `settings`, `newProject`, `addProject`, `missionControl` (`MAIN_WINDOW_ACTIONS`) | main's page | main's page, main brought forward (an act of the owner: macOS may switch desktop) | main, shown |
+  | `settings`, `newProject`, `addProject`, `missionControl` (`MAIN_WINDOW_ACTIONS`) | main's page | main's page, main brought forward (an act of the owner: macOS may switch desktop); `missionControl` as `window.navigate` to `MISSION_CONTROL_HASH`, since main's own ⌘O toggles (R3) and would take main off Mission Control when it is there already | main, shown |
   | `toggleSidebar` | main's page | nothing (a session window has no sidebar; the item is greyed) | main, shown |
   | `toggleSessionWindow` | main's page (Open in New Window: the page hands its session over, with its carry) | Move Back: `dock(id, { show: true })`, done by main | main, shown |
   | every other action (`newSession`, `closeTab`, the panels, the palette, the theme, zoom, the account switcher, Interrupt, Rename) | main's page | the session window's page | main, shown |

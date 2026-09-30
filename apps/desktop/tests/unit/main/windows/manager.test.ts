@@ -9,7 +9,8 @@ import type { QuitPhase } from '../../../../src/main/quitSequence';
 import type { MainWindowFrame, Rect, SessionWindowRecord } from '../../../../src/main/windowState';
 import type { AppWindowHooks } from '../../../../src/main/windows/appWindow';
 import {
-  CLOSE_REFOCUS_DELAY_MS, createWindowManager, DOCK_ANSWER_TIMEOUT_MS, dockClickShowsMain, LOAD_WATCHDOG_MS, MAIN_WINDOW_ACTIONS, menuRoute, RECORD_SAVE_DEBOUNCE_MS,
+  CLOSE_REFOCUS_DELAY_MS, createWindowManager, DOCK_ANSWER_TIMEOUT_MS, dockClickShowsMain, LOAD_WATCHDOG_MS, MAIN_WINDOW_ACTIONS, menuRoute,
+  MISSION_CONTROL_HASH, RECORD_SAVE_DEBOUNCE_MS,
   type ManagedWindow, type WindowManager, type WindowSpec,
 } from '../../../../src/main/windows/manager';
 
@@ -758,6 +759,26 @@ describe('the native menu knows which window it is in (plan §4.7)', () => {
     // An owner that is not one of the windows (a snapshot window, a window gone) counts as nothing focused.
     w.m.runMenuAction('toggleTheme', '9999');
     expect(menus(main).at(-1)).toEqual({ type: 'menu', action: 'toggleTheme' });
+  });
+
+  it('Mission Control from a session window opens it in main (its route, never main\'s ⌘O toggle); from main or nothing it toggles', async () => {
+    const w = world();
+    const main = w.main();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    main.sent.length = 0;
+    main.calls.length = 0;
+    // Main may be on Mission Control already: a toggle would take it off; the route keeps it there.
+    w.m.runMenuAction('missionControl', win.owner);
+    expect(main.sent.filter((e) => e.type === 'menu' || e.type === 'window.navigate')).toEqual([{ type: 'window.navigate', hash: MISSION_CONTROL_HASH }]);
+    expect(main.calls).toEqual(['focus']);
+    main.sent.length = 0;
+    w.m.runMenuAction('missionControl', main.owner);   // main's own ⌘O: its toggle (R3)
+    w.m.runMenuAction('missionControl', null);
+    expect(main.sent.filter((e) => e.type === 'menu' || e.type === 'window.navigate')).toEqual([
+      { type: 'menu', action: 'missionControl' }, { type: 'menu', action: 'missionControl' },
+    ]);
   });
 
   it('Move Back to Main Window (Session’s item in a session window, or Window’s): the window closes and main comes forward at it', async () => {
