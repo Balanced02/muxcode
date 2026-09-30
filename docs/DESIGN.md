@@ -1770,7 +1770,7 @@ A session can leave the main window for a macOS window of its own and come back,
 desktops. The owner chose direction **B · Explicit** from three drawn directions (`designs/exports/popout/samples/png/b-*`, gitignored like
 every export): the row says "In its own window" with its status, the main window shows a card with the session's live status and
 [Show window] / [Move back here], the session window has a labelled **Move back** button and a "2 need you" pill, and each menu item
-carries a line of explanation. This section grows as each part is built; what is below is what MuxCode does today.
+carries a line of explanation. Everything below is built (ARCHITECTURE §9.42, which also lists what the owner checks at the Mac).
 
 - **Opening a session in its own window**, from the main window, all the same act: the row's menu **Open in New Window ⌘⇧O**
   ("Chat, files, terminals and browser go with it"); **⌘-click** on the row; **⌘⇧O** or Session › Open in New Window for the session

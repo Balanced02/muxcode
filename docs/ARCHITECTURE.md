@@ -9282,3 +9282,87 @@ postinstall          electron-builder install-app-deps   (rebuild node-pty for E
   `no_accessibility` to every input and menu method; E2E: 157 passed; `npm run dist`: `codesign --verify --deep --strict` passed, the
   fuses read back as set, and the payload, unzipped to a temp folder, verified with the hardened runtime and no entitlements, its cdhash
   and size equal to the manifest's and its version equal to MuxCode's.
+
+### 9.42 Session windows: a session in a macOS window of its own, and back
+
+- **Why:** the owner asked to take a whole session out of the main window — chat, files, git, tasks, agents, terminal, browser — so
+  different pieces of work can live on different desktops, by dragging it out or with right-click › Open in New Window, with closing the
+  window taking it back.
+- **Plan:** `designs/exports/popout/PLAN.md` revision 2 (design A, "Minimal", with grafts from B and C; the critic's 16 gaps folded in),
+  with the owner's decisions of 2026-09-28, which override it: direction **B · Explicit** (samples `png/b-*`); a click on a popped
+  session's row in the main window shows its card and never raises its window; **nothing reopens at launch** (no "Reopen session windows
+  at launch" setting, no restore path); every other question takes the plan's recommended default (a close returns quietly and you stay
+  on this desktop; a closed main window comes back here showing the session; notifications are quiet only while the window holding that
+  session is focused; ⌘⇧N in a session window opens beside it; ⌘⇧O and ⌘-click; the ghost-card tear-off; a 560 × 480 minimum; the
+  "2 need you" pill; the Inbox's "Reply in its window"). The plan's phase-0 live spike needs the owner at the Mac and was not run:
+  wherever the plan leaned on one of its results, the build takes the path that is correct either way (below).
+- **Built** (branch `session-windows`, 37 commits, this changelog the last):
+  - **Contracts** (§2d, §4, REMOTE.md §1.4): the `windows` group (8 channels) and `terminal.adopt` — 159 channels, all `never` for a
+    phone —, the events `windows.changed`, `window.navigate` and `settings.changed` (dropped by the phone's coalescer), the additive
+    `notice.conversationId`, `terminal.data.offset` (a merge keeps the later offset, in main's queue and the phone's coalescer) and
+    `terminal.open`'s `moved`, the display-only menu action `toggleSessionWindow` (`MENU_DISPLAY_ONLY`: the page owns ⌘⇧O, so the Files
+    editor keeps Go to Symbol), and `SessionCarry` with its bounded guard. Window-state records per session (`sessions[]`, the newest
+    24), never overwriting the main window's frame; they only say where a session's next window opens.
+  - **Terminal continuity** (§5.9): a headless xterm mirror per terminal in main, serialized with its modes and alternate buffer for the
+    window that takes it over (`snapshot`, offsets, a one-row repaint nudge); tombstones for exited terminals (their screen, exit code and
+    limit banner; 8 per session, 30 minutes); only the owning window types, sizes or closes (a close sent just before a move still lands,
+    `parkedFrom`); a session window's terminals are parked synchronously when its page goes and pulled by whichever window next hosts the
+    session (`terminal.adopt`, host-checked, idempotent); a `terminal.open` that resolves after a move is parked for the new host
+    (`moved`); a parked shell idle 15 minutes is closed, a parked Claude TUI never.
+  - **Main-process hardening** (§5.8, §5.8b, §5.10, §5.19a): events go to the windows that need them (a terminal's bytes to its owner, a
+    session's transcript to the main window and its own window, frames and agent activity to their watchers, a notice to the window
+    holding its session); `browser.unwatch` is counted across windows; a notice names its session; `settings.changed` reaches every
+    window; pickers open on the window that asked.
+  - **The window model** (§5.10, `windows/*`): one factory for both kinds of window (NEVER_ACTIVATE included), the load watchdog, the
+    close, crash, archive and reload paths, a crashed main window reloaded (at most 3 times a minute), the Dock click, a second launch and a
+    notification click raising the window that holds the session, the per-host quiet rule, menus that know their window (app pages go to
+    the main window; Window › Main Window and Move Back; the Dock menu's Main Window), and a quit called off putting back what it closed.
+  - **The renderer** (§6.2, DESIGN §6.20): the session window (no sidebar, its title, Move back, the "N need you" pill, the gone state),
+    the main window's card for a popped session with its live status, the route gate (only an act of the owner raises another window),
+    terminals, the draft, chips, the commit message and a handoff draft carried both ways, the Inbox's "Reply in its window", per-window
+    pane sizes and right panel (auto-hide at 931 px), Save first before a move, the edited dot.
+  - **The ways out** (DESIGN §6.20, §7): the row's menu, ⌘-click, ⌘⇧O and Session › Open in New Window, the palette, the title-bar
+    button, the tear-off (a drop on the in-window zone, or a drag let go outside the window), and ⌘⇧N beside a session window; the
+    one-time desktop tip.
+  - **Verification** (§5.10 NEVER_ACTIVATE): journey 28 follows sessions out and back in the built app (below), journey 22 drives the
+    owner's ways to open, raise, move back and close a session window, journey 23 calls a quit off with a session window open, and the
+    harness learns there is more than one window (`mainPage`, `sessionWindow`, native closes, `menuIn`, the Dock stub preloaded before
+    main, `clickNotification`).
+- **Changed from the plan, and why:**
+  - **No restore at launch** (owner decision 4): no setting, no restore ordering, no full-screen restore; records carry no `hash`, `open`
+    or `fullScreen`. A quit only saves each window's frame.
+  - **A popped row's click shows its card** (owner decision 3), and so does everything else that opens a popped session in the main window
+    (a Mission Control card, the palette, Back, a link, ⌘-click on the popped row); only the card's [Show window], the row's menu, the
+    Inbox's `o`/`r`/`1` and the Window and Dock menus raise its window. ⌘⇧O and ⌘1–7 on the card do nothing.
+  - **A moved terminal keeps 1,500 lines of scrollback, not 2,000**: 2,000 measured 5.1 MB per 120-column terminal against the 4 MB
+    budget (1,500: 3.98 MB). **The mirror paces itself** (`MIRROR_TURN_MS`, 4 ms of parsing per turn): left to xterm's own slices a burst
+    of output kept main busy 12 ms of every 13 (event-loop lag p99 19–46 ms); paced, p99 1.8 ms at about 72 MB/s.
+  - **An exited tab survives more than one move** (its tombstone moves with the tab instead of being dropped on the first adoption).
+  - **The close handshake was not built** (spike S10 not run): a session window stashes its carry eagerly — at once after a quiet spell,
+    then at most every 200 ms — and flushes again on `beforeunload` and `pagehide`, so a native close loses at most the last 200 ms of
+    typing, and only if that flush also loses its race.
+  - **The tear-off has both paths** (spikes S1–S3 not run): the in-window drop zone, and `dragend` with `dropEffect 'none'` checked by
+    main against the source window only (`PopOutOptions.outside`). After Save first, a dragged session opens beside the main window, not
+    under the pointer.
+  - **The desktop-jump mitigation on close is built but off** (spike S11 not run): `MUXCODE_KEEP_DESKTOP_ON_CLOSE=1` in a build from the
+    checkout turns it on.
+  - **The desktop tip shows in every session window until Got it**, kept in the renderer's localStorage (not AppSettings, so a phone never
+    sees it), and gains one line the sample did not draw, about the Dock's Options › Assign To.
+  - **The E2E Dock stub is preloaded** (`-r dock-stub.cjs`), since main sets the Dock menu once at `ready`; the plan's `dock.setMenu` stub
+    put in after launch could miss it.
+  - **The bracketed-paste check in E2E is zsh's**, not the Claude TUI's: the fake TUI draws no bracketed-paste mode;
+    `terminalHandover.test.ts` pins the TUI paste through the mirror.
+- **Left for the owner at the Mac** (`designs/exports/popout/build/owner-checklist.md`, gitignored like every export): the phase-0 spike
+  items S1–S14 (a drag let go on the desktop, Finder and a second display; the zone with the main window maximised and full screen;
+  desktop switches mid-drag and ⌃→ on the title bar; closing on another desktop with and without the mitigation; Stage Manager; a Dock
+  click with every window on another desktop; popping out of a full-screen main window; "Prefer tabs: Always"), and the live rows T, E, W,
+  R, D and K the phases added (vim and a Claude TUI after a move, htop's redraw, notifications per window, the menus in each kind of
+  window, the Inbox, the tip's wording).
+- Tests: every phase's rules have unit and integration tests, each broken on purpose until a test failed (the phases' commits say which).
+  The close-out's own negative checks, each rebuilt and run against journey 28: bracketed paste left out of the mirror's snapshot (the
+  first pasted line ran at once), a popped row's click also raising its window (its hidden window was shown), `session.items` sent to
+  every window (another session window heard 37), and a launch without the Dock stub (refused). Results at the close-out: typecheck
+  passed; the desktop suite 4,977 of 4,978 (the installed-Chrome spec `interactive.test.ts` C2–C4, which fails the same way on the branch
+  point, §9.41); protocol 283; check:privacy clean; E2E, the whole suite: 161 of 162 on the first run (journey 22's overlay case clicked
+  the Stop pill in the first overlay window attached, not the one drawing it, on a Mac with three displays; fixed, then 3 of 3 alone),
+  162 of 162 on the second; journeys 22 and 28 never saw MuxCode as the frontmost app.
