@@ -40,7 +40,9 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
   const { data } = ctx;
 
   const setupMock = createSetupMock(ctx);
-  const sessionMock = createSessionMock(ctx);
+  // Archive, remove and project removal close a session's window, as main's handlers do (closeFor).
+  const windowsMock = createWindowsMock(ctx);
+  const sessionMock = createSessionMock(ctx, { closeFor: windowsMock.closeFor });
   const handoffMock = createHandoffMock(ctx, sessionMock.conversations.send);
   const computerMock = createComputerMock(ctx);
 
@@ -157,6 +159,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
         return ctx.reply(p);
       },
       remove: (id) => {
+        for (const c of data.conversations) if (c.projectId === id) windowsMock.closeFor(c.id);
         data.projects = data.projects.filter((p) => p.id !== id);
         data.conversations = data.conversations.filter((c) => c.projectId !== id);
         ctx.emitProjects();
@@ -201,7 +204,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
     storage: createStorageMock(ctx),
     remote: createRemoteMock(ctx),
     computer: computerMock.computer,
-    windows: createWindowsMock(ctx),
+    windows: windowsMock.windows,
 
     onEvent: (cb) => ctx.addListener(cb),
     pathForFile: (file) => (file as File & { path?: string }).path ?? '',

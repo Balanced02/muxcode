@@ -16,10 +16,11 @@ describe('windows mock', () => {
 
     expect(await mux.windows.popOut(id, { hash: `#/s/${id}/git`, carry })).toEqual({ opened: true });
     expect(opened).toEqual([`?popout=${id}&mock=running#/s/${id}/git`]);
-    expect(events.filter((e) => e.type === 'windows.changed')).toEqual([{ type: 'windows.changed', popped: [id], handover: [] }]);
+    // As main lists it (windows/carry.ts waiting): a pop-out's carry waits until the window that holds the session takes it.
+    expect(events.filter((e) => e.type === 'windows.changed')).toEqual([{ type: 'windows.changed', popped: [id], handover: [id] }]);
     expect(await mux.windows.popOut(id)).toEqual({ opened: false, focused: true });   // already out: raised, never opened twice
     expect(opened).toHaveLength(1);
-    expect(await mux.windows.list()).toEqual({ popped: [id], handover: [] });
+    expect(await mux.windows.list()).toEqual({ popped: [id], handover: [id] });
 
     // Back in the main window, the carry waits for it, once.
     await mux.windows.dock(id);
@@ -36,5 +37,38 @@ describe('windows mock', () => {
     await expect(mux.windows.stash(id, { v: 1, draft: 3 } as never)).rejects.toThrow('Bad session carry');
     expect(await mux.windows.popOut(id)).toEqual({ opened: true });   // no openWindow: the bookkeeping only
     expect(await mux.terminal.adopt(id)).toEqual([]);
+  });
+
+  it('a stash waits for nobody (the page that stashed holds the session), as in main', async () => {
+    const mux = createMockMux();
+    await mux.windows.stash(id, carry);
+    expect(await mux.windows.list()).toEqual({ popped: [], handover: [] });
+    expect(await mux.windows.takeCarry(id)).toEqual(carry);
+  });
+
+  it('archiving, deleting or removing the project of a session that is out closes its window and drops its carry (main\'s closeFor)', async () => {
+    const mux = createMockMux({ scenario: 'running' });
+    const events: MuxEvent[] = [];
+    mux.onEvent((e) => events.push(e));
+    await mux.windows.popOut(id, { carry });
+    events.length = 0;
+    await mux.conversations.archive(id);
+    expect(await mux.windows.list()).toEqual({ popped: [], handover: [] });
+    expect(events.filter((e) => e.type === 'windows.changed')).toEqual([{ type: 'windows.changed', popped: [], handover: [] }]);
+    // Restored: it is in the main window, not out (its row no longer says "In its own window"), and nothing of the carry comes back.
+    await mux.conversations.unarchive(id);
+    expect(await mux.windows.list()).toEqual({ popped: [], handover: [] });
+    expect(await mux.windows.takeCarry(id)).toBeNull();
+
+    await mux.windows.popOut(id);
+    await mux.conversations.remove(id, { transcripts: false });
+    expect((await mux.windows.list()).popped).toEqual([]);
+
+    const other = createMockMux({ scenario: 'running' });
+    const summaries = await other.projects.summaries();
+    const conversation = summaries.find((x) => x.conversation.id !== id)!.conversation;
+    await other.windows.popOut(conversation.id);
+    await other.projects.remove(conversation.projectId);
+    expect((await other.windows.list()).popped).toEqual([]);
   });
 });

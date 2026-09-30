@@ -7,13 +7,26 @@ import type { MuxApi } from '@shared/ipc';
 import { parseSessionCarry, sessionRouteHash, type SessionCarry } from '@shared/sessionWindows';
 import type { MockContext } from './context';
 
-export function createWindowsMock(ctx: MockContext): MuxApi['windows'] {
+export interface WindowsMock {
+  windows: MuxApi['windows'];
+  /**
+   * The session was archived or deleted (main's WindowsBinding.closeFor, which archive, remove and project removal call): it is no longer
+   * out, and its carry goes. Every window hears windows.changed.
+   */
+  closeFor(conversationId: string): void;
+}
+
+export function createWindowsMock(ctx: MockContext): WindowsMock {
   const popped = new Set<string>();
-  const carries = new Map<string, SessionCarry>();
-  const list = () => ({ popped: [...popped], handover: [...carries.keys()].filter((id) => !popped.has(id)) });
+  /** A carry, and whether it is a stash (`stashed`: the page that stashed it holds the session, so it waits for nobody, as in main). */
+  const carries = new Map<string, { carry: SessionCarry; stashed?: true }>();
+  // Main's rule (windows/carry.ts waiting): every carry waits but a stash whose window still holds its session. A mock world is one
+  // page, and the page that stashed holds the session for as long as it is there, so a stash never waits here; a pop-out's carry does
+  // until it is taken.
+  const list = () => ({ popped: [...popped], handover: [...carries].filter(([, c]) => !c.stashed).map(([id]) => id) });
   const changed = () => ctx.emit({ type: 'windows.changed', ...list() });
 
-  return {
+  const windows: MuxApi['windows'] = {
     popOut: (conversationId, opts) => {
       const c = ctx.findConversation(conversationId);
       if (c.archived) return ctx.fail('An archived session cannot open in a window of its own');
@@ -21,7 +34,7 @@ export function createWindowsMock(ctx: MockContext): MuxApi['windows'] {
       if (opts?.carry !== undefined) {
         const carry = parseSessionCarry(opts.carry);
         if (!carry) return ctx.fail('Bad session carry');
-        carries.set(c.id, carry);
+        carries.set(c.id, { carry });
       }
       popped.add(c.id);
       const e = encodeURIComponent;
@@ -45,15 +58,26 @@ export function createWindowsMock(ctx: MockContext): MuxApi['windows'] {
       const c = ctx.findConversation(conversationId);
       const parsed = parseSessionCarry(carry);
       if (!parsed) return ctx.fail('Bad session carry');
-      carries.set(c.id, parsed);
+      carries.set(c.id, { carry: parsed, stashed: true });
       return ctx.reply(undefined);
     },
     takeCarry: (conversationId) => {
-      const carry = carries.get(conversationId) ?? null;
+      const held = carries.get(conversationId);
       carries.delete(conversationId);
-      return ctx.reply(carry);
+      if (held && !held.stashed) changed();
+      return ctx.reply(held?.carry ?? null);
     },
     setEdited: () => ctx.reply(undefined),
     keepOpen: () => ctx.reply(undefined),
+  };
+
+  return {
+    windows,
+    closeFor(conversationId) {
+      const out = popped.delete(conversationId);
+      const listed = carries.has(conversationId) && !carries.get(conversationId)!.stashed;
+      carries.delete(conversationId);
+      if (out || listed) changed();
+    },
   };
 }

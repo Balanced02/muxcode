@@ -7562,7 +7562,9 @@ Mock ownership (`src/renderer/src/mock/`, composed by `mockMux.ts` over `context
 (setup.*, login, shell aliases) renderer-onboarding · `sessionMock.ts` (conversations.* except handoff, files.*) renderer-session ·
 `gitMock.ts` + `terminalMock.ts` renderer-panels · `handoffMock.ts` (previewSwitch, handoffPreview, regenerateHandoffSummary, continueOn,
 usage.rankFor) renderer-switching · `windowsMock.ts` (windows.*: main's bookkeeping of which sessions are out and which carry waits, with
-`windows.changed`; in a plain browser `popOut` opens `?popout=<id>&mock=<scenario>#/s/<id>` in a tab of its own through
+`windows.changed`, by main's rules: a pop-out's carry is listed in `handover` until it is taken, a stash never (the page that stashed
+holds the session), and `closeFor`, which the mock's archive, remove and project removal call as main's handlers do, takes a session out
+of `popped` and drops its carry; in a plain browser `popOut` opens `?popout=<id>&mock=<scenario>#/s/<id>` in a tab of its own through
 `MockMuxOptions.openWindow`, which `lib/api.ts` passes only without the Electron bridge — a separate mock world, enough to see a session
 window's layout). `terminal.adopt` answers [] there: no mock window ever leaves a terminal for another.
 

@@ -133,7 +133,7 @@ export function formatRepeat(rule: RepeatRule): string {
 }
 `;
 
-export function createSessionMock(ctx: MockContext): SessionMock {
+export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationId: string): void } = {}): SessionMock {
   const { data } = ctx;
   const harborPath = `${ctx.home}/Projects/harbor`;
 
@@ -424,6 +424,7 @@ export function createSessionMock(ctx: MockContext): SessionMock {
     },
     archive: (id) => {
       const c = ctx.findConversation(id);
+      o.closeFor?.(c.id);   // as main: a window of it closes, giving nothing back (ARCHITECTURE §5.10 closeFor)
       c.archived = true;
       c.archivedAt = ctx.now();
       ctx.touch(c);
@@ -497,6 +498,7 @@ export function createSessionMock(ctx: MockContext): SessionMock {
       data.conversations.splice(data.conversations.indexOf(c), 1);
       data.live.delete(id);
       data.items.delete(id);
+      o.closeFor?.(c.id);
       ctx.emitSummaries();
       return ctx.reply({ removed: true, deleted, worktreeRemoved, blocked });
     },
