@@ -7315,7 +7315,10 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   "interrupt and send" one, the text truncated with the full text as title) with **Send now** (only while a turn runs: `dequeue` then `send`
   with interrupt), **Edit** (`dequeue` into the draft, after what is typed) and **Remove** (`dequeue`). ↑ on an empty composer takes every
   queued message back into the draft. Stop / esc (and the palette's Stop / Interrupt) go through `sessionStore.interrupt`, which puts the
-  queued texts back into the draft before what is typed and only then interrupts. The mock queues and flushes the same way.
+  queued texts back into the draft before what is typed and only then interrupts — in the window that holds the session only
+  (`hostsHere`): another window's interrupt (the main window's Inbox for a session out in its own window, §6 session windows) interrupts
+  and leaves the queue to main, which sends it when the turn ends; it never lands in a draft of a window that shows no composer for the
+  session (one composer and one draft per session). The mock queues and flushes the same way.
 - **Composer prompt history (renderer-session; `session/Composer` + `lib/historyBrowse`; §5.18 · DESIGN §4, TF 5.12).** The composer loads
   `api.prompts.history(conversationId)` when it mounts or the session changes and on textarea focus (not while browsing). Keys, after the
   "/" and @ menus (which keep ↑ / ↓ while they show) and Esc:
@@ -7641,7 +7644,8 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   (`components/windows/PoppedReplyRow.tsx`, "Reply in its window" · [Show window]) instead of its `Composer` (after the `DecisionNote`,
   which still answers a request), and its session bar's Continue raises the window. `MissionInboxView`: `open` (o) and `focusReply` (r) on
   a composer-mode item call `showSessionWindow(id)`, `continueOn` (1) calls it with the handoff route to the best account (else no hash);
-  `keyMapFor`'s `KeyMapContext.popped` relabels the legend ("show window", "reply in its window"). One composer and one draft per session.
+  `keyMapFor`'s `KeyMapContext.popped` relabels the legend ("show window", "reply in its window"). One composer and one draft per session:
+  the session bar's Interrupt (`sessionStore.interrupt`) leaves a popped session's queue to its window rather than dequeuing it here.
 - **Save first and the edited dot.** `popOutSession` asks `askSaveFirst({ cwd, projectName, title })` (`components/windows/
   SaveFirstDialog.tsx`, mounted in the main window's overlays) when `editorStore.dirtyTabs()` has any tab of the session's folder: it
   resolves true once `saveAll(cwd)` saved them all (a failed save keeps asking) and false on Cancel, and only then is the carry built

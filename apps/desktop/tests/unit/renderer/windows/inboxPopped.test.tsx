@@ -158,4 +158,22 @@ describe('the Inbox for a session in its own window', () => {
       stop();
     }
   });
+
+  it('Interrupt from here for a session in its own window interrupts and leaves its queued messages to that window, never in a draft here', async () => {
+    const queued = [{ id: 'q-1', text: 'Then rerun the berth tests', at: 1 }];
+    const live = { phase: 'running', queuedMessages: queued } as never;
+    const dequeue = vi.spyOn(api.conversations, 'dequeue').mockResolvedValue(['Then rerun the berth tests']);
+    const interrupt = vi.spyOn(api.conversations, 'interrupt').mockResolvedValue(undefined);
+    useSessionStore.setState({ sessions: { [BERTH]: { status: 'ready', live } as never }, drafts: {} });
+    useWindowsStore.getState().apply({ popped: [BERTH], handover: [] });
+    await useSessionStore.getState().interrupt(BERTH);
+    expect(interrupt).toHaveBeenCalledWith(BERTH);
+    expect(dequeue).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().drafts[BERTH]).toBeUndefined();
+    // The window that holds it (here, once it is back) still takes its queue into its own draft first.
+    useWindowsStore.getState().apply({ popped: [], handover: [] });
+    await useSessionStore.getState().interrupt(BERTH);
+    expect(dequeue).toHaveBeenCalledWith(BERTH);
+    expect(useSessionStore.getState().drafts[BERTH]).toBe('Then rerun the berth tests');
+  });
 });

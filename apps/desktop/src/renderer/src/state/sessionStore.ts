@@ -17,6 +17,7 @@ import { api, errorMessage } from '../lib/api';
 import { onMuxEvent } from '../lib/events';
 import { useAppStore, type LoadStatus } from './appStore';
 import { useProjectsStore } from './projectsStore';
+import { hostsHere } from './windowsStore';
 
 export type PermissionDecision = Parameters<MuxApi['conversations']['respondPermission']>[2];
 
@@ -248,7 +249,10 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
 
     async interrupt(conversationId) {
       try {
-        if (get().sessions[conversationId]?.live?.queuedMessages?.length) {
+        // The queued texts go back into the draft of the window that holds the session only: one composer and one draft per session
+        // (G7). Another window's Interrupt (the main window's Inbox for a session out in its own window) interrupts and leaves the
+        // queue to main, which sends it when the turn ends, as queued messages always go: never into a draft nobody here can see.
+        if (hostsHere(conversationId) && get().sessions[conversationId]?.live?.queuedMessages?.length) {
           const texts = await api.conversations.dequeue(conversationId);
           const draft = get().drafts[conversationId] ?? '';
           if (texts.length) get().setDraft(conversationId, [...texts, draft].filter((t) => t.trim()).join('\n\n'));

@@ -978,7 +978,9 @@ unchanged apart from that toggle.
   sentence alone) with **[Show window]**. Allow, Deny, Always allow, the plan's buttons, a question's answers and a deny with a note
   answer from here as ever (the first answer wins). `r` for a reply, `1` to continue on another account, and the session bar's Continue
   on another account… raise its window instead (`1` at the handoff to the best account, so the handoff runs there); the legend reads
-  "show window" and "reply in its window". The main window never moves.
+  "show window" and "reply in its window". The session bar's **Interrupt** stops its turn from here, and leaves the messages queued in
+  its window where they are: they go when the turn ends, as queued messages do (only that window's own Stop takes them back into its
+  draft). The main window never moves.
 - **After a decision** the item moves to CLEARED TODAY, a polite live region says what happened, and the selection advances to the next
   thing that needs the owner — unless they moved first. A note typed for a request that has since been replaced is marked as written for
   the previous request: it can be sent as a message, or edited to use it on the request now on screen; it never answers the new one as it
