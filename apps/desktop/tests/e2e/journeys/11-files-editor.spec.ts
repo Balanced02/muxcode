@@ -6,7 +6,7 @@ import { expect, test, type Locator } from '@playwright/test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  accountsByAlias, addProjectViaApi, clickMenu, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, setupAccountsViaApi, shoot,
+  accountsByAlias, addProjectViaApi, allowUnload, clickMenu, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, setupAccountsViaApi, shoot,
   type ConversationLite, type Launched, type ProjectLite, type World,
 } from '../support/harness';
 
@@ -45,10 +45,8 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  // A failed step can leave unsaved edits, which would keep the window open: close it regardless.
-  await s?.app.evaluate(({ BrowserWindow }) => {
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.on('will-prevent-unload', (e) => e.preventDefault());
-  }).catch(() => undefined);
+  // A failed step can leave unsaved edits, which would keep a window open: close them regardless (a session window made later too).
+  if (s) await allowUnload(s.app).catch(() => undefined);
   await s?.app.close();
   disposeWorld(w);
 });

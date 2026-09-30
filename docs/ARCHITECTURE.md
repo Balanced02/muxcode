@@ -3793,9 +3793,9 @@ walks `IPC_CHANNELS`):
   `tests/unit/main/quitSequence.test.ts` drives the sequence through a fake Electron that plays the order above. Journey 23 stalls the
   main thread in a `quit` listener: the watchdog ends the app about 5 s later, a setting and a localStorage value written just before
   survive, a normal quit exits 0 with nothing killed, and nothing of the app's process group is left behind. A quit called off by unsaved
-  edits (Cancel) is still open 7 s later with no watchdog running, with a second, clean window closed and the dirty one open; SIGTERM and
-  the quit Apple event (sent to that pid) are called off the same way; a turn that was streaming finishes, the session answers again and
-  the same shell still echoes. Saved, the next quit exits 0 well inside its bound, a Dock click while it stops opens no window, and no
+  edits (Cancel) is still open 7 s later with no watchdog running, with a clean session window closed (its session back in the main
+  window, whose page takes its shell over: the same pid answers) and the dirty main window open; SIGTERM and the quit Apple event (sent to
+  that pid) are called off the same way; a turn that was streaming finishes, the session answers again and the same shell still echoes. Saved, the next quit exits 0 well inside its bound, a Dock click while it stops opens no window, and no
   CLI or shell outlives it. A renderer hung in a busy loop (Playwright attached) holds a quit for the 5 s bound, then the app exits.
 - `MUXCODE_PREVIEW_MOCK=<scenario>` (unpackaged only) loads the UI on the mock and builds no services and no IPC handlers; the menu still
   sends `menu` events (the renderer reads them from `window.mux.onEvent`).
@@ -3817,14 +3817,32 @@ walks `IPC_CHANNELS`):
   put in front of other windows (`orderFrontRegardless`), so it can cover the owner's; it just never takes their keyboard. A normal
   launch (packaged, or `npm run dev` without `MUXCODE_HOME`) shows and focuses exactly as before. Journey 22 samples `lsappinfo front`
   every 100 ms from before a launch to after a relaunch and asserts the app under test is never in front (`watchFront` in the harness);
-  other apps coming to the front meanwhile are the owner's doing and only logged. Its third case does the same for session windows: one
-  is opened (`windows.popOut`), raised (`windows.focus`, and asked for again), closed natively (`BrowserWindow.close()`, the red
-  button's path), moved back (`windows.dock` with `show`), crashed (`forcefullyCrashRenderer`: the session is back with its toast), and
-  closed after the main window was closed (a main window is made again, at the session), with a Dock click (`activate`) and a second
-  launch (`second-instance`) on the way; no window is ever focused, and the app under test is never in front. Journey 28 (session
-  windows) samples the same way while it opens session windows from a row's menu and with ⌘-click, answers the desktop tip in one and
-  sees it go from the other (DESIGN §6.20), relaunches, types into the Files editor of a session window and of the main window
-  (`BrowserWindow.isDocumentEdited()`: each window's dot is its own), and reloads a session window's page (its dot goes with its edits).
+  other apps coming to the front meanwhile are the owner's doing and only logged. Its third case does the same for session windows, driven
+  the owner's ways: one is opened from a row's menu, the title-bar button and ⌘⇧O (the page's own key), raised from the main window's card
+  and the popped row's menu (Show Window), asked for again (⌘-click shows the card; `windows.popOut` raises it, never a second window),
+  closed natively (`BrowserWindow.close()`, the red button's path), moved back with its Move back button and with ⌘⇧O in its own page,
+  crashed (`forcefullyCrashRenderer`: the session is back with its toast), and — with the main window closed — the Dock menu's Main Window
+  and a close of the session window each make a main window again (the latter at the session), with a Dock click (`activate`) and a
+  second launch (`second-instance`) on the way; no window is ever focused, and the app under test is never in front. Journey 28 (session
+  windows; DESIGN §6.20) samples the same way through four cases. The desktop tip and the edited dot: session windows opened from a row's
+  menu and with ⌘-click, the tip answered in one and gone from the other, a relaunch (nothing reopens), the Files editor of a session
+  window and of the main window (`BrowserWindow.isDocumentEdited()`: each window's dot is its own), a session window's page reloaded (its
+  dot goes with its edits). Out and back: a session opened from its row's menu (its own window: no sidebar, the seven tabs, the title
+  "<session> · <project>"; the main window's card and the row's "In its own window"), its shell (the same pid, and zsh's bracketed paste
+  still on: two pasted lines wait as one paste), the draft, a chip and the commit message carried out and back through a native close and
+  through ⌘W (`closeTab` run in that window); a click on the popped row shows the card and leaves its hidden window hidden, [Show window]
+  shows it; the tear-off, as the page sees it (dragstart on the row, a drop on the zone). One writer: a Claude TUI started in the main
+  window moves with its session (the same process in the fake CLI's log, answering the new window's keys), the session window's composer is
+  refused while it runs, and Move back keeps it; a turn sent from a session window reaches that window and the main window (its row's
+  mark) and never another session window (each page counts the `session.items` it hears); Mission Control's Inbox shows "Reply in its
+  window" and still allows its permission; a notification click raises the session's window and leaves the main window's route. Going:
+  unsaved edits keep a closing session window (Cancel), a crash gives the session back with its shell, the Dock menu's Main Window and a
+  close with the main window closed each make one (the latter at the session, taking the shell over), and an archive from the main window
+  closes the window with nothing coming back. The harness has the seams (`tests/e2e/support/harness.ts`): `mainPage` and `sessionWindow`
+  (the live window's page, matched by its load's `performance.timeOrigin`, never a page-snapshot or overlay window, never one that has just
+  gone), `windowsOpen`, `closeWindow` / `crashWindow` / `hideWindow` (native), `menuIn` (a menu action as a focused session window gets it:
+  under NEVER_ACTIVATE a clicked menu item always goes to main), `allowUnload` (for every window, later ones too), `dockMenu` /
+  `clickDockMenu`, and `notifications` / `clickNotification` (the stub keeps each notification instead of showing it).
 
 **Application menu** (`menu.ts`, macOS): **MuxCode** (About, Settings… ⌘,, Services, Hide ⌘H, Hide Others, Show All, Quit ⌘Q) ·
 **File** (New Session ⌘⇧N, New Project ⌘N, Add Project…, Close Tab ⌘W (`closeTab`: the Files tab's active file, else the window), Close
@@ -3846,8 +3864,10 @@ Sidebar** is greyed. In the main window it is **Open in New Window** (`toggleSes
 `buildAppMenuTemplate({ sessionWindows: true })`, which says the main window's page can hand its session over; `index.ts` passes
 `sessionWindows: !previewMock` (the preview mock has no windows to open), and the page pops out the session on screen (§6.2). Both draw ⌘⇧O with `registerAccelerator: false` (`MENU_DISPLAY_ONLY`,
 §4): the page owns the key, so the Files editor keeps Go to Symbol. **The Dock's menu** (`buildDockMenuTemplate`, set once at ready with
-`app.dock.setMenu`): macOS lists the windows by title, then **Main Window** (`showMainWindow`: made when closed, brought forward). It is
-invisible until the icon is right-clicked, so unlike the badge and the bounce the E2E harness needs no stub for it.
+`app.dock.setMenu`): macOS lists the windows by title, then **Main Window** (`showMainWindow`: made when closed, brought forward). The
+E2E harness stubs it with the badge and the bounce, before main runs at all (`tests/e2e/support/dock-stub.cjs`, preloaded with Electron's
+`-r`: main sets the menu at `ready`, which a stub put in after launch could miss); the stub keeps the menu, so a journey reads and clicks
+it (`dockMenu`, `clickDockMenu`) where the owner would right-click the icon.
 `MENU_ALT_ACCELERATORS` adds the companion items (`label: ''`, `visible: false`, `acceleratorWorksWhenHidden: true`, same `click`): a
 menu item holds exactly one accelerator, so ⌘= and the numpad keys need their own.
 

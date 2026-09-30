@@ -350,8 +350,11 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
   Each spec builds its own world: temp HOME with the default profile (alex@example.com, Max) and `~/.claude-work` (work@example.com, Team,
   Acme Ltd, alias line and a neutral zsh `PROMPT` in `~/.zshrc`), `.fake-usage.json` per profile, a `harbor` repo under `~/Projects` (3 commits,
   3 uncommitted changes), a file keychain, a gitconfig for Alex and `USER=alex`. It launches `out/` and stubs, in the main process,
-  `dialog.showOpenDialog` (`setPickDirectory`), `shell.openExternal` / `showItemInFolder`, `clipboard.writeText` and `Notification.show`, so a
-  run never opens a browser, Finder or a notification and never touches the real clipboard. Journeys 2–8 import the accounts over IPC
+  `dialog.showOpenDialog` (`setPickDirectory`), `shell.openExternal` / `showItemInFolder`, `clipboard.writeText` and `Notification.show` (each
+  notification kept for `clickNotification`, never shown), so a run never opens a browser, Finder or a notification and never touches the
+  real clipboard. The Dock's menu, badge and bounce are stubbed before main runs (`support/dock-stub.cjs`, preloaded with Electron's `-r`;
+  `launch` refuses to go on if it did not take). With session windows MuxCode has more than one window: `mainPage` and `sessionWindow`
+  find the live one (never `firstWindow()`), and `menuIn` runs a menu action in a session window. Journeys 2–8 import the accounts over IPC
   (`setup.*`). Menu-owned ⌘ shortcuts are clicked in the native menu (`clickMenu`); ⌘[ and Esc are real key presses. Screenshots go to
   `test-results/e2e/<journey>/<name>-{dark,light}.png` through the `?theme=` hash override. One journey against the current `out/`:
   `npx playwright test tests/e2e/journeys/04-limit-switch.spec.ts` (build first); `E2E_KEEP=1` keeps the temp world. The fake CLI's `todo`

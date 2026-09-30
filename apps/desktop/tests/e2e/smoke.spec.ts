@@ -7,6 +7,7 @@ import type { ElectronApplication, Page } from '@playwright/test';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { IPC_CHANNELS } from '@shared/ipc';
+import { DOCK_STUB, mainPage } from './support/harness';
 
 // tests/fixtures/home.mjs is ESM: Playwright's CommonJS test loader can only reach it through a dynamic import.
 type HomeFixtures = typeof import('../fixtures/home.mjs');
@@ -60,7 +61,7 @@ test.beforeAll(async () => {
   writeFileSync(gitconfig, '[user]\n\tname = Alex\n\temail = alex@example.com\n');
 
   app = await electron.launch({
-    args: [mainEntry],
+    args: ['-r', DOCK_STUB, mainEntry],   // the Dock's menu, badge and bounce are the test's (harness.ts)
     cwd: root,
     env: {
       ...scrubbedEnv(),
@@ -73,8 +74,7 @@ test.beforeAll(async () => {
       GIT_CONFIG_NOSYSTEM: '1',
     },
   });
-  page = await app.firstWindow();
-  await page.waitForLoadState('domcontentloaded');
+  page = await mainPage(app);
 });
 
 let closed = false;

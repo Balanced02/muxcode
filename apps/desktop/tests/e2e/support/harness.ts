@@ -1,7 +1,9 @@
 // E2E journey harness: builds an isolated "world" per journey (temp HOME with two Claude profiles, a temp git repo, userData,
 // a file keychain, the fake CLI and its invocation log) and launches the BUILT app (out/) on the real backend with Playwright
 // _electron (ARCHITECTURE §0 rule 8, §5.10, §7). Nothing here touches a real profile, the real keychain, the clipboard, Finder or
-// a browser: those Electron entry points are stubbed in the main process right after launch.
+// a browser: those Electron entry points are stubbed in the main process right after launch, and the Dock's before main runs at all
+// (dock-stub.cjs). MuxCode has more than one window (session windows, §5.10): the helpers under "windows" find each one's live page and
+// act on a window natively.
 //
 // Placeholder data only (ARCHITECTURE §0 rule 9): alex@example.com (personal Max, default profile), work@example.com
 // (Team, Acme Ltd, ~/.claude-work with a `claude-work` alias line in ~/.zshrc), project Harbor.
@@ -20,6 +22,8 @@ export type HomeFixtures = typeof import('../../fixtures/home.mjs');
 
 export const ROOT = path.resolve(__dirname, '../../..');
 export const MAIN_ENTRY = path.join(ROOT, 'out/main/index.js');
+/** Preloaded into main before any of its own code (Electron's `-r`): the Dock's menu, badge and bounce are the test's (dock-stub.cjs). */
+export const DOCK_STUB = path.join(__dirname, 'dock-stub.cjs');
 /** The OS user the app sees (keychain account attribute, shell USER): a placeholder, never the machine's real user. */
 export const E2E_USER = 'alex';
 export const DEFAULT_EMAIL = 'alex@example.com';
@@ -261,12 +265,14 @@ export function disposeWorld(w: World | undefined): void {
 /**
  * Launches the built app for the world. `env` adds fake CLI switches (FAKE_CLAUDE_DELAY_MS, FAKE_LOGIN_AUTO_COMPLETE_MS, …).
  * The main process gets stubs for the folder picker (see setPickDirectory), openExternal, showItemInFolder, the clipboard, the Trash
- * (trashItem deletes inside the world), desktop notifications and the dock badge/bounce, so a journey never opens a browser, Finder or
- * a notification, and never changes the real clipboard, Trash or dock.
+ * (trashItem deletes inside the world) and desktop notifications (each one kept, never shown: see notifications), so a journey never
+ * opens a browser, Finder or a notification, and never changes the real clipboard or Trash. The Dock's menu, badge and bounce are
+ * stubbed before main runs at all (dock-stub.cjs, preloaded with Electron's `-r`): main sets the Dock menu once, at `ready`.
+ * `page` is the main window's (mainPage): with session windows (§5.10) MuxCode has more than one.
  */
 export async function launch(w: World, env: Record<string, string> = {}): Promise<Launched> {
   const app = await electron.launch({
-    args: [MAIN_ENTRY],
+    args: ['-r', DOCK_STUB, MAIN_ENTRY],
     cwd: ROOT,
     env: {
       ...scrubbedEnv(),
@@ -292,8 +298,13 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
     },
   });
   await app.evaluate(({ app: electronApp, clipboard, dialog, Notification, shell }) => {
-    const g = globalThis as unknown as { __e2e: { pickDirectory: string | null; opened: string[]; revealed: string[]; clipboard: string[]; trashed: string[] } };
-    g.__e2e = { pickDirectory: null, opened: [], revealed: [], clipboard: [], trashed: [] };
+    const g = globalThis as unknown as {
+      __e2e: { pickDirectory: string | null; opened: string[]; revealed: string[]; clipboard: string[]; trashed: string[]; notifications: unknown[] };
+    };
+    g.__e2e = { pickDirectory: null, opened: [], revealed: [], clipboard: [], trashed: [], notifications: [] };
+    // dock-stub.cjs ran before main: each Dock call it stubs carries its mark (a stub that did not take would leave the Dock to main).
+    const dock = electronApp.dock as unknown as Record<'setMenu' | 'setBadge' | 'bounce', { e2eStub?: boolean }> | undefined;
+    if (dock && !(dock.setMenu.e2eStub && dock.setBadge.e2eStub && dock.bounce.e2eStub)) throw new Error('the Dock stub (dock-stub.cjs) is not in place');
     dialog.showOpenDialog = (async () => ({ canceled: g.__e2e.pickDirectory === null, filePaths: g.__e2e.pickDirectory ? [g.__e2e.pickDirectory] : [] })) as typeof dialog.showOpenDialog;
     shell.openExternal = (async (url: string) => {
       g.__e2e.opened.push(url);
@@ -320,16 +331,190 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
       const proc = process as unknown as { getBuiltinModule(id: 'node:fs'): typeof import('node:fs') };
       proc.getBuiltinModule('node:fs').rmSync(p, { recursive: true, force: true });
     }) as typeof shell.trashItem;
-    Notification.prototype.show = function show() {};
-    // The dock belongs to whoever is at the Mac: a journey must not badge or bounce the icon of the app under test (§5.8b).
-    if (electronApp.dock) {
-      electronApp.dock.setBadge = () => {};
-      electronApp.dock.bounce = () => -1;
-    }
+    // Never shown: kept (newest last) so a journey can read what would have been said and click one (clickNotification, §5.8b).
+    Notification.prototype.show = function show(this: unknown) {
+      g.__e2e.notifications.push(this);
+    };
   });
-  const page = await app.firstWindow();
-  await page.waitForLoadState('domcontentloaded');
+  const page = await mainPage(app);
   return { app, page };
+}
+
+// ---- windows (§5.10: the main window, and a window per session taken out of it) ----------------------------------------------
+
+/** The app's own pages (the renderer's index.html): never a page-snapshot window or a computer-control overlay. */
+const isAppPage = (p: Page) => /\/index\.html(?:[?#]|$)/.test(p.url());
+/** Which window a page's URL is: 'main', or the conversation id of a session window (`popout=<id>`). */
+const windowKeyOf = (url: string): string => /[?&]popout=([^&#]+)/.exec(url)?.[1] ?? 'main';
+
+/**
+ * The page of the live window showing `key` ('main', or a session window's conversation id), once it has loaded. A window that was just
+ * closed or crashed can still be listed by Playwright for a moment after main has made its successor (the same URL), so the page is the
+ * one whose load is the live window's: the same `performance.timeOrigin`, read in the page and, through main, in the window.
+ */
+async function livePage(app: ElectronApplication, key: string, timeout: number): Promise<Page> {
+  let found: Page | undefined;
+  await expect.poll(async () => {
+    found = undefined;
+    const origin = await app.evaluate(async ({ BrowserWindow }, k) => {
+      const win = BrowserWindow.getAllWindows().find((x) => {
+        if (x.isDestroyed() || x.webContents.isDestroyed()) return false;
+        const url = x.webContents.getURL();
+        return /\/index\.html(?:[?#]|$)/.test(url) && (/[?&]popout=([^&#]+)/.exec(url)?.[1] ?? 'main') === k;
+      });
+      if (!win || win.webContents.isLoading()) return null;
+      return (await win.webContents.executeJavaScript('performance.timeOrigin')) as number;
+    }, key).catch(() => null);
+    if (origin === null) return false;
+    for (const p of app.windows()) {
+      if (p.isClosed() || !isAppPage(p) || windowKeyOf(p.url()) !== key) continue;
+      const mine = await p.evaluate(() => (globalThis as unknown as { performance: { timeOrigin: number } }).performance.timeOrigin).catch(() => undefined);
+      if (mine === origin) {
+        found = p;
+        return true;
+      }
+    }
+    return false;
+  }, { timeout }).toBe(true);
+  return found!;
+}
+
+/** The main window's page, once it exists and has loaded: the app's page with no `popout=` in its URL (a re-made main window's own). */
+export async function mainPage(app: ElectronApplication, timeout = 20_000): Promise<Page> {
+  return livePage(app, 'main', timeout);
+}
+
+/**
+ * The session window of `conversationId` (its URL carries `popout=<id>`), once it exists and has loaded, whenever it opened: never a
+ * page-snapshot window or a hidden overlay, which `app.waitForEvent('window')` would also see, and never the page of a window of that
+ * session that has just gone. Its page answers dialogs itself (a MuxCode dialog is in the page; Playwright must never accept a browser
+ * one on the app's behalf).
+ */
+export async function sessionWindow(app: ElectronApplication, conversationId: string, timeout = 20_000): Promise<Page> {
+  const page = await livePage(app, conversationId, timeout);
+  page.on('dialog', () => undefined);
+  return page;
+}
+
+/** Which windows are open, by what they show: 'main', or the id of a session window's session. Visible, focused, edited dot. */
+export async function windowsOpen(app: ElectronApplication): Promise<{ key: string; visible: boolean; focused: boolean; edited: boolean }[]> {
+  return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+    .filter((x) => !x.isDestroyed() && !x.webContents.isDestroyed() && /\/index\.html(?:[?#]|$)/.test(x.webContents.getURL()))
+    .map((x) => ({
+      key: /[?&]popout=([^&#]+)/.exec(x.webContents.getURL())?.[1] ?? 'main',
+      visible: x.isVisible(), focused: x.isFocused(), edited: x.isDocumentEdited(),
+    }))
+    .sort((a, b) => (a.key === 'main' ? -1 : b.key === 'main' ? 1 : a.key.localeCompare(b.key))));
+}
+
+/**
+ * Runs `fn` in main against the BrowserWindow that shows `key` ('main', or a session window's conversation id): the harness's way to act
+ * on a window natively (close, crash, hide).
+ */
+async function onWindow(app: ElectronApplication, key: string, action: 'close' | 'crash' | 'hide'): Promise<void> {
+  const found = await app.evaluate(({ BrowserWindow }, [k, a]) => {
+    const win = BrowserWindow.getAllWindows().find((x) => {
+      if (x.isDestroyed() || x.webContents.isDestroyed()) return false;
+      const url = x.webContents.getURL();
+      if (!/\/index\.html(?:[?#]|$)/.test(url)) return false;
+      const popped = /[?&]popout=([^&#]+)/.exec(url)?.[1];
+      return k === 'main' ? popped === undefined : popped === k;
+    });
+    if (!win) return false;
+    if (a === 'close') win.close();
+    else if (a === 'crash') win.webContents.forcefullyCrashRenderer();
+    else win.hide();
+    return true;
+  }, [key, action] as const);
+  if (!found) throw new Error(`no window shows ${key}`);
+}
+
+/**
+ * Closes a window natively — `BrowserWindow.close()`, the red button's path (`close`, then the page's `beforeunload`, which may refuse)
+ * — never `window.close()` from inside the page. `key`: 'main', or a session window's conversation id.
+ */
+export async function closeWindow(app: ElectronApplication, key: string): Promise<void> {
+  await onWindow(app, key, 'close');
+}
+
+/** Crashes a window's renderer (`forcefullyCrashRenderer`). `key` as closeWindow. */
+export async function crashWindow(app: ElectronApplication, key: string): Promise<void> {
+  await onWindow(app, key, 'crash');
+}
+
+/** Hides a window (orderOut, no focus change): a later raise shows it again. `key` as closeWindow. */
+export async function hideWindow(app: ElectronApplication, key: string): Promise<void> {
+  await onWindow(app, key, 'hide');
+}
+
+/**
+ * A native menu action as the window showing `key` gets it when it is focused: the `menu` event main sends that window's page (the
+ * renderer's runMenuAction). Under NEVER_ACTIVATE no window is ever focused, so a clicked menu item (clickMenu) always goes to the main
+ * window; this is how a journey runs one in a session window. `key` as closeWindow.
+ */
+export async function menuIn(app: ElectronApplication, key: string, action: string): Promise<void> {
+  const sent = await app.evaluate(({ BrowserWindow }, [k, a]) => {
+    const win = BrowserWindow.getAllWindows().find((x) => {
+      if (x.isDestroyed() || x.webContents.isDestroyed()) return false;
+      const url = x.webContents.getURL();
+      if (!/\/index\.html(?:[?#]|$)/.test(url)) return false;
+      const popped = /[?&]popout=([^&#]+)/.exec(url)?.[1];
+      return k === 'main' ? popped === undefined : popped === k;
+    });
+    win?.webContents.send('mux:event', { type: 'menu', action: a });
+    return !!win;
+  }, [key, action] as const);
+  if (!sent) throw new Error(`no window shows ${key}`);
+}
+
+/**
+ * Lets every page go without asking: its unsaved edits' "Save your changes before closing?" would keep a window (and a quit) open. For
+ * every window open now and every window made later (a session window opened after this call too). For afterAll, and for a step that
+ * reloads a page on purpose.
+ */
+export async function allowUnload(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ app: electronApp, BrowserWindow }) => {
+    const pass = (win: InstanceType<typeof BrowserWindow>) => win.webContents.on('will-prevent-unload', (e) => e.preventDefault());
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) pass(win);
+    electronApp.on('browser-window-created', (_e, win) => pass(win));
+  });
+}
+
+/** The Dock icon's menu main set (dock-stub.cjs keeps it): its items' labels, separators as '-'. */
+export async function dockMenu(app: ElectronApplication): Promise<string[]> {
+  return app.evaluate(() => {
+    const menu = (globalThis as unknown as { __e2eDock?: { menus: { items: { label: string; type: string }[] }[] } }).__e2eDock?.menus.at(-1);
+    if (!menu) throw new Error('main set no Dock menu');
+    return menu.items.map((i) => (i.type === 'separator' ? '-' : i.label));
+  });
+}
+
+/** Clicks an item of the Dock icon's menu, as a right-click on the icon would. */
+export async function clickDockMenu(app: ElectronApplication, label: string): Promise<void> {
+  await app.evaluate((_electron, l) => {
+    const menu = (globalThis as unknown as { __e2eDock?: { menus: { items: { label: string; click(): void }[] }[] } }).__e2eDock?.menus.at(-1);
+    const item = menu?.items.find((i) => i.label === l);
+    if (!item) throw new Error(`No Dock menu item ${l}`);
+    item.click();
+  }, label);
+}
+
+/** The notifications main would have shown so far (the stub keeps them, never shows them), oldest first. */
+export async function notifications(app: ElectronApplication): Promise<{ title: string; body: string }[]> {
+  return app.evaluate(() => ((globalThis as unknown as { __e2e: { notifications: { title: string; body: string }[] } }).__e2e.notifications)
+    .map((n) => ({ title: n.title, body: n.body })));
+}
+
+/** Clicks the newest notification whose title or body contains `text`, as a click on it in Notification Center would (§5.8b). */
+export async function clickNotification(app: ElectronApplication, text: string): Promise<void> {
+  const clicked = await app.evaluate((_electron, t) => {
+    const list = (globalThis as unknown as { __e2e: { notifications: { title: string; body: string; emit(e: string, ...a: unknown[]): boolean }[] } }).__e2e.notifications;
+    const n = [...list].reverse().find((x) => x.title.includes(t) || x.body.includes(t));
+    if (!n) return false;
+    n.emit('click', {});
+    return true;
+  }, text);
+  if (!clicked) throw new Error(`no notification says ${text}`);
 }
 
 /** macOS's application serial number (`ASN:0x0-0x…`) in a line of `lsappinfo`, or ''. */
@@ -644,9 +829,10 @@ export async function conversation(page: Page, id: string): Promise<Conversation
 /**
  * Screenshots the window in dark AND light to test-results/e2e/<journey>/<name>-{dark,light}.png. The theme is switched through
  * the renderer's `?theme=` hash override (history.replaceState + hashchange: no history or back-stack entry, no settings change),
- * then the original hash is restored.
+ * then the original hash is restored. `o.ready` runs after each switch, before its screenshot: to put back what is on screen for the
+ * picture (a menu or a drag the switch may have ended). `o.of`: only that element (a crop of the window).
  */
-export async function shoot(page: Page, w: World, name: string): Promise<void> {
+export async function shoot(page: Page, w: World, name: string, o: { ready?: () => Promise<void>; of?: Locator } = {}): Promise<void> {
   const original = await page.evaluate(() => {
     const g = globalThis as unknown as { location: { hash: string }; document: { documentElement: { dataset: { theme?: string } } } };
     return { hash: g.location.hash, theme: g.document.documentElement.dataset.theme ?? 'dark' };
@@ -662,8 +848,9 @@ export async function shoot(page: Page, w: World, name: string): Promise<void> {
   for (const theme of ['dark', 'light'] as const) {
     await gotoHash(page, withTheme(original.hash, theme));
     await expect(page.locator(`html[data-theme="${theme}"]`)).toHaveCount(1);
+    await o.ready?.();
     await page.waitForTimeout(250);   // colour transitions (120–160 ms)
-    await page.screenshot({ path: path.join(w.shots, `${name}-${theme}.png`) });
+    await (o.of ?? page).screenshot({ path: path.join(w.shots, `${name}-${theme}.png`) });
   }
   await gotoHash(page, original.hash);
   await expect(page.locator(`html[data-theme="${original.theme}"]`)).toHaveCount(1);

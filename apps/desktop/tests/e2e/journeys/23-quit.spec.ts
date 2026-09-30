@@ -7,7 +7,8 @@
 // A quit the owner calls off — unsaved edits, "Save your changes before closing?", Cancel — stops nothing and arms nothing, whichever way
 // it came (app.quit() as ⌘Q and the menu, launchd's SIGTERM, the quit Apple event of the Dock and a logout): the app is still there long
 // after the watchdog's time would have run out, a turn that was streaming finishes, the session answers again and the same shell still
-// echoes. Then the next quit ends in time, opens no window for a Dock click while it stops, and leaves no CLI or shell behind. And a
+// echoes. A session window (§5.10) with nothing unsaved agrees to close as it is asked: when the quit is called off, its session is back
+// in the main window with its shell, and nothing else opens. Then the next quit ends in time, opens no window for a Dock click while it stops, and leaves no CLI or shell behind. And a
 // window whose renderer never answers (Playwright is attached as a debugger, so Chromium waits for it forever, as it would with DevTools
 // open) cannot hold a quit either.
 // Placeholder data only (Harbor).
@@ -16,8 +17,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
-  accountsByAlias, addProjectViaApi, assistantReply, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mux, readJsonMaybe,
-  sendMessage, setupAccountsViaApi, waitIdle, type Launched, type World,
+  accountsByAlias, addProjectViaApi, allowUnload, assistantReply, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mux, readJsonMaybe,
+  sendMessage, sessionWindow, setupAccountsViaApi, waitIdle, windowsOpen, type Launched, type World,
 } from '../support/harness';
 
 test.describe.configure({ mode: 'serial' });
@@ -32,10 +33,8 @@ test.beforeAll(async () => {
 });
 
 test.afterAll(async () => {
-  // A failed step can leave unsaved edits, which would call this quit off too: close regardless.
-  await s?.app.evaluate(({ BrowserWindow }) => {
-    for (const win of BrowserWindow.getAllWindows()) win.webContents.on('will-prevent-unload', (e) => e.preventDefault());
-  }).catch(() => undefined);
+  // A failed step can leave unsaved edits, which would call this quit off too: close regardless (session windows included).
+  if (s) await allowUnload(s.app).catch(() => undefined);
   await s?.app.close();
   disposeWorld(w);
 });
@@ -149,6 +148,17 @@ test('a quit called off by unsaved edits stops nothing and arms nothing; the nex
   await expect.poll(async () => /shell=(\d+)/.exec(await screenText(dock))?.[1] ?? '').toMatch(/^\d+$/);
   const shellPid = Number(/shell=(\d+)/.exec(await screenText(dock))![1]);
 
+  // A second session, out in a window of its own with its own shell, and nothing unsaved there.
+  const tides = await createSessionViaApi(page, project.id, { accountId: accounts.claude!.id, title: 'Tide notes' });
+  await expect.poll(() => screenText(dock), { timeout: 20_000 }).toContain('harbor%');
+  await typeInto(page, dock, 'echo tides=$$');
+  await expect.poll(async () => /tides=(\d+)/.exec(await screenText(dock))?.[1] ?? '').toMatch(/^\d+$/);
+  const tidesPid = Number(/tides=(\d+)/.exec(await screenText(dock))![1]);
+  await page.getByTestId('titlebar-pop-out').click();
+  const out = await sessionWindow(app, tides.id);
+  await expect(out.getByTestId('session-window-move-back')).toBeVisible({ timeout: 20_000 });
+  await expect.poll(() => screenText(out.getByTestId('terminal-dock')), { timeout: 20_000 }).toContain(`tides=${tidesPid}`);
+
   // An unsaved edit in the Files tab.
   await gotoHash(page, `#/s/${session.id}/files`);
   const row: Locator = page.locator('[data-testid="files-list"] button[data-row="README.md"]');
@@ -166,12 +176,9 @@ test('a quit called off by unsaved edits stops nothing and arms nothing; the nex
   await sendMessage(page, 'Walk me through the berth schedule');
   await expect(page.getByTestId('composer').getByRole('button', { name: 'Stop' })).toBeVisible();
 
-  // A second window, clean. MuxCode itself only ever has one; Electron asks every window at once, and a clean one closes as it agrees.
-  await app.evaluate(({ BrowserWindow }) => {
-    const extra = new BrowserWindow({ show: false, width: 400, height: 300 });
-    void extra.loadURL('about:blank');
-  });
-  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(2);
+  // Two windows: Electron asks every window at once, and the clean session window closes as it agrees.
+  const shown = (key: string) => ({ key, visible: true, focused: false, edited: false });
+  expect(await windowsOpen(app)).toEqual([{ ...shown('main'), edited: true }, shown(tides.id)]);
 
   // ⌘Q and the app menu's Quit are app.quit().
   const proc = app.process();
@@ -185,7 +192,9 @@ test('a quit called off by unsaved edits stops nothing and arms nothing; the nex
   expect(watchdogsOf(proc.pid!)).toEqual([]);
   await ask.getByRole('button', { name: 'Cancel' }).click();
   await expect(ask).toHaveCount(0);
-  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);   // the clean one closed; this one stays
+  // The clean one closed, this one stays; the session window's session is back here with its shell, and no other window opened.
+  expect(await windowsOpen(app)).toEqual([{ ...shown('main'), edited: true }]);
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [] });
 
   // The other ways in run the same order and are called off the same way: launchd's SIGTERM at shutdown, and the quit Apple event.
   for (const [how, send] of [['SIGTERM', () => process.kill(proc.pid!, 'SIGTERM')], ['the quit Apple event', () => sendQuitAppleEvent(proc.pid!)]] as const) {
@@ -204,6 +213,10 @@ test('a quit called off by unsaved edits stops nothing and arms nothing; the nex
   await expect(assistantReply(page, 'Echo: Which berth is free?')).toBeVisible({ timeout: 20_000 });
   await typeInto(page, dock, 'echo still-$((6*7)) shell=$$');
   await expect.poll(() => screenText(dock)).toContain(`still-42shell=${shellPid}`);
+  await gotoHash(page, `#/s/${tides.id}/chat`);
+  await expect.poll(() => screenText(dock), { timeout: 20_000 }).toContain(`tides=${tidesPid}`);
+  await typeInto(page, dock, 'echo back-$((6*7)) tides=$$');
+  await expect.poll(() => screenText(dock)).toContain(`back-42tides=${tidesPid}`);
   expect(watchdogsOf(proc.pid!)).toEqual([]);
 
   // Saved, the page lets its window close: this quit goes through, within its bound, and no CLI or shell outlives the app.
@@ -213,7 +226,7 @@ test('a quit called off by unsaved edits stops nothing and arms nothing; the nex
   await expect(readme).not.toHaveAttribute('data-dirty', 'true');
   const clis = cliPids();
   expect(clis.length).toBeGreaterThan(0);
-  expect(stillRunning([shellPid, ...clis]).length).toBeGreaterThan(0);   // the session's CLI and the shell are running now
+  expect(stillRunning([shellPid, tidesPid, ...clis]).length).toBeGreaterThan(0);   // the session's CLI and the shells are running now
   // A Dock click while the services stop opens no window (it would show them gone).
   const marks = path.join(w.root, 'stopping-marks.log');
   await app.evaluate(({ app: electronApp, BrowserWindow }, file) => {
@@ -232,7 +245,7 @@ test('a quit called off by unsaved edits stops nothing and arms nothing; the nex
   expect(proc.exitCode).toBe(0);
   expect(proc.signalCode).toBeNull();
   expect(took).toBeLessThan(15_000);   // QUIT_TIMEOUT_MS bounds the stop; nothing here should come near it
-  await expect.poll(() => stillRunning([shellPid, ...clis]), { timeout: 5_000 }).toEqual([]);
+  await expect.poll(() => stillRunning([shellPid, tidesPid, ...clis]), { timeout: 5_000 }).toEqual([]);
   await expect.poll(() => watchdogsOf(proc.pid!), { timeout: 2_000 }).toEqual([]);
   await expect.poll(() => groupOf(proc.pid!), { timeout: 2_000 }).toEqual([]);
 });
