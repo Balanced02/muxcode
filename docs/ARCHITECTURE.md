@@ -11007,3 +11007,51 @@ Inbox's card away from popped sessions.
   clean; on a fresh build, journey 28 5 of 5, never seeing MuxCode frontmost. Only the journey and the docs changed. Not run:
   `tests/live`, `npm run test:helper` and `npm run helper:probe` (no helper code changed; the dev helper holds Accessibility, so a
   `--negative` probe would skip its input half), `npm run dist`. Nothing installed, nothing pushed.
+
+### 9.66 Session windows after the merge: the final verification
+
+The branch at 56b0642 (the merge of `main` at b2a1fac, §9.63, and its two reviews' fixes, §9.64 and §9.65) was checked on one tree. The
+verification changed no code. Two cases failed once each, and both passed alone; both are `main`'s, untouched here, and both stay open.
+
+- **Results (2026-10-01).** `npm run typecheck` passed. `packages/protocol` passed 283 of 283 (18 files), `apps/mobile` 431 of 431 (33
+  files), and `npm run check:privacy` was clean. `npm run test:helper` ran 215 tests with no failure. `npm run helper:dev` built and
+  signed the dev helper (Developer ID, hardened runtime on the helper and on peercheck). `npm run helper:probe -- --negative` answered
+  ready: the helper was its own responsible process, its parent was launchd, no `CLAUDE*`/`ANTHROPIC_*` name reached its env, peercheck
+  saw the same team and the runtime, a stranger was refused and a direct spawn was refused. The probe skipped its input half, because
+  the dev helper holds Accessibility.
+- **Desktop: 5,149 of 5,150** (363 files, 4 workers). The failure was the installed-Chrome case `interactive.test.ts` C2–C4, on
+  Chrome 154.0.8037.92. In its last step, another CDP session sets 900 × 600 and detaches while the tab is watched. Within its 3 s, the
+  case saw 1280 × 813 where it expects the surface's 1000 × 700. The case failed again with its file run alone. It then passed six times
+  in a row: twice with its file alone, three times alone, and once with `main`'s `AgentBrowser.ts` swapped in. That rules out this
+  branch's two-line change there (`unwatch`'s `keepSurfaces`, `pickFiles`' `conversationId`) and leaves the case's timing.
+- **E2E: 164 of 165** in one full run on a fresh build. The failure was journey 22's second case (the overlays shown for real), which
+  counted 9 samples in which the app under test was frontmost. The macOS log places them before any overlay, about 0.3 s after that
+  case's launch:
+  - AppKit's own launch activation had been refused by WindowServer while the app had no window ("presents 0 windows … Denying the
+    request").
+  - It was then carried out on the app's own connection (`DoDeferredOrdering`) as its first window came on screen, shown inactive.
+  - The owner's app took the front back 0.9 s later.
+
+  The run launched the app 50 times. Each of those launches was refused that way, and only this one came to the front later. Journey 22
+  then passed alone, 3 of 3, and journey 28's five cases never saw MuxCode frontmost. This is open: NEVER_ACTIVATE (`showInactive`, no
+  `focus`) covers MuxCode's own calls, not AppKit's launch activation, and a deferred one can still land.
+- **`npm run dist`** built `apps/desktop/dist/MuxCode-0.1.0-arm64.dmg`, with the release helper built. The built app was checked without
+  ever being launched:
+  - `codesign --verify --deep --strict` passed.
+  - The fuses read back as `build/fuses.cjs` expects them, both by its `checkFuses` (no problems) and by `@electron/fuses read`:
+    RunAsNode, NODE_OPTIONS and the inspect flags are off; cookie encryption, asar integrity and app.asar-only are on; the ninth fuse is
+    left on. app.asar's header matches Info.plist's `ElectronAsarIntegrity`.
+  - The helper payload, unzipped to a temp folder, verified (`--strict`, and `--deep`): identifier `app.muxcode.computer`, hardened
+    runtime, no entitlements, and a designated requirement of identifier and team, the same team as the app. Its cdhash (8310c6ae…) and
+    its 1,558,872 bytes equal the manifest's, and its version, 0.1.0, is MuxCode's.
+  - peercheck verified with the runtime, and there is no app beside it.
+  - The embedded CLI (package 0.3.284) is byte for byte the pinned binary (`cmp`; 226,563,088 bytes; its SHA-256 is the SDK manifest's
+    darwin-arm64 checksum). Run only with `--version`, under `env -i` with a scratch `HOME` and a scratch `CLAUDE_CONFIG_DIR`, it printed
+    `2.1.284 (Claude Code)`.
+- **Screenshots.** Journey 28's twelve pictures (01–06, dark and light) were retaken into the gitignored `designs/exports/popout/build/
+  shots/`, and its two single pictures into `p7/e2e-*`. The gallery now lists every PNG in `shots/`. Every picture was looked at, the
+  older 07–10 included. Nothing is clipped or overlapping, so nothing was fixed. The new pictures are 1×, from the run's display.
+  06's dark picture shows the main window's sidebar row reading "Running" next to the Inbox's "Needs you · permission". The row reads
+  `summaries.changed`, which is throttled (`SUMMARIES_DEBOUNCE_MS`), while the Inbox reads `session.state`. The light picture, taken a
+  moment later, reads "Awaiting you". The 2026-09-30 dark picture read "Running" too.
+- Not run: `tests/live`. Nothing installed, nothing pushed.
