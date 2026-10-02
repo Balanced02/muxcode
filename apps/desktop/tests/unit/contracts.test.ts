@@ -1288,7 +1288,8 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
     expectTypeOf<typeof SharedBrowser.browserActionLabel>().toEqualTypeOf<(tool: string) => string>();
     expectTypeOf<typeof SharedBrowser.cleanProfileName>().toEqualTypeOf<(name: unknown) => string>();
     expectTypeOf<typeof SharedBrowser.siteOf>().toEqualTypeOf<(url: unknown) => string | undefined>();
-    expectTypeOf<typeof Chrome.agentChromeArgs>().toEqualTypeOf<(profileDir: string, o: { headless: boolean; mockKeychain?: boolean; deviceScale?: number }) => string[]>();
+    expectTypeOf<typeof Chrome.agentChromeArgs>().toEqualTypeOf<(profileDir: string, o: { headless: boolean; mockKeychain?: boolean; deviceScale?: number; version?: string }) => string[]>();
+    expectTypeOf<typeof Chrome.chromeUserAgent>().toEqualTypeOf<(version: string | undefined) => string | undefined>();
     expectTypeOf<typeof Keys.cdpKeyParams>().parameters.toEqualTypeOf<[Extract<SharedBrowser.BrowserInputEvent, { kind: 'key' }>, ({ mac?: boolean } | undefined)?]>();
     expectTypeOf<typeof Keys.macCommandsFor>().toEqualTypeOf<(commandCode: string, modifiers: number) => string[]>();
     // the in-process MCP server a session's process talks to over mcp_message (TF 5.14)
@@ -1601,7 +1602,7 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/browser/BrowserProfiles'), ['BrowserProfiles'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/AgentBrowser'), ['AgentBrowser', 'BrowserSession'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/browserTools'), ['browserToolList', 'browserToolSite', 'runBrowserTool'])).toEqual([]);
-    expect(fnNames(await import('../../src/main/browser/chrome'), ['findChrome', 'agentChromeArgs', 'signInChromeArgs', 'profileInUse'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/chrome'), ['findChrome', 'agentChromeArgs', 'chromeUserAgent', 'signInChromeArgs', 'profileInUse'])).toEqual([]);
     // §5.19a the in-app browser (TF 5.14)
     expect(fnNames(await import('../../src/main/browser/BrowserSession'), ['BrowserSession', 'openBackgroundPage', 'targetIdOf'])).toEqual([]);
     expect(fnNames(await import('../../src/main/browser/TabDriver'), ['TabDriver', 'jpegSize', 'buttonFromButtons'])).toEqual([]);

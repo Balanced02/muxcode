@@ -271,7 +271,7 @@ export class AgentBrowser extends EventEmitter {
       current.deviceScale = deviceScale;
       const context = await (this.o.launch ?? defaultLaunch)({
         executablePath: chrome.executablePath, profileDir: dir, headless, env: this.o.env(),
-        args: agentChromeArgs(dir, { headless, mockKeychain: this.o.mockKeychain, deviceScale }),
+        args: agentChromeArgs(dir, { headless, mockKeychain: this.o.mockKeychain, deviceScale, version: chrome.version }),
       });
       context.on('close', () => {
         if (current.context === context) current.context = undefined;

@@ -4936,7 +4936,8 @@ export function navigatedMidCall(url: string): string;
   `Contents/MacOS/<CFBundleExecutable>` (a plain file name only). `tooOld` below `MIN_CHROME_MAJOR`. Looked up again at every launch
   (Chrome updates in place) and for every `browser.chrome` call. A failing lookup step counts as not found.
 - **Flags** (`agentChromeArgs`): `--user-data-dir=<dir>`, `--remote-debugging-pipe`, `--no-first-run`, `--no-default-browser-check`,
-  `--no-startup-window`, and when the profile has no window `--headless=new` + `--window-size=1280,900`. No start URL.
+  `--no-startup-window`, and when the profile has no window `--headless=new` + `--window-size=1280,900` + `--user-agent=<the windowed
+  Chrome's>` (`chromeUserAgent`, below). No start URL.
   `--no-startup-window` and the absent start page are what keep a launch from taking the owner's focus: macOS activates an app when it
   opens its first window, and a Chrome that opens none never comes forward. It costs nothing, because every tab is made in the background
   (**Tabs** below). The window size is headless-only — Chrome's headless default is 800×600, which used to leave agents reading pages
@@ -4948,6 +4949,11 @@ export function navigatedMidCall(url: string): string;
   `devicePixelRatio` 2 (as in the owner's own Chrome, with heavier `srcset` images and about four times the raster work), and every agent
   screenshot must ask for CSS pixels (**Tools** below). Never `--use-mock-keychain` / `--password-store` (a profile opened with
   another keychain mode loses its sign-ins), `--disable-extensions`, `--no-sandbox`, `--enable-automation` or a debugging port.
+  The User-Agent: a headless Chrome says `HeadlessChrome/<major>.0.0.0` where a windowed one says `Chrome/<major>.0.0.0`, and CloudFront's
+  bot rules refuse that word (figma.com/design and /board answered its "403 ERROR … Request blocked" page, TF 5.14 [E]). So a headless
+  launch passes `--user-agent` = `chromeUserAgent(version)`: Chrome's reduced macOS User-Agent with the major from Info.plist, exactly what
+  the same Chrome sends with a window. It reaches the request, `navigator.userAgent` and workers; the `sec-ch-ua` brands already name
+  Chromium and Google Chrome. Without a readable major no flag is passed. Nothing else is hidden: `navigator.webdriver` stays true.
   `signInChromeArgs` is the same folder without the pipe or `--no-startup-window` (and the URL when it is http(s)) — signing in is the one
   case that wants a window, in front. Tests only
   (`AgentBrowserOptions.mockKeychain`: services sets it when the app's home is not the real account's home, or
@@ -11055,3 +11061,20 @@ verification changed no code. Two cases failed once each, and both passed alone;
   `summaries.changed`, which is throttled (`SUMMARIES_DEBOUNCE_MS`), while the Inbox reads `session.state`. The light picture, taken a
   moment later, reads "Awaiting you". The 2026-09-30 dark picture read "Running" too.
 - Not run: `tests/live`. Nothing installed, nothing pushed.
+
+### 9.67 The agent browser says Chrome, not HeadlessChrome (2026-10-02)
+
+The owner found sites refusing the agent browser: figma.com/design showed CloudFront's "403 ERROR · The request could not be satisfied ·
+Request blocked". Measured on Chrome 154.0.8037.92 with throwaway headless profiles and MuxCode's own launch flags (TF 5.14): every launch
+as it was got CloudFront's block on /design and /board, and every launch with the windowed Chrome's User-Agent got Figma's own page,
+4 of 4 each. The User-Agent was the only difference: the `sec-ch-ua` brands already said Chromium and Google Chrome, and
+`navigator.webdriver` is true either way.
+
+- `chromeUserAgent(version)` (chrome.ts) builds Chrome's reduced macOS User-Agent from Info.plist's major; `agentChromeArgs` passes it as
+  `--user-agent` to a headless launch only (`AgentBrowser` hands it `chrome.version`). A visible window, or a version without a readable
+  major, passes none. Its one cost: `getHighEntropyValues`' `fullVersionList` comes back empty.
+- `navigator.webdriver` stays true on purpose: a browser an agent drives says so; only the word that named the missing window changed.
+- Tests: chrome.test.ts (the flags with and without a version, a window, and malformed versions; the reduced string), the contracts pin,
+  and an installed-Chrome case in interactive.test.ts that reads the request header, `navigator.userAgent` and a worker's
+  `navigator.userAgent` (none says Headless; each names the major) and `navigator.webdriver` (true). Removing the flag fails both files.
+

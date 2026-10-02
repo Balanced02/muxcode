@@ -2208,12 +2208,21 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
   prompting, and cookies persist [E].
 - **MuxCode** (ARCHITECTURE §5.19): profiles in `<userData>/browser-profiles/<id>` (0700); flags `--user-data-dir`, `--remote-debugging-pipe`,
   `--no-first-run`, `--no-default-browser-check` (`--headless=new` without a window, plus `--force-device-scale-factor=2` on a Retina Mac:
-  the in-app browser block below), never `--use-mock-keychain`, `--password-store`,
+  the in-app browser block below, and `--user-agent` = the windowed Chrome's: **HeadlessChrome and CloudFront** below), never `--use-mock-keychain`, `--password-store`,
   `--disable-extensions`, `--no-sandbox` or `--enable-automation`; the `SingletonLock` check before a launch; "Sign in…" opens the profile
   without the pipe and "Done signing in" quits it. Each session declares `muxcode-browser` with a manifest and a 120 s tool timeout in every
   `initialize`, answers its `mcp_message`s in main, answers every browser `can_use_tool` itself (never the CLI's "Always allow"), asks once
   per top-level site, checks the site again when the call runs (by `claudecode/toolUseId`), refuses page tools on non-web pages, asks for
   every upload (files inside the project only), and marks only non-mutating tools read-only.
+- **HeadlessChrome and CloudFront** (measured 2026-10-02, Chrome 154.0.8037.92, throwaway headless profiles with MuxCode's flags, no
+  sign-in) [E]. A headless Chrome's User-Agent is `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)
+  HeadlessChrome/154.0.0.0 Safari/537.36` in the request, in `navigator.userAgent` and in workers; its `sec-ch-ua` names "Chromium",
+  "Google Chrome" and a GREASE brand, never HeadlessChrome; `navigator.webdriver` is true. figma.com/design/… and /board/… answered
+  CloudFront's own "403 ERROR · The request could not be satisfied · Request blocked" (server CloudFront) to 4 launches of 4, and Figma's
+  app page to 4 of 4 launched with `--user-agent` set to the same string with `Chrome/` for `HeadlessChrome/` (/proto, /login and
+  /files answered alike either way; curl with either string got Figma's page, so the rule weighs more than the header). The flag reaches
+  the header, the page and workers; with it, `getHighEntropyValues(['fullVersionList'])` returns no `fullVersionList`. MuxCode passes it
+  to headless launches (ARCHITECTURE §5.19, §9.67).
 - **Open questions (live only).** Whether Google and other sign-ins accept a profile signed in without the pipe and then used over it; whether
   links clicked in other apps go to MuxCode's Chrome when the user's Chrome isn't running; whether a hostname change fools the lock check.
 

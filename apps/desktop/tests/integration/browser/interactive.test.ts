@@ -113,6 +113,7 @@ beforeAll(async () => {
     else if (url === '/moorings') res.end('<!doctype html><title>Moorings</title><h1>Moorings</h1>');
     else if (url === '/tides') res.end('<!doctype html><title>Tides</title><h1>Tides</h1>');
     else if (url === '/slow') setTimeout(() => res.end('<!doctype html><title>Slow</title><h1>Slow</h1>'), 3_000);
+    else if (url === '/ua') { uaSeen.push(String(req.headers['user-agent'] ?? '')); res.end('<!doctype html><title>Agent</title><h1>Agent</h1>'); }
     else res.end(DESK);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -229,6 +230,7 @@ const typeText = (r: Rig, text: string) => {
   }
 };
 
+const uaSeen: string[] = [];
 const skip = process.env.MUXCODE_SKIP_CHROME === '1';
 
 describe.skipIf(skip)('the in-app browser on the installed Chrome (headless, display scale 2)', () => {
@@ -1024,6 +1026,32 @@ describe.skipIf(skip)('the in-app browser on the installed Chrome (headless, dis
       await r.dispose();
     }
   }, 180_000);
+
+  it('says Chrome, never HeadlessChrome, in the request, the page and a worker: CloudFront refuses the headless word (TF 5.14)', async (ctx) => {
+    if (!chrome.found || chrome.tooOld) ctx.skip();
+    const r = await rig('Harbor agent');
+    try {
+      const session = r.browser.session(r.conv, r.lastView().profileId!);
+      uaSeen.length = 0;
+      await runBrowserTool(session, 'navigate', { url: `${base}/ua` });
+      await r.browser.watch(r.conv);
+      const page = r.page();
+      const fromPage = await page.evaluate('navigator.userAgent') as string;
+      const fromWorker = await page.evaluate(`new Promise((done) => {
+        const w = new Worker(URL.createObjectURL(new Blob(['postMessage(navigator.userAgent)'], { type: 'text/javascript' })));
+        w.onmessage = (e) => done(e.data);
+      })`) as string;
+      const major = Number.parseInt(chrome.version ?? '', 10);
+      for (const ua of [uaSeen[0] ?? '', fromPage, fromWorker]) {
+        expect(ua).not.toMatch(/headless/i);
+        expect(ua).toContain(` Chrome/${major}.0.0.0 `);
+      }
+      // Nothing else about the agent is hidden: a browser an agent drives still says so.
+      expect(await page.evaluate('navigator.webdriver')).toBe(true);
+    } finally {
+      await r.dispose();
+    }
+  }, 120_000);
 
   it('a certificate error is "broken" with its https address, never the lock; plain http carries no lock (M3, self-signed local server)', async (ctx) => {
     if (!chrome.found || chrome.tooOld || !httpsBase) ctx.skip();

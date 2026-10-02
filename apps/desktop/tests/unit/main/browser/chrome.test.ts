@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MIN_CHROME_MAJOR } from '@shared/browser';
-import { agentChromeArgs, CHROME_BUNDLE_ID, findChrome, profileInUse, signInChromeArgs } from '../../../../src/main/browser/chrome';
+import { agentChromeArgs, CHROME_BUNDLE_ID, chromeUserAgent, findChrome, profileInUse, signInChromeArgs } from '../../../../src/main/browser/chrome';
 import { makeTempDir } from '../../../fixtures/home.mjs';
 
 const HOME = '/Users/alex';
@@ -236,6 +236,25 @@ describe('agentChromeArgs', () => {
     for (const o of [{ headless: true, deviceScale: 1 }, { headless: true }, { headless: false, deviceScale: 2 }, { headless: true, deviceScale: 1.4 }]) {
       expect(agentChromeArgs(DIR, o).some((a) => a.startsWith('--force-device-scale-factor')), JSON.stringify(o)).toBe(false);
     }
+  });
+
+  it('gives a headless Chrome the User-Agent its windowed self sends (CloudFront refuses HeadlessChrome, TF 5.14); a window passes none', () => {
+    const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36';
+    expect(agentChromeArgs(DIR, { headless: true, deviceScale: 2, version: '154.0.8037.92' })).toEqual([
+      `--user-data-dir=${DIR}`, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', '--no-startup-window',
+      '--headless=new', '--window-size=1280,900', '--force-device-scale-factor=2', `--user-agent=${ua}`,
+    ]);
+    expect(agentChromeArgs(DIR, { headless: false, version: '154.0.8037.92' }).some((a) => a.startsWith('--user-agent'))).toBe(false);
+    for (const version of [undefined, '', 'beta', '.1', '0.1']) {
+      expect(agentChromeArgs(DIR, { headless: true, version }).some((a) => a.startsWith('--user-agent')), String(version)).toBe(false);
+    }
+  });
+
+  it('builds the reduced User-Agent from the major version alone, never the word Headless', () => {
+    expect(chromeUserAgent('154.0.8037.92')).toBe('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36');
+    expect(chromeUserAgent('155')).toContain(' Chrome/155.0.0.0 ');
+    expect(chromeUserAgent('154.0.8037.92')).not.toMatch(/headless/i);
+    for (const v of [undefined, '', 'Chrome 154', 'x154', '0']) expect(chromeUserAgent(v), String(v)).toBeUndefined();
   });
 
   it('keeps a folder with spaces as one argument and never includes the flags that change keychain, extensions, sandbox or automation', () => {

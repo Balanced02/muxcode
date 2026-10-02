@@ -96,7 +96,8 @@ const HEADLESS_WINDOW = '--window-size=1280,900';
  * first window, so a Chrome that opens none never comes forward. It costs nothing — `AgentBrowser` creates every tab itself, in the
  * background (§5.19). Playwright only tolerates a context with no pages because `ignoreDefaultArgs` keeps it from waiting for one.
  */
-export function agentChromeArgs(profileDir: string, o: { headless: boolean; mockKeychain?: boolean; deviceScale?: number }): string[] {
+export function agentChromeArgs(profileDir: string, o: { headless: boolean; mockKeychain?: boolean; deviceScale?: number; version?: string }): string[] {
+  const ua = o.headless ? chromeUserAgent(o.version) : undefined;
   return [
     `--user-data-dir=${profileDir}`,
     '--remote-debugging-pipe',
@@ -105,8 +106,24 @@ export function agentChromeArgs(profileDir: string, o: { headless: boolean; mock
     '--no-startup-window',
     ...(o.headless ? ['--headless=new', HEADLESS_WINDOW] : []),
     ...(o.headless ? deviceScaleArg(o.deviceScale) : []),
+    ...(ua ? [`--user-agent=${ua}`] : []),
     ...mockKeychainArg(o.mockKeychain),
   ];
+}
+
+/**
+ * The User-Agent this Chrome sends with a window, for the same Chrome without one. A headless Chrome says `HeadlessChrome/154.0.0.0` where
+ * the windowed one says `Chrome/154.0.0.0`, and CloudFront's bot rules refuse that word: figma.com/design and /board answered its "403
+ * ERROR … Request blocked" page to every headless launch and Figma's own page to every launch with this flag (TF 5.14 [E], Chrome 154).
+ * The rest already matches a windowed Chrome: the sec-ch-ua brands name Chromium and Google Chrome, never HeadlessChrome. The flag reaches
+ * the request header, navigator.userAgent and workers alike; its cost is that getHighEntropyValues' fullVersionList comes back empty.
+ * Chrome reduces its User-Agent to the major version and a frozen macOS token, so the major from Info.plist is all it takes. Nothing else
+ * of the agent is hidden: navigator.webdriver stays true, as it should for a browser an agent drives.
+ */
+export function chromeUserAgent(version: string | undefined): string | undefined {
+  const major = version && /^\d+(\.|$)/.test(version) ? Number.parseInt(version, 10) : Number.NaN;
+  if (!Number.isFinite(major) || major <= 0) return undefined;
+  return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Safari/537.36`;
 }
 
 /**
