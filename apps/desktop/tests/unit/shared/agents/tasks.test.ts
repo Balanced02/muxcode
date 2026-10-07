@@ -1,7 +1,8 @@
 // The task facts every Agents view shares (@shared/agents/tasks: the desktop's list, Graph and Office, and the phone's wall): which
-// statuses are live, how long a task has run, which tasks the app may stop, and why one stopped. Pure; `now` is passed in.
+// statuses are live, how long a task has run, which tasks the app may stop (one, or all at once), and why one stopped. Pure; `now` is
+// passed in.
 import { describe, expect, it } from 'vitest';
-import { canStopTask, elapsedMs, isTaskLive, stopReasonText } from '@shared/agents/tasks';
+import { canStopTask, elapsedMs, isTaskLive, stopAllTasks, stopReasonText } from '@shared/agents/tasks';
 import type { BackgroundTask } from '@shared/transcript/background';
 
 const NOW = 1_800_000_000_000;
@@ -27,6 +28,23 @@ describe('agent task facts', () => {
     expect(canStopTask(task({ status: 'completed' }))).toBe(false);
     expect(canStopTask(task({ source: 'disk' }))).toBe(false);
     expect(canStopTask(task({ source: 'transcript' }))).toBe(false);
+  });
+
+  it('Stop all takes every backgrounded task the app can stop, never the running turn\'s own foreground work (TF 5.8)', () => {
+    const tasks = [
+      task({ id: 'ag' }),
+      task({ id: 'wf', kind: 'workflow' }),
+      task({ id: 'b00000001', kind: 'shell' }),
+      task({ id: 'fg', background: false }),            // the turn's own Bash or sub-agent: the turn's, which goes on
+      task({ id: 'done', status: 'completed' }),
+      task({ id: 'disk', source: 'disk' }),
+      task({ id: 'amb', ambient: true }),
+      task({ id: 'q', status: 'queued' }),
+    ];
+    expect(stopAllTasks(tasks).map((t) => t.id)).toEqual(['ag', 'wf', 'b00000001', 'q']);
+    // A task from a Mac that sent no `background` flag is treated as backgrounded, as the header always did.
+    expect(stopAllTasks([{ ...task({ id: 'nf' }), background: undefined as unknown as boolean }]).map((t) => t.id)).toEqual(['nf']);
+    expect(stopAllTasks([])).toEqual([]);
   });
 
   it('elapsed of a resumed task counts from its run, never from the CLI duration that spans every run (TF 5.8)', () => {

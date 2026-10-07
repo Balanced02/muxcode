@@ -96,10 +96,10 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     inbox/digest.ts           latestAssistantText, digestTools: what Claude last said and "In this session" (pure) (§6)
     agents/viewModel.ts       the Agents views' one view model: buildAgentsView, scopes, nodes, lines, screens (pure) (§6)
     agents/identity.ts        AGENT_COLORS, agentColor, slotColorIndex, standaloneColorIndexes, glowColor (pure) (§6)
-    agents/tasks.ts           isTaskLive, elapsedMs, canStopTask (pure) (§6)
+    agents/tasks.ts           isTaskLive, elapsedMs, canStopTask, stopAllTasks (pure) (§6)
 apps/mobile/                  the Expo phone app (docs/REMOTE.md §7): src/session (the store over the connection, agentWatches.ts),
                               src/approvals, src/inbox (the Inbox deck over @shared/inbox/model), src/agents (the Agents wall over
-                              @shared/agents/viewModel), src/composer, src/auth, src/remote, src/state, src/theme
+                              @shared/agents/viewModel, and its Stops: stop.ts), src/composer, src/auth, src/remote, src/state, src/theme
 packages/protocol/            @muxcode/protocol — the remote-control wire contract, reached through the `@protocol` alias
   src/                        pure TS, no node/electron/react-native (asserted by a test): frames, ArgsOf/ResultOf, REMOTE_POLICY,
                               the argument guards, the event pipeline, the client proxy. Module list: docs/REMOTE.md §7
@@ -2971,7 +2971,7 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     servers' params, also when there are none; never `rapidFollowupPreempt`): without it the CLI's interrupt sweeps every background agent
     and workflow, even at idle (TF 5.8). `interrupt` does nothing when no turn runs (Session › Interrupt and the palette's Stop / Interrupt
     are greyed then, §5.10, §6). A background task is stopped on its own with `stopBackgroundTask` (the Agents view's Stop, and its Stop
-    all once per task).
+    all once per task; the phone's wall, REMOTE.md §7.1, the same).
 - **Slash commands (TF 5.6).** `spawnProcess` maps the `initialize` response's `commands` (`commandsFromList`) into `live.commands`, and a
   `system/commands_changed` frame replaces it; the list stays after the process exits. `slashCommands(id)` returns a copy of the first known of:
   `live.commands` while the process runs; `o.projectCommands(account, conv.cwd)` (services: `ProjectCommands.list`, §5.5 — the project's
@@ -3146,8 +3146,13 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   stopped from the CLI with `/tasks`). It is the owner's one way to stop background work while the session goes on: every `initialize`
   declares `perTaskStopAffordance`, so the composer's Stop, Esc, the palette, the Session menu and the Inbox's Interrupt stop the turn alone
   (TF 5.8). The Agents view has a Stop per agent and per workflow and **Stop all** (§6), which calls it once per stoppable task — the
-  terminal's Ctrl+X Ctrl+K. `stopBackgroundAgents(id)` does the same for the running agents and workflows alone, for computer control's
-  emergency Stop (§5.21).
+  terminal's Ctrl+X Ctrl+K (`@shared/agents/tasks` `stopAllTasks`: backgrounded, live chat tasks only). **A paired phone** reaches it
+  too, `allow` at no capability like `interrupt` (REMOTE.md §3.3): its Agents wall stops a standalone agent from the agent's monitor or
+  a long press on its tile, a workflow as a whole from its lead or the wall's sheet, and Stop all from that sheet by the same
+  `stopAllTasks` — its calls sent together as the header's are — each stop held rather than tapped, a refusal said on the sheet it came
+  from, and nothing optimistic: the tile reads Stopped when the next `session.background` says so (apps/mobile/src/agents/stop.ts,
+  REMOTE.md §7.1).
+  `stopBackgroundAgents(id)` does the same for the running agents and workflows alone, for computer control's emergency Stop (§5.21).
 - **taskOutput(conversationId, taskId): Promise<TaskOutputResult>** (`@shared/agents/taskOutput`) — the tail of one background shell's
   output for the List's Output block (§6), through the `get_task_output` control request (CLI 2.1.292+, TF 5.8): at most the last 8 KiB,
   escape codes raw, readable after the command ended. `{ ok: true, output, totalBytes, truncated, at }` or `{ ok: false, reason }`, never a
@@ -7612,14 +7617,14 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     component state (the folds and seating start over with the scope).
 
   The view model and the identity colours are `packages/shared` (`@shared/agents/viewModel`, `@shared/agents/identity`, and
-  `@shared/agents/tasks` for `isTaskLive` / `elapsedMs` / `canStopTask`), because the phone's Agents wall draws the same nodes
-  (docs/REMOTE.md §7). The renderer imports them from there; the table keeps their old short names.
+  `@shared/agents/tasks` for `isTaskLive` / `elapsedMs` / `canStopTask` / `stopAllTasks`), because the phone's Agents wall draws the
+  same nodes and stops the same tasks (docs/REMOTE.md §7). The renderer imports them from there; the table keeps their old short names.
 
   | Module (`components/session/agents/…`, or `@shared/agents/…` where marked) | Role · props |
   |---|---|
   | `agentsViewModel.ts` → `@shared/agents/viewModel` | Pure: no React, no api, no three. `buildAgentsView({ tasks, activity?, now, scopeKey?, shownKey? }) → { empty, scopes: ScopeOption[], scope: AgentsScope \| null, other: { total, running } }` (`other`: shells, monitors, remote — List only). `AgentsScope { key ('wf:<taskId>' \| 'agents'), kind, title, subtitle?, task?, status, live, lead: LeadModel, columns: PhaseColumn[], nodes: AgentNode[] (display order), byKey, connectors: Connector[], timeline: TimelineModel, counts: StateCounts, stopTaskId? (one Stop per workflow), readOnlyHint? ('/tasks') }`. `AgentNode`: key `<workflowId>#<slot>` (the CLI's slot rule, TF 5.8: a retry keeps its card, colour and desk) or the task id; a standalone agent's `effort?` (only when its Agent call asked for one), `parentKey?`/`parentName?` (the agent that started it, only when that agent is in the view — an id the view cannot find is no parent, TF 5.8) and `runs?` (> 1: resumed; `timing.startedAt` stays the first start and `counters.elapsedMs` is the run's, `@shared/agents/tasks` `elapsedMs`); `state` (13 `NodeState`s), `tone`, `stateLabel`, `toolKind?`, `live`, `activity?`, `counters` (tool calls from the task, never `recent.length`), `timing`, `test?` (only `activity.testSummary`), `line: ActivityLine`, `screen: ScreenModel` (17 kinds: `web` { url, domain, secure, prompt?, result?, status?, redirect?, snapshot?, callStatus, at } and `websearch` { query, allowedDomains?, blockedDomains?, results, count?, callStatus, at } besides the others; `read` also carries `content?` and `running?`, `search` `mode?` and `running?`, `halted` `stopReason?` for a stopped node whose task said why — the phone's wall words it, `stopReasonText`), `stoppable` (standalone live chat agents only), `rev` (changes whenever anything a card or desk shows changes, bar the ticking clock — including a web call's snapshot state and src, a read's content, a search's lines; views memoise on it). **Linger:** while an agent is thinking right after a web, websearch, read or search call that ended (ok or error, not denied), its screen stays that call — so "What Claude found", the results and the file's lines are seen at all — while its activity line reads Thinking; after an edit, a command or a denial it is the thinking screen as before. The task side decides failure and endings; the §5.8e fold only colours a node the task still calls live. No field exists for steps, slots, handoffs, reviewer notes, context use or a cursor. Also `countStates`, `stateCountItems(counts)` (the header bar's and the Office strip's counts, one function), `announce`, `resolveAgentsView`, `hasDrawableAgents`, `stateLabel` / `stateTone`, `toolKindOf`, `lineText`, `testText`, `formatAgentTokens`, `formatMSS`, `agoText`, `shownAgentType`, `NOTHING_TO_DRAW` |
   | `agentIdentity.ts` → `@shared/agents/identity` | Pure. `AGENT_COLORS` (`BROWSER_PROFILE_COLORS` without #D97757: six), `agentColor(i)`, `slotColorIndex(slot)`, `standaloneColorIndexes(tasks)` (start-time rank, then id), `glowColor(hex)` (35% toward white) |
-  | `AgentsHeaderBar.tsx` | `{ model: AgentsViewModel; tasks; resolved: ResolvedAgentsView; onViewChange(view); onScopeChange(key); onStopWorkflow(taskId): Promise<void> }` (`onStopWorkflow` stops one task: the workflow's Stop, and **Stop all** once per task); measures itself for DESIGN §6.1's breakpoints. **Stop all** (`data-testid="agents-stop-all"`, danger sm, rightmost) shows while two or more tasks can be stopped (`canStopTask`, not ambient, backgrounded: a `background: false` task is the running turn's own foreground Bash or sub-agent, TF 5.8, the rule `backgroundCounts` and `stopBackgroundAgents` use), in every view, and behind "Stop all background work?" (`ConfirmDialog`, the workflow Stop's pattern) calls `onStopWorkflow` for each; the dialog stays mounted while open, so a task ending under it neither pulls it away nor leaves it to reopen by itself, and the workflow Stop's dialog closes with its Stop; with it the stats give way 70 px sooner. The composer's Stop stops the turn only (TF 5.8), so this is the owner's one-click way to end the background work too |
+  | `AgentsHeaderBar.tsx` | `{ model: AgentsViewModel; tasks; resolved: ResolvedAgentsView; onViewChange(view); onScopeChange(key); onStopWorkflow(taskId): Promise<void> }` (`onStopWorkflow` stops one task: the workflow's Stop, and **Stop all** once per task); measures itself for DESIGN §6.1's breakpoints. **Stop all** (`data-testid="agents-stop-all"`, danger sm, rightmost) shows while two or more tasks can be stopped (`stopAllTasks`: `canStopTask`, not ambient, backgrounded — a `background: false` task is the running turn's own foreground Bash or sub-agent, TF 5.8, the rule `backgroundCounts` and `stopBackgroundAgents` use; the phone's wall runs the same filter), in every view, and behind "Stop all background work?" (`ConfirmDialog`, the workflow Stop's pattern) calls `onStopWorkflow` for each; the dialog stays mounted while open, so a task ending under it neither pulls it away nor leaves it to reopen by itself, and the workflow Stop's dialog closes with its Stop; with it the stats give way 70 px sooner. The composer's Stop stops the turn only (TF 5.8), so this is the owner's one-click way to end the background work too |
   | `AgentsList.tsx` | `{ conversationId; tasks; now; onStop(taskId) }`: `AgentRow` (`{ conversationId; task; now; parentTitle?; onOpenTranscript; onStop }`: the meta adds `<level> effort` and "from <parent title>" — `agentMetaParts(task, now, parentTitle?)`, the parent only when it is in the list — and a stopped task's reason line, `stopReasonText(task.stopReason)`; a chat session's `local_bash` row, `hasTaskOutput(task)`, is a toggle that expands in place to its Output block), `WorkflowRow` and its own `AgentTranscriptDrawer`, as before (running rows now `primary`). A workflow's agent rows draw DESIGN §6.1's marks in one 11 px slot (`data-mark` = the state, or `cached`): running the `primary` spinner, else `agentsModel.agentDotClass(a)` — queued a hollow `border-[1.5px] border-text-3` ring, done `bg-success`, error `bg-error`, and `undefined` for a cached agent (`isCachedAgent(a)`: done and `cached`), which shows no dot but a `text-3` "cached" tag after its name (`data-testid="workflow-agent-cached"`) |
   | `AgentTranscriptDrawer.tsx`, `monitor/AgentTranscriptBody.tsx` | The body `{ conversationId; target: { taskId?, agentId?, runId? }; reloadToken?; onStatus? }` (fetch, skeleton, error, `TRANSCRIPT_LIMIT` 200 and its note) was extracted from the drawer, which renders it; the Graph panel's Transcript tab renders it too |
   | `useTaskOutput.ts` | `useTaskOutput(conversationId, task, enabled) → TaskOutputView \| undefined` (`loading`, `ready { lines, dropped, truncated, totalBytes, at }` from `taskOutputLines`, `unavailable { reason }`, `failed`): `conversations.taskOutput` now and every `TASK_OUTPUT_POLL_MS` (1 000) while `enabled` (the row is expanded), the document is visible and the task is live; one read when the task turns terminal (or when a finished row is opened), then none; an `ok: false` answer settles that task for good, keeping any output already shown (`not-live` when the process exits under that last read); a read that rejects (a control timeout, the conversation gone) is followed by the next poll while the task is live, and for an ended task is tried again `TASK_OUTPUT_RETRIES` (2) times `TASK_OUTPUT_POLL_MS` apart, then reads `failed` (output already shown stays; closing and opening the row tries afresh); collapse, unmount and a conversation change stop it and drop a late answer. One read in flight |
@@ -11536,3 +11541,32 @@ to 2.1.292 and adopts what that window changed.
   `requires_user_interaction` for non-question cards; an account state for a revoked sign-in; a Bash-card background state, a deadline
   estimate and a restart affordance for time-limited commands (samples first); per-task Stop on the phone; computer control's card copy
   for its Stop.
+
+### 9.69 The phone stops background work (2026-10-08)
+
+Since §9.68 the phone's Stop, like the Mac's, stops the turn only, and the phone had no way to stop a background agent, workflow or command.
+It now stops them with the Mac's rules, through `conversations.stopBackgroundTask` (`allow` at no capability, like `interrupt`; REMOTE.md
+§3.3).
+
+- **Where** (DESIGN §6.17, REMOTE.md §7.1). A standalone agent: the Stop chip beside its state on its full-screen monitor, or a long press
+  on its tile (VoiceOver: the tile's Stop action). A workflow, as a whole: "Stop workflow" on its lead's page, a long press on the lead
+  tile, or the "…" sheet. **Stop all**: the "…" sheet, offered for two or more tasks, or for a lone background command, which the wall never
+  draws. A terminal session's live work says to stop it there, with /tasks.
+- **The same filter on both clients.** `@shared/agents/tasks` `stopAllTasks` (backgrounded live chat tasks — agents, workflows and
+  commands — never the running turn's own foreground work) now backs the Mac header's Stop all and the phone's; its calls go out together.
+- **Held, never tapped, and never optimistic.** Each stop goes through the Mac's policy (`welcome.policy` first) and a hold; no Face ID,
+  as no capability is needed. The confirmation is pinned to what it opened for and cannot be closed, or its scope switched, while the call
+  is out; the wall keeps the scope on screen (`shownKey`, as the Mac's Agents view does). A refusal stays on the sheet and says whether the
+  stop may have arrived (a timeout or a dropped link) or was refused; a partial Stop all counts both. "Stopping…" lasts until
+  `session.background` says Stopped, 10 s at most (2.1.292 answers `{}` even for an unknown id, TF 5.4).
+- **The stop reason on the monitor**: a stopped agent's full-screen monitor shows the CLI's reason ("Stopped at its background time
+  limit"), as its tile already did; MuxCode's own stop reads "Stopped".
+- New `apps/mobile/src/agents/stop.ts` (pure: targets, the Mac's confirmation words, `stopAllModel`, `runStopAll`, `createStopFlow`,
+  `createSheetStops`, `stopProblem`, `stopChipState`) and `StopControls.tsx` (the chip, the hold sheet, the hooks); the confirmation logic
+  is pure so the phone's vitest suite covers it.
+- Tests: `apps/mobile/tests/agentStop.test.ts` (26: gating, the confirm flow, the Stop all filter and offer rule, refusals, a list
+  shrinking under an in-flight Stop all, the pinned scope, the chip's announced state; undoing any one fix fails its cases); a
+  `stopAllTasks` case; a policy pin that `stopBackgroundTask` stays `allow`; and an integration/main/remote.test.ts case proving a phone's
+  stop reaches the fake CLI as exactly one `stop_task`, only that task ends, and a phone gets the Mac's refusal once no process is live.
+- Verification: typecheck clean; desktop 5,311 of 5,311, mobile 463 of 463, protocol 284 of 284; E2E journeys 18 and 24 (the Mac header's
+  shared filter) 13 of 13; `check:privacy` clean.

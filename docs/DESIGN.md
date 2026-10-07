@@ -1561,7 +1561,7 @@ full-width call to action and 44 pt in a row of them.
   account badge; the row on screen on `surface-3`. Then a 44 pt `surface` row "2 running and 2 idle sessions are on Sessions ›", and
   "Cleared on this phone today" with 44 pt rows and "newest first · 1 earlier".
 - **Agents — the wall** (a pushed screen, from the deck's footer and a 44 pt agents button in the session header). A 52 pt header (chevron,
-  "Harbor · Carer home layout pass" over the workflow's name at 17/600, a 44 pt "…" for scopes and Stop), a LIVE line (a clay dot in an 18 %
+  "Harbor · Carer home layout pass" over the workflow's name at 17/600, a 44 pt "…" for scopes, the workflow's Stop and Stop all), a LIVE line (a clay dot in an 18 %
   halo, "4m 10s so far", then the state counts), the **phase strip** (cells on `surface`, radius 9: the mono number and the uppercase title,
   18 pt agent marks, a 2 pt bar per agent in its tone, "1 of 1 done"), then **tiles** two across with 8 between: radius 11, the agent's circle
   mark (its identity colour at 16 % under 60 %, a success tick once done) and its state pill, the name at 12/600 on two lines, a 68 pt
@@ -1569,10 +1569,27 @@ full-width call to action and 44 pt in a row of them.
   "running 0:12" in `primary-text`, a read's path, range and a bar in the agent's colour; a stopped agent the CLI said why of reads the
   reason, "Stopped at its background time limit" or "Stopped when its process restarted", as the Mac's List does), then one mono line of
   activity and one of counts. A live tile is ringed in `primary` at 45 %; the lead's request in `warning-border`; a queued agent is a ghost — 62 % opacity and a
-  dashed ring in its colour. **The monitor full screen**: the header with a 32 pt mark, the pill, LIVE and a mono meta line, a two-segment
-  control (Live monitor | Transcript) on `surface-2`, the monitor in a `terminal` frame (a 34 pt path bar with LIVE, the hunk at 11.5/18 with
-  30 pt gutters, a 32 pt foot "Edit · +5 −1" and "writing…"), Activity rows of 32 (the tool name in an 80 pt column, an MCP name ending in "…") and Details rows of 30; page dots and "3 of 6 · swipe for
-  Update the booking copy" at the foot. Agent marks are circles so an agent never reads as an account, which is a square.
+  dashed ring in its colour. A tile that can be stopped (a standalone live agent; the lead's, for its workflow) draws no control — a wall
+  of red would be read instead of the monitors — and a long press, or VoiceOver's Stop action, opens the confirmation. **The monitor full
+  screen**: the header with a 32 pt mark, the pill, LIVE, a mono meta line and, at the row's end, the **Stop** chip (26 pt, `surface-2`
+  under a `border` hairline, radius 6, a 12 pt stop glyph and "Stop" at 12/600 in `error-text`, its target 44 pt; "Stop workflow" on the
+  lead's page; dimmed while the phone may not stop it, and still opening the sheet that says why; "Stopping…" until the stream says
+  Stopped), a two-segment control (Live monitor | Transcript) on `surface-2`, the monitor in a `terminal` frame (a 34 pt path bar with
+  LIVE, the hunk at 11.5/18 with 30 pt gutters, a 32 pt foot "Edit · +5 −1" and "writing…"; a stopped agent's reason, as on its tile),
+  Activity rows of 32 (the tool name in an 80 pt column, an MCP name ending in "…") and Details rows of 30; page dots and "3 of 6 · swipe
+  for Update the booking copy" at the foot. Agent marks are circles so an agent never reads as an account, which is a square.
+  **The confirmation** is a sheet with the Mac's words — "Stop agent?" and "Stopping … ends it now. Work it has already finished is kept.",
+  or "Stop workflow?" — over "Keep it running" (ghost) and a hold, "Hold to stop it" (the approvals' red-ringed hold; "Stopping…" while
+  the call is out, and the sheet stays until it answers); the Mac's sentence sits under a disabled hold, a refusal in `warning-text`. A
+  workflow's agents have no Stop of their own: the run stops as a whole. **Stop all** is in the "…" sheet under the workflow's hold: the
+  uppercase "All background work", what it stops ("Stopping ends the 2 agents, 1 workflow and 1 command running in the background in this
+  session. Finished work is kept. A turn Claude is in goes on.") and "Hold to stop all 4" — offered for two or more tasks, as on the Mac,
+  or for a background command, which the wall does not draw. The workflow's hold reads "Keep holding to stop Verify the release…" while
+  held. A call out from the sheet holds it open, its scope rows say "After your Mac answers the stop.", and a refusal sits in
+  `warning-text` under the hold that was asked; a partial Stop all keeps its section and its sentence ("Stopped 1 of 2; one was not
+  confirmed. …") after the stream drops the stopped tasks, its hold then for what still runs, or "Nothing left to stop", off. A
+  terminal's live work has no Stop: its page (under the details), and for a workflow the sheet too, read "This session runs in a
+  terminal: stop its background work there, with /tasks."
 - **Transcript.** A user turn is a `surface-2` bubble; an assistant turn is bare `transcript` text on the background, and that contrast is the column's
   whole rhythm. Rows sit a uniform 18 apart. An account handoff is a centred caption between two hairlines — a seam, not a message.
 - **The Thinking sheet is one list** — the same seven choices the Mac's effort control offers (§4), in the same order, but a **list and not a

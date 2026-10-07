@@ -1,6 +1,8 @@
 // The Agents wall's pieces (docs/REMOTE.md §7; the d2 agents sample): the phase strip, and a tile per agent — its mark and state, a
 // mini monitor of what it is doing now, and one honest line under it. Everything drawn is src/agents/wall.ts's model; these only
-// lay it out. Two across, lead first, then the agents in phase order; a queued agent is a ghost, never an empty screen.
+// lay it out. Two across, lead first, then the agents in phase order; a queued agent is a ghost, never an empty screen. A tile that
+// can be stopped (`tile.stop`) asks to on a long press, or through VoiceOver's Stop action: no control is drawn on it, because a
+// wall of red Stops would be what the owner reads instead of the monitors.
 
 import ChevronRight from 'lucide-react-native/icons/chevron-right';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
@@ -11,6 +13,7 @@ import { alpha } from '../theme/colour';
 import { useTheme } from '../theme/ThemeProvider';
 import type { ColourTokens } from '../theme/tokens';
 import { AgentMark, StatePill, TONE } from './Marks';
+import { stopChipLabel, type StopTarget } from './stop';
 import type { DiffLineView, MiniScreen, PhaseCell, WallTile } from './wall';
 
 const TEXT_TONE: Readonly<Record<string, keyof ColourTokens>> = {
@@ -71,10 +74,13 @@ export interface TileProps {
   width: number;
   onOpen(key: string): void;
   onAnswer(): void;
+  /** Opens the confirmation for `tile.stop` (src/agents/StopControls.tsx). Without it the tile offers no Stop. */
+  onStop?(target: StopTarget): void;
 }
 
-export function Tile({ tile, width, onOpen, onAnswer }: TileProps) {
+export function Tile({ tile, width, onOpen, onAnswer, onStop }: TileProps) {
   const theme = useTheme();
+  const stop = onStop && tile.stop ? tile.stop : undefined;
   const lead = tile.kind === 'lead';
   const ghost = tile.kind === 'agent' && tile.ghost;
   const border = lead && tile.needsYou
@@ -88,8 +94,18 @@ export function Tile({ tile, width, onOpen, onAnswer }: TileProps) {
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={tile.accessibilityLabel}
-      accessibilityHint="Opens its monitor full screen"
+      accessibilityHint={stop ? 'Opens its monitor full screen. A long press asks to stop it.' : 'Opens its monitor full screen'}
       onPress={() => onOpen(tile.key)}
+      {...(stop
+        ? {
+            onLongPress: () => onStop?.(stop),
+            // A custom action, so VoiceOver's double tap still opens the monitor and the Stop sits in its Actions rotor.
+            accessibilityActions: [{ name: 'stop', label: stopChipLabel(stop) }],
+            onAccessibilityAction: (e: { nativeEvent: { actionName: string } }) => {
+              if (e.nativeEvent.actionName === 'stop') onStop?.(stop);
+            },
+          }
+        : {})}
       style={({ pressed }) => [
         styles.tile,
         { width, backgroundColor: pressed ? theme.colours.surfaceHover : theme.colours.surface, opacity: ghost ? 0.62 : 1 },

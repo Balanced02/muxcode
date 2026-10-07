@@ -96,8 +96,9 @@ arbitrary code execution as the Mac's user, in the session's project folder. No 
 advice, which the UI repeats: leave `shell` and `bypass` off unless you are actively using them.
 
 **With every capability off** — the default, and the state a device is paired into — a stolen phone still reads every transcript,
-sends prompts, interrupts turns, **approves or denies ordinary permission cards** (which is arbitrary tool execution the CLI was
-already asking about), creates and archives sessions, switches accounts, and changes model, effort and permission mode. That is real
+sends prompts, interrupts turns, stops background agents, workflows and commands, **approves or denies ordinary permission cards** (which
+is arbitrary tool execution the CLI was already asking about), creates and archives sessions, switches accounts, and changes model,
+effort and permission mode. That is real
 damage and it is the price of the feature. It cannot write a file directly, commit, remove a worktree, open a terminal, enter bypass
 mode, write a permission rule into an account's profile, open a browser window, touch the clipboard, pair another device, or grant
 itself anything.
@@ -507,6 +508,16 @@ discriminate by argument:
   itself in the transcript the phone is already reading. Archived sessions refuse with `ARCHIVED_MESSAGE`, so a phone cannot start a CLI
   process for a session that appears in no list on the Mac.
 
+  **Stopping background work.** `conversations:stopBackgroundTask` is `allow` at no capability, beside `conversations:interrupt`. Since
+  every `initialize` declares `perTaskStopAffordance` (TF 5.8), the phone's composer Stop stops the turn alone, and this channel is the
+  only way a phone ends a sub-agent, a workflow or a background command: one `stop_task` for one task of a live chat session, which
+  ends work, starts nothing, writes no file and drops no record — a workflow can be resumed later, and finished work is kept. A
+  capability would put the brake behind a grant the owner has to walk to the Mac for, which is the wrong way round. What a stolen phone
+  gains is the interrupt it already had, task by task (§1.2). The handler is the Mac's own (`SessionManager.stopBackgroundTask`): it
+  refuses with no live process, so a terminal's or an external session's work is stopped there, with `/tasks`. The phone holds every
+  stop rather than tapping it (§3.4), and a background command's output stays `never` (`conversations:taskOutput`, §1.4): a phone may
+  stop a command it cannot read.
+
   **Archive, and the way back.** `conversations:archive` is `allow`, and so is its inverse `conversations:unarchive`: it clears two keys on
   a record, starts nothing, and touches nothing on disk, so it is strictly less consequential than the archive the phone already has.
   `storage:archived` is `allow` too, and for a reason that is about the phone rather than about the read: archiving hides a session from
@@ -896,8 +907,12 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           (a newer Mac's `stopReason`, `effort`, `parentTaskId`, `runs` kept only when this build can read them),
                           `wall.ts` lays `@shared/agents/viewModel` out as a phase strip and tiles of mini monitors (the lead's
                           model named as the chip names it, `leadModelName`, on its tile and its page; a stopped agent's reason,
-                          `stopReasonText`, on its screen), and
-                          `monitor.ts` is one agent full screen and the pager's caption; the RN tiles and monitor render them
+                          `stopReasonText`, on its screen and its page),
+                          `monitor.ts` is one agent full screen and the pager's caption, and `stop.ts` is what each surface may
+                          stop and how it says so (the targets, the confirmation's words, Stop all over `@shared/agents/tasks`
+                          `stopAllTasks`, `createStopFlow` — open, hold, one call — `createSheetStops` for the "…" sheet's two
+                          holds, and `stopProblem`); the RN tiles, monitor and `StopControls.tsx` (the Stop chip, the hold sheet
+                          and the hooks over the two controllers) render them
   src/session/agentWatches.ts  following a session's agents: `sub.agents` before `conversations.watchAgents`, reference-counted
                           per session, serialised so no ref is left behind, re-watched on every `welcome`, and a seed never
                           overwrites a newer event
@@ -978,8 +993,27 @@ agent in phase order, the lead first, each with a mini monitor of what it is doi
 output tail, the file and range being read (never its contents), a search and its first matches, a web fetch as words — its host and
 what was asked, then the first line of what came back (never the Mac's picture of the page) — a web search's query and result titles, the
 CLI's own progress line for an agent whose transcript has not been read yet, and a ghost for a queued one. Tap a tile for its monitor full screen
-(`app/agents/[id]/[key]`): the whole hunk, the recent calls, the details, and a Transcript tab; swipe from agent to agent. Stop is per
-workflow, as on the Mac.
+(`app/agents/[id]/[key]`): the whole hunk, the recent calls, the details, and a Transcript tab; swipe from agent to agent.
+
+**Stopping from the wall** (`src/agents/stop.ts`). The composer's Stop stops the turn alone (TF 5.8), so this is where background work
+ends, with the Mac's own rules and `conversations.stopBackgroundTask` (`allow`, §3.3): a standalone agent from the **Stop** beside its
+state on its monitor, or a long press on its tile (VoiceOver: the tile's Stop action); a workflow **as a whole** — never one agent inside
+it, as on the Mac — from **Stop workflow** beside its lead's state, a long press on the lead's tile, or the "…" sheet; and **Stop all** in
+that sheet, which stops what the Mac's header does (`stopAllTasks`: every backgrounded task of a live chat session — agents, workflows and
+commands — never the running turn's own foreground work), its calls sent together as the Mac's header sends them (the client queues past
+eight in flight and starts each deadline at once, so the sheet waits one timeout at most). It is offered for two or more tasks, as on the
+Mac, or for a background command, which the wall does not draw and so has no Stop of its own. Each is **held**, never tapped; the
+confirmation names what stops ("Stop agent?" / "Stop workflow?", the Mac's sentences) and belongs to the task it opened for, so a swipe
+under it never changes what it stops. The wall keeps the scope on screen, as the Mac's Agents view does (`shownKey`), so the sheet's
+workflow hold — which names its workflow while held — and the monitor a tile opens never move to another workflow because two live
+counts crossed. A call in flight keeps its sheet, and the "…" sheet's scope rows wait for it; a refusal stays under the hold that was
+asked, until the next press or close, in a sentence that says whether anything was sent (`stopProblem`: no live process, not connected,
+a newer Mac's policy — or a timeout or a dropped link, which may or may not have arrived, since the client fails a call already written
+to the socket as well as a queued one). A partial Stop all says how many stopped, did not, or were not confirmed, and its section stays
+on the sheet with that sentence (`createSheetStops`) even once the stream has marked the stopped ones and fewer than two are left; its
+hold is then for what still runs. Nothing is optimistic: the Stop reads "Stopping…" until the next `session.background` turns the tile
+Stopped (ten seconds at most), and a stopped agent's tile and page give the CLI's reason when it gave one. A terminal's or an external
+session's live work has no Stop, and its page — and, for a workflow, the sheet — say it is stopped there, with `/tasks`.
 
 What they cannot do, and say where it matters:
 - **No push.** The deck fills only while the app is open and on the Mac's network (§6, §9); its empty state says so.
@@ -1016,7 +1050,7 @@ Each phase is shippable on its own and each ends with something the owner can tr
 | **3** | **Pairing, and Settings › Remote.** The `remote` IPC group (all `never` remotely), the `remote.state` event, two new `ActivityKind`s, the master switch, the port setting, the address shown as the phone will use it, the QR with a live address, the two-step pairing dialog with the typed SAS, the devices list with per-capability switches and countdowns, manual-address help, `powerMonitor` suspend/resume, `before-quit`, and re-rendering the QR when an interface changes. `ARCHITECTURE.md` §4/§4c/§5.10/§5.20 and `DESIGN.md` §6.15 land in this same change. |
 | **4** | **The phone, read-only.** `apps/mobile`: camera pairing, manual `host:port` entry, the Local Network permission and the ATS declaration verified on a device, and on Android the cleartext declaration without which a release build cannot connect at all (§5.3), secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache (not built yet), Sessions and the Session transcript. Done on a real phone on the owner's own network, with time-to-first-token, bytes per minute and battery measured, and with "not on this network", "Mac asleep", a connect that failed and "permission denied" each shown correctly rather than as a spinner. Note the phone never claims "the Mac is not listening": React Native hands it one opaque error, so a failed connect names its possibilities instead of asserting a cause (§9). |
 | **5** | **The write path and the Approvals inbox:** composer, send/queue/send now/Stop — the phone's send now is `conversations.send` with `interrupt: true`, the desktop's ⌘↵, which takes the message into the running turn (or, on an older CLI, interrupts it first) and never stops background agents, and its Stop stops the turn alone (ARCHITECTURE §5.8, TF 5.8), permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher, the full continue-on flow, and the local notifications of §6 (not built yet). Adversarial tests over the wire. |
-| **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. Built so far: the Inbox deck, which replaced the Approvals list, and the Agents wall (§7.1). |
+| **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. Built so far: the Inbox deck, which replaced the Approvals list, and the Agents wall with its Stops — per agent, per workflow and Stop all (§7.1). |
 | **7** | **Terminal behind `shell`:** the headless-xterm bridge, the network-less xterm WebView, the accessory key bar, snapshot-on-reattach. |
 | **8** | **Hardening and TestFlight:** control-lane padding, the elevated-action counter and audit entries, the `powerSaveBlocker` with its honest closed-lid copy, a **hostile-LAN simulator** (an on-path proxy, an ARP-spoofed address, a wrong static key, a replayed handshake, a peer that holds the socket open and drops frames), the lost-phone drill, the privacy decision about the Expo prebuild artefacts, TestFlight, and **this document revised against what actually shipped**. |
 

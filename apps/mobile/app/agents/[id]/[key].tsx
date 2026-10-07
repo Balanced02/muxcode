@@ -4,9 +4,12 @@
 //
 // The same live data as the wall (`useAgents` is reference-counted, so the wall underneath and this screen share one watch), and
 // live only while one of them is open.
+//
+// A standalone agent's page has its Stop beside its state, and the lead's page the workflow's (src/agents/stop.ts). One confirmation
+// for the whole pager, holding the task it was opened for, so a swipe under it can never change what it stops.
 
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, FlatList, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -16,9 +19,12 @@ import { requestTarget, requestVerb } from '@shared/permissionRequest';
 
 import { leadPage, monitorPage, pagerCaption, type MonitorPage } from '../../../src/agents/monitor';
 import { AgentPageView, LeadPageView, PageHeader, type MonitorTab } from '../../../src/agents/MonitorView';
+import { isStopping, stillStoppable, stopChipLabel, type StopTarget } from '../../../src/agents/stop';
+import { StopChip, StopSheet, useStopControl, useStopTask, type StopTask } from '../../../src/agents/StopControls';
 import { leadModelName, wallModel } from '../../../src/agents/wall';
 import { Notice, Screen, Text, TranscriptList, TranscriptProvider } from '../../../src/components';
 import { deckMemory } from '../../../src/inbox/memory';
+import type { ControlState } from '../../../src/session/controls';
 import { LiveRemote } from '../../../src/session/live';
 import { useAgents, useCatalogue, useConversation, useRemoteStore, useSummary } from '../../../src/session/remote';
 import { buildRows } from '../../../src/session/rows';
@@ -50,6 +56,8 @@ function AgentPager() {
   const summary = useSummary(conversationId);
   const agents = useAgents(conversationId);
   const now = useNow(1_000);
+  const stopControl = useStopControl(now);
+  const stopper = useStopTask(conversationId);
 
   const view = useMemo(
     () => buildAgentsView({ tasks: agents.tasks ?? [], ...(agents.activity ? { activity: agents.activity } : {}), now, ...(scopeKey ? { scopeKey } : {}) }),
@@ -105,25 +113,32 @@ function AgentPager() {
         onMomentumScrollEnd={onScrollEnd}
         renderItem={({ item: p }) => {
           const node = scope.byKey[p.key];
-          return (
-            <View style={{ width, flex: 1 }}>
-              {p.key === 'lead' || !node ? (
+          if (p.key === 'lead' || !node) {
+            const page = leadPage(scope, { ...(waiting ? { waiting } : {}), ...(account ? { accountAlias: account.alias } : {}), ...(model ? { model } : {}) });
+            return (
+              <View style={{ width, flex: 1 }}>
                 <LeadPageView
-                  page={leadPage(scope, { ...(waiting ? { waiting } : {}), ...(account ? { accountAlias: account.alias } : {}), ...(model ? { model } : {}) })}
+                  page={page}
                   onBack={() => router.back()}
                   onAnswer={answer}
+                  stop={<PageStop target={page.stop} stopper={stopper} control={stopControl} now={now} />}
                 />
-              ) : (
-                <AgentPage
-                  conversationId={conversationId}
-                  page={monitorPage(node, scope, now)}
-                  tab={tabs[p.key] ?? 'live'}
-                  onTab={(t) => setTabs((all) => ({ ...all, [p.key]: t }))}
-                  onBack={() => router.back()}
-                  receiving={agents.live}
-                  cwd={lead?.conversation.cwd ?? ''}
-                />
-              )}
+              </View>
+            );
+          }
+          const page = monitorPage(node, scope, now);
+          return (
+            <View style={{ width, flex: 1 }}>
+              <AgentPage
+                conversationId={conversationId}
+                page={page}
+                tab={tabs[p.key] ?? 'live'}
+                onTab={(t) => setTabs((all) => ({ ...all, [p.key]: t }))}
+                onBack={() => router.back()}
+                receiving={agents.live}
+                cwd={lead?.conversation.cwd ?? ''}
+                stop={<PageStop target={page.stop} stopper={stopper} control={stopControl} now={now} />}
+              />
             </View>
           );
         }}
@@ -136,12 +151,28 @@ function AgentPager() {
         </View>
         <Text variant="meta" numberOfLines={1}>{pagerCaption(order, order[index]?.key ?? '')}</Text>
       </View>
+      <StopSheet stop={stopper} control={stopControl} ended={!!stopper.target && !stillStoppable(agents.tasks, stopper.target.taskId)} />
     </Screen>
   );
 }
 
-function AgentPage({ conversationId, page, tab, onTab, onBack, receiving, cwd }: {
+/** The Stop beside a page's state, for the page's own target (`page.stop`); nothing for a page without one. */
+function PageStop({ target, stopper, control, now }: { target: StopTarget | undefined; stopper: StopTask; control: ControlState; now: number }) {
+  if (!target) return null;
+  return (
+    <StopChip
+      label={stopChipLabel(target)}
+      name={target.name}
+      stopping={isStopping(stopper.sentAt[target.taskId], now)}
+      control={control}
+      onPress={() => stopper.open(target)}
+    />
+  );
+}
+
+function AgentPage({ conversationId, page, tab, onTab, onBack, receiving, cwd, stop }: {
   conversationId: string; page: MonitorPage; tab: MonitorTab; onTab(t: MonitorTab): void; onBack(): void; receiving: boolean; cwd: string;
+  stop: ReactNode;
 }) {
   return (
     <AgentPageView
@@ -150,6 +181,7 @@ function AgentPage({ conversationId, page, tab, onTab, onBack, receiving, cwd }:
       onTab={onTab}
       onBack={onBack}
       receiving={receiving}
+      stop={stop}
       transcript={tab === 'transcript' && page.transcript ? <AgentTranscript conversationId={conversationId} target={page.transcript} cwd={cwd} /> : null}
     />
   );

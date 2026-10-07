@@ -14,12 +14,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, splitChannel, type IpcChannel, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import type { LiveSessionState } from '@shared/models';
 import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE } from '@shared/permissions';
+import type { BackgroundTask } from '@shared/transcript/background';
 import { decodeHostFrame, encodeFrame, isRemoteError, type ItemsBody, type RemoteError } from '@protocol/frames';
 import { DeltaEncoder, DeltaExpander } from '@protocol/deltas';
 import type { SessionItemsEvent } from '@protocol/coalesce';
 import { CAP_TTL_MS, REMOTE_POLICY, capMessage, noCaps, type RemoteCap, type RemoteCaps } from '@protocol/policy';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
 import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
+import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createRemoteDispatch, remoteOwner, type RemoteDispatch, type RemoteDispatchDevice } from '../../../src/main/remote/dispatch';
@@ -93,6 +95,15 @@ const lastState = (conversationId: string): LiveSessionState | undefined => {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!;
     if (e.type === 'session.state' && e.state.conversationId === conversationId) return e.state;
+  }
+  return undefined;
+};
+
+/** The newest task list main streamed for a conversation (`session.background`, replace semantics): what a phone's wall draws. */
+const lastBackground = (conversationId: string): BackgroundTask[] | undefined => {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i]!;
+    if (e.type === 'session.background' && e.conversationId === conversationId) return e.tasks;
   }
   return undefined;
 };
@@ -738,6 +749,50 @@ describe('remote dispatch: the device is its own owner', () => {
     expect(loop.received.map((frame) => (frame.t === 'res' ? frame.ok : true))).toEqual([true, true, false]);
     expect(loop.inflight()).toBe(0);
   });
+});
+
+describe('remote dispatch: stopping background work from a phone', () => {
+  // The phone's wall Stop, its monitor's and Stop all (apps/mobile/src/agents/stop.ts) are `conversations:stopBackgroundTask`, `allow`
+  // at no capability. Through the phone it is the Mac's own stop: one `stop_task` control request for the one task (TF 5.8), and the
+  // task ends through the background stream the wall reads, the rest left running.
+  it("a phone's stopBackgroundTask reaches the CLI as stop_task, and only that task ends", async () => {
+    await seed();
+    // The fake CLI's `agents` scenario: one background sub-agent and one workflow, still running after the turn, settled by stop_task.
+    fs.writeFileSync(path.join(h.home, '.claude', '.fake-scenario'), 'agents');
+    await viaPhone('conversations:send', [f.convId, 'Run the checks']);
+    const running = await waitFor(() => {
+      const tasks = lastBackground(f.convId);
+      return tasks && tasks.filter((t) => t.status === 'running').length === 2 ? tasks : undefined;
+    }, 'two background tasks running');
+    const agent = running.find((t) => t.kind === 'agent')!;
+    const workflow = running.find((t) => t.kind === 'workflow')!;
+    expect(agent).toMatchObject({ source: 'live', background: true });
+
+    // The phone reads the list the window reads, and with every capability off it may stop one of them.
+    const listed = (await viaPhone('conversations:backgroundTasks', [f.convId])) as BackgroundTask[];
+    expect(listed.find((t) => t.id === agent.id)?.status).toBe('running');
+    const asked = vi.spyOn(ClaudeProcess.prototype, 'request');
+    await expect(viaPhone('conversations:stopBackgroundTask', [f.convId, agent.id])).resolves.toBeUndefined();
+    expect(asked.mock.calls.filter((c) => c[0] === 'stop_task').map((c) => c[1])).toEqual([{ task_id: agent.id }]);
+
+    await waitFor(() => lastBackground(f.convId)?.find((t) => t.id === agent.id)?.status === 'stopped', 'the agent stopped on the stream');
+    const after = (await viaPhone('conversations:backgroundTasks', [f.convId])) as BackgroundTask[];
+    // MuxCode's own stop gives no reason: the phone's tile reads plain "Stopped" (TF 5.8).
+    expect(after.find((t) => t.id === agent.id)).toMatchObject({ status: 'stopped' });
+    expect(after.find((t) => t.id === agent.id)?.stopReason).toBeUndefined();
+    expect(after.find((t) => t.id === workflow.id)?.status).toBe('running');
+
+    // Stop all's second call: the workflow, then nothing runs.
+    await viaPhone('conversations:stopBackgroundTask', [f.convId, workflow.id]);
+    await waitFor(() => lastBackground(f.convId)?.every((t) => t.status !== 'running'), 'no task running');
+    expect(asked.mock.calls.filter((c) => c[0] === 'stop_task').map((c) => c[1])).toEqual([{ task_id: agent.id }, { task_id: workflow.id }]);
+
+    // With no live process the Mac refuses, and the phone gets the Mac's own sentence (the one the phone words as "no longer running").
+    await api.conversations.stop(f.convId);
+    const refused = await refuse('conversations:stopBackgroundTask', [f.convId, workflow.id]);
+    expect(refused.code).toBe('HANDLER_ERROR');
+    expect(refused.message).toBe('Only a running chat session can stop a background task');
+  }, 60_000);
 });
 
 describe('remote dispatch: a real turn over the delta codec', () => {

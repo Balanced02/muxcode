@@ -219,3 +219,15 @@ describe('computer control (ARCHITECTURE §5.21)', () => {
     expect(REMOTE_RATE_LIMITS['computer:revokeApp']).toEqual({ perSecond: 2, burst: 4 });
   });
 });
+
+describe('stopping a session\'s work', () => {
+  // The phone's wall stops background work one task at a time (apps/mobile/src/agents/stop.ts; REMOTE.md §3.3): it ends work and
+  // starts nothing, as an interrupt does, so it sits beside interrupt at no capability. Moving it behind one is a deliberate edit here.
+  it('lets a paired phone interrupt a turn and stop a background task, at no capability and through no guard', () => {
+    expect(ruleFor('conversations:interrupt')).toEqual({ mode: 'allow' });
+    expect(ruleFor('conversations:stopBackgroundTask')).toEqual({ mode: 'allow' });
+    expect(timeoutFor('conversations:stopBackgroundTask')).toBe(DEFAULT_TIMEOUT_MS);
+    // A background command's raw output is still the Mac's: the phone stops a command it never reads.
+    expect(ruleFor('conversations:taskOutput').mode).toBe('never');
+  });
+});

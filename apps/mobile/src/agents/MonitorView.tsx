@@ -1,7 +1,7 @@
 // One agent, full screen (docs/REMOTE.md §7; the d2 agents-open sample): its whole monitor — the hunk with its line numbers, a
 // command's output tail, a read's path and range (never the file), a search's first matches — its recent calls and the facts about it.
 // A Transcript tab reads the agent's own transcript on demand (`conversations.agentTranscript`, one round trip, paged at 300 by the
-// Mac's `pageLimit` guard). Everything drawn is src/agents/monitor.ts's model.
+// Mac's `pageLimit` guard). Everything drawn is src/agents/monitor.ts's model; the Stop beside the state is the screen's (it sends).
 
 import Check from 'lucide-react-native/icons/check';
 import ChevronLeft from 'lucide-react-native/icons/chevron-left';
@@ -42,7 +42,7 @@ export function PageHeader({ context, title, onBack, aside }: { context: string;
   );
 }
 
-export function AgentPageView({ page, tab, onTab, onBack, transcript, receiving }: {
+export function AgentPageView({ page, tab, onTab, onBack, transcript, receiving, stop }: {
   page: MonitorPage;
   tab: MonitorTab;
   onTab(tab: MonitorTab): void;
@@ -51,6 +51,8 @@ export function AgentPageView({ page, tab, onTab, onBack, transcript, receiving 
   transcript: ReactNode;
   /** The phone is receiving this session's live activity (the wall's watch, REMOTE.md §2.4). */
   receiving: boolean;
+  /** The Stop at the end of the state row (`page.stop`), owned by the screen (it sends). */
+  stop?: ReactNode;
 }) {
   const theme = useTheme();
   return (
@@ -60,6 +62,7 @@ export function AgentPageView({ page, tab, onTab, onBack, transcript, receiving 
         <StatePill label={page.pill.label} tone={page.pill.tone} {...(page.pill.dot ? { dot: true } : {})} />
         {page.live && receiving ? <LiveMark /> : null}
         <Text variant="mono" tone="text3" numberOfLines={1} style={styles.metaMono}>{page.meta}</Text>
+        {stop}
       </View>
       <View style={{ paddingHorizontal: theme.layout.cardGutter }}>
         <Segments tab={tab} onTab={onTab} canTranscript={!!page.transcript} />
@@ -79,6 +82,7 @@ export function AgentPageView({ page, tab, onTab, onBack, transcript, receiving 
             </View>
           ) : null}
           {page.details.length > 0 ? <Details rows={page.details} /> : null}
+          {page.stopHint ? <Text variant="meta">{page.stopHint}</Text> : null}
           {!receiving ? (
             <Text variant="meta">
               Not live: the phone shows what it last received. The monitors follow the agents only while the Agents screen is open, and never in low-data mode.
@@ -90,7 +94,13 @@ export function AgentPageView({ page, tab, onTab, onBack, transcript, receiving 
   );
 }
 
-export function LeadPageView({ page, onBack, onAnswer }: { page: LeadPage; onBack(): void; onAnswer(): void }) {
+export function LeadPageView({ page, onBack, onAnswer, stop }: {
+  page: LeadPage;
+  onBack(): void;
+  onAnswer(): void;
+  /** The workflow's Stop at the end of the state row (`page.stop`), owned by the screen (it sends). */
+  stop?: ReactNode;
+}) {
   const theme = useTheme();
   return (
     <View style={styles.fill}>
@@ -98,6 +108,7 @@ export function LeadPageView({ page, onBack, onAnswer }: { page: LeadPage; onBac
       <View style={[styles.pills, { paddingHorizontal: theme.layout.cardGutter }]}>
         <StatePill label={page.pill.label} tone={page.pill.tone} {...(page.pill.dot ? { dot: true } : {})} />
         <Text variant="mono" tone="text3" numberOfLines={1} style={styles.metaMono}>{page.meta}</Text>
+        {stop}
       </View>
       <ScrollView style={styles.fill} contentContainerStyle={[styles.body, { paddingHorizontal: theme.layout.cardGutter }]}>
         {page.waiting ? (
@@ -109,6 +120,7 @@ export function LeadPageView({ page, onBack, onAnswer }: { page: LeadPage; onBac
         ) : null}
         {page.summary ? <Text variant="transcript">{page.summary}</Text> : null}
         <Details rows={page.details} />
+        {page.stopHint ? <Text variant="meta">{page.stopHint}</Text> : null}
       </ScrollView>
     </View>
   );

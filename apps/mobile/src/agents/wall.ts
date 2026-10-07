@@ -19,6 +19,8 @@ import { modelLabel } from '@shared/modelNames';
 import { promptKind, requestTarget, requestVerb } from '@shared/permissionRequest';
 import type { Hunk } from '@shared/transcript/tools';
 
+import { nodeStopTarget, scopeStopTarget, type StopTarget } from './stop';
+
 // ---- mini screens ------------------------------------------------------------------------------------------------------------
 
 /** One numbered line of a diff, as both the tile and the full-screen monitor draw it. */
@@ -209,6 +211,8 @@ export interface AgentTile {
   activity: ActivityText;
   foot: string;
   accessibilityLabel: string;
+  /** A long press (or VoiceOver's Stop action) asks to stop it: a standalone live agent of a chat session (src/agents/stop.ts). */
+  stop?: StopTarget;
 }
 
 export interface LeadTile {
@@ -220,6 +224,8 @@ export interface LeadTile {
   activity: ActivityText;
   foot: string;
   accessibilityLabel: string;
+  /** The workflow's one Stop, from the lead's tile as from its page: the run stops as a whole. */
+  stop?: StopTarget;
 }
 
 export type WallTile = LeadTile | AgentTile;
@@ -266,6 +272,7 @@ export function tileFoot(n: AgentNode): string {
 export function agentTile(n: AgentNode, now: number): AgentTile {
   const done = n.state === 'done' || n.state === 'cached';
   const activity = tileActivity(n);
+  const stop = nodeStopTarget(n);
   return {
     kind: 'agent',
     key: n.key,
@@ -280,6 +287,7 @@ export function agentTile(n: AgentNode, now: number): AgentTile {
     activity,
     foot: tileFoot(n),
     accessibilityLabel: `${n.name}, ${n.stateLabel}. ${activity.text}`,
+    ...(stop ? { stop } : {}),
   };
 }
 
@@ -299,6 +307,7 @@ export function leadTile(scope: AgentsScope, o: { summary?: SessionSummary; acco
   const request: PermissionRequest | undefined = o.summary?.live?.pendingPermissions[0];
   const model = leadModelName(o.summary, o.account);
   const foot = [o.account?.alias, model].filter(Boolean).join(' · ') || scope.lead.agentsLabel;
+  const stop = scopeStopTarget(scope);
   if (request) {
     const kind = promptKind(request);
     const detail = kind === 'tool' ? requestTarget(request, o.summary?.conversation.cwd) : kind === 'plan' ? 'A plan to approve' : 'A question to answer';
@@ -309,6 +318,7 @@ export function leadTile(scope: AgentsScope, o: { summary?: SessionSummary; acco
       activity: { text: 'Answer in Inbox', link: true },
       foot,
       accessibilityLabel: `Lead session, needs you: ${requestVerb(request)}`,
+      ...(stop ? { stop } : {}),
     };
   }
   const lead = scope.lead;
@@ -320,6 +330,7 @@ export function leadTile(scope: AgentsScope, o: { summary?: SessionSummary; acco
     activity: { text: lead.tokens != null ? `${lead.tokensLabel} ${formatAgentTokens(lead.tokens)}` : lead.statusLabel },
     foot,
     accessibilityLabel: `Lead session, ${lead.statusLabel}`,
+    ...(stop ? { stop } : {}),
   };
 }
 

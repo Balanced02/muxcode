@@ -1,5 +1,5 @@
 // One agent, full screen (docs/REMOTE.md §7, DESIGN §6.18): the whole of what its monitor shows, its recent calls and the facts about
-// it, and a page in a pager that swipes from agent to agent in wall order.
+// it, its Stop where the Mac has one (src/agents/stop.ts), and a page in a pager that swipes from agent to agent in wall order.
 //
 // The same view model as the wall (`@shared/agents/viewModel`), shown larger: the whole diff with its line numbers instead of the four
 // newest rows, a command's output tail, a read's path and range (never the file), a search's first matches, a fetch's address and
@@ -13,9 +13,11 @@ import {
   formatAgentTokens, formatMSS, shownAgentType, testText,
   type AgentNode, type AgentsScope, type NodeTone,
 } from '@shared/agents/viewModel';
+import { stopReasonText } from '@shared/agents/tasks';
 import type { AgentToolStatus } from '@shared/transcript/agentActivity';
 import { formatClock, formatElapsed, plural, timeAgo } from '@shared/format';
 
+import { READ_ONLY_STOP_HINT, nodeStopTarget, scopeStopTarget, type StopTarget } from './stop';
 import { diffLines, readRange, webSearchMeta, webText, type DiffLineView } from './wall';
 
 export type MonitorScreen =
@@ -62,6 +64,10 @@ export interface MonitorPage {
   details: DetailRow[];
   /** What `conversations.agentTranscript` needs, when this agent has a transcript to read. */
   transcript?: { taskId: string; agentId?: string; runId?: string };
+  /** Its Stop, beside the state (src/agents/stop.ts): a standalone live agent of a chat session. A workflow's agent has none. */
+  stop?: StopTarget;
+  /** Said under the details, instead of a Stop, for a live agent of a session the Mac cannot stop it in (a terminal's: /tasks). */
+  stopHint?: string;
 }
 
 /** "now", "38s", "1m" — how long ago a recent call was made. */
@@ -139,7 +145,8 @@ function screenOf(n: AgentNode, now: number): MonitorScreen {
     case 'failed':
       return { kind: 'text', tone: 'error', title: 'Failed', ...(s.error ? { detail: s.error } : {}) };
     case 'halted':
-      return { kind: 'text', tone: 'muted', title: n.stateLabel, ...(s.last ? { detail: `Last: ${s.last}` } : {}) };
+      // Why it stopped, when the CLI said (TF 5.8), as its tile says it; else the state. MuxCode's own stop gives no reason: "Stopped".
+      return { kind: 'text', tone: 'muted', title: stopReasonText(s.stopReason) ?? n.stateLabel, ...(s.last ? { detail: `Last: ${s.last}` } : {}) };
   }
 }
 
@@ -162,6 +169,7 @@ export function monitorPage(n: AgentNode, scope: AgentsScope, now: number): Moni
   if (n.timing.startedAt != null) details.push({ label: 'Started', value: `${formatClock(n.timing.startedAt)} · ${timeAgo(n.timing.startedAt, now, 'long')}` });
   if (n.timing.endedAt != null && !n.live) details.push({ label: 'Ended', value: formatClock(n.timing.endedAt) });
   if (n.error && n.state === 'failed') details.push({ label: 'Error', value: n.error.split('\n')[0]! });
+  const stop = nodeStopTarget(n);
   return {
     key: n.key,
     context,
@@ -176,6 +184,7 @@ export function monitorPage(n: AgentNode, scope: AgentsScope, now: number): Moni
     ...(calls != null ? { calls: plural(calls, 'tool call') } : {}),
     details,
     ...(n.openable ? { transcript: { taskId: n.taskId, ...(n.agentId ? { agentId: n.agentId } : {}), ...(n.runId ? { runId: n.runId } : {}) } } : {}),
+    ...(stop ? { stop } : n.standalone && n.live && n.source !== 'live' ? { stopHint: READ_ONLY_STOP_HINT } : {}),
   };
 }
 
@@ -200,6 +209,10 @@ export interface LeadPage {
   /** "Bash · npm test -- CarerHome": the request waiting on the owner, answered in the Inbox. */
   waiting?: string;
   summary?: string;
+  /** The workflow's one Stop, beside the lead's state: the run stops as a whole (src/agents/stop.ts). Sub-agents' lead has none. */
+  stop?: StopTarget;
+  /** Said under the details, instead of a Stop, for a live workflow of a session the Mac cannot stop it in (a terminal's: /tasks). */
+  stopHint?: string;
 }
 
 export function leadPage(scope: AgentsScope, o: { waiting?: string; accountAlias?: string; model?: string }): LeadPage {
@@ -207,6 +220,7 @@ export function leadPage(scope: AgentsScope, o: { waiting?: string; accountAlias
   const details: DetailRow[] = [{ label: 'Agents', value: lead.agentsLabel }];
   if (lead.tokens != null) details.push({ label: lead.tokensLabel, value: formatAgentTokens(lead.tokens) });
   if (lead.startedAt != null) details.push({ label: 'Started', value: formatClock(lead.startedAt) });
+  const stop = scopeStopTarget(scope);
   return {
     key: 'lead',
     context: scope.title,
@@ -216,5 +230,6 @@ export function leadPage(scope: AgentsScope, o: { waiting?: string; accountAlias
     details,
     ...(o.waiting ? { waiting: o.waiting } : {}),
     ...(lead.summary ? { summary: lead.summary } : {}),
+    ...(stop ? { stop } : scope.readOnlyHint ? { stopHint: READ_ONLY_STOP_HINT } : {}),
   };
 }

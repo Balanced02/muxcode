@@ -6,7 +6,7 @@
 import { Armchair, Bot, List, Network, Workflow } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { AgentsViewKind } from '@shared/models';
-import { canStopTask } from '@shared/agents/tasks';
+import { stopAllTasks } from '@shared/agents/tasks';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { cn } from '../../../lib/cn';
 import { plural } from '../../../lib/format';
@@ -46,7 +46,8 @@ export function AgentsHeaderBar({ model, tasks, resolved, onViewChange, onScopeC
   const w = size.width || 1200;
   // Stop all (the terminal's Ctrl+X Ctrl+K): every backgrounded task the app can stop, now that Stop in the composer stops the turn only
   // (TF 5.8). A foreground one (`background: false`: the running turn's own Bash or sub-agent, TF 5.8) is the turn's, which goes on.
-  const stoppable = tasks.filter((t) => canStopTask(t) && !t.ambient && t.background !== false);
+  // The phone's wall offers the same list (`stopAllTasks`).
+  const stoppable = stopAllTasks(tasks);
   const stopAll = stoppable.length >= 2;
   const view = resolved.effective;
   const scope = model.scope;

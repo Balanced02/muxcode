@@ -27,6 +27,16 @@ export function canStopTask(task: BackgroundTask): boolean {
   return task.source === 'live' && isTaskLive(task.status);
 }
 
+/**
+ * What Stop all stops (the terminal's Ctrl+X Ctrl+K), in list order: every backgrounded task the app can stop, agents, workflows and
+ * commands alike. A foreground one (`background: false`: the running turn's own Bash or sub-agent, TF 5.8) is the turn's, which goes
+ * on, and an ambient one is hidden from the owner. The Mac's Agents header and the phone's wall run this one filter, so the two
+ * cannot stop different things.
+ */
+export function stopAllTasks(tasks: readonly BackgroundTask[]): BackgroundTask[] {
+  return tasks.filter((t) => canStopTask(t) && !t.ambient && t.background !== false);
+}
+
 const STOP_REASON_TEXT: Readonly<Record<BgStopReason, string>> = {
   time_limit: 'Stopped at its background time limit',
   worker_restart: 'Stopped when its process restarted',
