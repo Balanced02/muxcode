@@ -1,7 +1,8 @@
 // The permission card itself (DESIGN §6.1; §6.8 Inbox): the generic tool card (tool + target, the command or diff preview, Allow / the
 // request's own suggestions / Deny) or, for ExitPlanMode, the plan card (PERMISSION_SPEC §C). Presentational: PermissionPrompt (the
 // session, ↵ / esc) and Mission Control's inbox (a / ⇧A / d) own the keys and the answering; both build decisions with
-// permissionDecisions.ts, so the card is the same card on both surfaces.
+// permissionDecisions.ts, so the card is the same card on both surfaces. A request the CLI marks default_to_no (TF 5.5) is drawn the
+// CLI's way: Deny first and the default, the approving buttons not primary and without a key.
 
 import { ClipboardList, ShieldAlert } from 'lucide-react';
 import { useId, useMemo, useState, type ReactNode } from 'react';
@@ -20,7 +21,7 @@ import {
   APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, computerAllowDecision, denyDecision, requestDetail, requestTitle,
 } from './permissionDecisions';
 import { ComputerAccessCard } from './ComputerAccessCard';
-import { EXIT_PLAN_MODE, asToolItem, requestTarget, requestVerb } from '@shared/permissionRequest';
+import { EXIT_PLAN_MODE, asToolItem, oneKeyApprove, requestTarget, requestVerb } from '@shared/permissionRequest';
 
 /** A command preview is for reading, not for a heredoc of a whole file. */
 const COMMAND_PREVIEW_CHARS = 4_000;
@@ -28,7 +29,8 @@ const COMMAND_PREVIEW_CHARS = 4_000;
 export type CardSurface = 'session' | 'inbox';
 
 export interface PermissionCardKeys {
-  allow: string;
+  /** Absent on a request that is never approved by one key (oneKeyApprove, TF 5.5 default_to_no). */
+  allow?: string;
   always?: string;
   deny: string;
   approveAsk?: string;
@@ -141,8 +143,22 @@ export function DecisionButton({ surface, glyph, primaryAction, children, varian
   );
 }
 
+/** Under a default_to_no request's buttons (TF 5.5): why Allow has no key and Deny comes first. */
+export const DELIBERATE_NOTE = 'Claude Code asks you to confirm this one deliberately.';
+
+function DeliberateNote() {
+  return <p className="text-[11.5px] leading-snug text-text-3" data-testid="permission-deliberate">{DELIBERATE_NOTE}</p>;
+}
+
 function PlanCard({ request, waiting, busy, planText, variant: surface, keys, onDecide, onKeepPlanning, aside }: PermissionCardProps) {
   const { titleId, root } = useCardAria(surface, 'plan', 'plan-card');
+  // default_to_no (TF 5.5; no plan has been seen carrying it): Keep planning first and the default, no approval on a key.
+  const deliberate = !oneKeyApprove(request);
+  const keepPlanningButton = (
+    <DecisionButton surface={surface} variant={deliberate ? 'secondary' : 'ghost'} glyph={keys.keepPlanning} primaryAction={deliberate} disabled={busy} onClick={onKeepPlanning} data-testid="plan-keep-planning">
+      Keep planning
+    </DecisionButton>
+  );
   return (
     <CardFrame surface={surface}>
       <div {...root} className={cn(CARD_SURFACE, 'gap-2.5', CARD_PADDING[surface])}>
@@ -168,17 +184,17 @@ function PlanCard({ request, waiting, busy, planText, variant: surface, keys, on
         )}
 
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <DecisionButton surface={surface} variant="primary" glyph={keys.allow} primaryAction disabled={busy} onClick={() => onDecide(APPROVE_AUTO_ACCEPT)} data-testid="plan-approve-auto">
+          {deliberate && keepPlanningButton}
+          <DecisionButton surface={surface} variant={deliberate ? 'secondary' : 'primary'} glyph={deliberate ? undefined : keys.allow} primaryAction={!deliberate} disabled={busy} onClick={() => onDecide(APPROVE_AUTO_ACCEPT)} data-testid="plan-approve-auto">
             Approve &amp; auto-accept edits
           </DecisionButton>
-          <DecisionButton surface={surface} variant="secondary" glyph={keys.approveAsk} disabled={busy} onClick={() => onDecide(APPROVE_ASK)} data-testid="plan-approve-ask">
+          <DecisionButton surface={surface} variant="secondary" glyph={deliberate ? undefined : keys.approveAsk} disabled={busy} onClick={() => onDecide(APPROVE_ASK)} data-testid="plan-approve-ask">
             Approve &amp; ask before edits
           </DecisionButton>
-          <DecisionButton surface={surface} variant="ghost" glyph={keys.keepPlanning} disabled={busy} onClick={onKeepPlanning} data-testid="plan-keep-planning">
-            Keep planning
-          </DecisionButton>
+          {!deliberate && keepPlanningButton}
           {aside && <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-text-4">{aside}</span>}
         </div>
+        {deliberate && <DeliberateNote />}
       </div>
     </CardFrame>
   );
@@ -196,10 +212,17 @@ function ToolPermissionCard({ request, waiting, busy, cwd, variant: surface, key
   const detail = requestDetail(request);
   const always = alwaysAllowDecision(request);
   const alwaysLabel = alwaysAllowLabel(request);
+  // default_to_no (TF 5.5): Deny first and the default (↵ on a queue row focuses it), Allow neither primary nor on a key.
+  const deliberate = !oneKeyApprove(request);
   const preview = command.length > COMMAND_PREVIEW_CHARS ? `${command.slice(0, COMMAND_PREVIEW_CHARS)}\n…` : command;
   // The inbox decides from this card alone, with no transcript above it: a command is always shown as the command (the triage
   // sample's "$ npm run …" block, in place of the verb + target row). The session keeps a short one on the target row.
   const inboxCommand = surface === 'inbox' && command !== '';
+  const denyButton = (
+    <DecisionButton surface={surface} variant={deliberate ? 'secondary' : 'ghost'} glyph={keys.deny} primaryAction={deliberate} disabled={busy} onClick={() => onDecide(denyDecision())} data-testid={surface === 'inbox' ? 'inbox-deny' : undefined}>
+      Deny
+    </DecisionButton>
+  );
 
   return (
     <CardFrame surface={surface}>
@@ -253,19 +276,19 @@ function ToolPermissionCard({ request, waiting, busy, cwd, variant: surface, key
         ) : null}
 
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
-          <DecisionButton surface={surface} variant="primary" glyph={keys.allow} primaryAction disabled={busy} onClick={() => onDecide(allowDecision())} data-testid={surface === 'inbox' ? 'inbox-allow' : undefined}>
+          {deliberate && denyButton}
+          <DecisionButton surface={surface} variant={deliberate ? 'secondary' : 'primary'} glyph={deliberate ? undefined : keys.allow} primaryAction={!deliberate} disabled={busy} onClick={() => onDecide(allowDecision())} data-testid={surface === 'inbox' ? 'inbox-allow' : undefined}>
             Allow
           </DecisionButton>
           {always && alwaysLabel && (
-            <DecisionButton surface={surface} variant="secondary" glyph={keys.always} disabled={busy} onClick={() => onDecide(always)} data-testid={surface === 'inbox' ? 'inbox-always' : undefined}>
+            <DecisionButton surface={surface} variant="secondary" glyph={deliberate ? undefined : keys.always} disabled={busy} onClick={() => onDecide(always)} data-testid={surface === 'inbox' ? 'inbox-always' : undefined}>
               {alwaysLabel}
             </DecisionButton>
           )}
-          <DecisionButton surface={surface} variant="ghost" glyph={keys.deny} disabled={busy} onClick={() => onDecide(denyDecision())} data-testid={surface === 'inbox' ? 'inbox-deny' : undefined}>
-            Deny
-          </DecisionButton>
+          {!deliberate && denyButton}
           {aside && <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-text-4">{aside}</span>}
         </div>
+        {deliberate && <DeliberateNote />}
       </div>
     </CardFrame>
   );

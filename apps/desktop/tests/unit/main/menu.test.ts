@@ -7,13 +7,13 @@ import { buildAppMenuTemplate, buildDockMenuTemplate, HELP_URL, type MenuWindowK
 type Item = MenuItemConstructorOptions;
 const submenu = (item: Item | undefined) => (item?.submenu ?? []) as Item[];
 
-function build(dev = false, sessionWindows?: boolean, window?: MenuWindowKind, sessionGone?: boolean) {
+function build(dev = false, sessionWindows?: boolean, window?: MenuWindowKind, sessionGone?: boolean, interruptible?: boolean) {
   const sent: MenuAction[] = [];
   const opened: string[] = [];
   const asked: string[] = [];   // Window › Main Window and Move Back, which main does itself
   const template = buildAppMenuTemplate({
     appName: 'MuxCode', dev, send: (a) => sent.push(a), openExternal: (u) => opened.push(u), ...(sessionWindows !== undefined ? { sessionWindows } : {}),
-    ...(window ? { window } : {}), ...(sessionGone !== undefined ? { sessionGone } : {}),
+    ...(window ? { window } : {}), ...(sessionGone !== undefined ? { sessionGone } : {}), ...(interruptible !== undefined ? { interruptible } : {}),
     showMainWindow: () => asked.push('mainWindow'), moveBack: () => asked.push('moveBack'),
   });
   const top = (label: string) => template.find((t) => t.label === label || t.role === label);
@@ -152,6 +152,16 @@ describe('application menu', () => {
       expect(sessionItems(out)).toEqual([undefined, undefined, undefined]);
     }
     expect(sessionItems(build(false, true, 'main', true))).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('Session › Interrupt is greyed while the focused window\'s session runs no turn (nothing to stop, §5.8), in either kind of window', () => {
+    const interrupt = (o: ReturnType<typeof build>) => submenu(o.top('Session')).find((i) => i.label === 'Interrupt')!;
+    expect(interrupt(build(false, true, 'main', undefined, false)).enabled).toBe(false);
+    expect(interrupt(build(false, true, 'session', false, false)).enabled).toBe(false);
+    expect(interrupt(build(false, true, 'main', undefined, true)).enabled).toBeUndefined();
+    expect(interrupt(build(false, true, 'session', false, true)).enabled).toBeUndefined();
+    expect(interrupt(build(false, true, 'session', true, true)).enabled).toBe(false);   // a gone session's window acts on nothing
+    expect(interrupt(build()).enabled).toBeUndefined();   // not said: enabled, as before
   });
 
   it('the Dock menu: Main Window (macOS lists the windows above it)', () => {

@@ -16,6 +16,7 @@ import {
   canonicalJson,
   matchingExitPlanModeSuggestions,
   matchingPermissionSuggestions,
+  offersLastingRule,
   suggestionsLabel,
 } from '@shared/permissions';
 import { capMessage } from '@protocol/policy';
@@ -49,13 +50,15 @@ export function denyDecision(message?: string): PermissionDecision {
 }
 
 /**
- * The suggestions to echo back for "Always allow", or undefined when the CLI offered none — which is also exactly when the
- * desktop hides the button. The identity check is not a formality: `matchingPermissionSuggestions` is the Mac's own test, so a
- * request whose suggestions this build cannot round-trip loses the button here rather than failing over the wire.
+ * The suggestions to echo back for "Always allow", or undefined when the CLI offered none or marked the request
+ * `suppress_always_allow_rule` (`offersLastingRule`, TF 5.5) — which is also exactly when the desktop hides the button. The Mac
+ * keeps no suggestions on a suppressed request and refuses any it is sent, so there is nothing here for `rules` to unlock. The
+ * identity check is not a formality: `matchingPermissionSuggestions` is the Mac's own test, so a request whose suggestions this build
+ * cannot round-trip loses the button here rather than failing over the wire.
  */
 export function alwaysAllowUpdates(request: PermissionRequest): unknown[] | undefined {
   const suggestions = request.suggestions;
-  if (!Array.isArray(suggestions) || suggestions.length === 0) return undefined;
+  if (!offersLastingRule(request) || !Array.isArray(suggestions)) return undefined;
   try {
     return matchingPermissionSuggestions(suggestions, suggestions);
   } catch {
@@ -143,7 +146,7 @@ export type AlwaysAllowState =
   | { state: 'offer'; label: string; updates: unknown[] }
   /** The CLI offered a rule and this phone may not write one: the button says what to turn on at the Mac. */
   | { state: 'locked'; label: string; message: string }
-  /** The CLI offered no rule; there is no button, exactly as on the desktop. */
+  /** The CLI offered no rule, or suppressed one; there is no button, exactly as on the desktop. */
   | { state: 'none' };
 
 /**

@@ -32,8 +32,13 @@ export interface ComposerProps {
   /** "harbor" and "feature/carer-home" for the footer context. */
   repoName?: string;
   branch?: string;
-  /** A turn is running: the send button becomes stop (interrupt); esc interrupts. */
+  /** A turn is running or starting: ↵ queues (the send button reads Queue) and ⌘↵ sends now. */
   running?: boolean;
+  /**
+   * The CLI runs a turn (phase `running`): Stop shows beside the send button (it stops the turn, never the background agents); esc stops
+   * it too. Not while the process is still starting: main's interrupt has no turn to stop then (§5.8). Default: `running`.
+   */
+  canStop?: boolean;
   /** A permission request is waiting (esc / ↵ on an empty composer belong to the prompt). */
   awaitingPermission?: boolean;
   /** Why the composer can't send (limited / switching / disconnected); disables it and replaces the placeholder. */
@@ -60,11 +65,11 @@ const MAX_TEXTAREA_PX = 220;
 
 /**
  * Composer (DESIGN §4; A SrMh4): surface card, placeholder "Ask Claude to change something…", attach / @ mention / image, mono
- * repo · branch, the session AccountLabel, and a send button that turns into stop while running. ↵ sends, ⇧↵ adds a newline.
+ * repo · branch, the session AccountLabel, and a send button with Stop beside it while a turn runs. ↵ sends, ⇧↵ adds a newline.
  * @ opens a files.search popover; picking a file adds a chip, and chips are sent as a trailing line of @-mentions. ↑ / ↓ on the first / last
  * row walk the messages sent before (prompts.history), like the Claude Code CLI.
  */
-export function Composer({ conversationId, cwd, account, repoName, branch, running, awaitingPermission, disabledReason, busy, layout = 'session', onEscape }: ComposerProps) {
+export function Composer({ conversationId, cwd, account, repoName, branch, running, canStop = running, awaitingPermission, disabledReason, busy, layout = 'session', onEscape }: ComposerProps) {
   const draft = useSessionStore((s) => s.drafts[conversationId] ?? '');
   const setDraft = useSessionStore((s) => s.setDraft);
   const send = useSessionStore((s) => s.send);
@@ -394,7 +399,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
         return;
       }
       if (awaitingPermission) return;   // the permission prompt denies
-      if (running) {
+      if (canStop) {
         e.preventDefault();
         void interrupt(conversationId);
       }
@@ -438,8 +443,10 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
         return;
       }
       e.preventDefault();
-      // While a turn runs ↵ queues the message (§5.8); ⌘↵ interrupts the turn and sends it first.
-      void submit(e.metaKey || e.ctrlKey ? { interrupt: true } : undefined);
+      // While a turn runs ↵ queues the message (§5.8); ⌘↵ (and ⌃↵, the terminal's send now) sends it now. A slash command never goes
+      // now (the CLI would not take it, TF 5.4): ⌘↵ on one queues like ↵.
+      const now = (e.metaKey || e.ctrlKey) && !draft.trimStart().startsWith('/');
+      void submit(now ? { interrupt: true } : undefined);
     }
   };
 
@@ -616,7 +623,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               disabled={disabled}
               aria-label="Message Claude"
               data-permission-keys="composer"
-              placeholder={disabledReason ?? (running ? 'Claude is working — ↵ queues a message, ⌘↵ interrupts and sends' : 'Ask Claude to change something…')}
+              placeholder={disabledReason ?? (running ? 'Claude is working — ↵ queues a message, ⌘↵ sends now' : 'Ask Claude to change something…')}
               onChange={onChange}
               onKeyDown={onKeyDown}
               onPaste={onPaste}
@@ -659,8 +666,10 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               <div className="flex shrink-0 items-center gap-2.5">
                 <ModeChip conversationId={conversationId} ref={modeChipRef} />
                 {account && <UsagePopover conversationId={conversationId} account={account} />}
-                {running && !busy && (
-                  <Tooltip content="Stop" shortcut="esc">
+                {/* Stop sits LEFT of the send button, which never unmounts: a second click on Send / Queue (a double click, a turn that
+                    started meanwhile) can never land on Stop. Stop stops this turn; background agents and workflows keep running (TF 5.8). */}
+                {canStop && !busy && (
+                  <Tooltip content="Stop this turn — background agents keep running" shortcut="esc">
                     <button
                       type="button"
                       aria-label="Stop"
@@ -671,21 +680,21 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
                     </button>
                   </Tooltip>
                 )}
-                {(!running || busy || canSend) && (
-                  <Tooltip content={running && !busy ? 'Queue — sends when this turn ends (⌘↵ interrupts and sends)' : 'Send'} shortcut="↵">
-                    <button
-                      type="button"
-                      aria-label={running && !busy ? 'Queue message' : 'Send'}
-                      // Empty draft: announced as unavailable but drawn at full strength (A SrMh4); a blocked session dims it.
-                      disabled={disabled}
-                      aria-disabled={!canSend || undefined}
-                      onClick={() => void submit()}
-                      className="flex size-[26px] items-center justify-center rounded-control bg-primary text-on-primary transition-colors duration-150 hover:bg-primary-hover disabled:opacity-40 aria-disabled:hover:bg-primary"
-                    >
-                      {busy || sending ? <Spinner size={13} /> : <ArrowUp size={14} strokeWidth={2.4} aria-hidden />}
-                    </button>
-                  </Tooltip>
-                )}
+                <Tooltip content={running && !busy ? 'Queue — sends when this turn ends (⌘↵ sends now)' : 'Send'} shortcut="↵">
+                  <button
+                    type="button"
+                    aria-label={running && !busy ? 'Queue message' : 'Send'}
+                    // Nothing to send (an empty draft, a send in flight): announced as unavailable but drawn at full strength (A SrMh4); a
+                    // blocked session dims it.
+                    disabled={disabled}
+                    aria-disabled={!canSend || undefined}
+                    onClick={() => void submit()}
+                    className="flex size-[26px] items-center justify-center rounded-control bg-primary text-on-primary transition-colors duration-150 hover:bg-primary-hover disabled:opacity-40 aria-disabled:hover:bg-primary"
+                    data-testid="composer-send"
+                  >
+                    {busy || sending ? <Spinner size={13} /> : <ArrowUp size={14} strokeWidth={2.4} aria-hidden />}
+                  </button>
+                </Tooltip>
               </div>
             </div>
           </div>
@@ -796,8 +805,9 @@ function CommandMenu({ query, results, loading, known, highlight, onHighlight, o
 }
 
 /**
- * §5.8 message queue (DESIGN §4 Composer): one row per message waiting for the running turn, oldest first — "Next" for an "interrupt and
- * send" one already going out — with Send now (interrupts the turn; only while one runs), Edit (back into the draft) and Remove.
+ * §5.8 message queue (DESIGN §4 Composer): one row per message waiting for the running turn, oldest first — "Next" for one an older CLI's
+ * send now is sending ahead of the rest — with Send now (only while a turn runs, and never for a slash command, which the CLI does not
+ * take now, TF 5.4), Edit (back into the draft) and Remove.
  */
 function QueuedList({ messages, canSendNow, onSendNow, onEdit, onRemove }: {
   messages: QueuedMessage[]; canSendNow: boolean; onSendNow(m: QueuedMessage): void; onEdit(m: QueuedMessage): void; onRemove(m: QueuedMessage): void;
@@ -813,7 +823,7 @@ function QueuedList({ messages, canSendNow, onSendNow, onEdit, onRemove }: {
           {m.interrupt ? <CornerDownLeft size={11} aria-hidden className="shrink-0 text-primary" /> : <Clock3 size={11} aria-hidden className="shrink-0 text-text-3" />}
           <span className="shrink-0 text-[10.5px] font-medium text-text-3">{m.interrupt ? 'Next' : 'Queued'}</span>
           <span className="min-w-0 flex-1 truncate text-[12px] text-text-2" title={m.text}>{m.text}</span>
-          {canSendNow && !m.interrupt && <QueuedAction icon={CornerDownLeft} label="Send now (interrupts the turn)" onClick={() => onSendNow(m)} />}
+          {canSendNow && !m.interrupt && !m.text.trimStart().startsWith('/') && <QueuedAction icon={CornerDownLeft} label="Send now" onClick={() => onSendNow(m)} />}
           <QueuedAction icon={Pencil} label="Edit queued message" onClick={() => onEdit(m)} />
           <QueuedAction icon={X} label="Remove from queue" onClick={() => onRemove(m)} />
         </li>

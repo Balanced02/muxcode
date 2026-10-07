@@ -148,7 +148,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   };
   const binary: BinaryInfo = {
     path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',
-    version: '2.1.284',
+    version: '2.1.292',
     source: 'bundled',
     systemPath: `${HOME}/.local/bin/claude`,
     systemVersion: '2.1.284',
@@ -156,12 +156,12 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   const git: GitInstallInfo = { installed: true, version: '2.50.1', userName: 'Alex Example', userEmail: 'alex@example.com' };
 
   // ---- accounts ----------------------------------------------------------------------------------------------
-  // The fake CLI's `initialize` lineup (tests/fixtures/fake-claude.mjs returns the same): CLI 2.1.284's (TF 5.6) — Opus 5.5 on `default`
-  // and `opus` (the row 2.1.283 renamed from `opus[1m]`), Sonnet 5.5 on `sonnet`, each row naming the id it runs (`resolvedModel`) — but
-  // for Fable, which keeps 2.1.280's `claude-fable-5-1[1m]` value because many tests pin it; 2.1.284 lists `claude-fable-5-1`, and a
-  // subscriber seven older rows besides. The Team profile has no Fable here so that a model one account lacks has a screen and tests (the
-  // new-session picker's fallback, the handoff's warning); a real Team seat on 2.1.284 lists Fable and the seven older rows like a Max
-  // account (TF 5.6). Effort support as initialize reports it: low..max on default/Opus/Fable/Sonnet, none on Haiku.
+  // The fake CLI's `initialize` lineup (tests/fixtures/fake-claude.mjs returns the same): CLI 2.1.292's, the same rows as 2.1.284's
+  // (TF 5.6) — Opus 5.5 on `default` and `opus` (the row 2.1.283 renamed from `opus[1m]`), Sonnet 5.5 on `sonnet`, each row naming the id
+  // it runs (`resolvedModel`) — but for Fable, which keeps 2.1.280's `claude-fable-5-1[1m]` value because many tests pin it; 2.1.284 lists
+  // `claude-fable-5-1`, and a subscriber seven older rows besides. The Team profile has no Fable here so that a model one account lacks
+  // has a screen and tests (the new-session picker's fallback, the handoff's warning); a real Team seat on 2.1.284 lists Fable and the
+  // seven older rows like a Max account (TF 5.6). Effort support as initialize reports it: low..max on default/Opus/Fable/Sonnet, none on Haiku.
   const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true };
   const models: NonNullable<Account['models']> = [
     { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks', ...effort },

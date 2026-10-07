@@ -1288,6 +1288,30 @@ describe('raising a window: only for an act of the owner', () => {
 });
 
 describe('everything else', () => {
+  it('Session › Interrupt follows what the focused window says of its session (setInterruptible); main\'s counts with no focus', async () => {
+    const w = world();
+    const main = w.main();
+    main.load();
+    await w.m.binding.popOut(main.owner, 'conv-1', { hash: '#/s/conv-1' });
+    const win = w.session('conv-1');
+    win.load();
+    const before = w.state.menuChanges;
+    w.m.binding.setInterruptible!(win.owner, true);
+    expect(w.m.menuInterruptible(win.owner)).toBe(true);
+    expect(w.m.menuInterruptible(main.owner)).toBe(false);
+    expect(w.m.menuInterruptible(null)).toBe(false);
+    expect(w.state.menuChanges).toBe(before + 1);
+    w.m.binding.setInterruptible!(win.owner, true);    // no change: no rebuild
+    w.m.binding.setInterruptible!('999', true);         // no such window
+    expect(w.state.menuChanges).toBe(before + 1);
+    w.m.binding.setInterruptible!(main.owner, true);
+    expect(w.m.menuInterruptible(null)).toBe(true);
+    // A page that goes takes what it said with it.
+    win.page('navigate');
+    expect(w.m.menuInterruptible(win.owner)).toBe(false);
+    expect(w.state.menuChanges).toBe(before + 3);
+  });
+
   it('marks unsaved edits on the window that asked', async () => {
     const w = world();
     const main = w.main();

@@ -69,7 +69,8 @@ export interface PaletteContext {
   popOutBlocked?: string;
 }
 
-const ACTIVE_PHASES = new Set(['starting', 'running', 'requires_action', 'switching']);
+/** A turn runs (§5.8 phases): what Stop / Interrupt can stop. */
+const TURN_PHASES = new Set(['running', 'requires_action']);
 
 /** The account the session runs on (live state first). */
 export function sessionAccountId(summary: SessionSummary | undefined): string | undefined {
@@ -357,17 +358,19 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       });
     }
     if (phase && phase !== 'closed') {
-      const interrupt = ACTIVE_PHASES.has(phase);
+      // It stops the running turn, and only the turn: background agents and workflows keep running (TF 5.8). With no turn running there
+      // is nothing for it to stop, so it is listed disabled — never a Stop that quietly ends the process and its background work.
+      const turn = TURN_PHASES.has(phase);
       out.push({
         id: 'stop-interrupt',
         section: 'session',
         label: 'Stop / Interrupt',
         keywords: ['cancel', 'halt', 'kill'],
-        meta: interrupt ? 'interrupts the turn' : 'stops the process',
+        meta: turn ? 'stops this turn' : 'Claude is not working',
         icon: CircleStop,
-        run: () =>
-          // The store's interrupt brings queued messages back into the draft first (§5.8) and reports its own errors.
-          interrupt ? useSessionStore.getState().interrupt(conversationId) : api.conversations.stop(conversationId).catch(notifyError("Couldn't stop the session")),
+        disabled: !turn,
+        // The store's interrupt brings queued messages back into the draft first (§5.8) and reports its own errors.
+        run: turn ? () => useSessionStore.getState().interrupt(conversationId) : () => {},
       });
     }
     out.push(...effortCommands(summary, current));

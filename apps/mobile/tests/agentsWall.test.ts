@@ -127,6 +127,18 @@ describe('the mini screens', () => {
       .toEqual({ kind: 'text', title: 'Searching for syncCalendar in src/' });
     expect(miniScreen({ kind: 'failed', error: 'Typecheck failed\nsrc/a.ts(3,1)' } as never, NOW)).toEqual({ kind: 'text', tone: 'error', title: 'Failed', detail: 'Typecheck failed' });
   });
+
+  it('a stopped agent says why when the Mac knows (TF 5.8), else its state', () => {
+    expect(miniScreen({ kind: 'halted', state: 'stopped', stopReason: 'time_limit' }, NOW, { stateLabel: 'Stopped' }))
+      .toEqual({ kind: 'text', tone: 'muted', title: 'Stopped at its background time limit' });
+    expect(miniScreen({ kind: 'halted', state: 'stopped', stopReason: 'worker_restart', last: 'Read a.ts' }, NOW, { stateLabel: 'Stopped' }))
+      .toEqual({ kind: 'text', tone: 'muted', title: 'Stopped when its process restarted', detail: 'last: Read a.ts' });
+    expect(miniScreen({ kind: 'halted', state: 'stopped' }, NOW, { stateLabel: 'Stopped' })).toEqual({ kind: 'text', tone: 'muted', title: 'Stopped' });
+    // From the payload, through the decoder and the shared view model, to the tile.
+    const stopped = asTasks([{ id: 'ag-stop', kind: 'agent', status: 'stopped', background: true, source: 'live', title: 'Survey the berths', stopReason: 'time_limit' }]);
+    const tile = wallModel(buildAgentsView({ tasks: stopped, now: NOW }), { projects: PROJECTS, accounts: ACCOUNTS, now: NOW })!.tiles[1]!;
+    expect(tile.kind === 'agent' && tile.screen).toEqual({ kind: 'text', tone: 'muted', title: 'Stopped at its background time limit' });
+  });
 });
 
 describe('web monitors on a phone: words only, never the Mac\'s picture', () => {
@@ -222,6 +234,15 @@ describe('reading the two payloads leniently', () => {
     expect(asTasks({ not: 'a list' })).toEqual([]);
     expect(asTasks([{ id: 't', kind: 'agent', status: 'running' }])[0]!.title).toBe('');
     expect(WF_AGENTS).toHaveLength(5);
+  });
+
+  it('keeps a newer Mac\'s stop reason, effort, parent and runs only when this build can read them', () => {
+    const [known, unknown] = asTasks([
+      { id: 'a', kind: 'agent', status: 'stopped', stopReason: 'time_limit', effort: 'high', parentTaskId: 'p', runs: 2, runStartedAt: NOW },
+      { id: 'b', kind: 'agent', status: 'stopped', stopReason: 'meteor', effort: 'ludicrous', parentTaskId: 7, runs: '2', runStartedAt: Number.NaN },
+    ]);
+    expect(known).toMatchObject({ stopReason: 'time_limit', effort: 'high', parentTaskId: 'p', runs: 2, runStartedAt: NOW });
+    for (const k of ['stopReason', 'effort', 'parentTaskId', 'runs', 'runStartedAt']) expect(k in unknown!, k).toBe(false);
   });
 
   it('keeps the activity it can use: an agent id and a known state; recent calls must name their tool', () => {

@@ -1,6 +1,7 @@
 // The permission / plan card in the inbox (DESIGN §6.8 Inbox): the session's own PermissionCard, answered with a / ⇧A / d instead of
 // ↵ / esc. Decisions come from permissionDecisions.ts (what PermissionPrompt sends, byte for byte) and go through the inbox's
-// submitDecision; busy + busyRef stop a double answer exactly as PermissionPrompt does.
+// submitDecision; busy + busyRef stop a double answer exactly as PermissionPrompt does. A request Claude Code marks default_to_no
+// (TF 5.5) is approved by a click only: no key, and the handle refuses an approving action should a binding ever reach it.
 
 import { ArrowDown } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -16,6 +17,7 @@ import { requestRecord } from '../inboxActions';
 import { useInbox } from '../inboxContext';
 import { glyphFor } from '../inboxKeys';
 import type { InboxItem } from '@shared/inbox/model';
+import { oneKeyApprove } from '@shared/permissionRequest';
 
 export function alwaysVerb(label: string | undefined): ClearedVerb {
   return label && /for this session$/.test(label) ? 'Allowed for this session' : 'Always allowed';
@@ -72,6 +74,8 @@ export function PermissionAction({ item, planText, note, onNoteUsed, nextTitle }
           else return false;
           return true;
         }
+        // The keys never bind these for a default_to_no request (keyMapFor); this is the second line.
+        if (!oneKeyApprove(request) && (action === 'allow' || action === 'alwaysAllow' || action === 'approveAuto' || action === 'approveAsk')) return false;
         switch (action) {
           case 'allow': void d(allowDecision(), 'Allowed'); return true;
           case 'alwaysAllow': {
@@ -93,7 +97,7 @@ export function PermissionAction({ item, planText, note, onNoteUsed, nextTitle }
 
   const isPlan = item.kind === 'plan';
   const keys = {
-    allow: glyphFor(inbox.bindings, isPlan ? 'approveAuto' : 'allow') ?? 'a',
+    allow: oneKeyApprove(request) ? (glyphFor(inbox.bindings, isPlan ? 'approveAuto' : 'allow') ?? 'a') : undefined,
     always: glyphFor(inbox.bindings, 'alwaysAllow'),
     deny: glyphFor(inbox.bindings, 'deny') ?? 'd',
     approveAsk: glyphFor(inbox.bindings, 'approveAsk'),

@@ -1,12 +1,14 @@
 // SessionManager permission modes against the fake CLI (PERMISSION_SPEC §B/§C/§E; research §Bypass / §2 / §6).
 // Covers: the stored mode + bypass gate flag on every spawn (send / continueOn); entering bypass respawns at the idle boundary
 // WITH the flag and never mid-turn; bypass refused without the Settings opt-in; a set_permission_mode rejection reverts the
-// stored + live mode with a warn notice; turning the opt-in off drops a running bypass session to Ask and respawns without the
-// flag; and an ExitPlanMode approval updates the session's permission mode. Nothing here touches a real profile or the real CLI.
+// stored + live mode with a warn notice; turning the opt-in off drops a running bypass session to Ask live and respawns without the
+// flag; a Stop never lets a queued or running restart start a new process after it; and an ExitPlanMode approval updates the
+// session's permission mode. Nothing here touches a real profile or the real CLI.
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
+import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
 import { BYPASS_OFF_NOTE, BYPASS_OFF_PENDING_NOTE, BYPASS_PENDING_NOTE, BYPASS_RESTART_NOTE } from '../../../src/main/sessions/SessionManager';
 import { setScenario } from '../../fixtures/home.mjs';
 import { alive, makeHarness, type Harness } from './harness';
@@ -128,9 +130,10 @@ describe('entering bypass respawns with the gate flag', () => {
     expect(notes(conv.id)).not.toContain(BYPASS_RESTART_NOTE);
   });
 
-  it('defers a bypass-OFF drop behind an active turn as pending, then clears it at the idle boundary', async () => {
-    // B2/B4: turning the Settings opt-in off under a running-in-bypass session while a turn is active must DEFER the drop-to-Ask respawn
-    // (never mid-turn) and surface it as pending, with the bypass-off transcript note.
+  it('a bypass-OFF mid-turn leaves bypass live at once and defers only the restart without the flag to the idle boundary', async () => {
+    // Turning the Settings opt-in off under a running-in-bypass session while a turn is active: `set_permission_mode default` goes to
+    // the running process at once (leaving bypass needs no flag), so nothing is pending; the restart that drops the gate flag waits for
+    // the turn (never mid-turn) and runs at the idle boundary.
     H.settings.allowBypassPermissions = true;
     H.extraEnv.FAKE_CLAUDE_SLOW_MS = '10000';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, permissionMode: 'bypassPermissions' });
@@ -141,21 +144,90 @@ describe('entering bypass respawns with the gate flag', () => {
     await H.sm.send(conv.id, 'Take your time');
     const running = await H.waitFor(() => (H.state(conv.id)?.phase === 'running' ? H.state(conv.id) : undefined), 'the running turn');
 
+    const request = vi.spyOn(ClaudeProcess.prototype, 'request');
     H.settings.allowBypassPermissions = false;
-    H.sm.applySettingsChanged();                                   // mid-turn: defer the drop, do NOT touch the process
+    H.sm.applySettingsChanged();                                   // mid-turn: leave bypass live, defer the restart
+    expect(request.mock.calls.filter((c) => c[0] === 'set_permission_mode').map((c) => c[1])).toEqual([{ mode: 'default' }]);
     expect(H.log()).toHaveLength(1);                               // no respawn yet
     expect(alive(running.pid)).toBe(true);
-    expect(H.state(conv.id)!.permissionModePending).toBe(true);
-    expect(notes(conv.id)).toContain(BYPASS_OFF_PENDING_NOTE);
+    expect(H.state(conv.id)!.permissionMode).toBe('default');
+    expect(H.state(conv.id)!.permissionModePending).toBeFalsy();   // the mode already took effect: nothing is pending
+    expect(notes(conv.id)).not.toContain(BYPASS_OFF_PENDING_NOTE);
 
     setScenario(H.defaultProfile.dir, null);
-    await H.sm.interrupt(conv.id);                                 // end the turn -> the idle boundary fires the deferred drop
+    await H.sm.interrupt(conv.id);                                 // end the turn -> the idle boundary fires the deferred restart
     await H.waitFor(() => (H.log().length >= 2 ? true : undefined), 'the deferred drop-to-Ask respawn');
     expect(H.log()[1]!.argv).not.toContain(GATE);
     expect(argAfter(H.log()[1]!.argv, '--permission-mode')).toBe('default');
     expect(notes(conv.id)).toContain(BYPASS_OFF_NOTE);
-    await H.waitFor(() => (H.state(conv.id)?.permissionModePending ? undefined : true), 'the pending flag to clear');
-    expect(H.state(conv.id)!.permissionModePending).toBeFalsy();
+  });
+
+  it('a bypass-OFF whose live switch the CLI refuses shows as pending until the restart without the flag', async () => {
+    // B2/B4: when the running process stays in bypass, the drop is genuinely pending: the flag and the bypass-off note say so.
+    H.settings.allowBypassPermissions = true;
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = '10000';
+    H.extraEnv.FAKE_CLAUDE_SET_MODE_ERROR = 'Cannot set permission mode: refused by the test';
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, permissionMode: 'bypassPermissions' });
+    await H.sendAndWait(conv.id, 'Hello');
+    setScenario(H.defaultProfile.dir, 'slow');
+    await H.sm.send(conv.id, 'Take your time');
+    await H.waitFor(() => (H.state(conv.id)?.phase === 'running' ? true : undefined), 'the running turn');
+
+    H.settings.allowBypassPermissions = false;
+    H.sm.applySettingsChanged();
+    await H.waitFor(() => (H.state(conv.id)?.permissionModePending ? true : undefined), 'the pending flag');
+    expect(notes(conv.id)).toContain(BYPASS_OFF_PENDING_NOTE);
+    expect(warn.mock.calls.some(([m]) => typeof m === 'string' && m.startsWith('[SessionManager] leaving bypass live failed'))).toBe(true);
+    expect(H.log()).toHaveLength(1);
+
+    setScenario(H.defaultProfile.dir, null);
+    await H.sm.interrupt(conv.id);
+    await H.waitFor(() => (H.log().length >= 2 && !H.state(conv.id)?.permissionModePending ? true : undefined), 'the restart clearing it');
+    expect(H.log()[1]!.argv).not.toContain(GATE);
+  });
+});
+
+describe('a stop ends a queued restart with the process', () => {
+  it('a Stop during a turn with a bypass restart queued for its end starts no new process', async () => {
+    H.settings.allowBypassPermissions = true;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = '20000';
+    setScenario(H.defaultProfile.dir, 'slow');
+    await H.sm.send(conv.id, 'Take your time');
+    await H.waitFor(() => (H.state(conv.id)?.phase === 'running' ? true : undefined), 'the running turn');
+    await H.sm.setPermissionMode(conv.id, 'bypassPermissions');    // queued for the turn's end
+    expect(H.state(conv.id)!.permissionModePending).toBe(true);
+    setScenario(H.defaultProfile.dir, null);
+
+    await H.sm.stop(conv.id);                                      // its interrupt ends the turn: that end must not run the restart
+    await H.waitFor(() => (H.state(conv.id)?.phase === 'closed' ? true : undefined), 'the session closed');
+    await new Promise((r) => setTimeout(r, 500));
+    expect(H.log()).toHaveLength(1);
+    expect(H.state(conv.id)!.pid).toBeUndefined();
+    expect(notes(conv.id)).not.toContain(BYPASS_RESTART_NOTE);
+    expect(H.store.getConversation(conv.id)!.permissionMode).toBe('bypassPermissions');   // the next send starts in it
+  });
+
+  it('a Stop while a restart is stopping the old process starts no new one', async () => {
+    H.settings.allowBypassPermissions = true;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    // The Stop lands the moment the restart closes the old process's input, before that process has exited.
+    let stopped: Promise<void> | undefined;
+    const closeInput = ClaudeProcess.prototype.closeInput;
+    vi.spyOn(ClaudeProcess.prototype, 'closeInput').mockImplementation(function (this: ClaudeProcess) {
+      closeInput.call(this);
+      stopped ??= H.sm.stop(conv.id);
+    });
+    await H.sm.setPermissionMode(conv.id, 'bypassPermissions');    // idle: the restart runs at once
+    expect(stopped).toBeDefined();
+    await stopped;
+    await new Promise((r) => setTimeout(r, 500));
+    expect(H.log()).toHaveLength(1);
+    expect(H.state(conv.id)!.phase).toBe('closed');
+    expect(H.state(conv.id)!.pid).toBeUndefined();
   });
 });
 

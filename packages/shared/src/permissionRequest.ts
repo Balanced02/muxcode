@@ -40,6 +40,15 @@ export function promptKind(r: PermissionRequest): PromptKind {
   return 'tool';
 }
 
+/**
+ * Whether one key or one tap may approve the request. Not when the CLI marked it `default_to_no` (TF 5.5): its own dialog then puts No
+ * first, focuses it and hides the digit keys, so MuxCode draws Deny first and the default, takes ↵ / `a` away from Allow, and the phone
+ * holds Allow. Main cannot tell a key from a click, so this is the clients' rule.
+ */
+export function oneKeyApprove(r: Pick<PermissionRequest, 'defaultToNo'>): boolean {
+  return r.defaultToNo !== true;
+}
+
 /** The questions of an AskUserQuestion request (undefined for anything else, or input that does not parse). */
 export function questionsOf(r: PermissionRequest): AskQuestion[] | undefined {
   return r.toolName === ASK_USER_QUESTION ? askQuestions(r.input) : undefined;

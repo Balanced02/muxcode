@@ -69,6 +69,9 @@ const NEVER = {
   remoteGroup: 'Pairing and device permissions are only ever changed at your Mac.',
   storage: 'Reviewing and deleting the Claude session files on your disk is done at your Mac, where every path can be seen first.',
   attachment: 'Attaching a file writes it onto your Mac, so files are only attached at the Mac.',
+  // ARCHITECTURE §5.8 taskOutput: a background command's raw output (a dev server's log, which can print a secret). The phone draws no
+  // shells yet; reaching it waits for that, decided then like files:read and agentTranscript.
+  taskOutput: "A background command's output is read at your Mac: the phone doesn't show it yet.",
   // Computer control (ARCHITECTURE §5.21). A phone may stop it, take an app back and turn it off for a session; it is set up, widened
   // and looked at only at the Mac.
   computerSetup: 'Computer control is set up and changed only at your Mac.',
@@ -177,6 +180,7 @@ export const REMOTE_POLICY = {
   'conversations:tasks': { mode: 'allow' },
   'conversations:backgroundTasks': { mode: 'allow' },
   'conversations:stopBackgroundTask': { mode: 'allow' },
+  'conversations:taskOutput': { mode: 'never', reason: NEVER.taskOutput },
   'conversations:agentTranscript': { mode: 'allow', guard: 'pageLimit' },
   // Classified as agentTranscript is, because it exposes the same thing: a sub-agent's own tool calls, read from the same
   // `agent-<id>.jsonl` files, already capped (a few preview lines per agent instead of 200 transcript items). It changes nothing
@@ -300,6 +304,7 @@ export const REMOTE_POLICY = {
   'windows:stash': { mode: 'never', reason: NEVER.desktopWindows },
   'windows:takeCarry': { mode: 'never', reason: NEVER.desktopWindows },
   'windows:setEdited': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:setInterruptible': { mode: 'never', reason: NEVER.desktopWindows },
   'windows:keepOpen': { mode: 'never', reason: NEVER.desktopWindows },
 
   // ---- remote ------------------------------------------------------------------------------------------------------------------

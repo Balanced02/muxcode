@@ -87,8 +87,10 @@ function ToolRow({ tool, childrenOf, depth }: { tool: ToolItem; childrenOf?: Map
   const target = toolTarget(tool, cwd);
   const errorLine = toolErrorLine(tool);
   // An Agent/Workflow tool that launched work in the background reads "Running in background" (not done) until the matching
-  // background task settles (contract C). Link by toolUseId, or by task_id = agentId/taskId of the async_launched result.
-  const runningInBackground = isRunningInBackground(tool, bgTasks);
+  // background task settles (contract C). Link by toolUseId, or by task_id = agentId/taskId of the async_launched result. A call a
+  // person's message moved there mid-run (send now, TF 5.4) reads "Moved to background" instead: it neither finished nor stopped.
+  const moved = tool.result?.movedToBackground === true;
+  const runningInBackground = moved ? isMovedTaskLive(tool, bgTasks) : isRunningInBackground(tool, bgTasks);
 
   const rowInner = (
     <>
@@ -97,9 +99,9 @@ function ToolRow({ tool, childrenOf, depth }: { tool: ToolItem; childrenOf?: Map
       <span className={cn('min-w-0 flex-1 truncate font-mono text-[11px] leading-none', TOOL_TARGET_TONE)} title={target}>
         {target}
       </span>
-      {runningInBackground ? (
+      {moved || runningInBackground ? (
         <span className="shrink-0 text-[10.5px] leading-none text-text-3" data-testid="tool-bg-running">
-          Running in background
+          {moved ? 'Moved to background' : 'Running in background'}
         </span>
       ) : (meta.text !== undefined || meta.additions !== undefined) && (
         <span className="shrink-0 font-mono text-[10.5px] leading-none text-text-4 tabular" data-testid="tool-meta">
@@ -178,6 +180,17 @@ function isRunningInBackground(tool: ToolItem, tasks: readonly BackgroundTask[])
     (t) => (!!t.toolUseId && t.toolUseId === tool.toolUseId) || (!!agentId && t.id === agentId) || (!!taskId && t.id === taskId),
   );
   return linked ? isTaskLive(linked.status) : true;
+}
+
+/**
+ * A call moved to the background mid-run (ToolResultView.movedToBackground) whose task still runs: a Bash's `backgroundTaskId`, an
+ * Agent's `agentId`, or the task started for the call. No task listed: not running (no spinner that never stops).
+ */
+function isMovedTaskLive(tool: ToolItem, tasks: readonly BackgroundTask[]): boolean {
+  const s = structuredOf(tool);
+  const ids = [s?.backgroundTaskId, s?.agentId].filter((v): v is string => typeof v === 'string' && v !== '');
+  const linked = tasks.find((t) => ids.includes(t.id) || (!!t.toolUseId && t.toolUseId === tool.toolUseId));
+  return linked ? isTaskLive(linked.status) : false;
 }
 
 /** Text behind an expandable row: a subagent's final reply, else the call's result (not for calls with their own card). */

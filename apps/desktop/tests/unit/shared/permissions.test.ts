@@ -3,12 +3,16 @@
 // also accepts the two documented session-scoped setMode answers even when the CLI omits one.
 import { describe, expect, it } from 'vitest';
 import {
+  ALWAYS_ALLOW_SUPPRESSED_MESSAGE,
   EXIT_PLAN_MODE_ANSWERS,
   matchingExitPlanModeSuggestions,
   matchingPermissionSuggestions,
+  offersLastingRule,
   PERMISSION_UPDATE_MISMATCH,
+  refuseSuppressedUpdates,
   suggestionsLabel,
 } from '@shared/permissions';
+import { oneKeyApprove } from '@shared/permissionRequest';
 
 const setMode = (mode: string, destination = 'session') => ({ type: 'setMode', mode, destination });
 const forgedRule = { type: 'addRules', rules: [{ toolName: 'Bash' }], destination: 'userSettings' };
@@ -73,5 +77,45 @@ describe('suggestionsLabel (the button that sends the suggestions back)', () => 
     expect(suggestionsLabel([setMode('acceptEdits'), forgedRule])).toBe('Always allow');
     expect(suggestionsLabel(undefined)).toBe('Always allow');
     expect(suggestionsLabel([])).toBe('Always allow');
+  });
+});
+
+describe('suppress_always_allow_rule and default_to_no (TF 5.5)', () => {
+  const rule = { type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test' }], behavior: 'allow', destination: 'localSettings' };
+  const computer = { app: { bundleId: 'com.example.notes', name: 'Notes' }, asked: 'see' as const, options: ['see' as const], reason: '' };
+
+  it('offersLastingRule: suggestions the CLI did not suppress, never a computer card', () => {
+    expect(offersLastingRule({ suggestions: [rule] })).toBe(true);
+    expect(offersLastingRule({ suggestions: [] })).toBe(false);
+    expect(offersLastingRule({})).toBe(false);
+    expect(offersLastingRule({ suggestions: [rule], suppressAlwaysAllowRule: true })).toBe(false);
+    expect(offersLastingRule({ suggestions: [rule], computer: computer as never })).toBe(false);
+  });
+
+  it('refuseSuppressedUpdates refuses every lasting answer to a suppressed request, the CLI\'s own suggestions included', () => {
+    const suppressed = { toolName: 'Bash', suppressAlwaysAllowRule: true };
+    expect(() => refuseSuppressedUpdates(suppressed, [rule])).toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    expect(() => refuseSuppressedUpdates(suppressed, [setMode('acceptEdits')])).toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    expect(() => refuseSuppressedUpdates(suppressed, [{ type: 'addDirectories', directories: ['/tmp'], destination: 'localSettings' }]))
+      .toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    expect(() => refuseSuppressedUpdates(suppressed, [])).not.toThrow();                   // a plain allow
+    expect(() => refuseSuppressedUpdates({ toolName: 'Bash' }, [rule])).not.toThrow();    // not suppressed: the matching decides
+    expect(ALWAYS_ALLOW_SUPPRESSED_MESSAGE).toBe('Claude Code asks about this every time, so it can only be allowed once.');
+  });
+
+  it('refuseSuppressedUpdates lets an ExitPlanMode approval through with its two session-scoped answers, and nothing else', () => {
+    const plan = { toolName: 'ExitPlanMode', suppressAlwaysAllowRule: true };
+    expect(() => refuseSuppressedUpdates(plan, [setMode('acceptEdits')])).not.toThrow();
+    expect(() => refuseSuppressedUpdates(plan, [setMode('default')])).not.toThrow();
+    expect(() => refuseSuppressedUpdates(plan, [setMode('acceptEdits'), rule])).toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    expect(() => refuseSuppressedUpdates(plan, [setMode('bypassPermissions')])).toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    // The relaxation is ExitPlanMode's alone.
+    expect(() => refuseSuppressedUpdates({ toolName: 'Write', suppressAlwaysAllowRule: true }, [setMode('acceptEdits')])).toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+  });
+
+  it('oneKeyApprove: false only for default_to_no', () => {
+    expect(oneKeyApprove({})).toBe(true);
+    expect(oneKeyApprove({ defaultToNo: false })).toBe(true);
+    expect(oneKeyApprove({ defaultToNo: true })).toBe(false);
   });
 });

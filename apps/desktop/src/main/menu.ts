@@ -39,6 +39,11 @@ export interface AppMenuOptions {
    * are the session's own items (Switch Account…, Interrupt, Rename…).
    */
   sessionGone?: boolean;
+  /**
+   * Session › Interrupt can stop something: the session on the focused window's screen has a turn running (windows.setInterruptible).
+   * false greys it; absent leaves it enabled.
+   */
+  interruptible?: boolean;
   /** Window › Main Window: the main window, brought forward (made when it was closed). */
   showMainWindow(): void;
   /** Window › Move Back to Main Window (a session window only): its session goes back to the main window, which comes forward at it. */
@@ -142,7 +147,7 @@ export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOpti
         sep,
         sessionItem('Switch Account…', 'switchAccount'),
         sep,
-        sessionItem('Interrupt', 'interruptSession'),
+        { ...sessionItem('Interrupt', 'interruptSession'), ...(o.interruptible === false ? { enabled: false } : {}) },
         sessionItem('Rename…', 'renameSession'),
       ],
     },

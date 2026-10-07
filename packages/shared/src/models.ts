@@ -427,6 +427,8 @@ export interface PermissionRequest {
   paths?: string[];                    // files the call names, each shown in full (an agent browser upload, §5.19); blockedPath joins them
   suggestions?: unknown[];
   requiresUserInteraction?: boolean;   // can_use_tool requires_user_interaction: the card IS the answer (AskUserQuestion, TF 5.5), never auto-allowed
+  suppressAlwaysAllowRule?: boolean;   // can_use_tool suppress_always_allow_rule: no lasting rule. Main keeps no suggestions and refuses updatedPermissions (TF 5.5)
+  defaultToNo?: boolean;               // can_use_tool default_to_no: confirmed deliberately — Deny first and the default, never allowed by one key or tap (TF 5.5)
   computer?: ComputerAccessRequest;    // MuxCode's own computer control card (§5.21): raised by the muxcode-computer server, never by the CLI; answered with one ComputerGrantSuggestion
   createdAt?: number;                  // epoch ms MuxCode received the can_use_tool request (Mission Control "waiting", oldest first); a re-sent request keeps its first stamp. Optional: older data and phones may lack it
 }
@@ -450,7 +452,7 @@ export interface LiveSessionState {
   /** a permission-mode change (a bypass respawn, or a bypass-off drop) is queued for the next idle boundary and has NOT taken effect yet. */
   permissionModePending?: boolean;
   backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
-  /** messages sent while a turn was running, held by MuxCode until it ends (oldest first; "interrupt and send" ones lead); absent when none. */
+  /** messages sent while a turn was running, held by MuxCode until it ends (oldest first; an older CLI's send now leads); absent when none. */
   queuedMessages?: QueuedMessage[];
   /** Claude in Chrome for the running process (TF 5.13); absent when the session doesn't use Chrome and no change is pending. */
   chrome?: ChromeSessionState;
@@ -491,7 +493,7 @@ export interface QueuedMessage {
   id: string;            // the user frame's uuid once sent (so also the transcript item id)
   text: string;
   ts: number;            // when it was queued (epoch ms)
-  interrupt?: boolean;   // "interrupt and send": the running turn was interrupted for it, and it goes out alone, first
+  interrupt?: boolean;   // send now on a CLI without it (no interrupt_send_now_v1): the running turn was interrupted for it, and it goes out alone, first
 }
 
 /** A composer attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped or picked files. */

@@ -8,8 +8,9 @@
 //
 //   - **↵ inserts a newline.** A phone's return key is a return key. Sending is the button, always, which also means a message
 //     can never go out because the owner reached for a newline.
-//   - **"Interrupt and send" is a visible control**, not ⌘↵: while a turn runs the send button queues, and a second button
-//     beside it stops the turn and sends first. The desktop's modifier has no equivalent here.
+//   - **"Send now" is a visible control**, not ⌘↵: while a turn runs the send button queues, and a second button sends the message
+//     into the running turn at once (it never stops background agents; nor does Stop, which stops the turn alone). The desktop's
+//     modifier has no equivalent here. Stop sits next to Send and stays while a send is in flight, so nothing slides under a thumb.
 //   - **The history is a sheet**, not ↑ (see `history.ts`).
 //   - **"/" and "@" are buttons as well as characters.** Typing them still opens the lists — `activeSlash` and `activeMention`
 //     are the desktop's own matchers — but a keyboard that hides its symbols behind a shift layer needs a tap route too. They
@@ -50,8 +51,8 @@ import {
 } from './parsing';
 import { QueuedMessages } from './QueuedMessages';
 import {
-  canInterrupt, canInterruptAndSend, canSend, composerPlaceholder, canSendQueuedNow,
-  isRunning, queueLine, sendAction, sendBlocker, takeBackDraft, type ComposerConditions,
+  canInterrupt, canSend, composerPlaceholder, canSendQueuedNow,
+  isRunning, queueLine, sendAction, sendBlocker, takeBackDraft, turnControls, type ComposerConditions,
 } from './queue';
 import { CommandSuggestions, FileSuggestions } from './Suggestions';
 
@@ -415,7 +416,8 @@ export function Composer({
           ) : null}
           {running ? (
             <Text variant="meta" tone="text4">
-              Claude is working. Send queues your message; the arrow beside Stop interrupts and sends it first.
+              Claude is working. Send queues your message; the return arrow sends it now. Stop stops this turn; background agents keep
+              running.
             </Text>
           ) : null}
         </View>
@@ -491,17 +493,22 @@ export function Composer({
           />
         </View>
 
-        {canInterrupt(conditions) ? (
-          <Round label="Stop this turn" onPress={() => void interrupt()}>
-            <Square size={11} color={theme.colours.text} fill={theme.colours.text} />
-          </Round>
-        ) : null}
-
-        {canInterruptAndSend(conditions) ? (
-          <Round label="Stop the turn and send this message first" onPress={() => void submit({ interrupt: true })}>
+        {/* Send now left of Stop, Stop next to Send (turnControls): the one that comes and goes is never where Stop is. */}
+        {turnControls(conditions).map((control) => control === 'sendNow' ? (
+          <Round key="sendNow" label="Send this message now" onPress={() => void submit({ interrupt: true })}>
             <CornerDownLeft size={15} color={theme.colours.text} />
           </Round>
-        ) : null}
+        ) : (
+          <Round
+            key="stop"
+            label="Stop this turn"
+            hint="Background agents keep running."
+            disabled={!canInterrupt(conditions)}
+            onPress={() => void interrupt()}
+          >
+            <Square size={11} color={theme.colours.text} fill={theme.colours.text} />
+          </Round>
+        ))}
 
         <Pressable
           accessibilityRole="button"
@@ -570,17 +577,20 @@ function ToolButton({ label, onPress, disabled, children }: { label: string; onP
 
 /**
  * A 32 pt circle on the composer's row — the canvas's "+" and its two turn controls. 32 is what the design draws; `hitSlop`
- * is what makes it the 44 points a thumb needs, which is the rule this app holds everywhere else too.
+ * is what makes it the 44 points a thumb needs, which is the rule this app holds everywhere else too. A disabled one keeps its place
+ * and dims, like Send.
  */
 function Round({
-  label, onPress, expanded, children,
-}: { label: string; onPress(): void; expanded?: boolean; children: React.ReactNode }) {
+  label, hint, onPress, expanded, disabled, children,
+}: { label: string; hint?: string; onPress(): void; expanded?: boolean; disabled?: boolean; children: React.ReactNode }) {
   const theme = useTheme();
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      {...(expanded === undefined ? {} : { accessibilityState: { expanded } })}
+      {...(hint ? { accessibilityHint: hint } : {})}
+      {...(expanded === undefined && disabled === undefined ? {} : { accessibilityState: { ...(expanded === undefined ? {} : { expanded }), ...(disabled === undefined ? {} : { disabled }) } })}
+      disabled={disabled}
       onPress={onPress}
       hitSlop={6}
       style={({ pressed }) => [
@@ -588,6 +598,7 @@ function Round({
         {
           backgroundColor: pressed ? theme.colours.surfaceHover : theme.colours.surface3,
           borderColor: theme.colours.borderStrong,
+          opacity: disabled ? 0.4 : 1,
         },
       ]}
     >

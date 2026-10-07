@@ -62,10 +62,10 @@ flowchart TB
   today. It is the first step in [the plan below](#a-way-to-land-it-in-small-steps).
 - **Nothing approves on your behalf.** A message from one agent must never carry an approval, and no agent answers a permission
   prompt for another.
-- **Pausing has honest limits.** The CLI has no pause request. Interrupting a session abandons its current turn and, because
-  MuxCode does not send `perTaskStopAffordance`, also stops its running sub-agents and workflows (TF §5.8). The CLI keeps no task state
-  across a process exit. So "pause, then resume" means resuming the conversation in a new process and re-issuing any background work
-  that was lost. It is not a suspend.
+- **Pausing has honest limits.** The CLI has no pause request. Interrupting a session abandons its current turn only: MuxCode declares
+  `perTaskStopAffordance`, so its running sub-agents and workflows keep going (TF §5.8), and a pause that means to stop them has to
+  stop each one (`stop_task`, the Agents view's Stop all). The CLI keeps no task state across a process exit. So "pause, then resume"
+  means resuming the conversation in a new process and re-issuing any background work that was lost. It is not a suspend.
 
 ## How the team talks
 

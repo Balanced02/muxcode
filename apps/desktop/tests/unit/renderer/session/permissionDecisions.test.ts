@@ -22,6 +22,9 @@ describe('permissionDecisions', () => {
     expect(alwaysAllowLabel(req({ suggestions }))).toBe('Always allow');
     expect(alwaysAllowLabel(req({ suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] }))).toBe('Allow for this session');
     expect(alwaysAllowLabel(req())).toBeUndefined();
+    // A request the CLI marks suppress_always_allow_rule offers no lasting answer, whatever suggestions it kept (TF 5.5).
+    expect(alwaysAllowDecision(req({ suggestions, suppressAlwaysAllowRule: true }))).toBeUndefined();
+    expect(alwaysAllowLabel(req({ suggestions, suppressAlwaysAllowRule: true }))).toBeUndefined();
     expect(denyDecision()).toEqual({ behavior: 'deny', message: DENY_MESSAGE });
     expect(denyDecision('  ')).toEqual({ behavior: 'deny', message: DENY_MESSAGE });
     expect(denyDecision(' Run it against the test database first ')).toEqual({ behavior: 'deny', message: 'Run it against the test database first' });

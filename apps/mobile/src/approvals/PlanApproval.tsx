@@ -3,7 +3,8 @@
 //
 // One deliberate difference from the Mac. There, "Approve & auto-accept edits" is the primary button and ↵ presses it. Here it is
 // the one that is **held**, and "Approve & ask before edits" is the tap: auto-accept means the session stops asking before it
-// writes, and on a phone the safer of two approvals should be the easier one to reach.
+// writes, and on a phone the safer of two approvals should be the easier one to reach. A plan Claude Code marks default_to_no
+// (TF 5.5) holds that one too: then neither approval is a tap.
 //
 // The canvas's plan card is the payload box with the plan in it and a terracotta "Read the full plan" under it. The three
 // answers are stacked full width rather than paired in a row, because they are three and their labels are sentences.
@@ -18,7 +19,7 @@ import { parseMarkdown } from '../session/markdown';
 import { useTheme } from '../theme/ThemeProvider';
 import { TextField } from './TextField';
 import { HoldToConfirm } from './HoldToConfirm';
-import { DANGER_NOTE, HOLD_LABEL } from './danger';
+import { DANGER_NOTE, HOLD_LABEL, holdReason } from './danger';
 import { keepPlanningDecision, planDecision } from './decisions';
 import type { CardBodyProps } from './cardBody';
 
@@ -34,6 +35,8 @@ export function PlanApproval({ request, busy, answer, planText, feedback, onOpen
   // The screen's own text box wins when there is one: two fields on screen, only one of which is read, is the kind of thing
   // nobody notices until they have typed into the wrong one.
   const text = feedback ? feedback.text : typed;
+  // A plan Claude Code marks default_to_no (TF 5.5; none has been seen) is approved by holding either way.
+  const deliberate = holdReason(request) === 'deliberate';
 
   return (
     <View style={styles.body}>
@@ -56,8 +59,18 @@ export function PlanApproval({ request, busy, answer, planText, feedback, onOpen
         {DANGER_NOTE['auto-accept']}
       </Text>
 
+      {deliberate ? <Text variant="meta">{DANGER_NOTE.deliberate}</Text> : null}
+
       <View style={styles.actions}>
-        <Button label="Approve & ask before edits" variant="primary" size="regular" busy={busy} onPress={() => answer(planDecision(request, 'ask'))} />
+        {deliberate ? (
+          <HoldToConfirm
+            label="Hold to approve & ask before edits"
+            busy={busy}
+            onConfirm={() => answer(planDecision(request, 'ask'), { danger: 'deliberate' })}
+          />
+        ) : (
+          <Button label="Approve & ask before edits" variant="primary" size="regular" busy={busy} onPress={() => answer(planDecision(request, 'ask'))} />
+        )}
         <HoldToConfirm
           label={`${HOLD_LABEL['auto-accept']} & auto-accept`}
           busy={busy}

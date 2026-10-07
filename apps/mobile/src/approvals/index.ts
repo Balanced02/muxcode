@@ -12,7 +12,7 @@ export { TextField, type TextFieldProps } from './TextField';
 
 export { sendAnswer, type AnswerApi, type AnswerDeps, type AnswerInput, type AnswerOutcome } from './answer';
 export { BYPASS_HOLD_LABEL, BYPASS_NOTE, confirmBypass, type BypassConfirmation } from './bypass';
-export { DANGER_NOTE, HOLD_LABEL, dangerOf, gatePrompt, type DangerKind } from './danger';
+export { DANGER_NOTE, HOLD_LABEL, dangerOf, gatePrompt, holdReason, type DangerKind } from './danger';
 export {
   DENY_MESSAGE,
   EXIT_PLAN_MODE,

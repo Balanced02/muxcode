@@ -1,16 +1,16 @@
 // What the composer's one button does, and what happens to the message queue (ARCHITECTURE §5.8).
 //
 // The desktop expresses these as keystrokes; on a phone they are visible controls, so the rules are values rather than key
-// handlers — and these are the assertions that keep "Send" from queueing when nothing is running, and "Send now" from
-// offering to interrupt a turn that has already ended.
+// handlers — and these are the assertions that keep "Send" from queueing when nothing is running, "Send now" from offering to send
+// into a turn that has already ended (or a slash command, which the CLI never sends now), and Stop from sliding under a thumb.
 
 import { describe, expect, it } from 'vitest';
 
 import type { QueuedMessage } from '@shared/models';
 
 import {
-  ARCHIVED_MESSAGE, canInterrupt, canInterruptAndSend, canSend, canSendQueuedNow, composerPlaceholder, hasContent,
-  isRunning, queueLine, queuedLabel, sendAction, sendBlocker, takeBackDraft, type ComposerConditions,
+  ARCHIVED_MESSAGE, canInterrupt, canSend, canSendNow, canSendQueuedNow, composerPlaceholder, hasContent, isRunning, isSlashCommand,
+  queueLine, queuedLabel, sendAction, sendBlocker, showsStop, takeBackDraft, turnControls, type ComposerConditions,
 } from '@mobile/composer/queue';
 
 const base: ComposerConditions = { connected: true, phase: 'idle', draft: '', attachments: [], queued: [] };
@@ -62,10 +62,13 @@ describe('sendAction and canSend', () => {
     expect(canSend({ ...base, draft: 'hi', archived: true })).toBe(false);
   });
 
-  it('offers "interrupt and send" only with a running turn and something to send', () => {
-    expect(canInterruptAndSend({ ...base, phase: 'running', draft: 'now please' })).toBe(true);
-    expect(canInterruptAndSend({ ...base, phase: 'running', draft: '' })).toBe(false);
-    expect(canInterruptAndSend({ ...base, phase: 'idle', draft: 'now please' })).toBe(false);
+  it('offers "send now" only with a running turn and something to send, and never for a slash command', () => {
+    expect(canSendNow({ ...base, phase: 'running', draft: 'now please' })).toBe(true);
+    expect(canSendNow({ ...base, phase: 'running', draft: '' })).toBe(false);
+    expect(canSendNow({ ...base, phase: 'idle', draft: 'now please' })).toBe(false);
+    expect(canSendNow({ ...base, phase: 'running', draft: '/compact keep the notes' })).toBe(false);
+    expect(canSendNow({ ...base, phase: 'running', draft: '  /compact' })).toBe(false);
+    expect(isSlashCommand('fix /etc/hosts')).toBe(false);
   });
 
   it('offers a plain stop whatever is typed — the owner may just want it to stop', () => {
@@ -73,10 +76,22 @@ describe('sendAction and canSend', () => {
     expect(canInterrupt({ ...base, phase: 'idle', draft: '' })).toBe(false);
     expect(canInterrupt({ ...base, phase: 'running', connected: false })).toBe(false);
   });
+
+  it('keeps Stop on the row (dimmed) while a send is in flight, next to Send, with Send now left of it', () => {
+    const running: ComposerConditions = { ...base, phase: 'running' };
+    expect(turnControls({ ...running, draft: 'now please' })).toEqual(['sendNow', 'stop']);
+    expect(turnControls(running)).toEqual(['stop']);
+    // In flight: Send now goes (nothing more to send), Stop stays where it was, only unpressable.
+    expect(turnControls({ ...running, draft: 'now please', busy: true })).toEqual(['stop']);
+    expect(showsStop({ ...running, busy: true })).toBe(true);
+    expect(canInterrupt({ ...running, busy: true })).toBe(false);
+    expect(turnControls(base)).toEqual([]);
+    expect(turnControls({ ...running, connected: false })).toEqual([]);
+  });
 });
 
 describe('the queue', () => {
-  it('labels the message an interrupt is already sending ahead of the rest', () => {
+  it('labels the message an older CLI\'s send now is already sending ahead of the rest', () => {
     expect(queuedLabel(queued())).toBe('Queued');
     expect(queuedLabel(queued({ interrupt: true }))).toBe('Next');
   });
@@ -94,6 +109,7 @@ describe('the queue', () => {
     expect(canSendQueuedNow(running, queued({ interrupt: true }))).toBe(false);
     expect(canSendQueuedNow(base, queued())).toBe(false);
     expect(canSendQueuedNow({ ...running, busy: true }, queued())).toBe(false);
+    expect(canSendQueuedNow(running, queued({ text: '/compact' }))).toBe(false);   // a slash command waits for the turn
   });
 
   it('takes messages back after what is already typed, blank lines between, blanks dropped', () => {

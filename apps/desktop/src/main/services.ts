@@ -20,6 +20,7 @@ import { ActivityLog, type ActivityFile } from './activity/ActivityLog';
 import { PromptHistory, type PromptHistoryFile } from './prompts/PromptHistory';
 import { RoutineService, type RoutinesFile } from './routines/RoutineService';
 import { resolveClaudeBinary } from './claude/binary';
+import { CLI_REGISTRY_FILE, CliRegistry } from './claude/cliRegistry';
 import { systemKeychain, type KeychainProbe } from './claude/keychain';
 import { accountFromInitialize, modelsForInitialize, probeAccount, probeCommands, ProbeTracker } from './claude/probe';
 import { ProjectCommands } from './claude/projectCommands';
@@ -143,6 +144,8 @@ export interface WindowsBinding {
   takeCarry(conversationId: string): SessionCarry | null;
   /** The owner's window shows unsaved edits in its close button. */
   setEdited(owner: string, edited: boolean): void;
+  /** The session on the owner's window's screen has a turn running: Session › Interrupt is enabled while that window has the focus. */
+  setInterruptible?(owner: string, on: boolean): void;
   /**
    * The owner answered Cancel to the unsaved-edits question in the owner's window: the close is called off, and so is a Move back that
    * asked for it (the window's later close is a plain one). Its Save All or Don't Save closes the window instead, and the Move back goes on.
@@ -410,6 +413,10 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // Every probe this graph starts (usage, accounts, project commands): dispose() ends the ones still running and starts no more (§5.10).
   const probes = new ProbeTracker();
   const loginCwd = o.loginDir ?? defaultLoginDir();
+  // The crash registry (§5.4, TF 5.4 Exit): a session CLI an earlier run left running (a crash or a force-quit; from 2.1.292 one with a
+  // background shell outlives MuxCode) is sent SIGTERM now, while the rest starts, and awaited before SessionManager exists (step 11).
+  const cliRegistry = new CliRegistry({ file: path.join(userData, CLI_REGISTRY_FILE) });
+  const leftoversReaped = cliRegistry.reapPrevious();
 
   // 2. settings
   const defaults = () => defaultSettings(home, existsSync);
@@ -627,6 +634,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     // cannot become a new turn that asks for the Mac again at once (granted with no card in bypass mode or by a standing rule). It stays
     // queued, shown in the session's composer, until the owner sends again or takes it back.
     interrupt: (conversationId) => sessionsRef?.interrupt(conversationId, { holdQueue: true }) ?? Promise.resolve(),
+    // And its background agents and workflows, which the interrupt no longer ends (TF 5.8): one left running could ask for the Mac again.
+    stopBackground: (conversationId) => sessionsRef?.stopBackgroundAgents(conversationId) ?? Promise.resolve(),
     activity: (e) => {
       const conversation = store.getConversation(e.conversationId);
       activityRef?.add({
@@ -640,6 +649,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   });
   activityRef = activity;
   computerRef = computer;
+  await leftoversReaped;   // every CLI an earlier run left is signalled before a session can start
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
     toolImages: (image) => toolImages.put(image),
@@ -653,6 +663,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       release: (conversationId) => agentBrowser.releaseConversation(conversationId),
     },
     computer,
+    cliRegistry,
     mcpServers: (a, cwd) => accounts.mcpServers(a.id, cwd),
     projectCommands: (a, cwd) => projectCommands.list(a, cwd),
     // A running session's initialize carries the account's model list: an account active before its first probe gets it too (TF 4.7).
@@ -940,7 +951,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         await login.dispose().catch(() => undefined);
         git.dispose();
         const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(), browserProfiles.flush(),
-          computerRules.flush()]);
+          computerRules.flush(), cliRegistry.flush()]);
         for (const r of flushed) if (r.status === 'rejected') console.error('[muxcode] saving app data failed', r.reason);
       })();
       return disposing;

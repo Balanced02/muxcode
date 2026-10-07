@@ -30,7 +30,7 @@ import { SplitPane } from '../../layout/ResizablePanes';
 import { sessionAvailability } from '../../session/AvailabilityBanner';
 import { editHunks } from '../../session/chat/toolInfo';
 import { alwaysAllowLabel } from '../../session/permissionDecisions';
-import { questionsOf } from '@shared/permissionRequest';
+import { oneKeyApprove, questionsOf } from '@shared/permissionRequest';
 import { Button } from '../../ui/Button';
 import { EmptyState, Skeleton } from '../../ui/Surfaces';
 import { MissionAlerts } from '../MissionAlerts';
@@ -160,6 +160,7 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
   const questionCount = selected?.kind === 'question' && selected.request ? (questionsOf(selected.request)?.[0]?.options.length ?? 0) : 0;
   const bindings = useMemo(() => keyMapFor(selected, {
     alwaysLabel: selected?.request ? alwaysAllowLabel(selected.request) : undefined,
+    oneKeyApprove: selected?.request ? oneKeyApprove(selected.request) : true,
     bestAlias: selectedBest?.alias,
     canResume: selected?.kind === 'limit' && typeof selected.resetsAt === 'number' && selected.resetsAt > now,
     resumeLabel: typeof selected?.resetsAt === 'number' ? formatResetTime(selected.resetsAt, now) : undefined,

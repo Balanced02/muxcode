@@ -1,6 +1,7 @@
 // Structured start-up failures (docs/technical-findings.md TF 5.15, ARCHITECTURE §5.3). buildChildEnv sets
 // CLAUDE_CODE_STARTUP_FAILURE_RESULTS, so a stream-json CLI that cannot start writes one zeroed `result` before it exits — before any
-// `initialize` answer — with `startup_failure_reason` naming why (the SDK's SDKStartupFailureReason, 16 values on 2.1.280 and 2.1.284).
+// `initialize` answer — with `startup_failure_reason` naming why (the SDK's SDKStartupFailureReason: 16 values on 2.1.280 and 2.1.284, 17
+// on 2.1.292, which adds provider_not_allowed).
 // Without the variable the same failures print stderr and exit 1, and the user saw the last three stderr lines: for the remote kill
 // switch that is "To update, please run: / claude update / …", advice that cannot update the binary MuxCode ships.
 //
@@ -37,10 +38,14 @@ export function startupFailureOf(frame: unknown): StartupFailure | undefined {
   return { reason: f.startup_failure_reason.trim(), errors };
 }
 
-/** The organisation, managed-settings and gateway reasons: an admin's policy for the account, not something on this Mac. */
+/**
+ * The organisation, managed-settings and gateway reasons: an admin's policy for the account, not something on this Mac. provider_not_allowed
+ * (2.1.292, TF 5.15): managed settings list the API providers the machine may use (allowedProviders), and the session's is not one; the
+ * CLI's first line names the allowed ones.
+ */
 const POLICY_REASONS: ReadonlySet<string> = new Set([
-  'org_pin_api_key_conflict', 'org_verify_failed', 'org_pin_mismatch', 'managed_settings_invalid', 'remote_settings_required_unavailable',
-  'gateway_signin_required', 'gateway_access_denied',
+  'org_pin_api_key_conflict', 'provider_not_allowed', 'org_verify_failed', 'org_pin_mismatch', 'managed_settings_invalid',
+  'remote_settings_required_unavailable', 'gateway_signin_required', 'gateway_access_denied',
 ]);
 
 /** The first non-empty line of the CLI's own text, redacted, at most 300 characters; '' when there is none. */

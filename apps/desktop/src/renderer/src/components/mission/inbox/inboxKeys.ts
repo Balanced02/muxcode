@@ -55,6 +55,11 @@ export interface KeyMapContext {
   pane: 'two' | 'queue' | 'detail';
   /** The session is out in a window of its own (DESIGN §6.20): `o` shows that window, and a reply is written there. */
   popped?: boolean;
+  /**
+   * oneKeyApprove of the request (default true). False for one Claude Code marks default_to_no (TF 5.5): no `a` and no ⇧A, so the row's
+   * caps read `d`, and ↵ on the row focuses Deny — the card's primary action then.
+   */
+  oneKeyApprove?: boolean;
 }
 
 const b = (key: string, action: InboxAction, glyph: string, legend: string, o: Partial<KeyBinding> = {}): KeyBinding =>
@@ -85,14 +90,18 @@ export function keyMapFor(item: InboxItem | undefined, ctx: KeyMapContext): KeyB
   }
   switch (item.kind) {
     case 'permission':
-      out.push(b('a', 'allow', 'a', 'allow', { decision: true, rowKey: true }));
-      if (ctx.alwaysLabel) out.push(b('A', 'alwaysAllow', '⇧A', ctx.alwaysLabel === 'Always allow' ? 'always' : ctx.alwaysLabel.toLowerCase(), { decision: true }));
+      if (ctx.oneKeyApprove !== false) {
+        out.push(b('a', 'allow', 'a', 'allow', { decision: true, rowKey: true }));
+        if (ctx.alwaysLabel) out.push(b('A', 'alwaysAllow', '⇧A', ctx.alwaysLabel === 'Always allow' ? 'always' : ctx.alwaysLabel.toLowerCase(), { decision: true }));
+      }
       out.push(b('d', 'deny', 'd', 'deny', { decision: true, rowKey: true }));
       out.push(b('r', 'focusReply', 'r', 'reply'));
       break;
     case 'plan':
-      out.push(b('a', 'approveAuto', 'a', 'approve', { decision: true, rowKey: true }));
-      out.push(b('A', 'approveAsk', '⇧A', 'approve, ask', { decision: true }));
+      if (ctx.oneKeyApprove !== false) {
+        out.push(b('a', 'approveAuto', 'a', 'approve', { decision: true, rowKey: true }));
+        out.push(b('A', 'approveAsk', '⇧A', 'approve, ask', { decision: true }));
+      }
       out.push(b('d', 'keepPlanning', 'd', 'keep planning', { decision: true, rowKey: true }));
       out.push(b('r', 'focusReply', 'r', 'feedback'));
       break;

@@ -10,9 +10,10 @@ import { useEditorStore } from '../state/editorStore';
 import { useProjectsStore } from '../state/projectsStore';
 import { useRemoteStore } from '../state/remoteStore';
 import { useRoutinesStore } from '../state/routinesStore';
+import { useSessionStore } from '../state/sessionStore';
 import { initialRightPanelOpen, useUiStore } from '../state/uiStore';
 import { useUsageStore } from '../state/usageStore';
-import { useWindowsStore } from '../state/windowsStore';
+import { liveConversationId, useWindowsStore } from '../state/windowsStore';
 import { pushAgentActivity } from './agentActivity';
 import { pushBrowserCursor, pushBrowserFrame } from './browserFrames';
 import { onMuxEvent } from './events';
@@ -161,6 +162,39 @@ export function followEditedDot(): () => void {
   });
 }
 
+/**
+ * Session › Interrupt (§5.10, DESIGN §6.20): enabled while the session on this window's screen has a turn running, and greyed when nothing
+ * runs — there is nothing for it to stop, and an interrupt never stops background agents (§5.8, TF 5.8). Main greys the native item from
+ * what each window says (windows.setInterruptible). Returns the unsubscribe.
+ */
+export function followInterruptible(): () => void {
+  let on = false;
+  const update = () => {
+    const id = liveConversationId(useUiStore.getState().route);
+    const phase = id ? useSessionStore.getState().sessions[id]?.live?.phase : undefined;
+    const now = phase === 'running' || phase === 'requires_action';
+    if (now === on) return;
+    on = now;
+    api.windows.setInterruptible(now).catch(() => undefined);
+  };
+  update();
+  const route = useUiStore.subscribe((s, prev) => {
+    if (s.route !== prev.route) update();
+  });
+  const sessions = useSessionStore.subscribe((s, prev) => {
+    if (s.sessions !== prev.sessions) update();
+  });
+  // A session that pops out leaves this window with nothing on its screen to stop (liveConversationId reads the popped list).
+  const popped = useWindowsStore.subscribe((s, prev) => {
+    if (s.popped !== prev.popped) update();
+  });
+  return () => {
+    route();
+    sessions();
+    popped();
+  };
+}
+
 /** Subscribe the foundation stores to MuxEvents. Returns an unsubscribe function. */
 export function connectStoreEvents(subscribe: (cb: (e: MuxEvent) => void) => () => void = onMuxEvent): () => void {
   return subscribe(applyEventToStores);
@@ -201,6 +235,7 @@ export function startApp(): () => void {
   // Session windows (§5.10): forget what left this window, take over what waits for it (at boot and on every windows.changed).
   cleanups.push(startSessionHandover());
   cleanups.push(followEditedDot());
+  cleanups.push(followInterruptible());
 
   cleanups.push(subscribeLocation((loc) => {
     useUiStore.getState().setLocation(loc);

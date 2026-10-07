@@ -298,7 +298,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Composer:**
   - `surface` card with `border`, radius 12.
   - Placeholder "Ask Claude to change something…" (13.5 text-3).
-  - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a round 28 px `primary` send button with an up-arrow. While running it becomes a stop square; once something is typed, the up-arrow button (**Queue**) sits beside it again.
+  - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a 26 px `primary` send button (radius `control`, 8) with an up-arrow. **The send button never leaves its place:** while a turn runs it is **Queue** (announced unavailable until something is typed, drawn at full strength), it shows a spinner while a send is in flight, and the **stop square** (26 px `surface-3`) sits to its **left**. So a second click on Send or Queue — a double click, or a turn that has just started — lands on the same button and never on Stop. Stop's tooltip reads "Stop this turn — background agents keep running" (esc): it stops the turn, never the agents and workflows running in the background, which have their own Stop in the Agents tab (§6.1). While the process is still starting the button already reads Queue, but there is no Stop (and esc stops nothing): no turn runs yet.
   - **"/" command menu (MuxCode addition; ARCHITECTURE §6, TF 5.6):** typing "/" at the start of the input opens a popover above the card, like
     the `@` file list (same surface, radius, 420 px): a "COMMANDS" header (10.5/600 caps text-3, a spinner while loading) and 32 px rows with
     `/name` in Geist Mono 12.5/500 text, the argument hint in mono 11 text-4 (at most 160 px), and the description in 11.5 text-3 truncated;
@@ -312,7 +312,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     `/clear` is a **prefix**: anything typed after it is the next message and is sent into the fresh context, with
     any attached chips, so "/clear now fix the header" is one keystroke rather than two and the clear never costs what was already written.
     It is therefore the one command that still runs with chips attached. `/exit` is not listed and is refused with a toast. A clear is refused, with a toast, while a turn is running or
-    messages are queued behind one: those were written for what is on screen now. Output of local commands (/context, /usage) appears in the transcript as info notes rendered as Markdown (small headings, bold, tables)
+    messages are queued behind one — those were written for what is on screen now — and while background agents, workflows or commands
+    run, which a clear would end ("Wait for the background work to finish, or stop it, before clearing the context."). Output of local commands (/context, /usage) appears in the transcript as info notes rendered as Markdown (small headings, bold, tables)
     in the note's muted tone. While the menu fades out it keeps its own content. What the owner's **hooks** say appears the same way, as
     notes, never as a message from Claude or the owner (ARCHITECTURE §3): a prompt a hook blocked keeps its bubble, and a warning note under it
     gives the reason ("UserPromptSubmit operation blocked by hook: …"); a Stop hook's feedback to Claude is a warning note between the two
@@ -321,10 +322,13 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     file Claude Code skipped: "Claude Code didn't load ~/.claude-work/settings.json: its `attribution` setting isn't valid for this version
     of Claude Code, so none of that file's settings apply to this session." (once per file while MuxCode runs).
   - **Message queue (MuxCode addition; ARCHITECTURE §5.8 · §6):** while Claude works the placeholder reads "Claude is working — ↵ queues a
-    message, ⌘↵ interrupts and sends". Queued messages sit above the attachments as compact rows (26 px, radius 7, dashed `border-strong`,
+    message, ⌘↵ sends now". **Send now** (⌘↵, or ⌃↵ as in the terminal) gives the message to Claude at once, in the running turn: whatever
+    is running moves to the background rather than stopping, and nothing running in the background stops either. A slash command is never
+    sent now: ⌘↵ queues it like ↵. Queued messages sit above the attachments as compact rows (26 px, radius 7, dashed `border-strong`,
     `surface` fill — `surface-2` in light): a 11 px clock glyph (text-3) and "Queued" 10.5/500 text-3 — or a `primary` return glyph and
-    "Next" for one that interrupted the turn — then the message in 12 text-2 truncated to one line, and 20 px ghost icon buttons: **Send now**
-    (return glyph; only while a turn runs; interrupts it), **Edit** (pencil; back into the input) and **Remove** (x). ↑ in an empty input
+    "Next" for one an older Claude Code is sending ahead of the rest — then the message in 12 text-2 truncated to one line, and 20 px ghost
+    icon buttons: **Send now** (return glyph; only while a turn runs, never on a slash command), **Edit** (pencil; back into the input) and
+    **Remove** (x). ↑ in an empty input
     takes them all back for editing, and Stop puts them back into the input instead of sending them. A session out in its own window
     stopped from the main window's Inbox (§6.8, §6.20), and any session stopped by computer control's Stop (§6.19: the pill, Esc twice,
     the menu-bar item, a phone), keeps its rows here instead: held, not sent when the turn ends, they go with the next message sent from
@@ -370,11 +374,14 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     ("Enable in Settings › Permissions" for Bypass; "Not available on this plan/model" for Auto).
   - **⇧Tab** while the composer has focus cycles the available modes (Ask → Accept edits → Plan → Bypass* → Auto*, skipping the two unless
     available; Don't ask is menu-only) with a small toast naming the new mode, exactly like the Claude Code TUI.
-  - **Pending state (MuxCode addition; ARCHITECTURE §5.8 `permissionModePending`):** switching to **Bypass** mid-turn on a session that was
-    not launched with the gate flag defers the restart to the next idle boundary, so the chip must not read as already switched. While the
-    change is queued the chip keeps its optimistic mode label and colour but is subdued (reduced opacity) with a small 12 px clock/loader glyph
-    left of the label and the tooltip "Starts when the current task finishes."; the transcript also gets an info note ("Bypass permissions will
-    start when the current task finishes."). The pending look clears the moment the restart runs. The same applies to the bypass-off drop.
+  - **Pending state (MuxCode addition; ARCHITECTURE §5.8 `permissionModePending`):** switching to **Bypass** mid-turn — or while background
+    agents, workflows or commands run, which the restart would end — on a session that was not launched with the gate flag defers the
+    restart to the next idle boundary, so the chip must not read as already switched. While the change is queued the chip keeps its
+    optimistic mode label and colour but is subdued (reduced opacity) with a small 12 px clock/loader glyph left of the label and the tooltip
+    "Starts when the current task or background work finishes."; the transcript also gets an info note ("Bypass permissions will start when
+    the current task finishes.", or "…when the background work finishes."). The pending look clears the moment the restart runs. Turning
+    bypass off in Settings takes effect at once (the running process leaves bypass); it shows pending, with "Bypass permissions turns off
+    when …", only when that live switch fails, until the restart without the gate flag.
 - **Model & effort popover** (MuxCode addition, the session-header model pill; ARCHITECTURE §5 header right · §6.1 · §5.8):
   - The header pill reads `<model> · <effort>` ("Opus · High"), or just the model name when the model has no effort setting or
     nothing is chosen; a chevron opens the popover. While ultracode is on the effort half reads **Ultracode** ("Opus · Ultracode")
@@ -493,13 +500,18 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - Output Claude Code retracts (a refused response retried on another model) disappears, and a small info note says it was retried.
 - **Continuation divider** wherever the session changed account (ARCHITECTURE: segments).
 - **Permission request:** an inline card above the composer, styled like a tool card with a warning left bar.
-  - Tool + target, then buttons **Allow** (primary), **Always allow** (secondary, only when suggestions exist) and **Deny** (ghost).
+  - Tool + target, then buttons **Allow** (primary), **Always allow** (secondary, only when Claude Code offers a rule and does not mark the
+    request as one it asks about every time) and **Deny** (ghost).
   - Hints: ↵ allow, esc deny.
+  - **A request Claude Code asks to have confirmed deliberately** (`default_to_no`, ARCHITECTURE §6, TF 5.5) is laid out the way Claude Code's
+    own dialog lays it out: **Deny esc** first (secondary) and the card's default, then **Allow** (secondary, no key), and under the buttons
+    "Claude Code asks you to confirm this one deliberately." (11.5, text-3). ↵ does nothing; esc still denies; a click allows.
 - **Plan card (MuxCode addition; ARCHITECTURE §6, TF 5.9):** when the pending permission is an `ExitPlanMode` request, the prompt becomes a
   distinct plan card in `purple`/planMode rather than the generic tool prompt. It renders the plan markdown (from the assistant's last message,
   since the tool input carries no plan) and three actions, each with a keyboard shortcut: **Approve & auto-accept edits** (primary — switches the
   session to Accept edits), **Approve & ask before edits** (secondary — switches to Ask), and **Keep planning** (ghost — stays in Plan; a small
-  field can carry feedback). The composer mode chip updates to the chosen mode once Claude acknowledges.
+  field can carry feedback). The composer mode chip updates to the chosen mode once Claude acknowledges. A plan marked to confirm
+  deliberately (none has been seen) puts **Keep planning** first and drops the approvals' keys and the primary fill, as the tool card does.
 - **Question card (MuxCode addition; ARCHITECTURE §6, TF 5.5):** when Claude asks with AskUserQuestion, the prompt becomes a question card
   instead of Allow / Deny: the same card frame with a `primary` left stripe and a message-question glyph, the title "Claude has a question" (or
   "Claude has N questions"), then each question — its header as a small mono chip (10 text-3, `border`), the question in 12.5/500 text, "Choose
@@ -562,7 +574,12 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     sr-only under 600 px); and one **Stop workflow** (danger sm) for a stoppable workflow, confirming "Stop workflow?" — "Stopping <name>
     ends its running agents. Finished work is kept, and the workflow can be resumed later." A live run of a terminal or external session
     shows "/tasks" (10.5 text-4, tooltip "Stop it from the terminal with /tasks") instead. There is no per-agent Stop in a workflow.
-  - **In List** the left reads "Background work · 2 running · 5 finished" and only the toggle sits on the right.
+    Rightmost, while two or more backgrounded tasks of this chat session can be stopped (any view; the running turn's own foreground
+    command or sub-agent never counts), **Stop all** (danger sm), confirming "Stop all
+    background work?" — "Stopping ends the N agents, workflows and commands running in this session. Finished work is kept. A turn Claude
+    is in goes on." It is the terminal's Ctrl+X Ctrl+K: the composer's Stop stops the turn only. A task ending while it is open leaves it
+    open; it never opens by itself. With it the state counts give way 70 px sooner (≥ 950 all, ≥ 810 working and done).
+  - **In List** the left reads "Background work · 2 running · 5 finished" and only the toggle (and Stop all) sits on the right.
 - **Live graph (the Graph view; "Agents view styles" below).** DOM + SVG on a dot grid (`text` at 7%, a 20 px pitch that scales with the
   zoom). No hex anywhere: every tint is a token or the agent's colour.
   - **Lead** (left; a focusable group, nothing to open): the Claude mark and "Lead session", the session's account alias and model on two
@@ -594,7 +611,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     order, split so the tallest is as short as possible, a lane more only when that shows the graph more than 2% bigger; each lane is a
     keyboard column and gets its spawn edge at the header. A multi-phase workflow never wraps.
   - **Full card:** a 30 px header (a 28 px circle monogram in the agent's colour, with a 14 px success check once done; the name 13/600;
-    mono meta 10.5 text-4 "Explore · sonnet · worktree · retry 2", the generic `workflow-subagent` type left out; the 20 px state pill), the
+    mono meta 10.5 text-4 "Explore · sonnet · high effort · worktree · retry 2", the generic `workflow-subagent` type left out and the effort
+    only when the Agent call asked for one; the 20 px state pill), the
     128 px mini monitor (a 20 px bar: kind icon, path or command, and on the right **LIVE** with a pulsing `primary` dot while the agent
     is in a call or thinking, or "updated 8s ago" for CLI prose), an 18 px activity line (icon in the agent's colour, verb 12/500, mono
     target, and on the right +a −d in `success-text` / `error-text`, test counts, or a short text), and a 14 px mono footer ("12 tool calls"
@@ -658,7 +676,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
       under reduced motion, §7); the wheel, a pinch and a drag follow the hand.
   - **Expanded monitor panel** (a card clicked, or ↵): the canvas becomes the rail — a 256 px list of every agent beside the panel, hidden
     under 900 px — and the panel (radius 12, `bg`). Header 62 px: a 32 px monogram, the name 15/600, the state pill, LIVE, a mono meta line
-    (type · model · worktree · retry · "started 2m ago" · tokens); a **Live monitor | Transcript** segmented control (sm, "Monitor");
+    (type · model · effort · worktree · retry · "started 2m ago" · tokens); a **Live monitor | Transcript** segmented control (sm, "Monitor");
     previous / next agent; **Stop** (danger; standalone live chat agents only, "Stop agent?" — "Stopping <name> ends it now. Work it has
     already finished is kept."); Close ×. **Live monitor:** the call at full size on the left — an edit as a real diff (`DiffView`, "hunk n
     of n", "writing…" while it runs), a command as `$ command`, its output tail, its test line and a footer "running 0:12", a read as its
@@ -668,9 +686,10 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     newest first — status, tool, target, age — headed "12 tool calls" from the task; the tool name 11.5/500 in a 76 px column, wide
     enough for the longest built-in name (NotebookEdit, ExitPlanMode), so every target starts after the same 8 px gap; a longer name,
     an MCP tool's, ends in "…" and is whole on hover), TESTS (only with a test summary: framework, counts,
-    a passed / failed / skipped bar, its age) and DETAILS (type, model, phase, attempt, worktree branch chip, started clock, elapsed,
-    tokens). **Transcript:** the agent's read-only transcript (the drawer's body), fetched on open, on Refresh, and once when the agent
-    stops being live — never polled. Footer 40 px: "Read-only · watching live" (or "Read-only"), the elapsed time, and "esc Back to graph".
+    a passed / failed / skipped bar, its age) and DETAILS (type, model, effort, **Started by** — the name of the agent that started this one,
+    when that agent is in the view — phase, attempt, worktree branch chip, started clock, elapsed, tokens). **Transcript:** the agent's
+    read-only transcript (the drawer's body), fetched on open, on Refresh, and once when the agent stops being live — never polled.
+    Footer 40 px: "Read-only · watching live" (or "Read-only"), the elapsed time, and "esc Back to graph".
   - **Keys and ARIA:** the canvas is one `group` ("Agents graph: <scope>") with one Tab stop; the arrows rove over the lead, the cards and
     the stack rows, and + / = / − / 0 zoom and fit (§7). Each column is a `list` ("Phase 1 Implement, 1 of 3 done so far"); each card one `button` named "<name>, <state>,
     <activity line>" and described by its meta; monitors and edges are `aria-hidden`. Beside the panel the rail is a listbox whose
@@ -745,10 +764,24 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   remote agents). It never watches live activity. Two groups: **Running** and **Finished** (collapsed, newest activity first); it reuses
   the transcript/tool-card vocabulary from this section.
   - **Agent row:** a kind icon (bot for an agent, workflow glyph, terminal for a shell, radar for a monitor, cloud for a remote/cloud agent),
-    the title, then a mono meta line in text-3 (`agentType · model · elapsed · tokens · tool uses`), a last-activity line in text-2, and a
-    branch **Chip** when the agent runs in a worktree (opens Git/Files at that path). A running row shows the `primary` spinner (running is
-    `primary` in every Agents view, as in the Graph); a finished row a success check, a failed row an `error` mark, a stopped/`ended` row a
-    muted dot.
+    the title, then a mono meta line in text-3 (`agentType · model · <level> effort · from <agent> · elapsed · tokens · tool uses`: the
+    effort only when the Agent call asked for one, "from" the title of the agent that started the task when that agent is in the list), a
+    last-activity line in text-2, a **reason line** in 11 px text-3 under a stopped task the CLI said why of — "Stopped at its background
+    time limit" (a command Claude ran in the background, stopped after 30 minutes by default, TF 5.8) or "Stopped when its process
+    restarted" — and a branch **Chip** when the agent runs in a worktree (opens Git/Files at that path). A running row shows the `primary`
+    spinner (running is `primary` in every Agents view, as in the Graph); a finished row a success check, a failed row an `error` mark, a
+    stopped/`ended` row a muted dot.
+  - **Output** (a chat session's background command: a shell, or a Monitor-tool monitor): the row is a toggle with a chevron, like a
+    workflow row, and expands **in place** to an Output block in the transcript's Bash output style — `bg-terminal`, a 32 px `inset` header
+    (terminal glyph, "Output" 11/500, "Last 8 KB" in mono text-4 when Claude Code sent only the end of a longer output, Copy), mono 11.5 on
+    19 px, the **newest** 12 lines collapsed with "Show all N lines", up to 480 px expanded and kept scrolled to the newest line unless the
+    reader scrolled up. Escape codes are stripped; the CLI's closing "[exited with code 0]" or "[killed]" line stays. "Reading the
+    output…", "No output yet." (live) and "It printed nothing." (ended) in 11 px text-4. When there is no output to read, one 11 px text-3
+    line says why instead of the block: "This version of Claude Code can't show a background command's output." (2.1.284), "The output can be
+    read only while the session is running.", "Claude Code has no output for this command." or "This session's connection doesn't give out
+    command output." Output already shown stays when a later read finds none (the session stopped under it). It reads once a second only
+    while expanded, the window is visible and the command runs; once more when it ends. A finished command whose read fails is tried twice
+    more, a second apart, and then the line reads "Couldn't read the output. Close the row and open it again to try again."
   - **Stop** (secondary, live chat sessions only) sits on a running row and confirms before sending `stopBackgroundTask`. Terminal/external
     (disk-only) rows have no Stop and read "stop from the terminal with /tasks" in text-3; an `ended` row reads "Ended (process exited)".
   - **Workflow row:** the `name`, its description, and mono "12/20 agents · 3 running" (a running workflow's icon tile shows the `primary`
@@ -816,12 +849,18 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   disk, inside the session's project, never for a secret-looking file or lines that look like a credential; a page's picture is only
   MuxCode's own, loaded without scripts or cookies, never of a host on the Mac or its network (ARCHITECTURE §5.8f). Test counts
   come only from an agent's own test summary, and only for the call on screen. Counts of a live run read "so far". Waiting agents are
-  ghosts or holograms, never empty desks or placeholder cards.
+  ghosts or holograms, never empty desks or placeholder cards. An effort shows only when the Agent call asked for one (never the
+  session's, never a guess), a parent only when that agent is in the view, and a stop reason only when the CLI gave one.
 - **Transcript drawer:** clicking an agent (standalone or workflow) row in List, or **Open transcript** in the Office close-up, opens a
   **read-only** drawer over the main column that renders that agent's transcript with the existing ChatItem components (`agentTranscript`,
   paged/capped, no composer). It never opens a notification `output_file`. The Graph panel's Transcript tab shows the same body.
 - **Agent / Workflow tool card:** the chat tool card for an `Agent`/`Workflow` call whose result is `async_launched` reads "Running in
-  background" with the spinner (instead of a done check) until its task completes.
+  background" with the spinner (instead of a done check) until its task completes — and again while a resumed run of that agent works (a
+  SendMessage, or a shell it launched finishing, starts a new run of the same task; TF 5.8).
+- **Moved to background (tool card):** a Bash or Agent call that a person's message moved to the background mid-run (send now, TF 5.4)
+  reads "Moved to background" (10.5 text-3, in the meta's place) instead of done or interrupted, with the spinner while its linked task
+  runs and none once it has ended or when no task is linked. A WebFetch or WebSearch that stepped aside for the message reads the same,
+  with no spinner (no task carries it): its result goes to Claude later and only the transcript read back from disk shows it.
 - **Running-agents indicator (Mission Control card + sidebar Session row):** when `SessionSummary.backgroundTasks.running > 0`, a small
   bot/workflow icon + count (e.g. "◐ 3") next to the status, and the activity line may read "3 agents running" / "workflow Verify 12/20". A
   session with running background work reads as **running** even when its main turn is idle (ARCHITECTURE §3 mission rule).
@@ -926,7 +965,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Search input.** A context chip on the right shows the session title and account.
 - **Sections:**
   - **ACCOUNTS:** Switch account for this session ⌘⇧A (meta `claude-work → claude`); Continue session with another account (meta "carries local context"); Add Claude account ("OAuth"); Rename account alias.
-  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show the browser ⌘⇧J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt; **Open in new window** ⌘⇧O (meta "everything goes with it", or why it cannot go: "Wait for the handoff to finish"; §6.20).
+  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show the browser ⌘⇧J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt (meta "stops this turn"; listed disabled, "Claude is not working", when no turn runs — it never stops the process or the background agents); **Open in new window** ⌘⇧O (meta "everything goes with it", or why it cannot go: "Wait for the handoff to finish"; §6.20).
   - **WORKSPACES:** Open workspace — <name> (mono path); New workspace ⌘N; Mission Control ⌘O.
   - **APP:** Accounts, Settings ⌘,, Toggle theme; Increase text size ⌘+, Decrease text size ⌘−, Actual size ⌘0 (meta: the current
     percentage, reading "90% — smallest" / "150% — largest" at the ends of the ladder, where running the command is a no-op).
@@ -977,12 +1016,14 @@ unchanged apart from that toggle.
 - **Detail (right):** a kicker ("NEEDS YOU · PERMISSION"), a "1 of 5" pager with k / j, the title, **Open session o** and a "…" menu (copy
   the resume command, dismiss an error); a meta row of project · branch · account + mode · "waiting 6m" (each item carries its own dot,
   so a wrapped line never starts or ends on one); the last thing Claude said; then the **action card** for the item's kind — the
-  session's own permission / plan / question cards in their inbox variant, or a limit card (continue on the best account / resume at the
+  session's own permission / plan / question cards in their inbox variant (a request Claude Code asks to have confirmed deliberately keeps
+  its Deny-first layout, §6.1, and its row's keys read `d`), or a limit card (continue on the best account / resume at the
   reset), an error card (reply, reconnect, dismiss), a review card (changed files and the real commit box), a scheduled-resume card or a
   running / idle activity card; a **Reply** area (for a permission it denies and sends the note — "Deny with this note"; for a plan it is
   feedback; a question has none, its card's Other field is the reply, and neither has a limit; otherwise the real composer, embedded);
   "In this session" (the latest tool calls and the task list, "waiting on you" in
-  warning); **Up next**; and a session bar (Interrupt, Stop, Continue on another account…, Archive, model · context %).
+  warning); **Up next**; and a session bar (Interrupt, Stop, Continue on another account…, Archive, model · context %). Interrupt is greyed
+  unless a turn runs or waits on a card (not while the process is still starting); Stop, while the session has a process.
 - **A session in its own window (§6.20; direction B, sample png/b-5).** Its queue row carries an **Own window** badge after the project
   (the window glyph, primary on primary-soft with a primary ring); the detail's meta row ends with **In its own window**, and **Open
   session o** is **Show window o** (the window glyph), which raises that window — an act of yours, so macOS may switch desktop. Its reply
@@ -1174,7 +1215,7 @@ each site.
   280×160) that open a 720 dialog "Image 2 of 3" with **Previous** / **Next**. Other MCP tools' images show the same way ("2 images").
 - **Permission card:** "Allow Claude to use Chrome?", the target row, and the CLI's line ("Allow Claude in Chrome to click on example.com?")
   as detail; the suggestion button reads "Allow on example.com for this session" (any suggestion that only lasts for the session says "…for
-  this session" instead of "Always allow").
+  this session" instead of "Always allow"). Not on a request Claude Code asks about every time: then only **Allow** and **Deny**.
 - **Settings › Browser:** a switch "Claude in Chrome for new sessions" with its description and a **Get the extension** text link.
 
 ### 6.14 Agent browser (MuxCode addition; ARCHITECTURE §5.19 · §6, TF 5.14)
@@ -1359,10 +1400,11 @@ profile opens pages already signed in, in its own tabs, and asks once per site. 
   "screenshot"); screenshots as in §6.13.
 - **Permission card:** "Allow Claude to use the browser?", the target row, "Allow Claude to <open pages | read pages | click | type | take
   screenshots | run JavaScript | …> on calendar.example.com?" as detail, and **Allow on calendar.example.com for this session** (the site is
-  then allowed for every browser action in the session) beside **Allow** and **Deny**. Listing, switching and closing the session's tabs never
-  ask. An upload always asks and names the files: "Allow Claude to upload invoice-0412.pdf on billing.example.com?", "2 files" on the target
-  row and each full path on its own line under the detail (mono 11, `terminal` background, at most 96 tall then scrolls), with only **Allow**
-  and **Deny**.
+  then allowed for every browser action in the session) beside **Allow** and **Deny**. A call Claude Code asks about every time has no site
+  button, and asks even on a site the session already allowed. Listing, switching and closing the session's tabs never ask. An upload
+  always asks and names the files: "Allow Claude to upload invoice-0412.pdf on billing.example.com?", "2 files" on the target row and each
+  full path on its own line under the detail (mono 11, `terminal` background, at most 96 tall then scrolls), with only **Allow** and
+  **Deny**.
 - **Settings › Browser › Agent browser** (rows of the Browser card, under Claude in Chrome):
   - Header: "Agent browser" 13/500, "Chrome profiles only agents use. Sign in to your tools once in a profile, and sessions that use it open
     pages already signed in. Claude asks before acting on each site." 12 text-2, "Google Chrome 152.0.7977.83" 11.5 text-3.
@@ -1495,7 +1537,9 @@ full-width call to action and 44 pt in a row of them.
   a 6 % `warning` wash, rounded on the right only, under an uppercase amber "Awaiting you". It is the reason the app exists, so it is the first thing
   under the title. Then the project groups, their rows separated by `border-soft` hairlines.
 - **Approvals card.** A **dangerous** request inverts the card: `error` at 6 % under a 40 % hairline, the payload's mono in `error`, and the
-  affirmative becomes a **hold** rather than a tap.
+  affirmative becomes a **hold** rather than a tap. A request Claude Code asks to have confirmed deliberately (`default_to_no`) is held too
+  — "Hold to allow", with "Claude Code asks you to confirm this one deliberately." in meta under the payload — but keeps its ordinary card:
+  it is not dangerous, only deliberate. A request Claude Code asks about every time has no "Always allow", not even a locked one.
 - **Inbox — the deck** (the tab that was Approvals; the owner's "One by one" direction, REMOTE.md §7.1). The title carries the same count pill
   (`primary` at 18 % under a 45 % hairline, the number in `primary-text`) and a 44 pt list button for the queue sheet. Under it the **strip**: one
   4 pt segment per decision this phone cleared today (`success`) and per session that needs the owner (a 40 % `warning` outline, the one on
@@ -1522,8 +1566,9 @@ full-width call to action and 44 pt in a row of them.
   18 pt agent marks, a 2 pt bar per agent in its tone, "1 of 1 done"), then **tiles** two across with 8 between: radius 11, the agent's circle
   mark (its identity colour at 16 % under 60 %, a success tick once done) and its state pill, the name at 12/600 on two lines, a 68 pt
   `terminal` inset holding the mini monitor in 9.5 mono (diff rows on the add and delete washes with their gutter, a command's tail and
-  "running 0:12" in `primary-text`, a read's path, range and a bar in the agent's colour), then one mono line of activity and one of
-  counts. A live tile is ringed in `primary` at 45 %; the lead's request in `warning-border`; a queued agent is a ghost — 62 % opacity and a
+  "running 0:12" in `primary-text`, a read's path, range and a bar in the agent's colour; a stopped agent the CLI said why of reads the
+  reason, "Stopped at its background time limit" or "Stopped when its process restarted", as the Mac's List does), then one mono line of
+  activity and one of counts. A live tile is ringed in `primary` at 45 %; the lead's request in `warning-border`; a queued agent is a ghost — 62 % opacity and a
   dashed ring in its colour. **The monitor full screen**: the header with a 32 pt mark, the pill, LIVE and a mono meta line, a two-segment
   control (Live monitor | Transcript) on `surface-2`, the monitor in a `terminal` frame (a 34 pt path bar with LIVE, the hunk at 11.5/18 with
   30 pt gutters, a 32 pt foot "Edit · +5 −1" and "writing…"), Activity rows of 32 (the tool name in an 80 pt column, an MCP name ending in "…") and Details rows of 30; page dots and "3 of 6 · swipe for
@@ -1612,7 +1657,9 @@ phase, the never and warning sentences) live in `lib/computer.ts`, so the surfac
   app and something stands in the way, the **click note** under the rows (below, the card's). Active: a full-width 44-tall
   `error` **Stop Claude** and "Ends this turn and takes back every app above." (+ " One session controls your Mac at a time, across all your
   accounts." unless viewing, which holds no lock). Every Stop (this one, the banner's, the overlay's pill, Esc twice, the menu-bar item, a
-  phone's) leaves what you queued in the composer, held: it never starts as the next turn (§4 the queue rows). Footer: the switch "Let Claude use apps on this Mac in this session", disabled with
+  phone's) leaves what you queued in the composer, held: it never starts as the next turn (§4 the queue rows). Unlike the composer's Stop,
+  every one also stops this session's background agents and workflows, which could otherwise ask for the Mac again (ARCHITECTURE §5.21);
+  background commands keep running. The card's line still reads "Ends this turn…" (whether it should name the agents is the owner's call). Footer: the switch "Let Claude use apps on this Mac in this session", disabled with
   exactly what is left of setup (`lib/computer.ts` `setupLeft`, never "… first" to someone nearly done): nothing installed — "Set up computer
   control first." + **Set up computer control…**; the helper installed or running but Screen Recording not on — "Finish setup: one step
   left — Screen Recording for the helper." + **Finish setup…**; Screen Recording on and main not yet recording it (a moment) — "Finish
@@ -1979,7 +2026,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.58, w
   the palette, the theme, zoom, Switch Account…, Interrupt, Rename…) acts in the window you are in. **Window** lists Minimize, Zoom,
   **Main Window**, in a session window **Move Back to Main Window ⌘⇧O**, and Bring All to Front, then every MuxCode window by its title.
   In the window of a session that is gone (archived or deleted while it was out) both Move Back items are greyed, and so are Switch
-  Account…, Interrupt and Rename….
+  Account…, Interrupt and Rename…. **Session › Interrupt** is greyed in any window whose session runs no turn: it stops a turn, only a
+  turn (background agents keep running), and with none there is nothing for it to stop.
   **Right-click the Dock icon** for every window by its title, then **Main Window**.
 
 ## 7. Motion & interaction
@@ -2026,12 +2074,12 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.58, w
   | ⌘-click | On a session row: open it in a new window (§6.20); on the row of a session already in its own window, its card, like a click |
   | ⌘1…7 | Chat / Files / Git / Tasks / Terminal / Agents / Browser (nothing on the main window's card for a session in its own window, §6.20) |
   | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
-  | ⌘↵ | While a turn runs: interrupt it and send the message |
+  | ⌘↵ / ⌃↵ | While a turn runs: send the message now (into the running turn; background agents keep running; a slash command queues) |
   | ⌘S | Files tab editor: save the file |
   | ⌘W | Close the Files tab's open file (the window when no file is open); in a focused browser, its viewed tab (below); ⌘⇧W closes the window |
   | ↑ | In an empty composer: take queued messages back for editing; otherwise, on the first row: the previous message sent (⌃P too) |
   | ↓ | While browsing sent messages, on the last row: the next one, then the draft again (⌃N too) |
-  | esc | Interrupt when focused in a running session (queued messages return to the composer) |
+  | esc | Stop this turn when focused in a running session (queued messages return to the composer; background agents keep running) |
   | any character | On a session's Chat tab with the composer unfocused: type it into the composer (Type to focus, below) |
 
 - **Focus ring:** 2 px with a 1 px offset — `primary` at 78% in dark (3.12:1 at its worst), `primary-text` at 90% in light (3.80:1 at its
@@ -2101,7 +2149,9 @@ taken over.
 - **j** next, **k** previous; in the queue also **↓ / ↑** and **Home / End** (first / last). **↵ / →** on a row goes to its card (one
   pane: opens it), and ↵ sends a question's answer when one is already picked.
 - **a** allow (a plan: approve with auto-accept edits) · **⇧A** the request's own suggestion, labelled as the session card labels it (a
-  plan: approve and keep asking before edits) · **d** deny (a plan: keep planning, with the typed feedback if any).
+  plan: approve and keep asking before edits) · **d** deny (a plan: keep planning, with the typed feedback if any). A request Claude Code
+  asks to have confirmed deliberately has no **a** and no **⇧A**: its row's caps read **d**, ↵ on its row goes to Deny, and Allow is a
+  click. One it asks about every time has no **⇧A**.
 - **1–9** pick an option of the active question · **s** skip the question. For a limit, **1** continue on the best account and **2** resume
   at the reset; for a scheduled resume, **1** continue now and **2** cancel; for an error, **1** reconnects a disconnected account or
   continues on another account when the session's is limited (either replaces **r**).
@@ -2109,13 +2159,13 @@ taken over.
   the session · **?** all keys.
 - **Esc** keeps its R3 meaning (back); at one pane it first returns from the item to the queue, and in a reply field it returns to the
   queue without interrupting anything. **⌘[** does the same at one pane (back to the queue first), otherwise Back. **⌘↵** in the composer
-  interrupts and sends, as in a session.
+  sends now, as in a session.
 - Single keys never fire while typing or composing, or under a dialog, menu or popup. At one pane with the queue showing only moving,
   **↵**, **o** and **?** work: no decision from a row whose card you cannot see. Decision and pick keys ignore key-repeat, and a decision
   key is armed only 350 ms after its card appears, so a held key cannot approve three things. The queue is an inline listbox and does not
   count as an open layer for Esc.
 
-**Agents view keys (§6.1).** Plain keys, and only inside the view; no ⌘[ / ⌘] (⌘[ is Back) and no ⌘↵ (interrupt and send):
+**Agents view keys (§6.1).** Plain keys, and only inside the view; no ⌘[ / ⌘] (⌘[ is Back) and no ⌘↵ (send now):
 - **Graph:** one Tab stop for the whole canvas, then the arrows over the lead, cards and stack rows — **↑ / ↓** within a column, **← / →**
   to the item nearest in height in the next column that has items (the lead first; each lane of a wrapped column is a column), **Home /
   End** to the first and last; **↵ / Space** open a card's monitor panel or unfold a stack. A focused card is panned into view.

@@ -7,9 +7,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { RemoteError, type RemoteErrorCode } from '@protocol/frames';
 import { capMessage, noCaps } from '@protocol/policy';
-import { PERMISSION_UPDATE_MISMATCH } from '@shared/permissions';
+import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE, PERMISSION_UPDATE_MISMATCH } from '@shared/permissions';
 
 import { sendAnswer, type AnswerApi } from '@mobile/approvals/answer';
+import { DANGER_NOTE, gatePrompt } from '@mobile/approvals/danger';
 import { allowDecision, denyDecision, planDecision } from '@mobile/approvals/decisions';
 import { answerProblem, gateProblem, notConnectedProblem } from '@mobile/approvals/errors';
 import type { BiometricGate, GateVerdict } from '@mobile/auth/gate';
@@ -90,6 +91,15 @@ describe('sendAnswer', () => {
     const outcome = await sendAnswer({ api: () => api, gate: fakeGate(), now: () => NOW }, { ...input, device: expired, decision: ALWAYS_ALLOW });
     expect(outcome.ok).toBe(false);
     expect(api.sent).toEqual([]);
+  });
+
+  it('asks for a face before a plain allow held for a default_to_no request (TF 5.5), naming why', async () => {
+    const api = fakeApi();
+    const gate = fakeGate();
+    const outcome = await sendAnswer({ api: () => api, gate, now: () => NOW }, { ...input, decision: allowDecision(), prompt: gatePrompt('deliberate', 'Artifact') });
+    expect(outcome).toEqual({ ok: true });
+    expect(gate.calls).toEqual([`${DANGER_NOTE.deliberate} Confirm it is you.`]);
+    expect(api.sent).toEqual([['c1', 'r1', { behavior: 'allow' }]]);
   });
 
   it('lets a plan answer through without the rules capability: it is session-scoped', async () => {
@@ -180,6 +190,10 @@ describe('answerProblem', () => {
     const mismatch = problem('HANDLER_ERROR', PERMISSION_UPDATE_MISMATCH);
     expect(mismatch.detail).toContain('only accepts the choices Claude itself offered');
     expect(mismatch.retry).toBe(false);
+    // A request Claude Code asks about every time (TF 5.5): the Mac's own sentence, and no retry.
+    const suppressed = problem('HANDLER_ERROR', ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    expect(suppressed.detail).toBe(`${ALWAYS_ALLOW_SUPPRESSED_MESSAGE} Allow and Deny still work.`);
+    expect(suppressed.retry).toBe(false);
   });
 
   it('says a policy refusal and an old Mac apart', () => {

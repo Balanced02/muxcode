@@ -1,8 +1,8 @@
 // The message queue, above the composer (ARCHITECTURE §5.8, DESIGN §4 Composer).
 //
 // The desktop hides the take-back behind ↑ on an empty composer. A phone has no ↑, so every queued message carries its three
-// actions on the row: send it now (which interrupts the running turn), edit it (back into the draft), and remove it. Without
-// them a message queued by mistake could only be undone by walking to the Mac.
+// actions on the row: send it now (into the running turn; never a slash command, which waits for the turn), edit it (back into the
+// draft), and remove it. Without them a message queued by mistake could only be undone by walking to the Mac.
 
 import Clock3 from 'lucide-react-native/icons/clock-3';
 import CornerDownLeft from 'lucide-react-native/icons/corner-down-left';
@@ -15,11 +15,11 @@ import type { QueuedMessage } from '@shared/models';
 
 import { Text } from '../components';
 import { useTheme } from '../theme';
-import { queuedLabel } from './queue';
+import { isSlashCommand, queuedLabel } from './queue';
 
 export interface QueuedMessagesProps {
   messages: readonly QueuedMessage[];
-  /** A turn is running, so "send now" has a turn to interrupt. */
+  /** A turn is running, so "send now" has a turn to send into. */
   canSendNow: boolean;
   onSendNow(m: QueuedMessage): void;
   onEdit(m: QueuedMessage): void;
@@ -43,8 +43,8 @@ export const QueuedMessages = memo(function QueuedMessages({ messages, canSendNo
           <Text variant="secondary" numberOfLines={1} style={styles.text}>
             {m.text}
           </Text>
-          {canSendNow && !m.interrupt ? (
-            <RowAction label="Send now, interrupting the turn" onPress={() => onSendNow(m)}>
+          {canSendNow && !m.interrupt && !isSlashCommand(m.text) ? (
+            <RowAction label="Send now" onPress={() => onSendNow(m)}>
               <CornerDownLeft size={13} color={theme.colours.text3} />
             </RowAction>
           ) : null}

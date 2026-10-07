@@ -1,11 +1,12 @@
 // The Agents tab's 40 px header bar (DESIGN §6.1 "Agents view styles"), the Git tab's bar layout: what is on screen on the left
 // (the scope — a picker when there is more than one — its subtitle and live state counts), and on the right "N other tasks" (the
-// List draws them), the Graph | Office | List toggle, and the workflow's one Stop. The toggle only changes this session's view for
-// this window run; the Settings default is the persisted preference.
+// List draws them), the Graph | Office | List toggle, the workflow's one Stop, and Stop all while two or more backgrounded tasks can be
+// stopped. The toggle only changes this session's view for this window run; the Settings default is the persisted preference.
 
 import { Armchair, Bot, List, Network, Workflow } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AgentsViewKind } from '@shared/models';
+import { canStopTask } from '@shared/agents/tasks';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { cn } from '../../../lib/cn';
 import { plural } from '../../../lib/format';
@@ -25,6 +26,7 @@ export interface AgentsHeaderBarProps {
   resolved: ResolvedAgentsView;
   onViewChange(view: AgentsViewKind): void;
   onScopeChange(key: string): void;
+  /** Stops one task (conversations.stopBackgroundTask): the workflow's Stop, and Stop all once per task. */
   onStopWorkflow(taskId: string): Promise<void>;
 }
 
@@ -40,7 +42,12 @@ const VIEW_META: { value: AgentsViewKind; label: string; icon: typeof Network }[
 export function AgentsHeaderBar({ model, tasks, resolved, onViewChange, onScopeChange, onStopWorkflow }: AgentsHeaderBarProps) {
   const [ref, size] = useElementSize<HTMLDivElement>();
   const [confirming, setConfirming] = useState(false);
+  const [confirmingAll, setConfirmingAll] = useState(false);
   const w = size.width || 1200;
+  // Stop all (the terminal's Ctrl+X Ctrl+K): every backgrounded task the app can stop, now that Stop in the composer stops the turn only
+  // (TF 5.8). A foreground one (`background: false`: the running turn's own Bash or sub-agent, TF 5.8) is the turn's, which goes on.
+  const stoppable = tasks.filter((t) => canStopTask(t) && !t.ambient && t.background !== false);
+  const stopAll = stoppable.length >= 2;
   const view = resolved.effective;
   const scope = model.scope;
   const list = view === 'list';
@@ -79,9 +86,10 @@ export function AgentsHeaderBar({ model, tasks, resolved, onViewChange, onScopeC
     // The stats give way before the actions on the right: under 880 px of bar (its content box) only working and done, under
     // 740 px none (the graph and its legend still show every agent's state). Measured with "Verify the release" in the picker,
     // four counts, "2 other tasks", the labelled toggle and "Stop workflow" (about 870 px): at an 820 px tab the full stats pushed
-    // Stop off the bar.
-    const narrow = w < 880;
-    const noStats = w < 740;
+    // Stop off the bar. Stop all takes about 70 px more, so with it each step comes that much sooner.
+    const extra = stopAll ? 70 : 0;
+    const narrow = w < 880 + extra;
+    const noStats = w < 740 + extra;
     left = (
       <>
         <Icon size={13} aria-hidden className="shrink-0 text-text-3" />
@@ -110,6 +118,11 @@ export function AgentsHeaderBar({ model, tasks, resolved, onViewChange, onScopeC
   }
 
   const stopTask = !list && scope?.stopTaskId ? scope.task : undefined;
+  // A confirmation whose workflow ended goes with its Stop: left open, it would come back by itself with the next stoppable workflow.
+  const stopTaskId = stopTask?.id;
+  useEffect(() => {
+    if (!stopTaskId) setConfirming(false);
+  }, [stopTaskId]);
 
   return (
     <div ref={ref} className="flex h-10 shrink-0 items-center gap-2.5 border-b border-border px-4" data-testid="agents-header">
@@ -135,6 +148,28 @@ export function AgentsHeaderBar({ model, tasks, resolved, onViewChange, onScopeC
           <span tabIndex={0} className="shrink-0 text-[10.5px] text-text-4 outline-none">{scope.readOnlyHint}</span>
         </Tooltip>
       ) : null}
+      {stopAll && (
+        <Button size="sm" variant="danger" onClick={() => setConfirmingAll(true)} data-testid="agents-stop-all">
+          Stop all
+        </Button>
+      )}
+      {/* Mounted while open: a task finishing under the owner neither pulls the dialog away (or its error) nor leaves it to reopen alone. */}
+      {(stopAll || confirmingAll) && (
+        <ConfirmDialog
+          open={confirmingAll}
+          onOpenChange={setConfirmingAll}
+          title="Stop all background work?"
+          confirmLabel="Stop all"
+          tone="danger"
+          onConfirm={async () => {
+            const failed = (await Promise.allSettled(stoppable.map((t) => onStopWorkflow(t.id)))).find((r) => r.status === 'rejected');
+            if (failed) throw (failed as PromiseRejectedResult).reason;
+          }}
+        >
+          Stopping ends the <span className="font-medium text-text">{stoppable.length}</span> agents, workflows and commands running in this
+          session. Finished work is kept. A turn Claude is in goes on.
+        </ConfirmDialog>
+      )}
       {stopTask && (
         <ConfirmDialog
           open={confirming}

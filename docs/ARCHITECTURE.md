@@ -27,6 +27,9 @@ conversation hits a usage limit, the user picks another account and the conversa
    - Always pass `--permission-mode` explicitly.
 6. **One writer per session.** A conversation segment has at most one live CLI process, whether chat or terminal. Before starting a
    process, confirm no other process holds that session id, by checking the app's own lock plus every managed profile's `sessions/*.json` with `kill(pid,0)`.
+   The one holder MuxCode may stop is its own: a chat CLI an earlier run of MuxCode started, recorded in the crash registry and still the
+   same process (same pid, start time and executable, §5.4). It gets SIGTERM, never SIGKILL, and the check runs once more. Nothing else is
+   ever signalled.
 7. **Account switching is user-initiated.** v1 has no automatic failover. Continuing a conversation across an org boundary
    (personal ↔ organization account, or different `organizationUuid`) needs an explicit confirmation, and a project can restrict which accounts may run it.
 8. **Tests never touch real profiles.** Unit and E2E tests use a temp `HOME` (`MUXCODE_HOME`), a temp userData dir (`MUXCODE_USER_DATA`), a fake
@@ -54,7 +57,7 @@ conversation hits a usage limit, the user picks another account and the conversa
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`), three + `@react-three/fiber` (the Agents tab's Office view, a lazy chunk loaded on first use, §6; React is pinned to 19.3.0 for it, BUILD-NOTES §1).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit` in the renderer, and `@xterm/headless` with `@xterm/addon-serialize` in main (the mirror a window takes a terminal over from, §5.9).
-- CLI: `@anthropic-ai/claude-agent-sdk@0.3.284` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.284, the first that knows Sonnet 5.5) and the types.
+- CLI: `@anthropic-ai/claude-agent-sdk@0.3.292` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.292; Sonnet 5.5 since 2.1.284) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
 - Packaging: electron-builder, mac arm64 dmg, signed ad hoc or with a local identity after packing (`apps/desktop/build/sign.cjs`) and not notarized (personal use). `node-pty` and the claude binary are `asarUnpack`ed. The packed Electron's fuses are flipped before the first signature (`build/fuses.cjs`: RunAsNode, NODE_OPTIONS and `--inspect` off; asar integrity, app.asar only and cookie encryption on; §5.21) and read back; the dev and E2E Electron is stock.
@@ -135,6 +138,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     claude/keychain.ts        service-name hash, attribute-only existence checks, dump
     claude/args.ts            argv builders for sessions / probes / terminal
     claude/ClaudeProcess.ts   spawn + NDJSON framing + control request correlation
+    claude/cliRegistry.ts     the crash registry: the chat CLIs MuxCode started (<userData>/cli-processes.json), stopped at the next start (§5.4)
     claude/probe.ts           initialize + get_usage probe (no model call)
     accounts/rcParser.ts      shell rc CLAUDE_CONFIG_DIR discovery (TF 2)
     accounts/globalConfig.ts  read .claude.json / .config.json (oauthAccount, cachedUsageUtilization, mcpServers)
@@ -529,6 +533,8 @@ export interface PermissionRequest {
   title?: string; description?: string; decisionReason?: string; blockedPath?: string;
   suggestions?: unknown[];
   requiresUserInteraction?: boolean;   // can_use_tool requires_user_interaction: the card is the answer (AskUserQuestion, TF 5.5)
+  suppressAlwaysAllowRule?: boolean;   // can_use_tool suppress_always_allow_rule: no lasting answer. Main keeps no suggestions and refuses updatedPermissions (§5.8)
+  defaultToNo?: boolean;               // can_use_tool default_to_no: Deny first and the default; never approved by one key or tap (§6, DESIGN §6.1)
   computer?: ComputerAccessRequest;    // MuxCode's own computer control card (§5.21): raised by the muxcode-computer server, never by the CLI; `promptKind` 'computer'
   createdAt?: number;                  // epoch ms MuxCode received it; a re-sent requestId keeps its first stamp (DESIGN §6.8 Inbox sorts on it)
 }
@@ -537,7 +543,7 @@ export interface LiveSessionState {
   accountId: AccountId; pid?: number; model?: string; permissionMode: PermissionMode;
   effort?: { requested?: EffortLevel | null; applied?: EffortLevel | null };   // requested: what MuxCode sent (clamped per model); applied: what get_settings reports (org caps/downgrades). §5.8
   ultracode?: { requested?: boolean; applied?: boolean };   // requested: the ultracode state MuxCode sent (apply_flag_settings; true = on, false/absent = off); applied: what get_settings reports (optimistically = requested when get_settings omits ultracode). Needs an xhigh-capable model. §5.8
-  permissionModePending?: boolean; // a permission-mode change (a bypass respawn, or a bypass-off drop) is queued for the next idle boundary and has NOT taken effect yet. §5.8
+  permissionModePending?: boolean; // a permission-mode change (a bypass respawn, or a bypass-off drop whose live switch failed) is queued for the next idle boundary and has NOT taken effect yet. §5.8
   contextTokens?: number; costUsd?: number;
   contextWindow?: number;          // the resolved context-window total (tokens) from get_context_usage; undefined when unknown. §5.8 (contextTokens() path), TF 5.6
   autoCompactPct?: number;         // 0–100: the % of the window at which the session auto-compacts (the resolved autocompact window from get_context_usage); undefined when unknown. §5.8, TF 5.6
@@ -547,7 +553,7 @@ export interface LiveSessionState {
   lastError?: string;
   mcpServers?: McpServerInfo[];    // from the running process's system/init.mcp_servers (live status)
   backgroundTasks?: { running: number; total: number };   // live sub-agents/workflows/background tasks (backgroundCounts; src/shared/transcript/background.ts)
-  queuedMessages?: QueuedMessage[];  // messages sent while a turn ran, held by MuxCode until it ends (oldest first; "interrupt and send" ones lead); absent when none. §5.8
+  queuedMessages?: QueuedMessage[];  // messages sent while a turn ran, held by MuxCode until it ends (oldest first; an older CLI's send now leads); absent when none. §5.8
   chrome?: ChromeSessionState;     // Claude in Chrome for the running process (TF 5.13); absent without one or when it runs without Chrome. §5.8
   browser?: AgentBrowserSessionState;   // the agent browser (§5.19): absent when the session has no profile
   computer?: ComputerSessionState;      // computer control (§5.21): grants, phase, action line, holdsLock, refused apps, connected; no pixels. Absent when off
@@ -572,7 +578,7 @@ export interface QueuedMessage {
   id: string;            // becomes the user frame's uuid (and so the transcript item id) once sent
   text: string;
   ts: number;            // when it was queued (epoch ms)
-  interrupt?: boolean;   // "interrupt and send": the running turn was interrupted for it; it goes out alone, before the rest
+  interrupt?: boolean;   // send now on a CLI without interrupt_send_now_v1: the running turn was interrupted for it; it goes out alone, before the rest
 }
 
 /** A composer attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped or picked files. */
@@ -685,6 +691,10 @@ export interface FilePreview {
   size: number;                    // bytes on disk
 }
 export interface TaskItem { id: string; content: string; activeForm?: string; status: 'pending' | 'in_progress' | 'completed' }
+// conversations.taskOutput (§5.8; src/shared/agents/taskOutput.ts): a background shell's output tail, or why there is none
+export type TaskOutputResult =
+  | { ok: true; output: string; totalBytes: number; truncated: boolean; at: number }   // output: the last ≤ 8 KiB, escape codes raw
+  | { ok: false; reason: 'not-live' | 'unsupported' | 'unknown-task' | 'unavailable' };
 
 export interface AppSettings {
   onboardingComplete: boolean;
@@ -920,6 +930,7 @@ export function parseSessionCarry(v: unknown): SessionCarry | null;
 export interface ToolResultView {
   text: string; isError: boolean; truncated?: boolean; structured?: unknown; structuredTruncated?: boolean;
   images?: ToolResultImage[];      // images the tool returned (screenshots), in order: URLs only, never the base64 (§5.8 Tool images)
+  movedToBackground?: boolean;     // the call moved to the background mid-run so a person's message could reach Claude (TF 5.4): neither done nor stopped
 }
 export interface ToolResultImage { src: string; mediaType: string }   // main: muxcode-image://tool/<sha256>.<ext>; the mock: data: URLs
 export type ChatItem =
@@ -991,6 +1002,16 @@ Rules:
   `tool_use_result` / `toolUseResult` is kept as `structured` when the message holds one result, capped by `capStructured` (over
   `MAX_STRUCTURED_CHARS` the object keeps its smallest fields that fit, in their original order, a too-large nested object keeps its own small
   fields, a too-large non-object is dropped; `structuredTruncated: true`), as are server tool result contents. A result that arrives before its tool_use is held until it appears.
+- **Send now's traces (TF 5.4, 2.1.292).** A tool result whose `tool_use_result` is `{detachedToolCall: true}` (a WebFetch/WebSearch that
+  stepped aside for a person's message) does not attach its text, which is for Claude ("[Still running. …]"): the call settles at once as
+  `done` with an empty result and `movedToBackground: true` ("Moved to background", no spinner: no task is linked). The live stream never
+  names the call again — the CLI queues its result for the model, and stream-json echoes no queued command (TF 5.4) — so a row left
+  `running` would spin until the process exits and then read "Interrupted". Its later result — a `<task-notification>` whose `<task-type>`
+  is `tool_call`, naming the call's `<tool-use-id>` (a transcript record, or a user frame, origin task-notification) — replaces that view
+  with `<result>`'s text (`done`, or `error` when `<status>` is not `completed`); a `system/task_notification` naming the call (none is sent
+  for a detach on 2.1.292; kept as a fallback) replaces it without text. A Bash result with `backgroundedToDeliverMessage`, and an Agent's
+  `async_launched` result after its task (started `is_backgrounded: false`) got `task_updated {is_backgrounded: true}` — in either order —
+  get `movedToBackground: true`: the tool card reads "Moved to background" (with the spinner while its task runs), not done.
 - Records with `isApiErrorMessage` and frames with `error` become `system_note` level error (subagent errors are skipped; they surface in the Task result).
   The reducer has no account, so it never creates `limit` items: SessionManager adds them from `classify` (§5.8 limit handling).
 - `result` → `turn_result` (`durationMs` = `duration_ms`, `costUsd` = cumulative `total_cost_usd`); an error result with non-empty `errors[]` also adds an error note.
@@ -1187,9 +1208,9 @@ export interface MuxApi {
     unarchive(id: string): Promise<void>;                               // the exact inverse: clears archived/archivedAt and NOTHING else. No process, terminal or agent browser is started, no scheduled resume re-armed, and the messages dropped at archive time do not come back
     previewRemove(id: string): Promise<RemoveConversationPreview>;      // what a full removal would destroy: the transcripts (path, account alias, size), file-history/<sid>/ on its own, the rest of the footprint, the app-created worktree's WorktreeRemovalPreview, and `blocked` — everything that will survive, each with a reason a person can read (§5.8)
     remove(id: string, opts?: RemoveConversationOptions): Promise<RemoveConversationResult>;  // no opts: app record only, nothing on disk is touched. With opts, in this order: the app-created worktree (forced, against the lists the owner reviewed), then the session's whole per-profile footprint, then the record. A transcript another conversation also lists, or one outside every managed profile, is never unlinked. The result says what really went and what stayed
-    send(id: string, text: string, opts?: SendOptions): Promise<void>;  // SendOptions { interrupt?: boolean }. While a turn runs the message is QUEUED (LiveSessionState.queuedMessages) and sent when the turn ends; interrupt: true interrupts the turn and sends it first (§5.8)
+    send(id: string, text: string, opts?: SendOptions): Promise<void>;  // SendOptions { interrupt?: boolean }. While a turn runs the message is QUEUED (LiveSessionState.queuedMessages) and sent when the turn ends; interrupt: true is send now — into the running turn at once on a CLI with interrupt_send_now_v1, else queued first and the turn interrupted; never for a slash command, never stopping background work (§5.8)
     dequeue(id: string, messageId?: string): Promise<string[]>;        // takes one queued message (every one when omitted) back out of the queue; returns the texts, oldest first ([] when none)
-    interrupt(id: string, opts?: InterruptOptions): Promise<void>;   // InterruptOptions { holdQueue?: boolean }. holdQueue: the interrupted turn's end sends nothing queued; it stays queued until the owner's next send, or is taken back (§5.8)
+    interrupt(id: string, opts?: InterruptOptions): Promise<void>;   // stops the running turn only (background agents keep running, TF 5.8); nothing when no turn runs. InterruptOptions { holdQueue?: boolean }. holdQueue: the interrupted turn's end sends nothing queued; it stays queued until the owner's next send, or is taken back (§5.8)
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
     listModels(id: string): Promise<AccountModel[]>;                    // list_models control request on the live process; falls back to the account's cached Account.models (§5.8 · §5.5, TF 5.6)
@@ -1214,6 +1235,7 @@ export interface MuxApi {
     tasks(id: string): Promise<TaskItem[]>;                            // the TodoWrite / Task* checklist (NOT background tasks)
     backgroundTasks(id: string): Promise<BackgroundTask[]>;            // §5.8 · TF 5.8: live frames merged with on-disk journals (live wins)
     stopBackgroundTask(id: string, taskId: string): Promise<void>;     // chat/live only; sends the stop_task control request
+    taskOutput(id: string, taskId: string): Promise<TaskOutputResult>; // §5.8 · TF 5.8: a background shell's output tail (get_task_output, CLI 2.1.292+), ≤ 8 KiB, live chat process only, never the output_file. `never` remotely
     agentTranscript(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]>;   // read-only drawer, capped (default 200)
     watchAgents(id: string): Promise<AgentActivity[]>;                // §5.8e: follow the session's agents live; resolves with the seeded snapshot. Ref-counted per owner
     unwatchAgents(id: string): Promise<void>;                          // releases this owner's ref; the last ref overall stops the tail
@@ -1318,6 +1340,7 @@ export interface MuxApi {
     stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the session's host only, never for an archived session ("This session was archived"); parseSessionCarry first (§2d)
     takeCarry(conversationId: string): Promise<SessionCarry | null>;                 // the session's host only; read once
     setEdited(edited: boolean): Promise<void>;                                       // the calling window's close button shows unsaved edits
+    setInterruptible(on: boolean): Promise<void>;                                    // the session on the calling window's screen has a turn running: Session › Interrupt is enabled there
     keepOpen(): Promise<void>;                                                       // Cancel in the calling window's unsaved-edits question: a Move back that asked for its close is called off
   };
 
@@ -1402,12 +1425,13 @@ export function splitChannel(channel: IpcChannel): { group: MuxApiGroup; method:
 The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a method to a `MuxApi` group means adding its channel string
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
 (`MuxLocalKey`) needs preload code. Channel counts, pinned by `tests/unit/contracts.test.ts` (which fails before this line can drift again):
-app 7, setup 3, accounts 14, usage 3, projects 8, conversations 40, git 8, files 9, activity 1, routines 5, browser 21, prompts 2,
-terminal 5, storage 3, remote 7, computer 15, windows 9 — 160 channels. (The `windows` group and `terminal.adopt` are the session windows,
+app 7, setup 3, accounts 14, usage 3, projects 8, conversations 41, git 8, files 9, activity 1, routines 5, browser 21, prompts 2,
+terminal 5, storage 3, remote 7, computer 15, windows 10 — 162 channels (`conversations.taskOutput`, §5.8, and `windows.setInterruptible`,
+Session › Interrupt greyed while nothing runs, §5.10, are the newest). (The `windows` group and `terminal.adopt` are the session windows,
 §2d, §5.10; with them came four events, `windows.changed`, `window.navigate`, `window.quitRefused` and `settings.changed`, three additive
 fields, `notice.conversationId`, `terminal.data.offset` and `terminal.open`'s `moved`, and one menu action, `toggleSessionWindow`, 33 event
 types and 18 actions in all. `conversations` gained `setComputer`, §5.8; the new `computer` group is §5.21, which then
-gained `installHelper`/`removeHelper` when the helper moved out of MuxCode.app into ~/Applications. `conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, `setUltracode`,
+gained `installHelper`/`removeHelper` when the helper moved out of MuxCode.app into ~/Applications. `conversations` gained `backgroundTasks`/`stopBackgroundTask`/`agentTranscript`, §5.8, then `taskOutput`, §5.8, `setUltracode`,
 §5.8, `listModels`, §5.5/§5.8, `watchAgents`/`unwatchAgents`, §5.8e, and `saveAttachment`, §5.12b. `browser` gained `watch`/`unwatch`
 and then the in-app browser's `setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`
 and `activities`, §5.19a.) The agents' monitor enrichments (§5.8f) added no channel and no event type: `session.agentActivity` and
@@ -1430,7 +1454,7 @@ anything else opens its chat), `showMain`'s hash is an app route (`#/…`, one l
 `parseSessionCarry` ("Bad session carry"). **Only the session's host** — its own window when it is out, else the main window
 (`WindowsBinding.hostOwner`) — may `stash` a carry, `takeCarry` it or `terminal.adopt` its terminals ("This session is in another
 window"), so no window can take another's terminals, even while that one reloads. Without the binding (a headless graph: the integration
-tests, the preview mock) `popOut`, `dock`, `focus`, `showMain`, `stash`, `setEdited` and `keepOpen` reject with "Not available", `list` answers
+tests, the preview mock) `popOut`, `dock`, `focus`, `showMain`, `stash`, `setEdited`, `setInterruptible` and `keepOpen` reject with "Not available", `list` answers
 `{ popped: [], handover: [] }` (plus any session with terminals parked), `takeCarry` null, and `terminal.adopt` what is parked. A window's
 `terminal.open` for a session another window holds is refused ("This session is in another window"); one that resolves after its session
 moved answers `{ terminalId, moved: true }` (the terminal waits parked for the window that holds the session now, and this one drops the
@@ -1452,8 +1476,9 @@ Types only (`import type` from the SDK, nothing bundled). Decode leniently: ever
   `UsageLimitEntryWire`, `ExtraUsageWire`.
 - Frames (TF 5.6): `WireFrame`, `UserInputFrame`, `ControlRequestFrame<R>`, `ControlSuccessResponse<T>`, `ControlErrorResponse`,
   `ControlResponseFrame<T>`, `ControlCancelRequestFrame`, `KeepAliveFrame`, `HostControlRequest` (initialize without `systemPrompt`, interrupt,
-  set_permission_mode, set_model, get_usage, get_context_usage, rename_session `{title, source?, session_id?}`, mcp_status), `InitializeResponse`,
-  `CanUseToolRequest`, `CanUseToolResponse`, `RateLimitInfoWire` (`SDKRateLimitInfo` + `unifiedWindows`, `rateLimitGraceActive`), `RateLimitEventFrame`,
+  set_permission_mode, set_model, get_usage, get_context_usage, rename_session `{title, source?, session_id?}`, mcp_status), `InitializeResponse`
+  (`sdk_mcp_manifests_parked?: Record<string, McpManifestOutcome>`, 2.1.292, typed exactly as the SDK's by the contract test; TF 5.14),
+  `McpManifestOutcome` (`'parked' | 'already_connected' | 'protocol_version_mismatch' | 'malformed' | 'not_honoured'`), `CanUseToolRequest`, `CanUseToolResponse`, `RateLimitInfoWire` (`SDKRateLimitInfo` + `unifiedWindows`, `rateLimitGraceActive`), `RateLimitEventFrame`,
   `SystemInitFrame` (`session_id`, `cwd`, `model?`, `permissionMode?`, `mcp_servers?: {name, status}[]`, `claude_code_version?`, `apiKeySource?`, `memory_paths?`,
   `view_mode?` (2.1.284; MuxCode refuses `/focus`, so `'default'`); TF 5.3), `GetSettingsResponse` (`applied?: { model?, effort?, ultracode?,
   ultracodeRequested?, ultracodeAvailable? }` — the last two new in 2.1.284 and, like `ultracode`, not in sdk.d.ts; TF 5.10 —, and
@@ -1599,6 +1624,16 @@ Implemented behaviour (additive exports: `assertValidConfigDir(configDir, home)`
   `~`/`~/…` entries are expanded, trailing slashes trimmed, duplicates removed; `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` are
   appended when missing; an unset/empty PATH, or one with no usable entry (`:`, `.`), starts from launchd's `/usr/bin:/bin:/usr/sbin:/sbin`. `sanitizePath` expands `~` with
   `MUXCODE_HOME ?? os.homedir()`; buildChildEnv uses the child's HOME.
+- **The background time limit is not raised (TF 5.8).** CLI 2.1.292 stops a background `Bash` command of an unattended session at a
+  deadline: 30 minutes by default (a call's own `timeout` up to 2 hours). Every chat session is unattended to it — stdout is a pipe and the
+  entrypoint is `sdk-ts` — so a dev server Claude starts in the background is stopped 30 minutes in; a terminal session runs the TUI on a pty
+  (interactive), so its commands have no limit. There is no settings key or initialize field for it, only two env knobs, and MuxCode sets
+  **neither** (owner decision): `BASH_MAX_TIMEOUT_MS` raises only the max (and the foreground max with it), so a dev server started without
+  a `timeout` still stops at 30 minutes; `BASH_DEFAULT_TIMEOUT_MS` raises the default but is also the 2-minute foreground default, so a
+  foreground command without a timeout would hold the turn that long. A value in the profile's own settings `env` still applies (it beats
+  the process env). Changing `CLAUDE_CODE_ENTRYPOINT` to a desktop or VS Code value would lift the limit but takes on another product's
+  identity and behaviour, so it stays `sdk-ts`. MuxCode makes the stop visible instead: the task's `stopReason: 'time_limit'` (§5.8) and the
+  List row's reason line (§6, DESIGN §6.1).
 
 ### 5.3 `claude/binary.ts`, `claude/keychain.ts`, `claude/args.ts`
 ```ts
@@ -1626,6 +1661,13 @@ export function terminalArgs(o: { resume?: string; forkSession?: boolean; sessio
 export function oneShotArgs(o: { model: string }): string[];   // handoff summary regeneration (§5.16)
 // -> stream-json in/out + --verbose + --no-session-persistence + --max-turns 1 + --permission-mode plan + --tools '' +
 //    --strict-mcp-config --mcp-config '{"mcpServers":{}}' + --model <model>   (the SDK passes the same flags; TF 5.6)
+
+// claude/startupFailure.ts (TF 5.15; the words: §5.8 start failures)
+export const STARTUP_FAILURE_RESULTS_ENV = 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS';   // the same constant as env/childEnv.ts's
+export interface StartupFailure { reason: string; errors: string[] }       // errors raw: redact before showing
+export type StartupBinary = Pick<BinaryInfo, 'source' | 'path'>;           // the claude that ran (the kill switch's fix depends on it)
+export function startupFailureOf(frame: unknown): StartupFailure | undefined;   // a `result` with a non-empty startup_failure_reason
+export function startupFailureMessage(f: StartupFailure, env?: Record<string, string | undefined>, binary?: StartupBinary): string;
 ```
 Implemented behaviour:
 - **binary** (additive: `resolveClaudeBinaryWith(settings, deps)`, `bundledClaudePath(resolve?, exists?)`, `runVersion(bin, baseEnv, home)`,
@@ -1647,6 +1689,12 @@ Implemented behaviour:
 - **args:** `sessionArgs` appends `('--add-dir', d)*` after `--settings`. `sessionArgs`/`terminalArgs` throw when `sessionId` and `resume`
   are both set without `forkSession` (TF 3.4). `terminalArgs` order: `--resume`, `--fork-session`, `--session-id`, `--model`,
   `--permission-mode`, `--allow-dangerously-skip-permissions`?, `--settings`. No builder ever emits a system-prompt flag.
+- **startupFailure:** the SDK's `SDKStartupFailureReason` has 17 values on 2.1.292 (16 on 2.1.280 and 2.1.284; `provider_not_allowed` is
+  new). Known reasons get their fix (§5.8); the policy group — `org_pin_api_key_conflict`, `provider_not_allowed` (managed settings'
+  `allowedProviders` do not list the session's provider), `org_verify_failed`, `org_pin_mismatch`, `managed_settings_invalid`,
+  `remote_settings_required_unavailable`, `gateway_signin_required`, `gateway_access_denied` — is "Your organisation's settings for this
+  account stopped Claude Code from starting." plus "Claude Code said: <its first line>", redacted and at most 300 characters; any other
+  reason is that first line alone.
 - **Bypass gate flag (TF 5.9):** `--permission-mode <mode>` is always passed. A builder pushes `--allow-dangerously-skip-permissions` — the
   *availability gate*, never the bare `--dangerously-skip-permissions` (which would also force the mode) — **only when `permissionMode ===
   'bypassPermissions' && allowBypass`**. `allowBypass` is `settings.allowBypassPermissions`, threaded through every spawn (send / resume /
@@ -1660,7 +1708,9 @@ export interface ClaudeProcessOptions {
   onFrame: (frame: any) => void;                    // every stdout JSON object except control_response to our own requests
   onStderr?: (text: string) => void;
   onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+  registry?: CliRegistrar;                          // chat sessions: recorded once running, forgotten on exit (the crash registry below)
 }
+export interface CliRegistrar { record(pid: number, binary: string): Promise<void>; forget(pid: number): Promise<void> }   // never reject
 export class ClaudeProcess {
   static spawn(o: ClaudeProcessOptions): ClaudeProcess;
   readonly pid?: number;
@@ -1694,12 +1744,65 @@ Implemented behaviour (additive: `trySend(frame): boolean`, `stderrTail(): strin
   started gives `pid` undefined, `spawnError`, and exit `{ code: null, signal: null }`. `spawn()` never throws: failures Node raises
   synchronously (an empty binary path such as `resolveClaudeBinary`'s `path: ''`, a cwd that is a file, a NUL byte in argv/env) set
   `spawnError` before `spawn()` returns; `onStderr`/`onExit` still run on the next tick.
-- `waitForExit(timeoutMs)`: SIGTERM after `timeoutMs`, SIGKILL 2 s later; without `timeoutMs` it waits indefinitely.
+- `waitForExit(timeoutMs)`: SIGTERM to the CLI's pid after `timeoutMs`, SIGKILL to its group 2 s later; without `timeoutMs` it waits
+  indefinitely.
 - **Process group** (`src/main/processGroup.ts` `killProcessGroup(pid, signal)` = `kill(-pid)`): `spawn()` starts the CLI `detached` (setsid),
-  so it leads its own process group with the MCP servers and tool commands it starts. `kill('SIGKILL')` goes to the whole group (also after
-  the CLI exited while something still holds its pipes); other signals go to the CLI. When a CLI that `kill()` signalled exits, the rest of
-  its group is SIGKILLed. A clean exit (`closeInput`) leaves the group alone. Instances built with the public constructor (tests) signal the
-  child only. LoginRunner runs `auth login` detached too and its SIGKILL escalation kills the group.
+  so it leads its own process group with the MCP servers it starts. `kill('SIGKILL')` goes to the whole group (also after the CLI exited
+  while something still holds its pipes); other signals go to the CLI. When a CLI that `kill()` signalled exits, the rest of its group is
+  SIGKILLed. A clean exit (`closeInput`) leaves the group alone. Instances built with the public constructor (tests) signal the child only.
+  LoginRunner runs `auth login` detached too and its SIGKILL escalation kills the group.
+- **Tool commands are not in that group** (TF 5.4 Exit). Every Bash tool command, foreground and background, leads a process group of its
+  own, so `kill(-pid)` never reaches it. Only the CLI's own SIGTERM handling stops them (it stops each, then exits 143). So every stop sends
+  SIGTERM to the CLI's pid first (`waitForExit`, SessionManager's `stopProcess`), and the SIGKILL escalation is the last resort. The residual
+  risk: a CLI that has not acted on its SIGTERM 2 s later (`KILL_ESCALATION_MS`) is SIGKILLed, and any tool command still running is left
+  as an orphan of launchd. A probe's timeout SIGKILLs at once (`probe.ts`); probes run no tools.
+- **Crash registry** (`claude/cliRegistry.ts`, TF 5.4 Exit). From 2.1.292 a CLI whose host died keeps running while a background shell's
+  deadline is ahead (30 min by default), keeps `<profile>/sessions/<pid>.json` (so rule 6 refuses its session), and at the deadline makes
+  one more model call on that account. MuxCode records every chat CLI it starts and stops what an earlier run left:
+  ```ts
+  export const CLI_REGISTRY_FILE = 'cli-processes.json';   // in <userData> (MUXCODE_USER_DATA in tests)
+  export const LEFTOVER_WAIT_MS = 5_000;
+  export interface CliRecord { pid: number; startedAt: number /* ps lstart, epoch ms, whole seconds */; binary: string; recordedAt: number }
+  export interface CliRegistryFile { version: 1; processes: CliRecord[] }
+  export interface ProcessInfo { startedAt: number; comm: string }   // comm: the executable as started (argv[0] on macOS)
+  export interface ReapReport { stopped: number[]; spared: number[] }
+  export interface ProcessReader { process(pid: number): Promise<ProcessInfo | null | undefined>; args(pid: number): Promise<string | null | undefined> }
+  export interface CliRegistryOptions { file: string; now?: () => number; log?: (line: string) => void; reader?: ProcessReader /* test seam */ }
+  export class CliRegistry {
+    constructor(o: CliRegistryOptions);
+    readonly file: string;
+    record(pid: number, binary: string): Promise<void>;       // reads its start time now; a process already gone is not recorded
+    forget(pid: number | undefined): Promise<void>;
+    reapPrevious(): Promise<ReapReport>;                      // at startup, before any session starts
+    reapLeftover(pid: number, waitMs?: number): Promise<boolean>;   // the refusal path: true = look again, once
+    flush(): Promise<void>;                                   // every write asked for so far is on disk (the quit sequence)
+  }
+  export function parseLstart(text: string): number | undefined;            // pure
+  export function parsePsLine(line: string): ProcessInfo | undefined;       // pure
+  export function isRecordedProcess(record: Pick<CliRecord, 'startedAt' | 'binary'>, info: ProcessInfo, args?: string | null): boolean;   // pure
+  export function readProcess(pid: number): Promise<ProcessInfo | null | undefined>;   // ps; null = not running, undefined = ps could not tell
+  export function readArgs(pid: number): Promise<string | null | undefined>;
+  ```
+  - **Recorded while it runs.** SessionManager passes it as ClaudeProcess's `registry`: `spawn()` calls `record(pid, binary)` once the
+    child has a pid, the `exit` event calls `forget(pid)`. Probes, handoff turns and terminals are not recorded (they run no tools, or end
+    with their pty). One file, `<userData>/cli-processes.json`, rewritten from memory one write at a time (`writeJsonAtomic`), records and
+    forgets of one pid in the order asked. Until the sweep has handled the previous run's entries, every write keeps them.
+  - **The identity of a process** is its pid, its start time and its executable, read with `/bin/ps -ww -o lstart= -o comm= -p <pid>` (and
+    `-o args=` when needed) in an environment of `LC_ALL=C TZ=UTC` only, so the format never follows the owner's locale or time zone. It
+    matches a record when the start time is the recorded one and the executable is the recorded binary, or, for a `#!` script (the fake CLI:
+    `node <script> …`), its interpreter runs the recorded binary as argv[1]. A pid now running anything else (the system handed it on, or
+    the process exec'd away) is spared; a pid ps cannot read is left alone. A pid ≤ 1 or MuxCode's own is never read nor signalled.
+  - **The sweep at startup.** `createServices` starts `reapPrevious()` with its first step and awaits it before it builds SessionManager, so
+    no session can start or resume first. Each entry of the previous run that still matches gets SIGTERM, never SIGKILL (the CLI then stops
+    its shells and exits 143); every entry is forgotten and the file then holds this run's only. A missing file is nothing to do; an
+    unreadable one or one of the wrong shape signals nothing and is replaced; entries of the wrong shape are skipped.
+  - **The refusal path** (§5.8 Spawn, rule 6). Before "This session is open in another Claude Code process (pid N)", SessionManager asks
+    `reapLeftover(N)` for each holder. True only for a previous-run CLI the sweep signalled that still matches (or has gone since): SIGTERM
+    unless it was sent already, a wait of up to `LEFTOVER_WAIT_MS` for it to exit (an orphan whose pipes are gone took about 2 s), then the
+    holders are read once more. Any other pid, this run's own CLIs included, is refused as before and never signalled. A CLI that ignores
+    the SIGTERM is waited for, then refused; it is never SIGKILLed.
+  - **What it does not cover.** A crash between a spawn and its record (a `ps` call) leaves that CLI unrecorded. A Claude terminal's
+    refusal (§5.9) does not consult the registry. The CLIs another MuxCode (another userData) started are not in this registry.
 - Exceptions thrown by `onFrame`/`onStderr`/`onExit` are caught and logged with `console.error`; the stream keeps going.
 
 ### 5.5 `claude/probe.ts`
@@ -2139,7 +2242,8 @@ export function readBackgroundDisk(o: {
 }): Promise<BackgroundTask[]>;           // source: 'disk'; reads subagents/agent-*.jsonl+.meta.json, subagents/workflows/<runId>/journal.jsonl,
                                          // workflows/<runId>.json snapshot and the persisted script's `meta` literal (name/phases). Tails files,
                                          // never reads whole large transcripts. A journal `started` with no later result/failed = running (parentAlive
-                                         // only). Ignores unknown journal event types. Never keeps a script body.
+                                         // only). Ignores unknown journal event types. Never keeps a script body. An agent's meta also gives
+                                         // `effort` (2.1.292, only when its call asked for one) and `parentTaskId` (its `parentAgentId`).
 
 // sessions/ConversationStore.ts  (projects.json + conversations.json; app data only, never touches transcripts)
 export interface ProjectsFile { version: 1; projects: Project[] }
@@ -2206,15 +2310,18 @@ export interface SessionManagerOptions {
   // binary.version) (§5.5): the known catalog is merged in when the same CLI version listed it, so the list_models-only models of the
   // last probe survive a session start, and replaced when another version did
   toolImages?: ToolImageSink;                                                // Tool images below: services.ts passes ToolImageStore.put
+  cliRegistry?: Pick<CliRegistry, 'record' | 'forget' | 'reapLeftover'>;    // §5.4 Crash registry: each spawn is recorded (ClaudeProcess `registry`),
+  // and a holder that an earlier run left is reaped before the "open in another Claude Code process" refusal; without it, neither
 }
 export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent: session.items/state, conversation.updated, summaries.changed, notice)
   constructor(o: SessionManagerOptions);
   create(projectId: string, opts: CreateConversationOptions, internal?: { routineId?: string }): Promise<Conversation>;   // conversations.create (the handler passes two args); `internal` is main-only: RoutineService tags its runs (§5.17)
   open(conversationId: string, opts?: { limit?: number }): Promise<OpenConversationResult>;   // limit: historyWindow page + earlier
-  send(conversationId: string, text: string, opts?: SendOptions): Promise<void>;   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile); queues while a turn runs (message queue below)
+  send(conversationId: string, text: string, opts?: SendOptions, internal?: { generated?: boolean }): Promise<void>;   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile); queues while a turn runs, opts.interrupt sends now (message queue below); `internal` is main-only: `generated` (a scheduled resume) never carries origin human
   dequeue(conversationId: string, messageId?: string): Promise<string[]>;         // message queue: takes one queued message (all when omitted) back out, texts oldest first
-  interrupt(conversationId: string, o?: InterruptOptions): Promise<void>;   // o.holdQueue: the queue is held (live.queueHeld) through the interrupted turn's end (message queue below)
-  stop(conversationId: string): Promise<void>;                         // interrupt if running, closeInput, wait, release lock
+  interrupt(conversationId: string, o?: InterruptOptions): Promise<void>;   // the running turn only (perTaskStopAffordance, TF 5.8); nothing when no turn runs. o.holdQueue: the queue is held (live.queueHeld) through the interrupted turn's end (message queue below)
+  stop(conversationId: string): Promise<void>;                         // interrupt if running, closeInput, wait, release lock: the process ends, and its background work with it
+  stopBackgroundAgents(conversationId: string): Promise<void>;         // stop_task for each running background agent and workflow (computer control's Stop, §5.21); never rejects
   setModel(conversationId: string, model: string): Promise<void>;
   listModels(conversationId: string): Promise<AccountModel[]>;         // list_models on the live process (mapped like the probe); no live process -> the account's cached Account.models
   slashCommands(conversationId: string): Promise<SlashCommandInfo[]>;  // live.commands while the process runs; else projectCommands(account, cwd); else live.commands kept from the last process; else Account.slashCommands; else []
@@ -2229,6 +2336,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   tasks(conversationId: string): Promise<TaskItem[]>;                  // tasksFromItems(items)
   backgroundTasks(conversationId: string): Promise<BackgroundTask[]>;  // §5.8 background: live reducer merged with backgroundDisk (live wins)
   stopBackgroundTask(conversationId: string, taskId: string): Promise<void>;   // live chat only; sends the stop_task control request
+  taskOutput(conversationId: string, taskId: string): Promise<TaskOutputResult>;   // live chat only; get_task_output, mapped to an answer (§5.8 below)
   agentTranscript(conversationId: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]>;   // read-only: readJsonlRecords(agent-<id>.jsonl) → itemsFromRecords, capped
   summaries(): Promise<SessionSummary[]>;                              // projects.summaries
   removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;   // git.removeWorktree
@@ -2252,7 +2360,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   // events besides 'event': 'auth-failed' ({ accountId, conversationId })
 }
 export function stderrForUi(tail: string, n: number, env?: Record<string, string | undefined>): string;   // re-export of claude/stderrForUi.ts: last n stderr lines, secrets redacted
-// shared/permissions.ts: matchingPermissionSuggestions(updates, suggestions) -> updates, or throws "Permission update does not match the CLI suggestions"
+// shared/permissions.ts: matchingPermissionSuggestions(updates, suggestions) -> updates, or throws "Permission update does not match the CLI suggestions";
+//   offersLastingRule(request) -> suggestions the CLI did not suppress (never a computer card); refuseSuppressedUpdates(request, updates) throws
+//   ALWAYS_ALLOW_SUPPRESSED_MESSAGE "Claude Code asks about this every time, so it can only be allowed once." for any entry on a suppressed
+//   request but an ExitPlanMode approval's two EXIT_PLAN_MODE_ANSWERS. shared/permissionRequest.ts: oneKeyApprove(request) = !defaultToNo
 // claude/stderrForUi.ts: stderrForUi (above), redactForUi(text, env?) for one CLI message
 // sessions/notifier.ts — see §5.8b
 export type NotifyKind = 'approval' | 'turn' | 'alert';
@@ -2423,9 +2534,11 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
 
 **SessionManager (implemented).**
 - **Spawn** (lazy, on send or continueOn): every spawn first checks `lock` (a holder `terminal:<id>` → "This session is open in a terminal")
-  and `index.findLiveHolders` for the written id and any source id → `This session is open in another Claude Code process (pid N)`; then
-  `lock.acquire(sid, 'chat:<conversationId>')`, env `buildChildEnv(baseEnv(), { configDir }, { home })`, `initialize` with no payload
-  (awaited, 60 s; a failure rejects with the CLI's last stderr lines, e.g. "No conversation found with session ID: …", and sets phase
+  and `index.findLiveHolders` for the written id and any source id → `This session is open in another Claude Code process (pid N)`, unless
+  pid N is a CLI an earlier run of MuxCode left running (`cliRegistry.reapLeftover`, §5.4 Crash registry: reaped, then the holders are
+  read once more); then
+  `lock.acquire(sid, 'chat:<conversationId>')`, env `buildChildEnv(baseEnv(), { configDir }, { home })`, `initialize` carrying the SDK MCP
+  servers' params (`sdkServersInit`, none without a server) and `perTaskStopAffordance: true`, never `systemPrompt` (awaited, 60 s; a failure rejects with the CLI's last stderr lines, e.g. "No conversation found with session ID: …", and sets phase
   `error`). The segment is recorded only after `initialize` succeeded. New session: `--session-id <newId()>`, transcript
   `<profile>/projects/<slug(realpath cwd)>/<sid>.jsonl`. After a turn, when that file is missing, the dir of `system/init.memory_paths.auto`
   (only a hint: auto memory uses the git-root slug, TF 3.1, so it is never applied eagerly) and then `<profile>/projects/*/` are searched.
@@ -2460,26 +2573,60 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   capped structured results (§3), and `open(id, { limit })` / `loadEarlier(id, beforeItemId, limit = HISTORY_PAGE_ITEMS)` send one page at a
   time (`historyWindow`; a limit that is not a positive integer means every item, at most 100 000); `loadEarlier` rejects when the item is no
   longer in the conversation ("This part of the conversation changed. Open the session again to load it.").
-- **Phases:** `starting` during spawn; `session_state_changed` running/requires_action/idle map directly, but `limited` and `error` are kept
-  until the next send, and `switching` while continueOn runs. A `result` also ends the turn (older CLIs without state frames).
-  **A stale idle is ignored:** `writeUser` sets `Live.awaitingStart`, cleared by the CLI's `running` / `requires_action`, any `result`,
-  `interrupt` and the process exiting; an `idle` while it is set is the previous turn's trailing one, which crossed the new prompt in the
-  pipes (the CLI says idle once its queue is empty, TF 5.4, and MuxCode writes the next prompt the moment a `result` arrives). Taken as
-  the new turn's end it would mark a running turn idle, flush the queue into it, and ring "Claude finished" early (§5.8b).
-  `can_use_tool` → `pendingPermissions` (+ `requires_action`), each stamped `createdAt` when it arrives (a re-sent `requestId` keeps its
+- **Phases:** `starting` during spawn; `limited` and `error` are kept until the next send, and `switching` while continueOn runs. MuxCode's
+  env never opts into `session_state_changed` (TF 5.3, 5.8: with it the CLI would say `running` for as long as background work runs, and ↵
+  would queue behind an agent); one that comes anyway maps running/requires_action/idle directly. Otherwise:
+  - **A turn is MuxCode's prompts** (turn binding, TF 5.4). `writeUser` sets `running` and adds the frame's uuid to `Live.outstanding`;
+    every `result` takes the uuids its `user_message_uuids` names out of it, and **MuxCode's turn ends only once none is left**. A result
+    naming an earlier prompt — the turn a send now preempted (`aborted_tools` / `aborted_streaming`, `queued_turn_count` ≥ 1) — leaves the
+    session `running`: nothing queued is sent, nothing rung, no respawn run. A result without the list (an older CLI, a zeroed delivery
+    failure) ends the turn, as before. A `command_lifecycle` `cancelled` / `discarded` / `refused` takes its uuid out (a prompt the CLI
+    dropped is never named), and the process exiting clears the set.
+  - **A turn the CLI starts by itself** — a finished background task's wake turn, which MuxCode never wrote — is seen by its first
+    main-thread output while no turn runs (`system/init`, which the CLI sends only inside a turn; `system/status` `requesting`; a main-thread
+    `assistant` or `stream_event`): `beginCliTurn` sets `turnRunning` and the phase `running` until a result ends it. Its result names no prompt
+    (`user_message_uuids` absent, origin task-notification): it ends only such a turn, never one of MuxCode's, and rings nothing (no
+    `turnNotify`). ↵ while it runs queues as in any turn, and Stop stops it.
+  - **Background work is no turn** (`isTurnActive` reads `turnRunning` and the phase only): with agents running and the turn over the
+    session is `idle` (Mission Control's status is still `running`, §3), ↵ sends at once and the composer shows no Stop.
+  **A stale idle is ignored:** `writeUser` sets `Live.awaitingStart`, cleared by the CLI's `running` / `requires_action`, the result that
+  ends the turn, `interrupt` and the process exiting; an `idle` while it is set is the previous turn's trailing one, which crossed the new
+  prompt in the pipes (the CLI says idle once its queue is empty, TF 5.4, and MuxCode writes the next prompt the moment a `result` arrives).
+  Taken as the new turn's end it would mark a running turn idle, flush the queue into it, and ring "Claude finished" early (§5.8b).
+  `can_use_tool` → `pendingPermissions` (+ `requires_action` while a turn runs). **An ask with no turn running is no turn** (`askArrived`):
+  a background agent's `can_use_tool` carries `agent_id` and can come after the turn's result (TF 5.4), and a computer card raised with no
+  turn running is a background agent's call too. Its card shows (`pendingPermissions`, the badge, the approval notification, Mission
+  Control's Needs you), but the phase stays where it was (`idle`), so ↵ still sends and no Stop shows for a turn that is not there;
+  answering or withdrawing it leaves the phase alone (`asksSettled`: `requires_action` goes back to `running` once no card waits, with a
+  turn, or to `idle` without). Such a card, and any subagent's (`agent_id`: a background agent still waits on its answer after the turn
+  ends), is kept past a turn's end and an interrupt (`Live.keptAsks`; the CLI withdraws one it no longer wants with
+  `control_cancel_request`, and the process exiting clears them); the turn's own cards go at its end, as before, and so do they when the
+  turn ends at a limit or a lost sign-in (`onLimit`, `onAuthFailed` go through `clearTurnAsks` too). A computer card raised during a turn is
+  the turn's — withdrawn by MuxCode itself — unless its call is a background agent's: a forwarded sub-agent `assistant` frame names its
+  agent (`agent_id`, its task id, TF 5.8) beside the call's tool_use id (`Live.agentToolUses`, per process, at most 256), the tools/call
+  names that id (`claudecode/toolUseId`, TF 5.14), and the agent is a backgrounded task of the process. A foreground sub-agent's card stays
+  the turn's: it ends with the turn. A main-thread ask with no turn known is a turn
+  the CLI started by itself (above). Each card is stamped `createdAt` when it arrives (a re-sent `requestId` keeps its
   first stamp; `onControlRequest` is the only path that adds a pending permission, so nothing reaches the list unstamped — it is the inbox's
   source for "waiting 6m" and its oldest-first order; a request without it falls back to the summary's question activity time, its
   tool_use's transcript time, else unknown); other CLI requests get an error response; `control_cancel_request` removes the request; a
-  request's `requires_user_interaction` is kept as `requiresUserInteraction`. `respondPermission` (TF 5.5): allow
+  request's `requires_user_interaction` is kept as `requiresUserInteraction`, its `default_to_no` as `defaultToNo`, and its
+  `suppress_always_allow_rule` as `suppressAlwaysAllowRule` — with its `permission_suggestions` dropped: the CLI emits them unfiltered
+  whatever the flag says, and its own strip of an answer removes only whole-tool allow rules for the asked tool (TF 5.5), so no client,
+  an older phone included, is offered a lasting answer for it. `respondPermission` (TF 5.5): allow
   `{behavior, updatedInput: original input, updatedPermissions?, toolUseID}` — for `AskUserQuestion` the updated input is
   `{...input, answers: sanitizeAnswers(input, decision.answers)}` (`shared/askUserQuestion`: only keys naming an asked question, non-empty
   strings, capped at 8192 characters; `{}` = the user did not answer) — deny
   `{behavior, message (default: the CLI's rejection text), interrupt?, toolUseID}`. The CLI writes `updatedPermissions` into the account's
   settings (e.g. `userSettings`), so each entry must structurally equal (sorted keys) one of the request's `permission_suggestions`
   (`matchingPermissionSuggestions`); otherwise, or when the request has none, it rejects with "Permission update does not match the CLI
-  suggestions", nothing is answered and the request stays pending. Only a checked `setMode` entry changes `permissionMode`; it is stored on
-  the conversation like `setPermissionMode` (without a second control request), so a resume, `continueOn` and a Claude terminal start in
-  it. The mock rejects the same.
+  suggestions", nothing is answered and the request stays pending. Before that, a request marked `suppressAlwaysAllowRule` takes no
+  `updatedPermissions` at all (`refuseSuppressedUpdates`): it rejects with "Claude Code asks about this every time, so it can only be
+  allowed once." the same way, whatever the caller (a window, a popped session, the inbox or a phone at any capability), the CLI's own
+  suggestions included — only an ExitPlanMode approval's two session-scoped `setMode` answers pass. `defaultToNo` has no main-side rule:
+  a key and a click reach main alike, so the clients enforce it (§6). Only a checked `setMode` entry changes `permissionMode`; it is
+  stored on the conversation like `setPermissionMode` (without a second control request), so a resume, `continueOn` and a Claude terminal
+  start in it. The mock rejects the same, with the same sentences.
 - **Settings the CLI skipped (TF 5.6, 8.1).** A settings file the CLI cannot validate is dropped whole and silently; `get_settings.errors`
   (`[{file, path, message}]`, no key when all loaded; typed in `GetSettingsResponse`) is the one place that says so. Every get_settings
   MuxCode sends (after each spawn, and around effort and ultracode changes) goes through `getSettings(live, proc)`, which hands its errors
@@ -2618,15 +2765,24 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   ```
   - `create` stores `browserProfileId` from `settings.defaultBrowserProfileId` while `hasProfile` says it exists.
   - **Declared at every spawn.** `spawnProcess` calls `browserInit(live)`: with a stored profile that exists, `initialize` gains
-    `sdkMcpServers: ['muxcode-browser']`, `sdkMcpServerConfigs: { 'muxcode-browser': { timeout: 120000 } }` and a manifest
-    (`initializeResult` with protocolVersion `2025-11-25`, `toolsListResult` with every tool) so the first turn has the tools; a fresh
-    `McpServerSession` (`browser/mcpServer.ts`) becomes `live.browserMcp`, the call records (below) start empty and
+    `sdkMcpServers: ['muxcode-browser']`, `sdkMcpServerConfigs: { 'muxcode-browser': { timeout: 120000 } }` and a manifest so the first turn
+    has the tools: `live.browserMcp.manifest()` (§5.19), the very `initialize` result its handshake gives at `MCP_MANIFEST_PROTOCOL_VERSION`
+    (`'2025-11-25'`, the version the pinned CLI's client asks; any other is `protocol_version_mismatch` and a live handshake, TF 5.14) and
+    `toolsListResult` with every tool; a fresh `McpServerSession` (`browser/mcpServer.ts`) becomes `live.browserMcp`, the call records (below) start empty and
     `live.state.browser = { profileId, connected: true, sites }`. Without a profile `state.browser` is undefined; with a removed one
     `connected: false`. The server's `call` re-reads the stored profile (an error result without one), so moving between profiles needs no
     restart, and passes `uploadRoots`: the conversation's cwd and its project's path (absolute, deduped).
   - **`mcp_message`.** A `control_request {subtype: 'mcp_message', server_name: 'muxcode-browser'}` from the current process is answered with
     `{ mcp_response }` from `live.browserMcp.handle(message)` (a notification: `{}`); a failure is a control error. Answers to an exited
-    process are dropped. Other servers' `mcp_message`s keep the generic "MuxCode does not handle" error.
+    process are dropped. Other servers' `mcp_message`s keep the generic "MuxCode does not handle" error. Every `mcp_message` is answered
+    whether or not a manifest went out (a CLI may not replay it).
+  - **Manifest diagnostics (TF 5.14), behaviour unchanged.** Right after `initialize`, `warnUnusedManifests` writes `console.warn('[SessionManager]
+    sdk MCP manifest not used', name, outcome)` for each server whose manifest 2.1.292's `sdk_mcp_manifests_parked` reports other than
+    `parked` (an older CLI sends no such key: nothing). `warnLiveHandshake` writes `console.warn('[SessionManager] sdk MCP manifest not
+    replayed; live handshake', name)` once per process's server when an `mcp_message` `initialize` arrives for a server whose manifest went
+    out (`McpServerSession.manifestSent`): 2.1.292 still reports `parked` when its connect-time check drops a manifest, so only this one sees
+    that case. Either way the server answers the live handshake and connects; its tools may reach the first turn late. Server names are
+    MuxCode's own, so the log holds nothing personal.
   - **Per-site permission.** With a host, MuxCode answers every `can_use_tool` for `mcp__muxcode-browser__<tool>` itself; the CLI's own card
     would offer "Always allow", a lasting `addRules` for the tool that skips every later site check (TF 5.14), so the CLI's
     `permission_suggestions` and `blocked_path` are never shown for these tools.
@@ -2641,13 +2797,16 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
       `BROWSER_DISCONNECTED_MESSAGE`, no card.
     - `siteFor` names the site the call reads or acts on (a thrown error counts as none: the tool refuses a non-web URL itself). No site
       (listing, selecting or closing tabs, `open_tab` without a url, or a page tool with no web page open, which then refuses to run) or a site
-      in `live.browserSites` is allowed at once (`{behavior:'allow', toolUseID, updatedInput: input}`, no card).
+      in `live.browserSites` is allowed at once (`{behavior:'allow', toolUseID, updatedInput: input}`, no card). An allowed site does not
+      answer an ask the CLI marked `suppress_always_allow_rule` (TF 5.5): the approval is the lasting answer the CLI refuses for it, so it
+      asks.
     - `upload_file` always asks: title "Allow Claude to use the browser?", description "Allow Claude to upload <file names> on <site>?" (or
       "…in the browser?"), `paths` the files it names (the card lists each in full) with `blockedPath` the same joined with ", ", and no
       suggestions (Allow once or Deny). `paths` are read with `uploadPaths` (`shared/browser.ts`), exactly as the tool reads them, so a card
       can never leave a file out; anything else is denied before the user is asked (`BROWSER_UPLOAD_PATHS_MESSAGE`).
     - Otherwise the card is MuxCode's: title "Allow Claude to use the browser?", `displayName` "Browser", description "Allow Claude to
-      <browserActionLabel(tool)> on <site>?" and the only suggestion `{ type: 'muxcodeBrowserSite', site, destination: 'session' }`.
+      <browserActionLabel(tool)> on <site>?" and the only suggestion `{ type: 'muxcodeBrowserSite', site, destination: 'session' }` —
+      none when the CLI marked the ask `suppress_always_allow_rule` (TF 5.5), so such a call never approves its site.
       `respondPermission` keeps only such entries for a browser request, records the site in `live.browserSites` and `state.browser.sites`,
       and strips it before answering the CLI (no `updatedPermissions` when nothing else is left).
     - **Checked again when the call runs.** The CLI answers `can_use_tool` for parallel read-only calls before any of them runs, and a
@@ -2674,6 +2833,22 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     make changes wait) queues the restart for the next idle boundary (setting `chrome.pending` / `permissionModePending` to match) unless one is
     queued, and `state.browser` is rebuilt from the stored profile. `runRespawn` runs a restart queued meanwhile as soon as it finishes, before
     flushing queued messages.
+  - **Respawns wait for background work** (`hasRunningBackground(live)`: a live process whose background state — `backgroundTasks(live.bg,
+    { parentAlive: true })` counted with `backgroundCounts`, the reducer's own API — has a running, queued or paused non-ambient task). A
+    restart ends the process, and every agent, workflow and background command in it (TF 5.8), so none runs while one does:
+    `respawnWaits(live)` (a turn, limited / error, or background work) holds the restarts of Claude in Chrome, the agent browser, the
+    computer toggle, Settings turning bypass off (whose mode drops live at once, §5.8 permission modes) and the one `spawnProcess` queues
+    for a choice changed while it started; ⇧⇥ or the palette into bypass waits for a turn or background work only (`pendingNote`), not for
+    limited / error. A stop (`stop`, `releaseForTerminal`, so archive and removal too) drops a queued restart and its timer, and
+    `maybeRunPendingRespawn` never runs one while the process is stopping or the manager disposed; a restart already stopping the old
+    process starts no new one once a stop was asked for meanwhile (`Live.stops`). The existing pending affordances say so, no dialog: `pendingRespawn`, `permissionModePending`
+    (the ModeChip's pending state), `chrome.pending`, and a transcript note in the background's own words when no turn holds it —
+    `BYPASS_PENDING_BACKGROUND_NOTE` "Bypass permissions will start when the background work finishes.",
+    `BYPASS_OFF_PENDING_BACKGROUND_NOTE`, `CHROME_PENDING_BACKGROUND_NOTE`, `BROWSER_PENDING_BACKGROUND_NOTE`,
+    `COMPUTER_PENDING_BACKGROUND_NOTE` (the turn's notes when a turn holds it). Every background frame that changes the set checks
+    again (`respawnAfterBackground`): once none runs, the restart gets its chance `WAKE_GRACE_MS` (1.5 s) later — the CLI starts a turn of
+    its own to tell Claude a task finished (TF 5.4), and the restart then waits for that turn's result. A queued restart holds neither the
+    queue (`flushQueue`) nor the turn's notification (`maybeNotifyTurnEnd`, rung before the restart runs).
   - `releaseBrowser(id)`: closes the conversation's tabs and clears its approved sites (handlers call it on archive, removal and project
     removal, after the process stopped).
   - `onExit` drops `live.browserMcp` and the call records and sets `state.browser.connected = false` (the sites stay).
@@ -2704,10 +2879,11 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     against `host.declared(conv)` right after the browser.
   - **One `initialize` for both servers.** `spawnProcess` calls `sdkServersInit(live)`, which merges `browserInit` and `computerInit` into
     one params object (`sdkMcpServers`, `sdkMcpServerConfigs`, `sdkMcpServerManifests`). The computer entry: `timeout: 600000` (a card may
-    wait for the owner; the tool answers NO_ANSWER at 590 s), a manifest with `serverInfo {name: 'muxcode-computer'}`, the instructions and
-    every tool; a fresh `McpServerSession` becomes `live.computerMcp`. Its `call` re-reads `conversation.computer` (off:
+    wait for the owner; the tool answers NO_ANSWER at 590 s), a manifest from `live.computerMcp.manifest()` (`serverInfo {name:
+    'muxcode-computer'}`, the instructions and every tool, at `MCP_MANIFEST_PROTOCOL_VERSION`); a fresh `McpServerSession` becomes
+    `live.computerMcp`. Its `call` re-reads `conversation.computer` (off:
     `COMPUTER_DISCONNECTED_MESSAGE`) and builds the context: the account and its alias, the title, the permission mode now, the tool_use id,
-    the call's abort signal (MCP `notifications/cancelled`), and `ask`.
+    the call's abort signal (MCP `notifications/cancelled`), and `ask`. The manifest diagnostics (the browser's bullets) cover both servers.
   - **`mcp_message`** with `server_name: 'muxcode-computer'` from the current process goes to `live.computerMcp.handle`.
   - **`can_use_tool`** for `mcp__muxcode-computer__<tool>`: not one of the host's tools → deny `COMPUTER_UNKNOWN_TOOL_MESSAGE` (a prefix is
     no proof of origin); no `computerMcp` or the conversation has it off → deny `COMPUTER_DISCONNECTED_MESSAGE`; otherwise **allow at once**
@@ -2749,14 +2925,31 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
 - **Message queue (TF 5.4; DESIGN §4 Composer).** A message written to the CLI while a turn runs would take its default priority `next`
   and be folded into that turn at the next tool result — redirecting work already under way. So MuxCode holds it instead:
   - `send(id, text)` while a turn is active (`isTurnActive`: `turnRunning` or phase running / requires_action) on a live process appends a
-    `QueuedMessage` to `live.queue` (mirrored to `live.state.queuedMessages`, emitted) and writes nothing. `send(id, text, { interrupt: true })`
-    inserts it ahead of every plain queued message (behind earlier "interrupt and send" ones), then sends the `interrupt` control request;
-    a failed interrupt leaves it queued with a `warn` notice.
-  - `flushQueue` sends once no turn runs — at the end of `onResult`, on `session_state_changed: idle`, and when a respawn settles: a leading
-    "interrupt and send" message alone (it answers the interruption), otherwise everything queued at once (the CLI merges them into one
-    turn). Each goes through `writeUser` with its queue id as the frame uuid (so the transcript item appears only when it is really sent, after
-    the previous turn's output). Nothing goes out without a process, during a turn, a start, a stop, a switch or a respawn, nor while
-    limited, in error or signed out; the next turn end, respawn or send retries. A write that fails puts the message back with an `error` notice.
+    `QueuedMessage` to `live.queue` (mirrored to `live.state.queuedMessages`, emitted) and writes nothing.
+  - **Send now** is `send(id, text, { interrupt: true })` — ⌘↵ and ⌃↵ in the composer (⌃↵ is the terminal's send now), the queue row's Send
+    now (dequeue, then send), and the phone's send-now: one IPC flag. **It never stops background work**, and it never sends the
+    `@internal` `interrupt {send_now}` (TF 5.4):
+    - When the live process's system/init `capabilities` (`Live.capabilities`, read in `onInit`) include `interrupt_send_now_v1`
+      (`SEND_NOW_CAPABILITY`; 2.1.292), the message is written at once — `priority: "now"`, origin `{kind:'human'}`, through `writeUser`
+      — and no `interrupt` goes out: the CLI moves the running Bash, foreground agent or MCP call to the background (or cuts a streaming
+      reply) and delivers it, and the turn binding (Phases) keeps the session running through the preempted turn's result. Nothing of it
+      enters MuxCode's queue; what was queued before goes when MuxCode's turn ends, after it.
+    - On an older CLI (or before this process's first system/init) it is inserted ahead of every plain queued message (behind earlier ones),
+      marked `interrupt` (the composer's "Next"), and the `interrupt` control request follows; with perTaskStopAffordance that stops the
+      turn only. A failed interrupt leaves it queued with a `warn` notice.
+    - Text starting with `/` never goes now (the CLI does not send a slash command now, TF 5.4): it queues like ↵, and the composer hides
+      Send now on such a row.
+  - **Origin human** (TF 5.4): every frame of the owner's own words carries `origin: {kind:'human'}` — what was typed on the desktop, a
+    phone or the Inbox, a queued message as it goes out, /clear's rest of the line, a continuation's own message — so the CLI's isHuman()
+    gates pass and `queued_turn_count` counts them; a prompt MuxCode wrote never does (the continuation prompt, a handoff summary, the
+    scheduled resume's `send(…, {}, { generated: true })`, kept on the queued entry as `generated`).
+  - `flushQueue` sends once no turn runs — at the end of the result that ends MuxCode's turn, on `session_state_changed: idle`, and when a
+    respawn settles: a leading "Next" message alone (it answers the interruption), otherwise everything queued at once (the CLI merges them
+    into one turn). Each goes through `writeUser` with its queue id as the frame uuid (so the transcript item appears only when it is really
+    sent, after the previous turn's output). Nothing goes out without a process, during a turn, a start, a stop, a switch or a respawn in
+    flight, nor while limited, in error or signed out; the next turn end, respawn or send retries. **A respawn that is only queued holds
+    nothing**: one deferred behind background work (Respawns, below) could wait for hours, so the running process takes the messages
+    meanwhile. A write that fails puts the message back with an `error` notice.
   - A `send` with no turn running on a session whose queue still holds messages (their turn ended while nothing could go out, e.g. the
     process exited or was stopped) appends the new message and sends the whole queue first, in order.
   - `dequeue(id, messageId?)` takes one message (or all) back out and returns the texts, oldest first — the composer's Edit / Remove, ↑, and
@@ -2769,10 +2962,16 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     next `send` (queued or not: `enqueue` clears it) takes them along, in order, and an emptied queue (Edit, Remove, ↑) ends the hold.
     **Computer control's Stop** (Esc twice, the Stop pill, the menu-bar item, Settings, a phone's `computer.stop`: `ComputerService.stop`,
     §5.21) interrupts with `holdQueue` too (services.ts): an emergency stop never starts the queued turn, which could ask for the Mac
-    again at once and, in bypass mode or by a standing rule, be granted with no card. A plain `interrupt` (the phone's composer Stop)
-    leaves the queue to go when the interrupted turn ends.
-  - Every host `user` frame carries `priority: "later"` (TF 5.4): with no turn running it starts one at once, and a race with MuxCode's own
-    turn tracking can never fold a message into a turn that has just started.
+    again at once and, in bypass mode or by a standing rule, be granted with no card; for the same reason it also stops the session's
+    background agents and workflows (`stopBackgroundAgents`). A plain `interrupt` (the phone's composer Stop) leaves the queue to go when
+    the interrupted turn ends.
+  - Every host `user` frame but send now's carries `priority: "later"` (TF 5.4): with no turn running it starts one at once, and a race
+    with MuxCode's own turn tracking can never fold a message into a turn that has just started.
+  - **Stop stops the turn, never the background work.** Every `initialize` declares `perTaskStopAffordance: true` (merged into the SDK MCP
+    servers' params, also when there are none; never `rapidFollowupPreempt`): without it the CLI's interrupt sweeps every background agent
+    and workflow, even at idle (TF 5.8). `interrupt` does nothing when no turn runs (Session › Interrupt and the palette's Stop / Interrupt
+    are greyed then, §5.10, §6). A background task is stopped on its own with `stopBackgroundTask` (the Agents view's Stop, and its Stop
+    all once per task).
 - **Slash commands (TF 5.6).** `spawnProcess` maps the `initialize` response's `commands` (`commandsFromList`) into `live.commands`, and a
   `system/commands_changed` frame replaces it; the list stays after the process exits. `slashCommands(id)` returns a copy of the first known of:
   `live.commands` while the process runs; `o.projectCommands(account, conv.cwd)` (services: `ProjectCommands.list`, §5.5 — the project's
@@ -2786,13 +2985,18 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   - `mode === 'bypassPermissions'`, allowed, but the live process was spawned WITHOUT the gate flag (a `spawnedWithBypassFlag` bit is tracked
     on the live entry) → do NOT send `set_permission_mode` mid-turn; persist the mode and **respawn/resume at the next idle boundary** with the
     gate flag (reuse the resume path: phase `starting`, a `system_note` "Restarting session to enable bypass permissions", keeping the
-    single-writer lock, model and effort). Respawn now if already idle; never mid-turn. (Turning `allowBypassPermissions` OFF while a session
-    runs in bypass does the reverse at the next idle boundary: drop to `default` and respawn without the flag, with a `notice`.)
+    single-writer lock, model and effort). Respawn now if already idle; never mid-turn, and never while background work runs. (Turning `allowBypassPermissions` OFF while a session
+    runs in bypass drops it to `default` at once — `set_permission_mode default` to the running process (leaving bypass needs no flag,
+    mid-turn too, as any other mode) — and respawns without the flag at the next idle boundary, which background work can hold off for
+    hours (`applySettingsChanged` → `leaveBypassLive`, `requestRespawn`). A `system/init` reporting `bypassPermissions` while the opt-in is
+    off is never adopted into `live.state.permissionMode` (every turn has one, TF 5.8, and computer control follows that mode, §5.21).)
   - **Pending affordance (deferred respawn is otherwise invisible; `LiveSessionState.permissionModePending`, §6, DESIGN §4 · §6.1).** When a
-    bypass respawn (branch b `pendingRespawn`), or the bypass-OFF drop (`requestRespawn`), is DEFERRED because a turn is active, the manager
-    sets `live.state.permissionModePending = true`, `emitState`s, AND pushes a `system_note` (info) — **"Bypass permissions will start when
-    the current task finishes."** (bypass on) or **"Bypass permissions turns off when the current task finishes."** (bypass off) — so the
-    optimistically stored mode is not read as already in effect. The flag clears (to `undefined`/false) when `runRespawn` actually starts (it
+    bypass respawn (branch b `pendingRespawn`) is DEFERRED because a turn is active or background work runs (Respawns wait for background
+    work, above), or the bypass-OFF drop's live `set_permission_mode` fails while its restart is so deferred (bypass then holds until the
+    restart), the manager sets `live.state.permissionModePending = true`, `emitState`s, AND
+    pushes a `system_note` (info) — **"Bypass permissions will start when the current task finishes."** (bypass on) or **"Bypass permissions
+    turns off when the current task finishes."** (bypass off), or their background-work forms — so the optimistically stored mode is not
+    read as already in effect. The flag clears (to `undefined`/false) when `runRespawn` actually starts (it
     applies the pending mode) and when a queued respawn is cancelled or superseded, so it is true only while a mode change is genuinely queued.
   - Any other mode → `set_permission_mode {mode}` live + persist, as before. `auto` switches live only when its gate is on;
     `acceptEdits`/`plan`/`default`/`dontAsk` always switch live.
@@ -2826,14 +3030,15 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   a stream-json CLI that cannot start writes one zeroed `result` with `startup_failure_reason`, ahead of any `initialize` answer. `onFrame`
   keeps it (`startupFailureOf`) and never hands it to the reducer (its `errors[]` echo the environment verbatim, a proxy URL's password with
   it); the failed start's error — the rejected send, `lastError`, and the exit's — is then `startupFailureMessage`: the remote kill switch
-  (`cli_version_too_old`) "MuxCode's built-in Claude Code (2.1.284) is too old: Anthropic now requires version Y or newer. Update MuxCode to
+  (`cli_version_too_old`) "MuxCode's built-in Claude Code (2.1.292) is too old: Anthropic now requires version Y or newer. Update MuxCode to
   start sessions again." (its stderr ended on "claude update", which cannot update the bundled binary) — for the built-in binary only:
   `startupFailureMessage(failure, env, binary)` takes the `BinaryInfo` that ran, and a `system` or `custom` claude is "The Claude Code at
   ~/.local/bin/claude (X) is too old: … Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code ›
   Binary.", `MUXCODE_CLAUDE_BIN` "The Claude Code in MUXCODE_CLAUDE_BIN (<path>) (X) is too old: … Update it, or unset MUXCODE_CLAUDE_BIN
   to use MuxCode's built-in one." (updating MuxCode leaves those refused), `proxy_invalid` naming the variable
   and never its value, `temp_dir_unusable`, `cwd_unavailable`, `shell_tool_missing`, `session_held_by_background`, the worktree refusals and
-  `bypass_root` each with its fix, the organisation / managed-settings / gateway reasons as the organisation's settings, and anything else
+  `bypass_root` each with its fix, the organisation / managed-settings / gateway reasons (`provider_not_allowed` among them, 2.1.292) as the
+  organisation's settings (§5.3), and anything else
   as the CLI's first line, redacted. The probe (§5.5; `binarySource`) and the handoff one-shot (`RegenerateOptions.binarySource`) say the
   same. A result with `startup_failure_reason: null`
   ("No conversation found…", TF 3.3) stays an ordinary error result. Every stderr-derived UI string goes through `stderrForUi` (`claude/stderrForUi.ts`, re-exported here): `lastError`, the probe
@@ -2864,6 +3069,10 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   write after `initialize` (e.g. the conversation was removed meanwhile) kills the new process like a failed `initialize`.
 - **releaseForTerminal** rejects while a switch is in flight ("This session is switching accounts…"): the process being started belongs to
   the new segment.
+- **What ends background work.** `stop`, `continueOn`, `releaseForTerminal`, archive and `remove` (and `dispose`) stop the process as
+  before, and its background agents, workflows and commands end with it: a CLI with background work holds after stdin closes until
+  MuxCode's SIGTERM (`STOP_WAIT_MS`, `DISPOSE_WAIT_MS`), and the CLI keeps no task state across an exit (TF 5.8). They keep that behaviour;
+  only the respawns wait for the work (above) and /clear refuses (§5.8d). An interrupt never ends it (perTaskStopAffordance).
 - **regenerateHandoffSummary** rejects a target that needs sign-in, is not allowed by the project's `allowedAccountIds`, crosses an
   organization boundary without `acknowledgeCrossOrg` (while `settings.confirmCrossOrgSwitch`; the excerpt is conversation content, §0
   rule 7), or is blocked, before any call; a failed model call returns the local package and emits a `warn` notice (only a successful
@@ -2892,16 +3101,33 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
 - **Background work (sub-agents, workflows, tasks — §5.8 · TF 5.8).** The pure reducer, its state and the task/view types
   (`BackgroundTask`, `BgKind`/`BgStatus`, `WorkflowPhaseView`/`WorkflowAgentView`, `createBackgroundState`, `applyBackgroundFrame`,
   `applyBackgroundRecord`, `applyDiskAgentMeta`, `mergeWorkflowProgressEntries`, `settleWorkflowAgents`, `backgroundTasks`,
-  `backgroundCounts`) live in `src/shared/transcript/background.ts` (pure; §2). Each live
-  session gets a `bg = createBackgroundState()`, reset to a fresh state on **every** process spawn (a new `system/init` epoch; prior-epoch
-  still-running tasks materialise as `ended`). In `onFrame`'s `system` branch the manager feeds `task_started`/`task_updated`/`task_progress`
-  (incl. `workflow_progress`)/`task_notification`, `background_tasks_changed` and `init` to `applyBackgroundFrame(bg, frame, now)`, and in
-  its `user` branch the launch tool results (`tool_use_result` with `status:'async_launched'`): a Workflow launch gives the task its
-  `runId`, `transcriptDir` and `scriptPath` (the result's `taskId` is the registered `w…` id), an Agent launch its `resolvedModel`. A launch
-  that arrives before its `task_started` is held (`launches`, capped at 32, cleared on `init`) and never creates a task on its own;
-  unrelated frames are ignored. When it returns changed, the manager recomputes the list: it reads the disk, fills live agents' missing
-  `agentType`/`model`/`toolUseId`/`spawnDepth`/`worktree` from their disk meta with `applyDiskAgentMeta` (onto the reducer's own task, so
-  they survive the disk row disappearing; it never touches status, title, times or activity), then `backgroundTasks(bg, { parentAlive: true })`
+  `backgroundCounts`, and `BgStopReason` / `TIME_LIMIT_SUMMARY_SUFFIX`) live in `src/shared/transcript/background.ts` (pure; §2). Each
+  live session gets a `bg = createBackgroundState()`, reset to a fresh state on **every** process spawn — the only reset: `system/init`
+  starts every **turn**, not a process (TF 5.8), so it changes no task and a task still running at the next turn stays running; only a
+  fresh state's first `init` (the new process's first turn) reports a change, once, so a respawned process's list replaces the one last
+  published for the previous process. In `onFrame`'s `system` branch the manager feeds `task_started`/`task_updated`/`task_progress` (incl.
+  `workflow_progress`)/`task_notification`, `background_tasks_changed` and `init` to `applyBackgroundFrame(bg, frame, now)`; in its `user`
+  branch the launch tool results (`tool_use_result`
+  with `status:'async_launched'`): a Workflow launch gives the task its `runId`, `transcriptDir` and `scriptPath` (the result's `taskId` is
+  the registered `w…` id), an Agent launch its `resolvedModel`; and in its `assistant` branch an Agent call's `effort` input (2.1.292),
+  which goes onto the task the call launched (`tool_use_id`). A launch or an effort that arrives before its `task_started` is held
+  (`launches` and `efforts`, capped at 32 each) and never creates a task on its own; unrelated frames are ignored.
+  **Runs (TF 5.8):** a resumed sub-agent (a SendMessage, or a shell it launched finishing) sends `task_started` again with the same id. A
+  `run_id` sorting after the stored one (2.1.292), or — without run ids (2.1.284) — a `task_started` for a task that has already ended, is
+  a new run: `running` again with its `endedAt`, `summary`, `error`, `usage`, `lastActivity` and `stopReason` cleared, `runs` + 1 and
+  `runStartedAt` = now, keeping `startedAt` (the first start: colour and order stay) and the **first** `toolUseId` (the launching Agent
+  call, which the agent's frames and meta name; a resume's own id is the SendMessage's). Any frame naming a run that sorts before the stored
+  one is late and dropped. The public `taskRunId` is the wire run id (not the workflow's `wf_…` `workflow.runId`). `parentTaskId` comes from
+  `task_started.parent_task_id`, else a level entry's, else the disk meta's `parentAgentId`; `effort` from the Agent call or the meta; both
+  are only ever filled, never changed. **Stop reasons:** a `stopped` notification whose summary ends in `TIME_LIMIT_SUMMARY_SUFFIX` (" was
+  stopped after reaching its background time limit") gives `stopReason: 'time_limit'`, one with `reason:'worker_restart'` gives
+  `'worker_restart'`; MuxCode's own `stop_task` and the SIGTERM teardown give none, and a task shows its reason only while its displayed
+  status is `stopped`. `applyBackgroundRecord` reads a settle record's `<summary>` (and from it the reason; `<status>killed</status>` is
+  `stopped`) and its ISO `timestamp` as `endedAt`. Both completion orders (2.1.292's `task_updated` → `task_notification` → level, 2.1.284's
+  level first) settle the same. When `applyBackgroundFrame` returns changed, the manager recomputes the list: it reads the disk, fills live
+  agents' missing `agentType`/`model`/`effort`/`toolUseId`/`spawnDepth`/`parentTaskId`/`worktree` from their disk meta with
+  `applyDiskAgentMeta` (onto the reducer's own task, so they survive the disk row disappearing; it never touches status, title, times or
+  activity), then `backgroundTasks(bg, { parentAlive: true })`
   merged with `backgroundDisk` results for the same session dirs. The merge is **live-wins whole**; a disk workflow is dropped when its
   runId equals a live one's, and by name only while the live runId is still unknown — once it is known, a same-named disk row with another
   runId is a different run (the previous process's, after a respawn) and stays. Workflow agents are keyed by **slot index**, the CLI's own
@@ -2917,8 +3143,24 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   activity pill.
 - **stopBackgroundTask** (live chat only) sends the `stop_task` control request `{subtype:'stop_task', task_id}` on the session's live
   process; a stopped `task_notification` follows and updates the list. It rejects when no process is live (terminal/external tasks are
-  stopped from the CLI with `/tasks`). MuxCode does not send `perTaskStopAffordance` today, so the composer Stop still kills background tasks
-  (TF 5.8); do not send it until per-task Stop ships.
+  stopped from the CLI with `/tasks`). It is the owner's one way to stop background work while the session goes on: every `initialize`
+  declares `perTaskStopAffordance`, so the composer's Stop, Esc, the palette, the Session menu and the Inbox's Interrupt stop the turn alone
+  (TF 5.8). The Agents view has a Stop per agent and per workflow and **Stop all** (§6), which calls it once per stoppable task — the
+  terminal's Ctrl+X Ctrl+K. `stopBackgroundAgents(id)` does the same for the running agents and workflows alone, for computer control's
+  emergency Stop (§5.21).
+- **taskOutput(conversationId, taskId): Promise<TaskOutputResult>** (`@shared/agents/taskOutput`) — the tail of one background shell's
+  output for the List's Output block (§6), through the `get_task_output` control request (CLI 2.1.292+, TF 5.8): at most the last 8 KiB,
+  escape codes raw, readable after the command ended. `{ ok: true, output, totalBytes, truncated, at }` or `{ ok: false, reason }`, never a
+  throw for what a poll should stop on: `unknown-task` for an id that is not a shell's (`^b[0-9a-z]{8}$`), a task the live process never
+  announced (the CLI answers any unknown shell-shaped id with an empty output, so a row left from the previous process after a respawn would
+  read as "printed nothing"), or a known task whose `wireType` is not `local_bash` (the CLI reads only those: an agent's, an MCP monitor's),
+  all answered without a round trip, and for the CLI's "no shell or Monitor task"; `not-live` without a live chat process (or when it exits
+  mid-request); `unsupported` for "Unsupported control request
+  subtype" (2.1.284), remembered per process so it is never asked again; `unavailable` for anything else it refuses ("not available on this
+  connection"). A timeout rejects (the next poll may do better). One read per (process, task) is in flight; a second call shares it. It
+  never reads the task's `output_file` (TF 5.8), and it is `never` for a phone (REMOTE.md §1.4) until the phone draws shells.
+  `taskOutputLines(output, truncated, max?)` (pure) turns the tail into lines: ANSI stripped and `\r` redraws reduced (`stripAnsi`), a cut
+  tail's partial first line dropped, the CLI's closing "[exited with code N]" kept, the newest `TASK_OUTPUT_MAX_LINES` (400).
 - **agentTranscript** resolves the agent JSONL from the `taskId` (= agentId for a local agent), `agentId`, or a workflow `runId` + `.meta`
   (`subagents/agent-<id>.jsonl` or `subagents/workflows/<runId>/agent-<id>.jsonl`), runs `readJsonlRecords` → `itemsFromRecords`, and caps to
   `limit` (default 200) newest items for the read-only drawer. It never resolves or reads a notification `output_file` (a local-agent one is
@@ -3136,8 +3378,12 @@ The command is implemented rather than forwarded for that reason — the record 
 
 **What it does.** `SessionManager.clearContext(id)` is `continueOn`'s clean handoff minus every account-change step:
 1. **Refuse first, with no side effects** (`assertCanClearContext`, re-checked after the awaits): archived, a switch already in flight,
-   a turn running (`CLEAR_BUSY_MESSAGE`) or messages queued (`CLEAR_QUEUED_MESSAGE`). The queue check is the one that is not obvious: a
+   a turn running (`CLEAR_BUSY_MESSAGE`), background work running (`CLEAR_BACKGROUND_MESSAGE` "Wait for the background work to finish, or
+   stop it, before clearing the context.") or messages queued (`CLEAR_QUEUED_MESSAGE`). The queue check is the one that is not obvious: a
    clear would interrupt the turn and then hand the queue an emptied context, and those messages were written for what is on screen now.
+   The background check is a clear's cost said out loud: it ends the process, and every agent, workflow and background command with it
+   (TF 5.8), so the owner stops them (the Agents view's Stop or Stop all) or waits. The three sentences live in `@shared/slashCommands`
+   (SessionManager re-exports them), so the browser mock refuses in the same words.
    A **limited** account is deliberately NOT refused — clearing makes no API call, and someone waiting out a limit is exactly who wants
    the next turn to start from an empty context.
 2. Cancel a scheduled resume: it would otherwise send "Continue from where you left off." into the context just emptied.
@@ -3331,8 +3577,13 @@ waiting, so a burst is one interruption; once the owner has cleared them all, th
 **Exactly one per turn.** `Live.turnNotify` is armed by `writeUser` (a prompt went out) and spent by `maybeNotifyTurnEnd`, so a CLI
 that sends both a `result` and a `session_state_changed: idle` still pings once. It is *cleared without firing* by a limit, an auth
 failure, an unclean exit, `interrupt` and `stop` — each of those has its own story, and none of them is "Claude finished". It does not
-fire while switching, respawning, stopping, or with a message still queued; the phase must have settled on `idle`. The previous
-turn's trailing `idle`, arriving after the next prompt went out, is not this turn's end (`Live.awaitingStart`, §5.8 Phases).
+fire while switching, a respawn is running, stopping, or with a message still queued; the phase must have settled on `idle`. A restart
+that is only queued does not hold it: the turn's end rings before the restart runs (`onResult` calls `maybeNotifyTurnEnd` first), and one
+deferred behind background work would otherwise swallow the news for as long as the agents run. The previous turn's trailing `idle`,
+arriving after the next prompt went out, is not this turn's end (`Live.awaitingStart`), and neither is the result of a turn a send now
+preempted (turn binding, §5.8 Phases). **Background work is not news:** "Claude finished" rings when MuxCode's turn ends, agents still
+running or not (Mission Control's status stays `running` while they do), and a turn the CLI starts by itself for a finished task (a wake
+turn) arms nothing and rings nothing.
 
 **The dock badge** counts *sessions with a card waiting*, not notifications shown. `emitState` is the single choke point —
 `notifications.waiting(live.id, live.state.pendingPermissions.length)` — so every path that adds or clears a card (answered,
@@ -3592,6 +3843,7 @@ export interface WindowsBinding {                                   // `owner`: 
   stash(conversationId: string, carry: SessionCarry): void;
   takeCarry(conversationId: string): SessionCarry | null;           // once
   setEdited(owner: string, edited: boolean): void;
+  setInterruptible?(owner: string, on: boolean): void;              // the owner's window's session has a turn running (Session › Interrupt)
   hostOwner(conversationId: string): string | null;                 // the window that holds the session: its own, else main; null when neither exists
   keepOpen(owner: string): void;                                    // Cancel in the owner's unsaved-edits question: a Move back waiting on it is called off
   closeFor(conversationId: string): void;                           // archived or deleted: its carry goes; its window closes giving nothing back
@@ -3654,6 +3906,7 @@ export interface AppMenuOptions { appName: string; dev: boolean /* Reload, Force
   sessionWindows?: boolean;   // Session › Open in New Window usable in the main window (greyed without it)
   window?: MenuWindowKind;    // default main; 'session': Move Back to Main Window, Toggle Sidebar greyed
   sessionGone?: boolean;      // a session window whose session is gone (archived or deleted while out): both Move Back items, Switch Account…, Interrupt and Rename… greyed
+  interruptible?: boolean;    // false: Session › Interrupt greyed — the focused window's session runs no turn (absent: enabled)
   showMainWindow(): void;     // Window › Main Window (made when closed, brought forward)
   moveBack(): void }          // Window › Move Back to Main Window (a session window only)
 export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOptions[];
@@ -3675,6 +3928,7 @@ export function createJsonFileKeychain(file: string): KeychainProbe;   // { item
 
 **Service graph** (`createServices`, in this order; arrows = constructor dependencies):
 ```text
+cliRegistry = CliRegistry{ <userData>/cli-processes.json } → reapPrevious() started here, awaited just before `sessions` (§5.4); flush() in dispose()
 settings JsonStore (<userData>/settings.json, defaultSettings + migrateSettings)
 baseEnv  = login-shell capture (runShellEnvCapture, 5 s) ─ fallback? → background retry (20 s) replaces baseEnv for later spawns
 binary   = resolveBinary(settings)                        (re-resolved when claudeBinary / customBinaryPath change)
@@ -3700,7 +3954,7 @@ sessions = SessionManager{ store, accounts, binary, baseEnv, usage, index, home,
                            browser: { hasProfile: browserProfiles.get, tools: browserToolList, instructions: BROWSER_INSTRUCTIONS,
                                       version: appVersion, call: runBrowserTool(agentBrowser.session(conv, profile), …),
                                       siteFor: browserToolSite(…, agentBrowser.session(conv, profile)),
-                                      release: agentBrowser.releaseConversation } } + notifications (§5.8b)
+                                      release: agentBrowser.releaseConversation }, cliRegistry } + notifications (§5.8b)
 terminals= TerminalManager{ sessions, store, accounts, binary, baseEnv, lock: sessions.lock (the SAME lock), index, settings, usage,
                             onBlock: usage.ingestBlock + activity limit_hit }
 routines = RoutineService{ JsonStore routines.json, sessions (create / send / liveState), accounts.list, store.listProjects, usage.getAll,
@@ -4045,7 +4299,12 @@ Sidebar** is greyed. Both Move Back items are greyed (`sessionGone: true`) in th
 while out, its page keeping the window open for unsaved edits (`WindowManager.menuSessionGone`): nothing of it goes back, and Close Window
 is the way out — and so are the Session menu's Switch Account…, Interrupt and Rename… (there is no session there to act on; its page
 ignores them too, §6); the manager's `menuChanged` makes `syncMenuKind` rebuild the menu when that changes with no change of focus (`closeFor`,
-`restored`), and its `moveBack` does nothing for a gone session. In the main window it is **Open in New Window** (`toggleSessionWindow`), greyed unless
+`restored`), and its `moveBack` does nothing for a gone session. **Interrupt is greyed while nothing runs** (`interruptible: false`): it
+stops a turn, and only a turn (§5.8; background agents keep running, TF 5.8), so with no turn it has nothing to stop. Each window's page
+says whether the session on its screen has a turn running (`followInterruptible`, bootstrap: phase `running` or `requires_action`;
+`windows.setInterruptible`); the manager keeps it by owner (`interruptible`, cleared when the page goes) and answers
+`WindowManager.menuInterruptible(focusedOwner)` for the focused window, else main; a change calls `menuChanged`, so `syncMenuKind`
+rebuilds the menu with it. In the main window it is **Open in New Window** (`toggleSessionWindow`), greyed unless
 `buildAppMenuTemplate({ sessionWindows: true })`, which says the main window's page can hand its session over; `index.ts` passes
 `sessionWindows: !previewMock` (the preview mock has no windows to open), and the page pops out the session on screen (§6.2). Both draw ⌘⇧O with `registerAccelerator: false` (`MENU_DISPLAY_ONLY`,
 §4): the page owns the key, so the Files editor keeps Go to Symbol. **The Dock's menu** (`buildDockMenuTemplate`, set once at ready with
@@ -4317,6 +4576,7 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   `windows.showMain({ hash, action })` brings main forward and hands it `window.navigate` and a `menu` action. Under NEVER_ACTIVATE a
   window is only shown inactive, never focused. The renderer follows `window.navigate` like any hash (lib/bootstrap.ts: the router parses
   it, and a route it does not know, or onboarding, is not followed); main has already checked it (`sessionRouteHash`, `assertAppRoute`).
+- **`setInterruptible`** records whether the calling window's on-screen session has a turn running, for Session › Interrupt (above).
 - **`setEdited`** marks the calling window's close button (`setDocumentEdited`). The mark is its page's: when that page goes without the
   window (`pageGone` `navigate`, `failLoad` or `crash` — a reload, an error page, a crashed main window about to reload), its unsaved
   edits went with it, and the page that comes next starts with none and sends nothing until it has some, so the manager clears the dot
@@ -4919,7 +5179,11 @@ export interface McpTool { name; description; inputSchema; annotations? }
 export type McpContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 export interface McpToolResult { content: McpContent[]; isError?: boolean }
 export interface McpCallMeta { toolUseId?: string }                   // tools/call params._meta["claudecode/toolUseId"]
-export class McpServerSession { constructor(o: { name; version; instructions?; tools(): McpTool[]; call(name, args, meta: McpCallMeta): Promise<McpToolResult> }); handle(message: unknown): Promise<Record<string, unknown>> }
+export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];   // spoken; never 2026-07-28 (TF 5.14)
+export const MCP_MANIFEST_PROTOCOL_VERSION = '2025-11-25';           // a literal: the version the pinned CLI's client asks (TF 5.14)
+export interface McpServerManifest { initializeResult: Record<string, unknown>; toolsListResult: { tools: McpTool[] } }
+export class McpServerSession { constructor(o: { name; version; instructions?; tools(): McpTool[]; call(name, args, meta: McpCallMeta): Promise<McpToolResult> }); handle(message: unknown): Promise<Record<string, unknown>>;
+  manifest(): McpServerManifest; readonly manifestSent: boolean }   // initialize.sdkMcpServerManifests[name]; taking it sets manifestSent
 
 // browser/browserTools.ts
 export const BROWSER_INSTRUCTIONS: string, BROWSER_TOOLS: ToolDef[], SNAPSHOT_MAX_CHARS = 60_000, EVALUATE_MAX_CHARS = 20_000, TYPE_SLOWLY_MAX_CHARS = 1_500;
@@ -5089,7 +5353,14 @@ export function navigatedMidCall(url: string): string;
 - **MCP server** (`McpServerSession.handle`): a request answers `initialize` (echoing a known protocol version, else 2025-06-18; tools
   capability, serverInfo, instructions), `ping`, `tools/list`, `tools/call` (unknown tool → -32602; the call's own failure is an `isError`
   result; `params._meta["claudecode/toolUseId"]` is passed as `meta.toolUseId`); an unknown method → -32601; a notification or a non-message
-  → `{}`.
+  → `{}`. It speaks only the 2025-era handshake: the CLI's sdk-control client negotiates the legacy way (TF 5.14), so the 2026-07-28
+  revision is deliberately not in `MCP_PROTOCOL_VERSIONS`, and its `server/discover` probe is an unknown method (-32601). `manifest()` is
+  what `initialize.sdkMcpServerManifests` carries for the server: `initializeResult` is exactly what `handle` answers an `initialize` at
+  `MCP_MANIFEST_PROTOCOL_VERSION` (the same builder, so the two cannot drift; instructions left out when there are none) and
+  `toolsListResult` is `{ tools: tools() }` as listed then — what the SDK's own `captureSdkMcpServerManifests` takes for an `initialize`
+  with capabilities `{}`. `MCP_MANIFEST_PROTOCOL_VERSION` is the literal `'2025-11-25'`, tied to the CLI's own constant by a comment and a
+  test rather than to the order of `MCP_PROTOCOL_VERSIONS`. Taking the manifest sets `manifestSent`, which SessionManager's diagnostics
+  read (§5.8). No tool carries `_meta`: with tool search on, the CLI defers all of them behind `ToolSearch` (TF 5.14).
 - **Tools** (`mcp__muxcode-browser__*`; every result ends with "Page: <title> — <url>" and an open dialog, the title left out while one
   shows): `tabs`, `navigate {url | action: back|forward|reload}`, `open_tab {url?}`, `select_tab {index}`, `close_tab {index?}`, `snapshot`
   (Playwright's AI aria snapshot with `[ref=eN]`, iframes included, cut at 60 000 characters), `click {ref, element?, double?, button?,
@@ -6906,10 +7177,15 @@ swallow every Esc; the source scan forbids `globalShortcut` in `src/main/compute
 while the overlay shows, which needs Accessibility (or Input Monitoring) — so in view-only it is normally unavailable, `OverlayModel.esc`
 is false and the tab says to use the button. `stop(id?, by)`, **first and before anything is awaited**: every in-flight call of the
 session is aborted and answers `STOPPED`; its grants go (standing rules stay); a waiting card goes with its call; the lock and the overlay
-go; audited `stopped by <by>`; **then** the helper's `stop` and the turns' interrupts (`holdQueue`, §5.8: what is queued stays queued
-and never starts a new turn — the agent is not back on the Mac a second after the Stop) go out together
-(`Promise.allSettled`) and are waited for at most `STOP_SETTLE_MS` (2 s), so a slow, hung or throwing helper or CLI holds up neither
-another session nor the Stop's caller. **The helper's `stop` is helper-wide** — it cuts short whatever action the helper has, whoever's
+go; audited `stopped by <by>`; **then** the helper's `stop`, the running turns' interrupts (`holdQueue`, §5.8: what is queued stays
+queued and never starts a new turn — the agent is not back on the Mac a second after the Stop) and **the session's background agents and
+workflows stopped** (`stopBackground` → `SessionManager.stopBackgroundAgents`, `stop_task` each) go out together (`Promise.allSettled`)
+and are waited for at most `STOP_SETTLE_MS` (2 s), so a slow, hung or throwing helper or CLI holds up neither another session nor the
+Stop's caller. The interrupt stops the turn only (every initialize declares perTaskStopAffordance, TF 5.8), so without the
+`stop_task`s a background agent of the session would run on — and could ask for the Mac again, granted with no card in bypass mode or by
+a standing rule. A session with no turn running is not interrupted (`SessionManager.interrupt` does nothing then), which makes a Stop
+for everyone interrupt only the sessions whose turn runs; their background agents are stopped all the same. Background commands are
+left alone (they cannot call a tool). **The helper's `stop` is helper-wide** — it cuts short whatever action the helper has, whoever's
 — so a Stop for one session sends it only when that session has an action at the helper (`acting`) or holds the lock (then no other
 session's action can be there); a Stop for everyone always does. A viewer's Stop sends none: main takes back everything a viewer has
 there itself (the review's finding 11: a Stop for a viewing session cut short another session's drag). The helper's `stop` ends its
@@ -7310,7 +7586,9 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     conversation nobody watches. It is deliberately not a store: up to four events a second with a preview per agent would re-render the
     tab through zustand. A reload or a closed window is released by main (`releaseOwner`).
   - **Terminal / external sessions** get no `session.background` after the seed: while the tab is mounted and a non-ambient live task has
-    `source !== 'live'`, it calls `backgroundStore.refresh(conv)` every 5 s (`DISK_REFRESH_MS`), whatever the view. Nothing else polls.
+    `source !== 'live'`, it calls `backgroundStore.refresh(conv)` every 5 s (`DISK_REFRESH_MS`), whatever the view. The one other poll is
+    a background shell's Output in the List (`useTaskOutput`, below): `conversations.taskOutput` once a second, only while that row is
+    expanded, the window is visible and the task is live. Nothing else polls.
   - **Effective view:** `resolveAgentsView({ view, setting, drawable, office, officeIssue })` (pure) → `{ effective, preferred, disabled:
     Partial<Record<AgentsViewKind, reason>>, banner?: { text, retry } }`, preferred = `agentsViewStore.byConv[conv].view`, else
     `AppSettings.agentsView`, else `'graph'`, then DESIGN §6.1's four rules (`NOTHING_TO_DRAW`; the unsupported and stopped banners).
@@ -7339,17 +7617,18 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
 
   | Module (`components/session/agents/…`, or `@shared/agents/…` where marked) | Role · props |
   |---|---|
-  | `agentsViewModel.ts` → `@shared/agents/viewModel` | Pure: no React, no api, no three. `buildAgentsView({ tasks, activity?, now, scopeKey?, shownKey? }) → { empty, scopes: ScopeOption[], scope: AgentsScope \| null, other: { total, running } }` (`other`: shells, monitors, remote — List only). `AgentsScope { key ('wf:<taskId>' \| 'agents'), kind, title, subtitle?, task?, status, live, lead: LeadModel, columns: PhaseColumn[], nodes: AgentNode[] (display order), byKey, connectors: Connector[], timeline: TimelineModel, counts: StateCounts, stopTaskId? (one Stop per workflow), readOnlyHint? ('/tasks') }`. `AgentNode`: key `<workflowId>#<slot>` (the CLI's slot rule, TF 5.8: a retry keeps its card, colour and desk) or the task id; `state` (13 `NodeState`s), `tone`, `stateLabel`, `toolKind?`, `live`, `activity?`, `counters` (tool calls from the task, never `recent.length`), `timing`, `test?` (only `activity.testSummary`), `line: ActivityLine`, `screen: ScreenModel` (17 kinds: `web` { url, domain, secure, prompt?, result?, status?, redirect?, snapshot?, callStatus, at } and `websearch` { query, allowedDomains?, blockedDomains?, results, count?, callStatus, at } besides the others; `read` also carries `content?` and `running?`, `search` `mode?` and `running?`), `stoppable` (standalone live chat agents only), `rev` (changes whenever anything a card or desk shows changes, bar the ticking clock — including a web call's snapshot state and src, a read's content, a search's lines; views memoise on it). **Linger:** while an agent is thinking right after a web, websearch, read or search call that ended (ok or error, not denied), its screen stays that call — so "What Claude found", the results and the file's lines are seen at all — while its activity line reads Thinking; after an edit, a command or a denial it is the thinking screen as before. The task side decides failure and endings; the §5.8e fold only colours a node the task still calls live. No field exists for steps, slots, handoffs, reviewer notes, context use or a cursor. Also `countStates`, `stateCountItems(counts)` (the header bar's and the Office strip's counts, one function), `announce`, `resolveAgentsView`, `hasDrawableAgents`, `stateLabel` / `stateTone`, `toolKindOf`, `lineText`, `testText`, `formatAgentTokens`, `formatMSS`, `agoText`, `shownAgentType`, `NOTHING_TO_DRAW` |
+  | `agentsViewModel.ts` → `@shared/agents/viewModel` | Pure: no React, no api, no three. `buildAgentsView({ tasks, activity?, now, scopeKey?, shownKey? }) → { empty, scopes: ScopeOption[], scope: AgentsScope \| null, other: { total, running } }` (`other`: shells, monitors, remote — List only). `AgentsScope { key ('wf:<taskId>' \| 'agents'), kind, title, subtitle?, task?, status, live, lead: LeadModel, columns: PhaseColumn[], nodes: AgentNode[] (display order), byKey, connectors: Connector[], timeline: TimelineModel, counts: StateCounts, stopTaskId? (one Stop per workflow), readOnlyHint? ('/tasks') }`. `AgentNode`: key `<workflowId>#<slot>` (the CLI's slot rule, TF 5.8: a retry keeps its card, colour and desk) or the task id; a standalone agent's `effort?` (only when its Agent call asked for one), `parentKey?`/`parentName?` (the agent that started it, only when that agent is in the view — an id the view cannot find is no parent, TF 5.8) and `runs?` (> 1: resumed; `timing.startedAt` stays the first start and `counters.elapsedMs` is the run's, `@shared/agents/tasks` `elapsedMs`); `state` (13 `NodeState`s), `tone`, `stateLabel`, `toolKind?`, `live`, `activity?`, `counters` (tool calls from the task, never `recent.length`), `timing`, `test?` (only `activity.testSummary`), `line: ActivityLine`, `screen: ScreenModel` (17 kinds: `web` { url, domain, secure, prompt?, result?, status?, redirect?, snapshot?, callStatus, at } and `websearch` { query, allowedDomains?, blockedDomains?, results, count?, callStatus, at } besides the others; `read` also carries `content?` and `running?`, `search` `mode?` and `running?`, `halted` `stopReason?` for a stopped node whose task said why — the phone's wall words it, `stopReasonText`), `stoppable` (standalone live chat agents only), `rev` (changes whenever anything a card or desk shows changes, bar the ticking clock — including a web call's snapshot state and src, a read's content, a search's lines; views memoise on it). **Linger:** while an agent is thinking right after a web, websearch, read or search call that ended (ok or error, not denied), its screen stays that call — so "What Claude found", the results and the file's lines are seen at all — while its activity line reads Thinking; after an edit, a command or a denial it is the thinking screen as before. The task side decides failure and endings; the §5.8e fold only colours a node the task still calls live. No field exists for steps, slots, handoffs, reviewer notes, context use or a cursor. Also `countStates`, `stateCountItems(counts)` (the header bar's and the Office strip's counts, one function), `announce`, `resolveAgentsView`, `hasDrawableAgents`, `stateLabel` / `stateTone`, `toolKindOf`, `lineText`, `testText`, `formatAgentTokens`, `formatMSS`, `agoText`, `shownAgentType`, `NOTHING_TO_DRAW` |
   | `agentIdentity.ts` → `@shared/agents/identity` | Pure. `AGENT_COLORS` (`BROWSER_PROFILE_COLORS` without #D97757: six), `agentColor(i)`, `slotColorIndex(slot)`, `standaloneColorIndexes(tasks)` (start-time rank, then id), `glowColor(hex)` (35% toward white) |
-  | `AgentsHeaderBar.tsx` | `{ model: AgentsViewModel; tasks; resolved: ResolvedAgentsView; onViewChange(view); onScopeChange(key); onStopWorkflow(taskId): Promise<void> }`; measures itself for DESIGN §6.1's breakpoints |
-  | `AgentsList.tsx` | `{ conversationId; tasks; now; onStop(taskId) }`: `AgentRow`, `WorkflowRow` and its own `AgentTranscriptDrawer`, as before (running rows now `primary`). A workflow's agent rows draw DESIGN §6.1's marks in one 11 px slot (`data-mark` = the state, or `cached`): running the `primary` spinner, else `agentsModel.agentDotClass(a)` — queued a hollow `border-[1.5px] border-text-3` ring, done `bg-success`, error `bg-error`, and `undefined` for a cached agent (`isCachedAgent(a)`: done and `cached`), which shows no dot but a `text-3` "cached" tag after its name (`data-testid="workflow-agent-cached"`) |
+  | `AgentsHeaderBar.tsx` | `{ model: AgentsViewModel; tasks; resolved: ResolvedAgentsView; onViewChange(view); onScopeChange(key); onStopWorkflow(taskId): Promise<void> }` (`onStopWorkflow` stops one task: the workflow's Stop, and **Stop all** once per task); measures itself for DESIGN §6.1's breakpoints. **Stop all** (`data-testid="agents-stop-all"`, danger sm, rightmost) shows while two or more tasks can be stopped (`canStopTask`, not ambient, backgrounded: a `background: false` task is the running turn's own foreground Bash or sub-agent, TF 5.8, the rule `backgroundCounts` and `stopBackgroundAgents` use), in every view, and behind "Stop all background work?" (`ConfirmDialog`, the workflow Stop's pattern) calls `onStopWorkflow` for each; the dialog stays mounted while open, so a task ending under it neither pulls it away nor leaves it to reopen by itself, and the workflow Stop's dialog closes with its Stop; with it the stats give way 70 px sooner. The composer's Stop stops the turn only (TF 5.8), so this is the owner's one-click way to end the background work too |
+  | `AgentsList.tsx` | `{ conversationId; tasks; now; onStop(taskId) }`: `AgentRow` (`{ conversationId; task; now; parentTitle?; onOpenTranscript; onStop }`: the meta adds `<level> effort` and "from <parent title>" — `agentMetaParts(task, now, parentTitle?)`, the parent only when it is in the list — and a stopped task's reason line, `stopReasonText(task.stopReason)`; a chat session's `local_bash` row, `hasTaskOutput(task)`, is a toggle that expands in place to its Output block), `WorkflowRow` and its own `AgentTranscriptDrawer`, as before (running rows now `primary`). A workflow's agent rows draw DESIGN §6.1's marks in one 11 px slot (`data-mark` = the state, or `cached`): running the `primary` spinner, else `agentsModel.agentDotClass(a)` — queued a hollow `border-[1.5px] border-text-3` ring, done `bg-success`, error `bg-error`, and `undefined` for a cached agent (`isCachedAgent(a)`: done and `cached`), which shows no dot but a `text-3` "cached" tag after its name (`data-testid="workflow-agent-cached"`) |
   | `AgentTranscriptDrawer.tsx`, `monitor/AgentTranscriptBody.tsx` | The body `{ conversationId; target: { taskId?, agentId?, runId? }; reloadToken?; onStatus? }` (fetch, skeleton, error, `TRANSCRIPT_LIMIT` 200 and its note) was extracted from the drawer, which renders it; the Graph panel's Transcript tab renders it too |
+  | `useTaskOutput.ts` | `useTaskOutput(conversationId, task, enabled) → TaskOutputView \| undefined` (`loading`, `ready { lines, dropped, truncated, totalBytes, at }` from `taskOutputLines`, `unavailable { reason }`, `failed`): `conversations.taskOutput` now and every `TASK_OUTPUT_POLL_MS` (1 000) while `enabled` (the row is expanded), the document is visible and the task is live; one read when the task turns terminal (or when a finished row is opened), then none; an `ok: false` answer settles that task for good, keeping any output already shown (`not-live` when the process exits under that last read); a read that rejects (a control timeout, the conversation gone) is followed by the next poll while the task is live, and for an ended task is tried again `TASK_OUTPUT_RETRIES` (2) times `TASK_OUTPUT_POLL_MS` apart, then reads `failed` (output already shown stays; closing and opening the row tries afresh); collapse, unmount and a conversation change stop it and drop a late answer. One read in flight |
   | `useAgentActivity.ts` · `useMotionBudget.ts` · `useElementSize.ts` · `useEscapeToClose.ts` | The one watch (above) · `'hidden' \| 'still' \| 'animate'` from `visibilityState`, then `prefers-reduced-motion` (both listened to; DESIGN §7) · a callback ref + ResizeObserver, measured in a layout effect so the first paint has the size · Esc for the monitors (below) |
   | `graph/AgentsGraph.tsx` | `{ conversationId; scope; now; motion; openKey?; onOpen(key?); onStopAgent(taskId); accountAlias?; model?; onAnnounce?(text) }`: the viewport (one world div under `translate() scale()`, pan, zoom, Fit), lead, columns, edges, legend and timeline — or, with `openKey`, the rail and `monitor/AgentMonitorPanel`. `data-density` is full, standard, compact, rail or panel. The viewport reads `AppSettings.graphMouseWheel` and `uiScale` from `appStore`; one non-passive `wheel` listener runs each event through `wheelZoom` (`trackWheel`, its memory kept per listener) and applies a frame's worth on the next `requestAnimationFrame`; left-drag on canvas and middle-drag anywhere pan (the pointerdown default prevented: no selection, no autoscroll — which also cancels Chromium's focus change, so the press focuses the world group, `tabIndex -1`, unless focus is already inside the viewport); `onDoubleClick` on canvas steps about the point (⌥ out); `onKeyDown` takes `zoomKey`s from anywhere inside the viewport. Every user pan or zoom sets `moved` (auto-Fit off); Fit and 0 clear it. Buttons, keys, double-click, reset and Fit ease 160 ms only under `motion === 'animate'` |
   | `graph/graphLayout.ts` | Pure, fixed heights, never measures the DOM. `layoutGraph({ scope, width, height, doneOpen?, queuedOpen?, forceRail? }) → { density, metrics, world, lead, columns: ColumnLayout[] (items with a `form` 'full' \| 'monitor' \| 'row' and a `lane`; `lanes`), edges, fitScale }`; `FULL` / `STANDARD` / `COMPACT` / `RAIL`, `FULL_MIN_SCALE` 0.85, `STANDARD_MIN_SCALE` 0.8, `MIN_FIT_SCALE` 0.75, `MAX_LANES` 4, `STANDARD_MAX_CARD_W` 300, `showsMonitor(node)` (live and not starting, or failed), `splitLanes`, `doneFoldsByDefault`, `fitZoom`, `clampZoom` (the user range `ZOOM_MIN` 0.25 – `ZOOM_MAX` 2, deliberately apart from the density thresholds: widening it never changes what Fit picks), `navItems` (each lane a keyboard column) |
   | `graph/wheelZoom.ts` | Pure: the wheel, trackpad and pinch rules (DESIGN §6.1 Gestures) and the zoom maths. `wheelEvidence(e, pageZoom?) → 'notch' \| 'continuous' \| 'unsure'` — an event's own fields: LINE / PAGE deltas are a notch; a pixel delta, on the one axis that moved (vertical, or sideways alone for Shift + a wheel), is a notch only when its wheelDelta × the UI scale is a whole, non-zero number of 120-ticks against the delta (Blink divides wheelDelta by the page zoom: 120 / 109 / 80 at 100 / 110 / 150 %), a vertical one has no sideways part, and it is not the trackpad relation \|wheelDelta\| ≈ 3 × \|delta\| (true at every zoom); whole ticks that are also that relation are 'unsure'. `classifyWheel(e, { pageZoom?, sinceContinuousMs?, sinceNotchMs? }) → 'notch' \| 'continuous'` — continuous evidence or within `TRACKPAD_HOLD_MS` (250) of it is continuous; 'unsure' is a notch within 250 ms of a notch (mid-spin), else continuous. `trackWheel(e, t, memory, pageZoom?) → { device, memory }` with `WheelMemory { continuousAt; notchAt }` / `emptyWheelMemory()`: only continuous evidence starts or extends the hold, never a held or unsure event. The DOM side is measured (Electron 44.4.1 through `sendInputEvent`, `tools/wheel-probe.mjs`; headless Chrome at a real DSF 2, which scales neither delta); the device side (a notch = whole ticks with an accelerated ~4 px delta, a trackpad = ticks of delta / 40) is from Chromium's macOS event builder, with no physical device measured. `wheelPixels` (LINE × `LINE_PX` 40, PAGE × the viewport). `wheelAction(e, device, { mouseWheel, page, pageZoom? }) → zoom { log } \| pan { dx, dy } \| none`: ⌘ / Ctrl zoom (a notch ± ln `ZOOM_STEP` 1.15, continuous −deltaY × the UI scale × `ZOOM_PER_PX` 0.01 clamped to ± `MAX_EVENT_PX` 30), then Shift pans sideways, then a plain notch zooms under 'zoom', else pan. `WheelFrame` / `emptyWheelFrame` / `addToFrame` / `applyWheelFrame` (a frame's zooms multiply about its latest pointer, pans add). `zoomAbout(view, factor, px, py)` (the point under the pointer stays; clamped; six decimals; returns the same view at a limit) and `zoomSteps(view, n, px, py)` |
   | `graph/AgentCard.tsx` · `PhaseColumn.tsx` · `LeadNode.tsx` · `GraphRail.tsx` · `GraphEdges.tsx` · `ZoomControls.tsx` · `AgentsTimeline.tsx` · `agentVisuals.tsx` · `useGraphKeyboard.ts` | `AgentCard` / `StandardAgentCard` / `CompactAgentCard`, memoised on `rev`, the elapsed second and — for a live or queued card — `now`'s second · the column and its stacks · `{ scope; density: 'full' \| 'standard' \| 'compact'; accountAlias?; model?; navId; tabIndex }` · `{ mode: 'graph' \| 'panel' }` (the narrow layout, or the listbox beside the panel) · SVG edges · zoom: `{ zoom; onZoomOut; onZoomIn; onFit; onReset; canZoomOut; canZoomIn }`, the readout a button back to 100 % with `ZOOM_HINT` as its tooltip · `timelineHeight(lanes, wide)` · pills, dots, monograms, `StateCountList` · roving focus (`nextNavItem`) and `zoomKey(e) → 'in' \| 'out' \| 'fit' \| undefined` (+ or =, -, 0; unmodified, not already handled, not from a text field) |
-  | `monitor/MonitorScreen.tsx` · `screenGeometry.ts` · `screenLines.ts` · `AgentMonitorPanel.tsx` · `MonitorSidebar.tsx` · `RecentCalls.tsx` · `hunksToPatch.ts` | `{ screen; size: 'mini' \| 'large' \| 'stage'; now; barRight?; bar?; rows? }` (mini 7 rows, large 40, stage `SCREEN_ROWS`); rows carry `data-row` (their kind), code rows `data-no` and `data-hl`, a read's root `data-read` (`lines` \| `hidden:<reason>`) · pure constants shared by the desk texture and the close-up's DOM monitor, so both show the same rows: `SCREEN_W` 1024, `SCREEN_H` 640, `SCREEN_BAR_H` 64, `SCREEN_FOOT_H` 44, `SCREEN_ROW_H` 28, `SCREEN_ROWS_GAP` 12, `SCREEN_ROWS` = ⌊(640 − 64 − 44 − 16) / 28⌋ = 18; the web frame's `WEB_CHROME_H` 48, `WEB_LOAD_BAR_H` 4, `WEB_PAGE_H` 484, `WEB_SHEET_H` 176 (4 lines), `WEB_BARE_SHEET_H` 200 (5 lines, with no picture), `WEB_INSET` 24, the pill and dots; the placard's `PLACARD_DISC` 96, `PLACARD_ICON_SIZE` 46, `PLACARD_TITLE_H` 42, `PLACARD_TEXT_H` 34, `PLACARD_DETAIL_H` 30, its meter, `READ_PLACARD_TOP` / `READ_PLACARD_H`, and `placardLayout(top, height, { text, detail, meter? })`, the one layout both painters use · `screenLines(screen, maxRows, now) → { bar, rows, footer? }`, pure: the one row source for every monitor, DOM or canvas. Row kinds: add, del, ctx, hunk, cmd, out, err, text, meta, and the editor's `code` (`no`, `hl`) and `tab`, the search panel's `query` (`note`: glob · path), `file` and `match`, the results page's `result` and `url`. A read with lines is an editor (a tab from 12 rows up, code rows, the asked range highlighted unless it is the whole file); hidden, a placard (`readHiddenPlacard`: `READ_HIDDEN_TEXT`, `READ_HIDDEN_DETAIL`, an icon); a search groups each file's matches under a bar titled by its tool (Grep, Glob); a web search, under a "Web search" bar, is the query box, the count and each result (title and address from 12 rows up, title and domain below) — the pattern or query is said in its box and the footer, not in the bar too. `webFrame(web) → { address, loading, image?, notice?: { text, tone, icon, detail? }, sheet? }` is the web monitor's one source (DOM and canvas): the picture only when ready and `isSnapshotSrc`; the notices and sheets of DESIGN §6.1 · `WebScreen.tsx`: the mini browser frame at each size (`data-testid` monitor-web, web-address, web-snapshot with `data-state`, web-loading, web-notice, web-sheet / -title / -body, web-strip); `Placard.tsx`: `LargePlacard`, `StagePlacard` (the texture's boxes), `PLACARD_ICON` · `snapshotSrc.ts` `isSnapshotSrc` (muxcode-image://snapshot/<32 hex>.jpg, or the mock's data:image), `useSnapshotImage(src)` over `lib/snapshotImages.ts` (not a store: an LRU of 16 `HTMLImageElement`s, `crossOrigin = 'anonymous'` set before `src`, shared by the DOM `<img>`s and the desk textures) · the panel `{ conversationId; node; now; width; onClose; onPrev?; onNext?; onStop }` (a hidden read: a `LargePlacard` with `data-testid` read-hidden) · NOW / ACTIVITY / TESTS / DETAILS · `RecentCallList({ calls, now, testId? })` and `CallStatusIcon`: the ACTIVITY rows the panel (`monitor-recent`) and the Office close-up (`office-closeup-recent`) both draw — status, tool, target, age (`data-testid` recent-call, recent-call-tool, recent-call-target) — the tool in one `TOOL_COLUMN_PX` (76 px) column that holds every built-in name whole and cuts a longer one (an MCP tool's) with an ellipsis, its full name on hover · capped hunks recounted into a patch for `DiffView` |
+  | `monitor/MonitorScreen.tsx` · `screenGeometry.ts` · `screenLines.ts` · `AgentMonitorPanel.tsx` · `MonitorSidebar.tsx` · `RecentCalls.tsx` · `hunksToPatch.ts` | `{ screen; size: 'mini' \| 'large' \| 'stage'; now; barRight?; bar?; rows? }` (mini 7 rows, large 40, stage `SCREEN_ROWS`); rows carry `data-row` (their kind), code rows `data-no` and `data-hl`, a read's root `data-read` (`lines` \| `hidden:<reason>`) · pure constants shared by the desk texture and the close-up's DOM monitor, so both show the same rows: `SCREEN_W` 1024, `SCREEN_H` 640, `SCREEN_BAR_H` 64, `SCREEN_FOOT_H` 44, `SCREEN_ROW_H` 28, `SCREEN_ROWS_GAP` 12, `SCREEN_ROWS` = ⌊(640 − 64 − 44 − 16) / 28⌋ = 18; the web frame's `WEB_CHROME_H` 48, `WEB_LOAD_BAR_H` 4, `WEB_PAGE_H` 484, `WEB_SHEET_H` 176 (4 lines), `WEB_BARE_SHEET_H` 200 (5 lines, with no picture), `WEB_INSET` 24, the pill and dots; the placard's `PLACARD_DISC` 96, `PLACARD_ICON_SIZE` 46, `PLACARD_TITLE_H` 42, `PLACARD_TEXT_H` 34, `PLACARD_DETAIL_H` 30, its meter, `READ_PLACARD_TOP` / `READ_PLACARD_H`, and `placardLayout(top, height, { text, detail, meter? })`, the one layout both painters use · `screenLines(screen, maxRows, now) → { bar, rows, footer? }`, pure: the one row source for every monitor, DOM or canvas. Row kinds: add, del, ctx, hunk, cmd, out, err, text, meta, and the editor's `code` (`no`, `hl`) and `tab`, the search panel's `query` (`note`: glob · path), `file` and `match`, the results page's `result` and `url`. A read with lines is an editor (a tab from 12 rows up, code rows, the asked range highlighted unless it is the whole file); hidden, a placard (`readHiddenPlacard`: `READ_HIDDEN_TEXT`, `READ_HIDDEN_DETAIL`, an icon); a search groups each file's matches under a bar titled by its tool (Grep, Glob); a web search, under a "Web search" bar, is the query box, the count and each result (title and address from 12 rows up, title and domain below) — the pattern or query is said in its box and the footer, not in the bar too. `webFrame(web) → { address, loading, image?, notice?: { text, tone, icon, detail? }, sheet? }` is the web monitor's one source (DOM and canvas): the picture only when ready and `isSnapshotSrc`; the notices and sheets of DESIGN §6.1 · `WebScreen.tsx`: the mini browser frame at each size (`data-testid` monitor-web, web-address, web-snapshot with `data-state`, web-loading, web-notice, web-sheet / -title / -body, web-strip); `Placard.tsx`: `LargePlacard`, `StagePlacard` (the texture's boxes), `PLACARD_ICON` · `snapshotSrc.ts` `isSnapshotSrc` (muxcode-image://snapshot/<32 hex>.jpg, or the mock's data:image), `useSnapshotImage(src)` over `lib/snapshotImages.ts` (not a store: an LRU of 16 `HTMLImageElement`s, `crossOrigin = 'anonymous'` set before `src`, shared by the DOM `<img>`s and the desk textures) · the panel `{ conversationId; node; now; width; onClose; onPrev?; onNext?; onStop }` (a hidden read: a `LargePlacard` with `data-testid` read-hidden) · NOW / ACTIVITY / TESTS / DETAILS (DETAILS adds Effort and "Started by <parentName>" when the node has them) · `RecentCallList({ calls, now, testId? })` and `CallStatusIcon`: the ACTIVITY rows the panel (`monitor-recent`) and the Office close-up (`office-closeup-recent`) both draw — status, tool, target, age (`data-testid` recent-call, recent-call-tool, recent-call-target) — the tool in one `TOOL_COLUMN_PX` (76 px) column that holds every built-in name whole and cuts a longer one (an MCP tool's) with an ellipsis, its full name on hover · capped hunks recounted into a patch for `DiffView` |
   | `office/OfficeSlot.tsx` · `StageLoading.tsx` · `officeTypes.ts` · `officeAvailability.ts` · `webglSupport.ts` | Main chunk, no three import: the lazy slot, the loading stage, `OfficeViewProps`, the flag and the probe |
   | `office/OfficeView.tsx` (default export) · `office/{officeLayout, officeSeats, officeModel, tagPlacement, quadToMatrix3d}.ts` · `office/scene/*` · `office/screens/drawScreen.ts` · `office/hud/{OfficeHud, OfficeCloseup, hudStore}` | The lazy Office chunk (below) |
 
@@ -7450,7 +7729,7 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     auto when unavailable: "Not available on this plan/model"). It calls `sessionStore.setPermissionMode(id, mode)`.
     - **Pending state (§5.8 `permissionModePending`):** when `live.permissionModePending` is true (a bypass switch mid-turn deferred its
       respawn, or a bypass-off drop is queued), the chip keeps its optimistic mode label + `data-mode` (additive) but adds a small clock/loader
-      glyph and a `title` "Starts when the current task finishes." so the not-yet-applied mode is not read as active. The deferral's
+      glyph and a `title` "Starts when the current task or background work finishes." so the not-yet-applied mode is not read as active. The deferral's
       `system_note` (§5.8) is the primary transcript signal; the existing generic switch toast stays.
   - **⇧Tab in the composer** cycles modes via `nextMode` over `availableCycleModes({ allowBypass: settings.allowBypassPermissions, autoAvailable })`
     (a small toast names the new mode), exactly like the TUI. ⇧Tab must not fire elsewhere or break normal Tab focus.
@@ -7471,6 +7750,17 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   - **Settings › Permissions** (`settings/SettingsView`): the default mode for new sessions (default|acceptEdits|plan|auto only), an "Allow
     bypass permissions mode" toggle with a danger warning, and a one-line explanation of each mode.
   - **Mock:** `mockMux.ts` carries the modes and a plan-approval scenario so the chip menu, ⇧Tab cycle and plan card develop against the browser mock.
+- **Lasting answers and deliberate requests (renderer-session, renderer-switching; TF 5.5 · DESIGN §6.1, §6.8, §7).** The flags main
+  copies onto a `PermissionRequest` decide two things on every card, the session's, a popped session's and the inbox's alike.
+  `alwaysAllowDecision` / `alwaysAllowLabel` go through `offersLastingRule`, so a `suppressAlwaysAllowRule` request has no second button
+  and no ⇧A even if suggestions reached it. `oneKeyApprove(request)` false (`defaultToNo`) draws the card the CLI's way: Deny first and
+  the card's primary action (`data-inbox-primary`, so ↵ on a queue row focuses it), Allow and Always allow secondary with no key and no
+  `aria-keyshortcuts`, and the line "Claude Code asks you to confirm this one deliberately." under the buttons (a plan: Keep planning
+  first, both approvals keyless). `PermissionPrompt` passes no ↵ / ⌘↵ glyphs and swallows ↵ (and a plan's ⌘↵) without answering (the
+  composer owns ↵, and an empty one would take it as a new line); esc still denies. `keyMapFor` gets `oneKeyApprove` in its context: no
+  `a` and no ⇧A, so the row's caps read `d`; `PermissionAction`'s handle refuses allow / alwaysAllow / approveAuto / approveAsk for such a
+  request as a second line. A click on Allow answers as ever. Mock: a prompt naming "clean" asks for Bash `rm -rf dist` with both flags
+  and no suggestions.
 - **Question card (renderer-session; `session/QuestionCard` via `PermissionPrompt`; TF 5.5 · DESIGN §6.1).** When the pending request is
   `AskUserQuestion` and `askQuestions(input)` parses (else the generic prompt stays), `PermissionPrompt` renders `QuestionCard`
   (`data-testid="question-card"`) instead of Allow / Deny: "Claude has a question" / "Claude has N questions", then per question a
@@ -7667,18 +7957,27 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   sees only each turn's final message (TF 5.6), and MuxCode's transcript shows the whole turn. Everything else goes to the CLI as typed;
   local command output shows as notes (§3). The mock lists a sample catalogue.
 - **Composer message queue (renderer-session; `session/Composer`; §5.8 · DESIGN §4).** While a turn runs the textarea stays usable: ↵ (or the
-  Queue button, which joins Stop once something is typed) sends with no options, which main queues; ⌘↵ sends with `{ interrupt: true }`.
-  The placeholder says so ("Claude is working — ↵ queues a message, ⌘↵ interrupts and sends"). `LiveSessionState.queuedMessages` renders as a
-  list above the attachments (`data-testid="queued-messages"`, one `queued-message` row each: a clock glyph and "Queued", or "Next" for an
-  "interrupt and send" one, the text truncated with the full text as title) with **Send now** (only while a turn runs: `dequeue` then `send`
-  with interrupt), **Edit** (`dequeue` into the draft, after what is typed) and **Remove** (`dequeue`). ↑ on an empty composer takes every
+  Queue button) sends with no options, which main queues; ⌘↵ and ⌃↵ (the terminal's send now) send with `{ interrupt: true }` — send now,
+  which never stops background work (§5.8) — except a slash command, which ⌘↵ sends like ↵. The placeholder says so ("Claude is working
+  — ↵ queues a message, ⌘↵ sends now"). **The send button never unmounts** (`data-testid="composer-send"`): it is Send, or Queue while a
+  turn runs (unavailable, `aria-disabled`, with nothing typed), with a spinner while a send is in flight; **Stop sits to its left** while a
+  turn runs (tooltip "Stop this turn — background agents keep running", esc), so a second click on Send / Queue — a double click, or a
+  turn that started meanwhile — never lands on Stop. `running` (phase `running` or `starting`) gives the Queue wording; Stop and esc follow
+  `canStop` (SessionView and the Inbox reply box pass phase `running`): a process still starting runs no turn, and main's interrupt does
+  nothing then (§5.8), as the palette's Stop / Interrupt, Session › Interrupt and the Inbox session bar's Interrupt (running or
+  requires_action) are greyed. `LiveSessionState.queuedMessages` renders as a list above the attachments
+  (`data-testid="queued-messages"`, one `queued-message` row each: a clock glyph and "Queued", or "Next" for one an older CLI's send now is
+  sending ahead, the text truncated with the full text as title) with **Send now** (only while a turn runs, never on a slash command:
+  `dequeue` then `send` with interrupt), **Edit** (`dequeue` into the draft, after what is typed) and **Remove** (`dequeue`). ↑ on an empty composer takes every
   queued message back into the draft. Stop / esc (and the palette's Stop / Interrupt) go through `sessionStore.interrupt`, which puts the
   queued texts back into the draft before what is typed and only then interrupts — in the window that holds the session only
   (`hostsHere`): another window's interrupt (the main window's Inbox for a session out in its own window, §6 session windows) calls
   `conversations.interrupt(id, { holdQueue: true })`, so main holds the queue through the interrupted turn's end (§5.8) and its chips stay
   in the session's own window until the owner sends there, or edits or removes them; it never lands in a draft of a window that shows no
   composer for the session (one composer and one draft per session). Either way a stop never starts the queued turn. The mock queues,
-  flushes and holds the same way.
+  flushes and holds the same way, and plays its CLI 2.1.292 as main does: send now interrupts nothing (a running tool reads "Moved to
+  background" and the message runs at once, ahead of the queue), an interrupt with no turn does nothing, and /clear is refused with main's
+  sentences while a turn runs, background work runs (the main conversation's dev server and agents) or messages are queued.
 - **Composer prompt history (renderer-session; `session/Composer` + `lib/historyBrowse`; §5.18 · DESIGN §4, TF 5.12).** The composer loads
   `api.prompts.history(conversationId)` when it mounts or the session changes and on textarea focus (not while browsing). Keys, after the
   "/" and @ menus (which keep ↑ / ↓ while they show) and Esc:
@@ -7843,7 +8142,8 @@ summary first, then the live state (main re-summarises whenever that count chang
 `session.state`), the order the running row's "· 2 agents" already used. Only with no live state does `summary.status === 'running'`
 decide on its own. An error activity counts only when the session is not running. Every action goes through the IPC the session view
 already uses and nothing new: `conversations.respondPermission` (through the shared `components/session/permissionDecisions.ts` builders,
-so "Always allow" sends exactly the request's own `suggestions` and a question answer has the session card's shape), `send`, `interrupt`,
+so "Always allow" sends exactly the request's own `suggestions`, never on a suppressed request, and a question answer has the session
+card's shape), `send`, `interrupt`,
 `stop`, `continueOn` (via the handoff route), `scheduleResumeAtReset` / `cancelScheduledResume`, `archive`, `git.commit` (via `CommitBox`),
 `open`, `terminalCommand` + `app.copyText`. The session's `PermissionPrompt` and `QuestionCard` were split into presentational parts
 (`PermissionCard`, `useQuestionAnswers`) so the inbox renders the same cards; the session DOM is unchanged. `state/missionStore.ts` holds
@@ -7878,7 +8178,7 @@ back to its default; `model` is passed to `conversations.create` unless it is th
 The account switcher marks accounts whose list lacks the session's model ("No Fable"), and the handoff screen names the model from the
 source account's list. `UsageMini {details}` adds a tooltip with every window ("Fable weekly 23% · resets Thu 9:00 PM") and
 `ModelUsageMini` lists the model-scoped windows ("Fable 23%") under the Accounts view's usage column. The mock (`mock/data.ts`) carries
-the fake CLI's lineup, the CLI 2.1.284 one but for Fable (Opus 5.5 on `default` / `opus`, Sonnet 5.5 on `sonnet`, each with its
+the fake CLI's lineup, the CLI 2.1.292 one (the same rows as 2.1.284's) but for Fable (Opus 5.5 on `default` / `opus`, Sonnet 5.5 on `sonnet`, each with its
 `resolvedModel`; Fable keeps 2.1.280's `claude-fable-5-1[1m]` value, which many tests pin, where 2.1.284 lists `claude-fable-5-1` and a
 subscriber seven older rows besides, TF 5.6 and §7; two inbox sessions keep a stored `opus[1m]`, named "Opus"), the Team account
 (claude-work) has no Fable (so a model one account lacks has a screen; a real 2.1.284 Team seat lists Fable, TF 5.6), "Availability sync
@@ -8104,13 +8404,12 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
 
 ## 7. Fake CLI for tests (`tests/fixtures/fake-claude.mjs`)
 
-This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of the pinned CLI, 2.1.284, MuxCode
+This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of the pinned CLI, 2.1.292, MuxCode
 uses; most shapes were first taken from 2.1.273 and re-checked since (TF header). Its header comment is the full reference (every env var
-and control file). It reports `2.1.284` (`--version`, `system/init.claude_code_version`, the transcript's `version`) and returns the 2.1.284
-model lineup, and the behaviours it emulates track the pinned binary: the model lineup and what each model runs with (below), the
+and control file). It reports `2.1.292` (`--version`, `system/init.claude_code_version`, the transcript's `version`) and returns the 2.1.292
+model lineup (but for Fable, below), and the behaviours it emulates track the pinned binary: the model lineup and what each model runs with (below), the
 effort/ultracode coupling (run beside the real binary through TF 5.10's matrix, step for step the same), local-command output, unknown
-commands and the `focus` built-in (TF 5.6). One known gap: it emits `session_state_changed`
-unconditionally, which the real CLI does only with an env opt-in MuxCode does not set (TF 5.3). Summary:
+commands and the `focus` built-in (TF 5.6), and the turn and stop semantics probed on 2.1.292 (TF 5.4, 5.8; below). Summary:
 - **Profile resolution** as TF 1.1: `CLAUDE_CONFIG_DIR` (non-empty) else `$HOME/.claude`; global config `<dir>/.config.json` if present, else
   `$HOME/.claude.json` (default) or `<dir>/.claude.json` (custom). "Logged in" = `oauthAccount` present and no `<dir>/.fake-logged-out` marker.
 - **Safety guard:** exits 3 before touching anything if the profile dir or global config resolves to the real `~/.claude*` or `~/.claude.json`
@@ -8130,13 +8429,42 @@ unconditionally, which the real CLI does only with an env opt-in MuxCode does no
   answer and a completed task notification. With `FAKE_CLAUDE_MONITOR_GATE=<dir>` step n is written only once `<dir>/go-<n>` exists and
   then `<dir>/done-<n>` appears; without it a step every `FAKE_CLAUDE_MONITOR_STEP_MS` (1500), the fetch results after
   `FAKE_CLAUDE_MONITOR_FETCH_MS` (4000)); a `<dir>/.fake-scenario` file beats the env var and is re-read every turn.
+  Background-task frames (`agents`, `monitors`, `shells`) are 2.1.292's (TF 5.8): a `run_id` on every `task_*` frame and level entry,
+  monotonic per task (a resumed run gets a new one); a starting task joins the level before its `task_started`; a task ends with
+  `task_updated` (completed | killed, `end_time`) → `task_notification` → the level without it, `stop_task` included (`Agent "<d>" was
+  stopped`, `Background command "<d>" was stopped`). `get_task_output` answers as 2.1.292 does — the last 8,192 bytes of a `shells` shell's
+  output (`{output, total_bytes, truncated}`), empty for an unknown `b`+8 id, "get_task_output: task_id must be a string" and "…no shell or
+  Monitor task with that task_id in this session" otherwise; `FAKE_CLAUDE_FAIL=get_task_output` is 2.1.284's refusal. Scenario `shells`
+  (§5.8 taskOutput): the main thread's Agent call "Survey the berths" (researcher, `effort: 'high'`, written to its meta too) whose forwarded
+  frames (`agent_id`, `subagent_type`, `task_description`) start a nested agent "Check the fees" (`spawn_depth` 2, `parent_task_id`, meta
+  `parentAgentId`) and a shell "Watch the build" (`parent_task_id`, `owned_by_subagent`), then a main-thread background Bash "Start the dev
+  server" (`tool_use_result.backgroundTaskId`). Every `FAKE_CLAUDE_SHELL_STEP_MS` (1000): step 1 the dev server prints its banner (ANSI
+  colours, plus `FAKE_CLAUDE_SHELL_FLOOD` bytes of log lines, for a cut tail) and the nested agent and the researcher's first run end;
+  step 2 the build prints and ends ("[exited with code 0]") and wakes the researcher (a new run); step 3 that run ends; then a dev-server
+  line per step. Later prompts start nothing: `/resume/i` sends `SendMessage` (2.1.292's backfilled `type`, `recipient`,
+  `recipient_kind:'agent'`, `content`) for a new run whose `tool_use_id` is the SendMessage's, ending a step later; anything else is a short
+  reply (a second turn, its own `system/init`). `FAKE_CLAUDE_BG_LIMIT_MS` stops the dev server that long after it started as 2.1.292's
+  time limit does: "[killed]" on its output, `killed` → `stopped` with "Background command \"Start the dev server\" was stopped after
+  reaching its background time limit", the level, then a turn the CLI starts itself (a `task-notification` user record with
+  `<status>killed</status>` and its `<note>`, a reply, a result whose `origin` names the run).
   Claude in Chrome: `--chrome` adds `claude-in-chrome` to init `mcp_servers` and its tools to `tools`; `mcp_call` answers
   `list_connected_browsers` (JSON from `FAKE_CLAUDE_CHROME_BROWSERS`, default one "Chrome"; `[]` = the CLI's not-connected text) and
   `select_browser` (saves `chromeExtension.pairedDeviceId` in the fake profile's global config); `FAKE_CLAUDE_CHROME_UNWIRED` accepts the flag
   without wiring (mcp_call then errors "MCP server not connected").
-  SDK MCP servers (TF 5.14): `initialize.sdkMcpServers` connect after the answer, with the manifest's tools or through the `mcp_message`
-  handshake (`initialize`, `notifications/initialized`, `tools/list`; a failed one is `failed` in init `mcp_servers`); their tools join
-  init `tools` as `mcp__<server>__<tool>`. Scenario `browser`: `mcp__muxcode-browser__navigate {url: FAKE_CLAUDE_BROWSER_URL or
+  SDK MCP servers (TF 5.14): `initialize.sdkMcpServers` connect after the answer, as 2.1.292 connects them. With
+  `sdkMcpServerManifests` the answer carries `sdk_mcp_manifests_parked` for each declared name with an entry, checked in the CLI's order —
+  `malformed` (the field or the entry is not an object, its `initializeResult` is not one, or its `toolsListResult` is neither absent, null
+  nor an object), `already_connected` (a later `initialize` naming a server it has connected), `protocol_version_mismatch`
+  (`initializeResult.protocolVersion` is not exactly the version the fake's client asks), else `parked`; no key without manifests (absent
+  or null). Only a `parked` entry is replayed — its tools at once, or, with no `toolsListResult` (or a paginated one), only its `initialize`,
+  `tools/list` then going over `mcp_message` — and only if it passes the connect-time check (the version the client asks, `capabilities`,
+  `serverInfo {name, version}` and string `instructions` if any, a `tools` array whose every tool has a name and an object `inputSchema`,
+  as 2.1.292's schema check, approximated); any other server runs the `mcp_message` handshake
+  (`initialize` asking the client's version with capabilities `{}`, `notifications/initialized`, `tools/list`) and is `failed` in init
+  `mcp_servers` when it answers a version outside `2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05, 2024-10-07` or fails.
+  `FAKE_CLAUDE_MCP_CLIENT_PROTOCOL` sets the version the client asks (default `2025-11-25`, as 2.1.292 asks it), so a test can make
+  MuxCode's manifests mismatch. A second `initialize` answers success like the real CLI's and connects no server again. The servers' tools
+  join init `tools` as `mcp__<server>__<tool>`. Scenario `browser`: `mcp__muxcode-browser__navigate {url: FAKE_CLAUDE_BROWSER_URL or
   https://example.com/berths}` then `screenshot {}`, each asking `can_use_tool` (unless bypass) and calling the host with `tools/call`
   (image content becomes an API image block; `tools/call` carries `_meta {"claudecode/toolUseId", progressToken}` like the CLI; a host deny
   message becomes the tool result text); without the server it replies "The agent browser isn't connected in this session."
@@ -8156,11 +8484,20 @@ unconditionally, which the real CLI does only with an env opt-in MuxCode does no
   `FAKE_CLAUDE_INIT_DELAY_MS` delays the
   `initialize` answer. `FAKE_CLAUDE_PERMISSIONS_LOG=<file>`: one JSON line per permission answer the host sent. Also `FAKE_CLAUDE_LIMIT_TYPE`,
   `FAKE_CLAUDE_LIMIT_TEXT`, `FAKE_CLAUDE_HANG=<subtypes>` (never answer those control requests), `FAKE_CLAUDE_EXIT_ON_START`,
-  `FAKE_CLAUDE_STARTUP_FAILURE=<reason>` (a stream-json start fails as 2.1.284's does — stderr, exit 1, no initialize answer — and writes the
+  `FAKE_CLAUDE_STARTUP_FAILURE=<reason>` (a stream-json start fails as 2.1.292's does — stderr, exit 1, no initialize answer — and writes the
   zeroed result naming the reason first only when the env sets `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`: the kill switch's five stderr lines,
-  the `HTTPS_PROXY` text with its value, else `FAKE_CLAUDE_STARTUP_FAILURE_TEXT`; TF 5.15), `FAKE_CLAUDE_DELAY_MS`,
+  which ask for 2.1.300, a version above the fake's own, the `HTTPS_PROXY` text with its value, 2.1.292's `provider_not_allowed` text for a
+  claude.ai sign-in where managed settings allow only Amazon Bedrock, else `FAKE_CLAUDE_STARTUP_FAILURE_TEXT`; TF 5.15), `FAKE_CLAUDE_DELAY_MS`,
   `FAKE_CLAUDE_AI_TITLE` (an `ai-title` record after a process's first ok reply),
   `FAKE_USAGE_JSON` / `.fake-usage.json`, `FAKE_MODELS_JSON` / `.fake-models.json`, `.fake-subscription`.
+- **Permission flags (TF 5.5):** `FAKE_CLAUDE_PERMISSION_FLAGS` or `<dir>/.fake-permission-flags` (the file beats the env var and is re-read
+  per ask) is a comma list the `permission` scenario's Write ask, the `plan` scenario's ExitPlanMode ask and every SDK server tool ask carry
+  as 2.1.292 emits them: `suppress` (`suppress_always_allow_rule`), `default_to_no` (`default_to_no` with `suppress_always_allow_rule` and
+  `requires_user_interaction`, as every source of it sets all three) and `safety` (`decision_reason` "Dangerous rm operation on critical
+  path: /", `decision_reason_type: 'safetyCheck'`, `classifier_approvable: false` and `suppress_always_allow_rule`). The asks keep their
+  `permission_suggestions`, which the CLI never filters by the flag, so a test proves that MuxCode hides them; an allow's
+  `updatedPermissions` on a suppressed ask go through the CLI's own strip (whole-tool allow rules for the asked tool only), and the rest
+  applies (`setMode`). `FAKE_CLAUDE_PERMISSIONS_LOG` logs the Write ask's answers too.
 - **`FAKE_CLAUDE_LOG`:** one JSON line per invocation: `{argv, cwd, CLAUDE_CONFIG_DIR (null = unset), CLAUDE_CODE_ENTRYPOINT, hasUser, hasHome, leakedKeys, pid}`.
   `leakedKeys` lists every `CLAUDE*`/`ANTHROPIC_*` key except the ones the TF 1.5 recipe sets (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_ENTRYPOINT`,
   `CLAUDE_AGENT_SDK_CLIENT_APP`, `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`), plus `AI_AGENT`, `NODE_OPTIONS` and `DEBUG` (§0 rule 3). Integration tests should assert it is `[]` and that `CLAUDE_CODE_ENTRYPOINT` is `sdk-ts`.
@@ -8178,11 +8515,11 @@ unconditionally, which the real CLI does only with an env opt-in MuxCode does no
   `description` (else the first body line without "# ", 100 chars), `argument-hint`; `user-invocable` other than `true` hides one; the first of
   a name wins. Not emulated: plugins, managed folders, the worktree fallback.
 - **Stream-json mode** (TF 5.6): `initialize` → `account {email, organization, subscriptionType: "Claude Max"…, apiProvider}` + models (default:
-  the CLI 2.1.284 lineup — `default` "Default (recommended)" and `opus` "Opus" (Opus 5.5, resolvedModel `claude-opus-5-5`; `opus` is the
+  the CLI 2.1.292 lineup — `default` "Default (recommended)" and `opus` "Opus" (Opus 5.5, resolvedModel `claude-opus-5-5`; `opus` is the
   row 2.1.283 renamed from `opus[1m]`), `claude-fable-5-1[1m]` "Fable", `sonnet` "Sonnet" ("Sonnet 5.5 · Efficient for routine tasks",
   resolvedModel `claude-sonnet-5-5`) and `haiku`, each with `resolvedModel`; Fable keeps the `[1m]` value real accounts listed on
-  2.1.280. On 2.1.284 a subscriber lists Fable as `claude-fable-5-1` and seven older rows besides (TF 5.6, recorded 2026-09-30), which this
-  default does not carry yet, since many tests pin it. `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. the e2e harness's Team
+  2.1.280. 2.1.292 lists Fable as `fable` signed out, and on 2.1.284 a subscriber listed it as `claude-fable-5-1` and seven older rows
+  besides (TF 5.6, recorded 2026-09-30), which this default does not carry yet, since many tests pin it. `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. the e2e harness's Team
   seat, the 12 rows a real one lists (`TEAM_MODELS`), or the integration tests' seat without Fable). **A session runs the resolved id**, as the CLI does: `--model` / `set_model` `sonnet` runs `claude-sonnet-5-5`, `opus[1m]` runs
   `claude-opus-5-5[1m]`, no model (or `default`) runs `claude-opus-5-5`, and `system/init.model`, `get_settings.applied.model` and the
   transcript's assistant records say so; a value no row resolves runs as given (`sonnet-5-5` is no alias). Each id has its own window and
@@ -8212,11 +8549,39 @@ unconditionally, which the real CLI does only with an env opt-in MuxCode does no
   `set_model`, `set_permission_mode`,
   `get_context_usage`, `rename_session` (writes `custom-title`), `list_models`, `mcp_status` → success; unknown subtype →
   `Unsupported control request subtype: <x>` and the process keeps running. `sessions/<pid>.json` is written at startup and removed on
-  exit/SIGTERM (143)/SIGINT; closing stdin while idle exits 0.
-  - A user message → `session_state_changed running`, `system/init` (session id = `--session-id`, a new uuid, or the resume/fork rules),
+  exit/SIGTERM (143)/SIGINT; closing stdin while idle exits 0 — **but while a synthetic background task runs it holds** until the task
+  ends or the SIGTERM, as 2.1.292 does (TF 5.4 Exit, 5.8; 2.1.284 holds for an agent or workflow, but ends a background shell after a 5 s
+  grace). Every scenario's tasks count, the `shells` scenario's researcher, nested agent, build and dev server included, and an undeclared
+  interrupt sweeps that scenario's agents with the researcher's build shell (the dev server, a main-thread command, is spared). Every
+  scenario's task frames carry `run_id`s and 2.1.292's order (the level before a `task_started`); the `bash` scenario's foreground command
+  ends its task with a `completed` notification before its tool result, or `killed` and `stopped` when interrupted.
+  - A user message → `system/init` (session id = `--session-id`, a new uuid, or the resume/fork rules),
     `rate_limit_event` (TF 4.2 units: fractions, epoch s), `stream_event` deltas with `--include-partial-messages`, one `assistant` frame per
-    block, optional `tool_use` + `can_use_tool` (scenario `permission`; auto-denied without `--permission-prompt-tool stdio`), `result`, `idle`.
+    block, optional `tool_use` + `can_use_tool` (scenario `permission`; auto-denied without `--permission-prompt-tool stdio`), `result`.
     The ok reply is `Echo: <prompt>`; a "codeword" question answers from the earliest user record in the loaded chain.
+    `session_state_changed` (`running` first, `idle` last) comes **only when the env opts in** (`CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS` or
+    `CLAUDE_CODE_SDK_READS_SESSION_STATE`, which adds `sdk_host_only: true`; TF 5.3), and its `idle` then waits for the last running
+    background task; MuxCode's env never sets either, so its tests see none (the smoke test opts in).
+  - **Capabilities, priorities and stopping** (TF 5.4, 5.8, as probed on 2.1.292): system/init `capabilities` is 2.1.292's list
+    (`interrupt_receipt_v1`, `interrupt_cancel_queued_v1`, `interrupt_send_now_v1`, `msg_lifecycle_v1`, `sdk_mcp_tools_list_changed`,
+    `sdk_mcp_manifests`, `mcp_read_resource_v1`, `mcp_tool_ui_meta_v1`, `ui_surface_v1`) and the initialize answer's is
+    `['ui_surface_v1']`; `FAKE_CLAUDE_NO_SEND_NOW=1` stands for an older CLI (no `interrupt_send_now_v1`, and "now" never moves a tool).
+    User frames queue by `priority` (now < next, the default < later; FIFO within one); a frame with a uuid gets `command_lifecycle`
+    `queued` / `started` / `completed`, or `cancelled` when an interrupt or a "now" ended its turn. A `now` frame while a turn runs ends
+    it: from a person (origin human, no slash command) a running `bash`-scenario command moves to the background (`task_updated
+    is_backgrounded`, the "moved to the background" tool result with `backgroundedToDeliverMessage`), a streaming reply is cut
+    (`aborted_streaming`) and a pending permission withdrawn (`control_cancel_request`, "Tool permission request aborted",
+    `aborted_tools`); otherwise a running command finishes first. Results carry `user_message_uuids` (the input's uuid), `origin`
+    `{kind:'human'}` for a person's input, and `queued_turn_count` (the person's messages still queued). An `interrupt` without
+    `initialize.perTaskStopAffordance` also sweeps every synthetic background agent and workflow (`agents`, `monitors`, `background`):
+    `task_updated {status:'killed'}`, a stopped `task_notification`, the level signal — at idle too; background commands are spared, and so
+    is everything with the flag or a `send_now` request.
+  - Scenarios `bash` (a foreground Bash, `FAKE_CLAUDE_BASH_MS`, default 4000, with `task_started is_backgrounded:false`; an interrupt kills
+    it, a person's `now` moves it, and as a background task it finishes later) and `background` (one background agent that finishes
+    `FAKE_CLAUDE_BG_MS`, default 1500, after the turn; with /permission/i in the prompt it first asks to write a file AFTER the result —
+    `can_use_tool` with `agent_id`, TF 5.4 — and finishes once answered). When a task of theirs finishes (not when it is stopped) the CLI
+    runs a **wake turn** by itself, as 2.1.292 does: `system/init`, "Noted: <summary>", and a result with origin
+    `{kind:'task-notification'}` and no `user_message_uuids` (none once stdin is closed).
   - Hooks (`.fake-hooks.json` / `FAKE_CLAUDE_HOOKS`, as 2.1.284 reports them, TF 5.3): a UserPromptSubmit `block` answers the prompt with
     `system/informational` (`warning`, `prevent_continuation`, "…blocked by hook:\n<reason>\n\nOriginal prompt: <prompt>") and its system
     record, no user record, and a `num_turns: 0` result carrying that text; its `systemMessage` sends a `notice` ("UserPromptSubmit says: …")
@@ -8225,7 +8590,11 @@ unconditionally, which the real CLI does only with an env opt-in MuxCode does no
     turn with `terminal_reason: 'stop_hook_prevented'` and names its stopReason only in a `hook_stopped_continuation` attachment.
   - Limit scenarios: `rate_limit_event` `rejected`, a synthetic `assistant` frame with `error:"rate_limit"` (no `quotaLimits` on the wire),
     `result {subtype:"success", is_error:true, api_error_status:429}`, and a JSONL record with `isApiErrorMessage`, `apiErrorStatus` and `quotaLimits`
-    (the Fable variant carries `errorDetails` instead).
+    (the Fable variant carries `errorDetails` instead, and 2.1.292's text: "You've reached your Fable limit. Switch to another model, or
+    manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.", TF 4.2).
+  - `auth_failed`: a signed-in profile's turn is a synthetic `assistant` frame with `error:"authentication_failed"` and 2.1.292's revoked
+    text in a session that is not interactive ("Failed to authenticate: OAuth token revoked. Please log in again or contact your
+    administrator."), then an `is_error` result with `api_error_status: 401`; a signed-out one says "Not logged in · Please run /login".
   - Transcripts are compact JSONL at `<config>/projects/<slug(realpath cwd)>/<sid>.jsonl`. `--resume <id>` searches only the active profile
     (slug dir, long-slug siblings, then a unique cross-project match); `--resume <abs path>` appends in place when the basename is `<sid>.jsonl`,
     otherwise writes `dirname/<sid>.jsonl`; `--fork-session` copies the chain into the **current** profile with `sessionId` and `cwd` rewritten.
@@ -11078,3 +11447,92 @@ as it was got CloudFront's block on /design and /board, and every launch with th
   and an installed-Chrome case in interactive.test.ts that reads the request header, `navigator.userAgent` and a worker's
   `navigator.userAgent` (none says Headless; each names the major) and `navigator.webdriver` (true). Removing the flag fails both files.
 
+
+### 9.68 The CLI pin moves to 2.1.292, and a message sent while agents work no longer stops them (2026-10-07)
+
+The owner found that sending a message while workflows or agents were working sometimes stopped them all, where the Claude Code terminal
+keeps them going. Measured on 2.1.284 and 2.1.292 against a mock Messages API (TF 5.4, 5.8): MuxCode never declared
+`perTaskStopAffordance` in `initialize`, so every `interrupt` it sent — ⌘↵ and the queue row's Send now ("interrupt and send"), but also
+Stop, Esc, the palette, the Session menu, the Inbox's Interrupt and computer control's Stop, at idle too — ran the CLI's background sweep,
+which kills every running background agent and workflow. The usual way in: a background agent's permission card that arrived after the
+turn's result left the session "running" with no turn, so ↵ only queued and the composer offered ⌘↵ and Stop. The same pass moves the pin
+to 2.1.292 and adopts what that window changed.
+
+- **The pinned CLI moves 2.1.284 → 2.1.292** (`@anthropic-ai/claude-agent-sdk` 0.3.284 → 0.3.292, exact; sha256 and size match the SDK's
+  manifest, `codesign --verify --strict` passes). §1. Nothing exported was removed or narrowed (TF 5.19, the type diff), and the four
+  limit-prefix arrays are byte-identical at runtime. technical-findings.md re-verifies each section offline on both binaries: TF 8.4 says
+  what ran, the header's table what held and what changed. Never pin 2.1.288–2.1.290: 2.1.291 fixed a quit regression there that could
+  lose a session's last messages.
+- **Stop stops the turn, never the background work** (§5.8, §5.21, TF 5.8). Every `initialize` declares `perTaskStopAffordance: true`
+  (verified on both versions, idle included; without it a Workflow is killed too, while a background Bash is spared either way).
+  `SessionManager.interrupt` does nothing with no turn running; Session › Interrupt is greyed then (`windows.setInterruptible`,
+  desktop-only, `never` for a phone), and the composer's Stop and Esc and the Inbox's Interrupt follow the phase (`canStop`), so nothing
+  offers a Stop while the process starts. Background work stops per task (the Agents view's Stop per agent and per workflow) or with the
+  header's new **Stop all** (backgrounded tasks only, one `stop_task` each; DESIGN §6.1). Computer control's emergency Stop also stops the
+  session's background agents and workflows (`stopBackgroundAgents`): they could otherwise take the Mac back.
+- **Send now** (§5.8, TF 5.4). ⌘↵, ⌃↵, the queue row's Send now and the phone's send-now write the message with `priority: "now"` and
+  `origin: { kind: "human" }` and no interrupt when the live CLI's `system/init` advertises `interrupt_send_now_v1` (2.1.292): the running
+  Bash, foreground agent or MCP call moves to the background and the message reaches Claude at once. An older CLI queues it and interrupts,
+  which now stops the turn only. A slash command is never sent now. ↵ keeps §5.8's design (`later` plus MuxCode's own queue). Everything the
+  owner typed carries origin human; MuxCode's own prompts (the continuation prompt, handoff summaries, the scheduled resume) never do.
+- **Turn bookkeeping** (§5.8). A result ends MuxCode's turn once its `user_message_uuids` name every prompt MuxCode wrote; a preempted
+  turn's `aborted_tools` / `aborted_streaming` result keeps the session running, and a result without the list ends the turn as before. A
+  turn the CLI starts by itself (a background task's wake turn) shows as running until its result and rings nothing. A card that comes
+  from a background agent — a `can_use_tool` with `agent_id` that arrives with no turn running, or a computer card whose call's
+  `claudecode/toolUseId` a backgrounded sub-agent made (TF 5.14) — shows without changing the phase and survives the turn's end, an
+  interrupt, a limit and a lost sign-in (`keptAsks`).
+- **Restarts wait for background work** (§5.8; DESIGN §4). Bypass, Claude in Chrome, the agent browser, the computer toggle, Settings
+  bypass-off and a spawn's needed restart are deferred while background work runs, with the existing pending affordances; the queue and
+  the "Claude finished" notification no longer wait on them. Turning bypass off in Settings drops a running bypass session to Ask at once
+  (`set_permission_mode`); only the restart that drops the launch flag waits, and a bypass `system/init` is never adopted while the opt-in
+  is off, so computer control's guard never flips back to bypass. A Stop, archive, removal or terminal hand-off cancels a pending or
+  in-flight restart. `/clear` refuses while background work runs (`CLEAR_BACKGROUND_MESSAGE`, now in `@shared/slashCommands` with the
+  other two). Stopping the process, an account switch, archive and remove still end background work, now said so.
+- **The CLI's permission flags are honoured** (§2 `PermissionRequest`, §5.8, §5.19, TF 5.5; DESIGN §6.1, §6.8, §6.14, §6.17; REMOTE
+  §3.3–3.4). On `suppress_always_allow_rule` main keeps none of the request's suggestions (the CLI emits them unfiltered and strips only
+  whole-tool allow rules itself) and refuses any `updatedPermissions` with "Claude Code asks about this every time, so it can only be allowed
+  once.", the mock too; an ExitPlanMode approval's two session-scoped setMode answers still pass, and the agent browser offers no site
+  approval. On `default_to_no` Deny comes first and is the default, nothing approves with one key on the Mac or in the Inbox, and the phone
+  holds to allow. 2.1.292 also sets the suppress flag for connector tools an organisation requires approval for. Phones built before this
+  lose Always allow through main but can still allow a `default_to_no` request with one tap.
+- **The background list holds across turns and runs** (§5.8 background reducer, TF 5.8). `system/init` comes at every turn, so it no
+  longer ends running tasks ("Ended (process exited)"); a fresh state on each spawn is the only reset. A resumed agent's new run
+  (`run_id`, with a 2.1.284 fallback) shows as running again, frames of older runs are dropped, and elapsed time counts per run. New task
+  fields: `parentTaskId` ("Started by" in the monitor's details, "from <agent>" in the List), `effort` (where the sub-agent's model is
+  shown, only when asked for), `stopReason`. A detached WebFetch/WebSearch and a command moved to the background read "Moved to background"
+  on their tool card (DESIGN §6.1).
+- **A background shell's output** (`conversations.taskOutput`, §4, §5.8; `get_task_output`, TF 5.8). A chat session's List shell row
+  expands in place to the last 8 KiB of the shell's output, read once a second only while expanded, visible and live, plus one final read;
+  a failed final read says so. `never` for a phone. With `windows.setInterruptible`, 162 IPC channels.
+- **The background time limit is visible** (§5.2, TF 5.8). Since 2.1.288 an Agent SDK session's background commands stop at their timeout
+  (30 min by default, 2 h at most); terminals have none. Short of misnaming the client there is no supported way out, so MuxCode leaves the
+  `BASH_*` knobs alone and says why a dev server stopped: "Stopped at its background time limit" on the List row and the phone's tile.
+  Reload reads `<summary>` and ISO timestamps.
+- **A crashed MuxCode's CLIs are stopped at the next start** (§0 rule 6, §5.4, TF 5.4 Exit). On 2.1.292 a CLI whose host died keeps
+  running while a background shell's deadline is ahead: it holds the session ("open in another Claude Code process") and makes one more
+  model call at the deadline. `claude/cliRegistry.ts` records every chat CLI (pid, start time, binary) in `<userData>/cli-processes.json`;
+  at startup, before any session starts, each previous-run entry that still matches gets SIGTERM, never SIGKILL (tool commands lead their
+  own process groups and only the CLI's handler stops them), and the holder refusal retries once after reaping its own leftover. Nothing
+  unrecorded or mismatched is signalled, and the single-instance lock keeps two instances off one registry.
+- **In-app MCP servers** (§5.19, TF 5.14): no protocol change; sdk-control negotiates only the 2025-era versions, and 2026-07-28 is
+  deliberately absent. Manifests come from `McpServerSession.manifest()` at `MCP_MANIFEST_PROTOCOL_VERSION` (`'2025-11-25'`, the only
+  version 2.1.292 parks), and main warns when one is not parked or not replayed. `provider_not_allowed` is the 17th startup failure reason
+  (§5.3).
+- **The fake CLI follows 2.1.292** (§7): the version, the capability lists, priority and origin, aborted results with
+  `user_message_uuids` and `queued_turn_count`, the sweep without the flag, the stdin-close hold, `run_id` and the completion order,
+  `get_task_output`, `sdk_mcp_manifests_parked`, the permission flags, and the new `bash`, `background` and `shells` scenarios (wake turns,
+  a background agent's ask after the result, a time-limit stop).
+- **Tests that fail without these rules** include integration/sessions/sendNow.test.ts, the crash registry's unit and integration files,
+  the permission-flag cases in sessionManager.test.ts and remote.test.ts, background.test.ts's per-turn init and run cases, the taskOutput
+  cases, the agentsStopAll, interruptible and sessionBar renderer tests, and the fake's smoke cases; journeys 03 and 18 gain default_to_no
+  cases.
+- **Verification** (2026-10-07): typecheck clean; desktop 5,309 of 5,309, mobile 437 of 437, protocol 283 of 283; the fake's smoke 35 of
+  35; `check:privacy` clean; E2E 167 of 167 — one full run passed whole before the cross-cutting review's fixes, and after them journey
+  20's 12c missed its 500 ms layout bound once and stopped the seven cases after it, and the journey then passed 22 of 22 on its own.
+  integration/browser/interactive.test.ts's installed-Chrome "a cast restarted…" case flakes on the untouched base commit as well (2 of 3
+  there). Not run: `npm run test:live` (the owner's: a subscriber's Fable row, `get_usage` on real profiles, a real cross-account fork) and
+  a packaged build's embedded-binary check.
+- **Left for the owner**: `alwaysLoad`/`searchHint` on MuxCode's tools (tool search defers all of them); acting on
+  `requires_user_interaction` for non-question cards; an account state for a revoked sign-in; a Bash-card background state, a deadline
+  estimate and a restart affordance for time-limited commands (samples first); per-task Stop on the phone; computer control's card copy
+  for its Stop.

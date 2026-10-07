@@ -628,3 +628,44 @@ describe('stateCountItems (the header bar and the Office strip)', () => {
     expect(stateCountItems(countStates([]))).toEqual([]);
   });
 });
+
+describe('2.1.292 facts on standalone agents: effort, the parent, runs, a stop reason (TF 5.8)', () => {
+  const parent = task({ id: 'ag-parent', title: 'Survey the berths', startedAt: NOW - 5 * MIN, effort: 'high' });
+  const child = task({ id: 'ag-child', title: 'Check the fees', startedAt: NOW - 4 * MIN, parentTaskId: 'ag-parent', spawnDepth: 2 });
+  const orphan = task({ id: 'ag-orphan', title: 'Orphan', startedAt: NOW - 3 * MIN, parentTaskId: 'ag-gone' });
+
+  it('carries the asked effort, and none when none was asked', () => {
+    const s = scopeOf([parent, child]);
+    expect(s.byKey['ag-parent']!.effort).toBe('high');
+    expect(s.byKey['ag-child']!.effort).toBeUndefined();
+  });
+
+  it('links a parent that is in the view, and treats an id it cannot find as no parent', () => {
+    const s = scopeOf([parent, child, orphan]);
+    expect(s.byKey['ag-child']).toMatchObject({ parentKey: 'ag-parent', parentName: 'Survey the berths' });
+    expect(s.byKey['ag-orphan']!.parentKey).toBeUndefined();
+    expect(s.byKey['ag-orphan']!.parentName).toBeUndefined();
+    expect(s.byKey['ag-parent']!.parentKey).toBeUndefined();
+    // A parent's new name repaints a memoised child card.
+    const renamed = scopeOf([{ ...parent, title: 'Survey every berth' }, child]);
+    expect(renamed.byKey['ag-child']!.rev).not.toBe(s.byKey['ag-child']!.rev);
+  });
+
+  it('a resumed agent keeps its colour and place, and its elapsed is the run\'s', () => {
+    const before = scopeOf([parent, child]);
+    const resumed = { ...parent, status: 'running' as const, runs: 2, runStartedAt: NOW - 30_000, usage: undefined };
+    const after = scopeOf([resumed, child]);
+    expect(after.nodes.map((n) => n.key)).toEqual(before.nodes.map((n) => n.key));
+    expect(after.byKey['ag-parent']!.color).toBe(before.byKey['ag-parent']!.color);
+    expect(after.byKey['ag-parent']!.runs).toBe(2);
+    expect(after.byKey['ag-parent']!.counters.elapsedMs).toBe(30_000);
+    expect(after.byKey['ag-parent']!.timing.startedAt).toBe(NOW - 5 * MIN);
+  });
+
+  it('a stopped agent\'s screen says why when the CLI said, and only a stopped one', () => {
+    const stopped = task({ id: 'ag-stop', status: 'stopped', stopReason: 'worker_restart', startedAt: NOW - MIN, endedAt: NOW });
+    expect(scopeOf([stopped]).byKey['ag-stop']!.screen).toEqual({ kind: 'halted', state: 'stopped', last: undefined, stopReason: 'worker_restart' });
+    const plain = task({ id: 'ag-stop', status: 'stopped', startedAt: NOW - MIN, endedAt: NOW });
+    expect(scopeOf([plain]).byKey['ag-stop']!.screen).toEqual({ kind: 'halted', state: 'stopped', last: undefined });
+  });
+});

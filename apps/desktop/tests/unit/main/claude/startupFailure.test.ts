@@ -1,5 +1,6 @@
 // Start-up failures in plain words (src/main/claude/startupFailure.ts; TF 5.15). The `errors[]` texts are the ones CLI 2.1.284 wrote in
-// a lab (a scratch profile; the proxy and the folder are placeholders), or the kill switch's text read from the binary.
+// a lab (a scratch profile; the proxy and the folder are placeholders), or the kill switch's and provider_not_allowed's (2.1.292) texts
+// read from the binary.
 import { describe, expect, it } from 'vitest';
 import { startupFailureMessage, startupFailureOf } from '../../../../src/main/claude/startupFailure';
 
@@ -8,7 +9,8 @@ const zeroed = (reason: string | null, errors: unknown[]) => ({
   startup_failure_reason: reason, result_index: 0, uuid: '00000000-0000-4000-8000-000000000001',
 });
 const PROXY = 'Invalid proxy URL in HTTPS_PROXY: "http://alex:fakeProxyPass1@bad host:8080" cannot be parsed as a URL.\nProxy settings must be a complete URL including the scheme, e.g. "http://proxy.example.com:8080".\nFix or unset HTTPS_PROXY and restart Claude Code.';
-const KILL_SWITCH = 'It looks like your version of Claude Code (2.1.284) needs an update.\nA newer version (2.1.290 or higher) is required to continue.\n\nTo update, please run:\n    claude update\n\nThis will ensure you have access to the latest features and improvements.';
+const KILL_SWITCH = 'It looks like your version of Claude Code (2.1.292) needs an update.\nA newer version (2.1.300 or higher) is required to continue.\n\nTo update, please run:\n    claude update\n\nThis will ensure you have access to the latest features and improvements.';
+const PROVIDER = "Your organization's managed settings allow Claude Code to use: Amazon Bedrock.\nThis session would go to the Anthropic API directly (a claude.ai or Console sign-in, or an Anthropic API key).\n\nTo continue: configure an allowed provider — Amazon Bedrock: set CLAUDE_CODE_USE_BEDROCK=1 with AWS credentials (https://code.claude.com/docs/en/amazon-bedrock) — then run claude again, or ask your administrator.\nAdmins: add \"anthropic\" to allowedProviders to permit it.";
 
 describe('startupFailureOf', () => {
   it('reads the reason and errors of the zeroed result a failed start writes', () => {
@@ -27,7 +29,7 @@ describe('startupFailureOf', () => {
 describe('startupFailureMessage', () => {
   it("the kill switch: MuxCode's own Claude Code is too old, with both versions, and no `claude update`", () => {
     const text = startupFailureMessage({ reason: 'cli_version_too_old', errors: [KILL_SWITCH] });
-    expect(text).toBe("MuxCode's built-in Claude Code (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update MuxCode to start sessions again.");
+    expect(text).toBe("MuxCode's built-in Claude Code (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.");
     expect(startupFailureMessage({ reason: 'cli_version_too_old', errors: [] }))
       .toBe("MuxCode's built-in Claude Code is too old: Anthropic now requires a newer version. Update MuxCode to start sessions again.");
   });
@@ -36,13 +38,13 @@ describe('startupFailureMessage', () => {
     const f = { reason: 'cli_version_too_old', errors: [KILL_SWITCH] };
     const env = { HOME: '/Users/alex' };
     expect(startupFailureMessage(f, env, { source: 'bundled', path: '/Applications/MuxCode.app/Contents/Resources/claude' }))
-      .toBe("MuxCode's built-in Claude Code (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update MuxCode to start sessions again.");
+      .toBe("MuxCode's built-in Claude Code (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.");
     expect(startupFailureMessage(f, env, { source: 'system', path: '/Users/alex/.local/bin/claude' }))
-      .toBe('The Claude Code at ~/.local/bin/claude (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.');
+      .toBe('The Claude Code at ~/.local/bin/claude (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.');
     expect(startupFailureMessage(f, env, { source: 'custom', path: '/opt/homebrew/bin/claude' }))
-      .toBe('The Claude Code at /opt/homebrew/bin/claude (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.');
+      .toBe('The Claude Code at /opt/homebrew/bin/claude (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.');
     expect(startupFailureMessage(f, env, { source: 'env', path: '/Users/alex/bin/claude-canary' }))
-      .toBe("The Claude Code in MUXCODE_CLAUDE_BIN (~/bin/claude-canary) (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update it, or unset MUXCODE_CLAUDE_BIN to use MuxCode's built-in one.");
+      .toBe("The Claude Code in MUXCODE_CLAUDE_BIN (~/bin/claude-canary) (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update it, or unset MUXCODE_CLAUDE_BIN to use MuxCode's built-in one.");
     // Only a path under HOME is shortened, and a home of "/" shortens nothing.
     expect(startupFailureMessage({ reason: 'cli_version_too_old', errors: [] }, { HOME: '/' }, { source: 'system', path: '/usr/local/bin/claude' }))
       .toBe('The Claude Code at /usr/local/bin/claude is too old: Anthropic now requires a newer version. Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.');
@@ -69,10 +71,13 @@ describe('startupFailureMessage', () => {
   });
 
   it("names the organisation's policy for the policy group, with the CLI's first line, redacted", () => {
-    for (const reason of ['org_pin_api_key_conflict', 'org_verify_failed', 'org_pin_mismatch', 'managed_settings_invalid',
+    for (const reason of ['org_pin_api_key_conflict', 'provider_not_allowed', 'org_verify_failed', 'org_pin_mismatch', 'managed_settings_invalid',
       'remote_settings_required_unavailable', 'gateway_signin_required', 'gateway_access_denied']) {
       expect(startupFailureMessage({ reason, errors: [] })).toBe("Your organisation's settings for this account stopped Claude Code from starting.");
     }
+    // provider_not_allowed (2.1.292): the first line names the providers the managed settings allow.
+    expect(startupFailureMessage({ reason: 'provider_not_allowed', errors: [PROVIDER] })).toBe(
+      "Your organisation's settings for this account stopped Claude Code from starting. Claude Code said: Your organization's managed settings allow Claude Code to use: Amazon Bedrock.");
     expect(startupFailureMessage({ reason: 'gateway_access_denied', errors: ['Gateway refused token=fakeGatewayValue9\nsecond line'] }))
       .toBe("Your organisation's settings for this account stopped Claude Code from starting. Claude Code said: Gateway refused token=[redacted]");
   });

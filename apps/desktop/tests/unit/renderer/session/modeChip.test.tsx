@@ -72,7 +72,7 @@ describe('ModeChip pending affordance (B3/B4: a queued permission-mode change is
     expect(chip.getAttribute('data-mode')).toBe('bypassPermissions');   // the optimistic label is kept (additive)
     expect(chip.textContent).toContain('Bypass');
     expect(chip.getAttribute('data-pending')).toBe('true');
-    expect(chip.getAttribute('title')).toBe('Starts when the current task finishes.');
+    expect(chip.getAttribute('title')).toBe('Starts when the current task or background work finishes.');
     expect(screen.getByTestId('mode-chip-pending')).toBeTruthy();
   });
 

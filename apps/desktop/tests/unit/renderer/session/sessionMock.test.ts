@@ -1,8 +1,10 @@
 // Session mock (renderer-session slice of mockMux): the design transcript details, scripted streaming turns, permission requests,
-// interrupts and auto-titles. Placeholder data only.
+// interrupts, send now and /clear as main does them (CLI 2.1.292), and auto-titles. Placeholder data only.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import type { MuxEvent } from '@shared/ipc';
+import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE } from '@shared/permissions';
+import { CLEAR_BACKGROUND_MESSAGE, CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE } from '@shared/slashCommands';
 import { buildTranscript } from '../../../../src/renderer/src/components/session/chat/blocks';
 import { createMockMux } from '../../../../src/renderer/src/mock/mockMux';
 
@@ -78,6 +80,24 @@ describe('session mock', () => {
     expect((await mux.conversations.open('conv-token-sweep')).live).toMatchObject({ phase: 'idle', pendingPermissions: [] });
   });
 
+  it('asks to clean the build the way the CLI marks it (TF 5.5), and refuses a lasting answer with main\'s own sentence', async () => {
+    const mux = createMockMux();
+    await mux.conversations.send('conv-token-sweep', 'Clean the build output');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const request = (await mux.conversations.open('conv-token-sweep')).live.pendingPermissions[0]!;
+    expect(request).toMatchObject({ toolName: 'Bash', input: { command: 'rm -rf dist' }, suppressAlwaysAllowRule: true, defaultToNo: true });
+    expect(request.suggestions).toBeUndefined();
+    const setMode = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
+    await expect(mux.conversations.respondPermission('conv-token-sweep', request.requestId, { behavior: 'allow', updatedPermissions: [setMode] }))
+      .rejects.toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    expect((await mux.conversations.open('conv-token-sweep')).live.pendingPermissions.map((p) => p.requestId)).toEqual([request.requestId]);
+    await mux.conversations.respondPermission('conv-token-sweep', request.requestId, { behavior: 'allow' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const opened = await mux.conversations.open('conv-token-sweep');
+    expect(opened.live).toMatchObject({ phase: 'idle', pendingPermissions: [] });
+    expect(opened.items.filter((i) => i.kind === 'assistant_text').at(-1)).toMatchObject({ text: 'Removed the build output.' });
+  });
+
   it('marks a denied call and answers without running it', async () => {
     const mux = createMockMux();
     await mux.conversations.send('conv-token-sweep', 'npm run lint please');
@@ -128,6 +148,54 @@ describe('session mock', () => {
     expect(await queuedTexts(held)).toBeUndefined();
     expect((await userTexts(held)).slice(-2)).toEqual(['Then deploy to staging', 'Now carry on']);
     await vi.advanceTimersByTimeAsync(20_000);
+  });
+
+  it('send now while a turn runs plays 2.1.292, the mock\'s CLI: nothing interrupted, the running tool moved to the background, the message answered at once, the queue after it', async () => {
+    const mux = createMockMux();
+    const id = 'conv-token-sweep';
+    await mux.conversations.send(id, 'Tighten the header spacing');
+    let running: ChatItem | undefined;
+    for (let i = 0; i < 200 && !running; i++) {
+      await vi.advanceTimersByTimeAsync(25);
+      running = (await mux.conversations.open(id)).items.find((x) => x.kind === 'tool_use' && x.status === 'running');
+    }
+    expect(running).toBeDefined();
+    await mux.conversations.send(id, 'Then update the README');
+    await mux.conversations.send(id, 'Use the shared spacing scale instead', { interrupt: true });
+    let opened = await mux.conversations.open(id);
+    expect(opened.live.queuedMessages?.map((m) => [m.text, m.interrupt === true])).toEqual([['Then update the README', false]]);
+    expect(opened.items.find((x) => x.id === running!.id)).toMatchObject({ status: 'done', result: { isError: false, movedToBackground: true } });
+    expect(opened.items.at(-1)).toMatchObject({ kind: 'user', text: 'Use the shared spacing scale instead' });
+    expect(opened.live.phase).toBe('running');
+    await vi.advanceTimersByTimeAsync(30_000);
+    opened = await mux.conversations.open(id);
+    expect(opened.items.some((x) => x.kind === 'system_note' && x.text === 'Interrupted by user')).toBe(false);
+    expect(opened.items.flatMap((x) => (x.kind === 'user' ? [x.text] : [])).slice(-2)).toEqual(['Use the shared spacing scale instead', 'Then update the README']);
+    expect(opened.live.phase).toBe('idle');
+  });
+
+  it('an interrupt with no turn running does nothing, as main: the phase and the cards stay', async () => {
+    const mux = createMockMux();
+    const before = await mux.conversations.open('conv-carer-home');
+    expect(before.live.phase).toBe('limited');
+    await mux.conversations.interrupt('conv-carer-home');
+    const after = await mux.conversations.open('conv-carer-home');
+    expect(after.live.phase).toBe('limited');
+    expect(after.items.at(-1)).toEqual(before.items.at(-1));
+  });
+
+  it("refuses /clear as main does — a turn, background work, queued messages — in main's own sentences (@shared/slashCommands)", async () => {
+    const mux = createMockMux();
+    // The main conversation's dev server, agents and workflow run (backgroundMock).
+    await expect(mux.conversations.clearContext('conv-carer-home')).rejects.toThrow(CLEAR_BACKGROUND_MESSAGE);
+    const id = 'conv-token-sweep';
+    await mux.conversations.send(id, 'Tighten the header spacing');
+    await expect(mux.conversations.clearContext(id)).rejects.toThrow(CLEAR_BUSY_MESSAGE);
+    await mux.conversations.send(id, 'Then deploy to staging');
+    await mux.conversations.interrupt(id, { holdQueue: true });
+    await expect(mux.conversations.clearContext(id)).rejects.toThrow(CLEAR_QUEUED_MESSAGE);
+    await mux.conversations.dequeue(id);
+    await expect(mux.conversations.clearContext(id)).resolves.toBeUndefined();
   });
 
   it('refuses to send on a limited or disconnected session account', async () => {

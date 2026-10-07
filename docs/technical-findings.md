@@ -5,17 +5,27 @@
 This is the implementation reference for a macOS app that manages several Claude subscription accounts for Claude Code and can continue a coding session on another account when one account hits its 5-hour or weekly limit.
 
 - **Date:** 2026-09-16, with a re-verification pass against CLI 2.1.280 on 2026-09-22, an offline one against CLI 2.1.284 on 2026-09-29,
-  and the real-account checks on 2.1.284 on 2026-09-30 (see "Which CLI a fact was verified against" below).
+  the real-account checks on 2.1.284 on 2026-09-30, and an offline pass against CLI 2.1.292 on 2026-10-07 (see "Which CLI a fact was
+  verified against" below).
 - **Targets:**
-  - claude CLI **2.1.284**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
-    `50a14c2f50f56668380fdda490167f1d3630d5cc18fb8aed3073c2c7ea7314fe`, 226,563,088 bytes. The SDK's `manifest.json` agrees (`version`
-    2.1.284, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-09-28T02:36:51Z, `commit`
-    2b8ce618c24de26410e4bdfc4e1d592accd61f61), the `get_binary_version` control request answers `{version:"2.1.284",
-    buildTime:"2026-09-28T02:26:10Z"}`, and `codesign --verify --strict` passes (Developer ID Application: Anthropic PBC, identifier
-    `com.anthropic.claude-code`, hardened runtime). [E]
-  - `@anthropic-ai/claude-agent-sdk` **0.3.284**: ships that same binary byte for byte. It is the first release whose CLI knows Sonnet 5.5
-    (`claude-sonnet-5-5`, which the `sonnet` alias now resolves to; §5.6). 0.3.280 and 0.3.283 do not.
-  - **The previous pin:** claude CLI **2.1.280** (sha256 `387a5c5dcdbb815085edf0baf79591f9d8894efe922bceaf3d75b1b08055229d`, 217,254,576
+  - claude CLI **2.1.292**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+    `97a01e5bc74a199e67189435d0331ea3a24eac2e07db4b76d9148c5b0386138f`, 235,017,328 bytes. The SDK's `manifest.json` agrees (`version`
+    2.1.292, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-06T05:43:35Z, `commit`
+    37832d0b7cad7b40bac7c82dff58629313913edf, `manifestSignatureEnforcement` `"flag"`), the `get_binary_version` control request answers
+    `{version:"2.1.292", buildTime:"2026-10-06T05:25:12Z"}`, `--version` prints `2.1.292 (Claude Code)` under a scratch `HOME` and
+    `CLAUDE_CONFIG_DIR`, and `codesign --verify --strict` passes (Developer ID Application: Anthropic PBC (Q6L2SF6YDW), identifier
+    `com.anthropic.claude-code`, hardened runtime, timestamp 2026-10-06). [E]
+  - `@anthropic-ai/claude-agent-sdk` **0.3.292**: ships that same binary byte for byte. Its `package.json` changes only the eight
+    optional platform packages' versions: the peers (`@anthropic-ai/sdk >=0.93.0`, `@modelcontextprotocol/sdk ^1.29.0`, `zod ^4.0.0`) and
+    `engines` (node >=18) are unchanged, and only the `core-*.mjs` chunk names differ in the file list (§5.19).
+  - **Never pin 2.1.288 to 2.1.290.** 2.1.291's changelog fixes "a regression in 2.1.288 where the last messages of a session could be lost
+    when quitting" [D]. MuxCode ends every process it stops (stdin closed, then SIGTERM; §5.4), so on those three a session could lose its
+    last messages at every Stop, account switch or quit [I]. 2.1.291 and 2.1.292 carry the fix.
+  - **The previous pin:** claude CLI **2.1.284** (sha256 `50a14c2f50f56668380fdda490167f1d3630d5cc18fb8aed3073c2c7ea7314fe`, 226,563,088
+    bytes, `buildDate` 2026-09-28T02:36:51Z, `commit` 2b8ce618c24de26410e4bdfc4e1d592accd61f61, `get_binary_version` buildTime
+    2026-09-28T02:26:10Z, the same `codesign` result) with `@anthropic-ai/claude-agent-sdk` **0.3.284**, the first release whose CLI knows
+    Sonnet 5.5 (`claude-sonnet-5-5`, which the `sonnet` alias resolves to; §5.6). [E]
+  - **The pin before that:** claude CLI **2.1.280** (sha256 `387a5c5dcdbb815085edf0baf79591f9d8894efe922bceaf3d75b1b08055229d`, 217,254,576
     bytes, `buildDate` 2026-09-21T20:55:27Z, `commit` 80abbfe7d7232280011ff01a21ae3338f4c6e372, `get_binary_version` buildTime
     2026-09-21T20:40:17Z) with `@anthropic-ai/claude-agent-sdk` **0.3.280**. [R]
   - **The pin most of this document was written against:** claude CLI **2.1.273** (native binary
@@ -29,7 +39,7 @@ This is the implementation reference for a macOS app that manages several Claude
   with the effort coupling). **Not re-verified on 2.1.280:** §4.2's limited terminal `result` (`is_error:true, api_error_status:429`) — no
   account hit a limit during the run — the fake-`security` keychain argv matrix and the `auth login` surface (§8.4 items 1–2), and
   `can_use_tool.mcp_server`, which is read from the type declaration rather than from a live MCP tool call.
-- **Re-verified against the pinned 2.1.284 on 2026-09-29, offline** [E][S]: reads of the binary and the SDK's type declarations, and lab
+- **Re-verified against 2.1.284 (then the pin) on 2026-09-29, offline** [E][S]: reads of the binary and the SDK's type declarations, and lab
   probes that ran 2.1.280 and 2.1.284 side by side with a scratch `HOME` and `CLAUDE_CONFIG_DIR`, `USER` set, a fake `security` (and `open`,
   `osascript`) first on `PATH` — every keychain call hit the fake — no credentials (made-up ones only for local `auth status` runs, deleted
   afterwards) and no model call. **Real-account behaviour was not run in this pass.** `npm run test:live` covers part of it — the lineup a
@@ -59,7 +69,7 @@ This is the implementation reference for a macOS app that manages several Claude
   | §5.14 SDK MCP servers | **Held** [E], the 2,048-character cap included; the SDK (not the CLI) now sends manifests itself |
   | §5.15 SDK 0.3.280 diff | Startup-failure enum **held** [S]; the gate is stricter than it reads (§5.15). 0.3.284's own diff: **§5.18** |
   | §5.17 computer control | The CLI-dependent paragraph (the MCP image limits) **re-read** [S] and **held**; the rest is CLI-independent and was not re-run |
-- **Real accounts on the pinned 2.1.284, 2026-09-30** [R]: `tests/live/realSetup.test.ts`, the real-account file of `npm run test:live`
+- **Real accounts on 2.1.284 (then the pin), 2026-09-30** [R]: `tests/live/realSetup.test.ts`, the real-account file of `npm run test:live`
   (run on its own under `MUXCODE_LIVE=1`, since the headful browser test then ran under that switch too), passed its 6 haiku cases on
   two accounts in two organisations, a personal Max account and a Team seat: the scan, both probes and `get_usage`, a new session, a
   full-history fork across the organisations, a summary handoff back and the cleanup. Its seventh, case f — the Sonnet 5.5 case that
@@ -70,6 +80,37 @@ This is the implementation reference for a macOS app that manages several Claude
   `ok`, and its `result` frame's `modelUsage` named `claude-sonnet-5-5` (its `system/init` model and the full `modelUsage` key list were
   not kept). Still not exercised: the limited path (§4.2); and case f — a Sonnet 5.5 turn, then its full-history fork onto the other
   organisation, recording what that switch does to Sonnet 5.5's thinking (summary item 5, §3.4) — has not run.
+- **Re-verified against the pinned 2.1.292 on 2026-10-07, offline** [E][S]: reads of the binary, the SDK's type declarations (§5.19) and
+  its changelog [D], and lab probes that ran 2.1.284 and 2.1.292 side by side under `env -i` with a scratch `HOME`, `CLAUDE_CONFIG_DIR` and
+  `TMPDIR`, `USER` set, a fake `security` (and `open`, `osascript`) first on `PATH` — every keychain call hit the fake, which exits 44 —
+  no credentials, and for model turns only a dummy `ANTHROPIC_API_KEY` against a mock Messages API on 127.0.0.1. §8.4 items 1–7 ran
+  (§8.4 says how). **Real-account behaviour was not run in this pass**: `npm run test:live` is for the owner — the lineup a subscriber
+  sees (does it list Fable as `fable`, as 2.1.292 does signed out?), `get_usage` on real profiles and a real cross-account fork. No part
+  of it reaches the limited path (§4.2). Section by section:
+
+  | Section | On 2.1.292 |
+  |---|---|
+  | §1.1 state, §1.3 keychain rule | **Held** [E]: §8.4 item 1 identical on both binaries (the suffixes, the legacy item, `USER` unset and invalid). Logout clears the same caches [S] |
+  | §1.4 plaintext fallback | Not re-run |
+  | §1.5 credential precedence, env recipe | Recipe **held**: the new `CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS` is dropped by it like every `CLAUDE*` name, and so is `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, which since 2.1.290 also skips the start-up warm-up request [E] |
+  | §1.6 `auth status`, §1.8 login surface | **Held** [E]. **Changed** [D]: a Console sign-in's stored key is `authMethod: api_key` (2.1.286); `/login` no longer reports success when the credentials could not be saved (2.1.288, 2.1.290). A provider or organisation refusal prints its message without `Login failed:` [S] |
+  | §1.7 refresh locks | Not re-read. 2.1.285 fixes two sessions recovering a crashed process's lock at once [D] |
+  | §3.1–§3.3, §3.9 storage, slug, resume | **Held** [E], the slug of a path with spaces and non-ASCII characters included |
+  | §3.4–§3.5 cross-profile fork | **Held** [E], now with model turns from a mock API, across versions both ways (2.1.292 resumed a 2.1.284 transcript and the reverse) |
+  | §4.2 reactive signals | Schema, label map and prefix constants **held** [S]. **Changed**: the links in limit texts are `https://`, and a credits-only rejection names its model; a failing model call sends at most 14 requests. Limited path not exercised |
+  | §4.3 proactive signals | Signed-out `get_usage` shape **held** [E] |
+  | §5.1 binary | Pin updated (header); `testedWrapperVersions` re-read |
+  | §5.2 options | **Changed**: with no `--permission-mode` the CLI picks the starting mode itself; MuxCode always passes one |
+  | §5.3 frames | **Changed** [E]: `system/init` capabilities (nine), `result.first_request_input_tokens` and `safety_stops`, a cut stream closed by `message_stop {abandoned_blocks}` and `ping` events during the fallback |
+  | §5.4 streaming input, §5.5 permissions, §5.8 background work | **Changed**; those sections say how: priority `now` and closing stdin while a background shell runs (§5.4), `suppress_always_allow_rule` for connector tools an organisation gates (§5.5), the order of a task's last frames, `run_id`, `parent_task_id` and the background time limit (§5.8) |
+  | §5.6 wire protocol | **Changed** [E]: `initialize.capabilities`, `sdk_mcp_manifests_parked`, the `get_task_output` request, the `plugin-authoring` built-in, and Fable listed as `fable` signed out |
+  | §5.9 permission modes | Texts **held** [E]. **Added** [E][S]: plan mode restored on resume, and why an explicit `--permission-mode` wins |
+  | §5.10 ultracode | **Held** [E]: §8.4 item 7's 18 steps identical on both binaries |
+  | §5.11–§5.13 | Not re-read |
+  | §5.14 SDK MCP servers | **Held** [E]: both servers connect from their manifests, now reported `parked`. **Corrected** on both: a second `initialize` or an identical `mcp_set_servers` re-handshakes nothing. **Added**: the negotiation is legacy-only for sdk servers; stdio servers get `server/discover` |
+  | §5.15, §5.18 SDK diffs | Startup-failure enum: **17** values (`provider_not_allowed`). 0.3.292's own diff: **§5.19** |
+  | §5.16 transcripts | **Changed** [D]: WebFetch takes an `offset` and says how much was unread (2.1.290) |
+  | §5.17 computer control | Not re-run (CLI-independent but for the MCP image limits, unchanged in §5.14) |
 - **Inputs:** six investigations (auth isolation, session portability, limit detection, SDK protocol, prior art, reuse of an earlier menu-bar app). An adversarial verifier re-checked each one. Where a verifier refuted or narrowed a claim, this document uses the corrected version and marks it **Corrected**.
 - **Safety record of the research:**
   - No secrets were read or printed.
@@ -88,8 +129,8 @@ This is the implementation reference for a macOS app that manages several Claude
 | **[I]** | Inference. Not verified. |
 | **LB** | Load-bearing: the app design depends on this |
 
-Everything tagged [S] and most [E] items describe **undocumented internals of the pinned CLI** (2.1.273, or 2.1.280 / 2.1.284 where a section
-says so).
+Everything tagged [S] and most [E] items describe **undocumented internals of the pinned CLI** (2.1.273, or 2.1.280 / 2.1.284 / 2.1.292 where a
+section says so).
 A CLI update can change them. Section 8.4 lists the re-verification recipe.
 
 ---
@@ -227,6 +268,12 @@ NFD path is hashed as NFC; `USER` unset gives the account `unknown`, `USER=""` o
 the three functions below are byte-equivalent to 2.1.280's (renamed `wN`/`rE`/`NA`), every call still runs a bare `security` found on
 PATH, the CLI does not use `Bun.secrets`, and the constants hold: 2 s read timeout, the 4032-character `security -i` limit before the argv
 fallback, exit 44 = not found, the 30 s cache, a 1 s retry after a failure, and the 10 s startup prefetch of both items. [E][S]
+
+**Re-verified on 2.1.292 at the argv level** [E] (2026-10-07): the same matrix, `auth status` against a fake `security` that logs its argv and
+exits 44, run on 2.1.284 and 2.1.292 side by side with identical results: `CLAUDE_CONFIG_DIR=D` asks for `Claude Code-credentials-<sha8(D)>`
+and the legacy `Claude Code-<sha8(D)>`, `D/` hashes differently, `CLAUDE_SECURESTORAGE_CONFIG_DIR=""` and the variable unset give no
+suffix, `USER` unset gives the account `unknown` and `bad!user` gives `claude-code-user`; two `security` calls per run, each
+`find-generic-password -a <acct> -w -s <svc>`, all to the fake.
 
 ```js
 var ZQ = "-credentials";
@@ -388,7 +435,13 @@ Also scan each profile's `settings.json`. An `apiKeyHelper` key, or an `env` blo
 
 **Re-verified on 2.1.280** [R]: the scan reads both real profiles' status unchanged. **Re-verified on 2.1.284** [E] (2026-09-29, lab dirs):
 the fresh-dir JSON, exit 1 and empty stderr, the `--text` line, the side-effect files and the trailing slash kept in `configDirectory` are
-identical on both binaries, and a made-up token still gives `loggedIn:true`.
+identical on both binaries, and a made-up token still gives `loggedIn:true`. **Re-verified on 2.1.292** [E] (2026-10-07, a scratch
+`HOME` and `CLAUDE_CONFIG_DIR`, a fake `security` exiting 44): the fresh-dir JSON below, exit 1 and empty stderr, the `--text` line and the
+side-effect files (`.claude.json`, `.claude.json.lock`, `backups/`) are unchanged. **Changed in 2.1.286** [D]: a Console sign-in's stored API
+key now reports `authMethod: "api_key"`, where it said `claude.ai`. MuxCode's own sign-ins use `--claudeai`; a discovered profile signed in
+with `--console` now reads `api_key` here (not exercised).
+A revoked token still reads `loggedIn:true` here, since nothing is sent to the server; only a turn finds out (`error:"authentication_failed"`,
+§4.2, whose 2.1.292 texts tell "OAuth token revoked" from "OAuth session expired and could not be refreshed" [S]).
 
 - **Output format.** Stdout is JSON by default; `--text` gives human-readable output. Exit code is 0 when logged in, 1 when not. It takes about 0.15 s. [E]
 - **Locality.** It is a **local presence check only** and never contacts the server. A made-up token gives `loggedIn:true`, and so does merely having `ANTHROPIC_API_KEY` in the environment. [E][S] LB
@@ -439,7 +492,14 @@ listener only, both binaries): the three stdout lines and the manual URL, `BROWS
 `http://localhost:<port>/callback` redirect, `/callback` without a code (400, `Login failed: No authorization code received`, exit 1), a
 wrong state (400, exit 1), 404 on other paths, a paste without `#` (`Invalid code. …`, still running after stdin EOF; SIGTERM → 143), the
 OSC-8 wrap under `TERM_PROGRAM=iTerm.app` on a pipe, and the opener order `settings.browser` → `$BROWSER` → `open` on PATH. A successful
-login was not exercised.
+login was not exercised. **Re-verified on 2.1.292** [E] (2026-10-07, §8.4 item 2, the local listener only, outbound HTTPS pointed at a dead
+local proxy, no code pasted): the automatic URL (`claude.com/cai/oauth/authorize` with `state`, redirect `http://localhost:<port>/callback`),
+the three stdout lines, no OSC-8 on a plain pipe, and a wrong-state `GET /callback` (HTTP 400; stderr `Login failed: Invalid state
+parameter`; exit 1) match both binaries and `LoginRunner`'s patterns. Two storage fixes landed meanwhile [D]: since 2.1.288 `/login` no
+longer reports "Login successful" when the credentials could not be saved to secure storage, and since 2.1.290 the macOS `/login` no longer
+does when the keychain refused the new login and kept an old one. `auth login` keeps `Login successful.` after the save [S]. A refusal by
+a managed `allowedProviders` or organisation pin prints its own message on stderr without the `Login failed:` prefix, then exits 1 [S];
+MuxCode then reports "Sign-in exited with code 1" with that last stderr line (ARCHITECTURE §5.6).
 
 1. **Create the dir.** `mkdir -m 0700 /Users/<user>/.claude-<slug>`. Store the string verbatim.
 2. **Prepare the browser hook.** `BROWSER` is run as **one executable path, with no shell and no arguments**. A value with arguments fails silently: no browser opens, no error, and the URL is still printed. A per-attempt helper script (0700) could look like this:
@@ -688,6 +748,11 @@ Prefer not to depend on the slug at all [I]:
 - **Re-verified on 2.1.284** [E] (2026-09-29): the not-found stderr, exit 1 and result line (it now also carries
   `startup_failure_reason: null`, and is written without `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`, §5.15); resume by id from another cwd finds
   the single match and appends in place; `--session-id` with `--resume` and no `--fork-session` exits 1.
+- **Re-verified on 2.1.292** [E] (2026-10-07, with model turns from a mock API, both binaries): not-found is exit 1, the same stderr line
+  and the result `{subtype:"error_during_execution", is_error:true, num_turns:0, startup_failure_reason:null}`; the slug of a cwd with a
+  space and non-ASCII letters is the same on both. **Changed in 2.1.285** [D]: `--resume` of a session another process is running in the
+  background now opens that session instead of refusing (a prompt given with it becomes its next turn). Not exercised; MuxCode's one-writer
+  lock (§3.9) keeps it from resuming a session one of its own processes holds.
 
 ### 3.4 What happens on a cross-account resume or fork (verified behaviours)
 
@@ -697,6 +762,12 @@ Prefer not to depend on the slug at all [I]:
 2.1.280 a 2.1.284 one). `system/init.session_id` is the new uuid, `memory_paths.auto` lies under the target profile, all 20 source chain
 uuids are kept and the source is byte-identical afterwards. Two rows changed, marked below. 2.1.284's user records add a `turnPosition`
 field, which 2.1.280 reads without trouble; transcripts with real model turns written by 2.1.284 and read by an older CLI are untested.
+**Re-verified on 2.1.292** [E] (2026-10-07, lab profiles, model turns served by a mock Messages API on 127.0.0.1 with a dummy key): the
+cross-profile `--resume <abs path> --fork-session --session-id <uuid>` gives the new id in `system/init`, keeps every source uuid, puts
+`memory_paths.auto` under the target profile and leaves the source byte-identical; and a transcript with model turns written by 2.1.284
+resumes on 2.1.292 and the reverse (same session id, a successful turn). Changelog fixes since 2.1.284 [D], none exercised: a resume that
+lost every turn after a batch of parallel tool calls when the earlier process crashed (2.1.286), and a resume that dropped files a
+compaction had just restored, or did not save a turn's last response (2.1.288).
 
 | Behaviour | Detail | Tag |
 |---|---|---|
@@ -868,6 +939,22 @@ assistant `error` enum 13), and so are the label map, the usage-limit texts, `te
 `ORG_POLICY_LIMIT_PREFIXES` are identical to 0.3.280's in `sdk.d.ts` and byte-identical at runtime in `sdk.mjs`. One internal change:
 `rateLimitGraceActive` (below). The limited path is still unexercised.
 
+**On 2.1.292** [S] (2026-10-07): the `rate_limit_event` schema, the label map and SDK 0.3.292's `USAGE_LIMIT_ERROR_PREFIXES` are
+unchanged, and so is every limit text's opening (`You've hit your ${label}…`, the builder 2.1.284 calls `Wh` and 2.1.292 `Ck`). Two text
+changes, both in a text's tail or for a model other than Fable:
+- **The links are `https://`** ("so terminals and apps can make them clickable", the changelog [D]):
+  `https://claude.ai/settings/usage?from=cc_cli_limit_message`, and for a team or enterprise seat `https://claude.ai/admin-settings/usage`
+  (2.1.284 wrote both without a scheme). In a session that is not interactive the credits sentences end "…, or manage usage credits at
+  <link>, to continue." MuxCode never parses, strips or links them: the CLI's text is a limit card's tooltip and a phone row's plain text,
+  and classification goes by the prefix and the label (`classify.ts`, whose tests hold the https forms).
+- **A credits-only rejection names its model.** 2.1.284 wrote "You've reached your Fable limit." for every credits-only model; 2.1.292
+  writes it only for the Fable family and `${model} requires usage credits.` for any other — "Opus 5.5 requires usage credits. Switch to
+  another model, or manage usage credits at <link>, to continue." — which matches no SDK prefix, so MuxCode shows it as a plain error
+  unless a rejected `rate_limit_event` came before it in the turn (§4.5). The SDK's docs now cite `getUsageCreditsOnlyModelRejectionContent`
+  where they cited `getFableCreditsRequiredContent`.
+
+The limited path is still unexercised, and the subscriber no-retry rule below was not re-read on 2.1.292.
+
 **Stream `rate_limit_event`.** Real example, work profile, `allowed`. [R]
 ```json
 {"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1789566000,"rateLimitType":"five_hour",
@@ -947,14 +1034,15 @@ in the lab). MuxCode keys on `error`, which every such frame has (`classify.ts`,
 **Limit texts are not reliable for classification.** [E]
 - "You've hit your monthly spend limit …" appears with both `five_hour` (139) and `seven_day` (135).
 - "weekly limit" texts also appear with `out_of_credits`.
-- Seen variants: `You've hit your session limit · resets 3pm (UTC)`, `… your weekly limit resets Sep 14 at 9pm (…)`, `You've hit your weekly limit · resets Aug 10 at 9pm (…)`, `You've reached your Fable limit. Switch to another model, or manage usage credits at …`.
+- Seen variants: `You've hit your session limit · resets 3pm (UTC)`, `… your weekly limit resets Sep 14 at 9pm (…)`, `You've hit your weekly limit · resets Aug 10 at 9pm (…)`, `You've reached your Fable limit. Switch to another model, or manage usage credits at …`. On 2.1.292 the links in them read `https://claude.ai/…` [S].
 - The legacy formats `Claude AI usage limit reached|<epoch>` and `5-hour limit reached` exist nowhere.
 - Label map `o$`: `five_hour` → "session limit", `seven_day` → "weekly limit", `seven_day_opus` → "Opus limit", `seven_day_sonnet` → "Sonnet limit", `seven_day_overage_included` → "Fable limit", `overage` → "usage credit limit".
 
 **SDK prefix constants.** [S]
 - `USAGE_LIMIT_ERROR_PREFIXES`: `"You've hit your"`, `"You've reached your"`, `"You're out of usage credits"`, `"Your org is out of usage · add funds to continue"`, `"Your org is out of usage · contact your admin"`, `"Your seat type doesn't include usage credits"`, `"Your seat type doesn't include usage"`, `"Your usage allocation has been disabled by your admin"`, `"Your group's usage limit is set to $0"`, `"Fable 5 requires usage credits"`, `"You're out of extra usage"`, `"Your seat type doesn't include extra usage"`.
   - Caveat: "You've hit your" also matches team shared-budget denials.
-  - Caveat: the CLI builds `${model} requires usage credits.`, so other model names won't match.
+  - Caveat: the CLI builds `${model} requires usage credits.`, so other model names won't match. On 2.1.292 every credits-only model but
+    the Fable family gets that sentence (above), so it is no longer rare.
 - `USAGE_WARNING_PREFIXES`: `"You've used"`, `"You're close to"`.
 - `USAGE_TRANSITION_PREFIXES` has 6 entries.
 - `ORG_POLICY_LIMIT_PREFIXES`: `"This service is disabled for your org"`.
@@ -975,6 +1063,11 @@ in the lab). MuxCode keys on `error`, which every such frame has (`classify.ts`,
   - An `x-should-retry:false` header forces no retry.
   - Fast mode turns itself off and loops.
 - credits_required and spend-cap reasons never retry.
+- **One retry budget per model call** [D]. 2.1.285 stopped a request whose streaming kept failing from being retried up to 21 times: the
+  non-streaming fallback shares the request's budget. 2.1.286 made one limit cover a whole model call, so with the default settings a
+  failing call sends at most 14 requests. This shortens only the transient 429/529/5xx retries (`system/api_retry`), which MuxCode already
+  treats as transient (`classifyResultFrame`); the usage-limit 429 above is not retried at all [S, 2.1.284; not re-read on 2.1.292].
+  2.1.292's `CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS` (a longer backoff base for 529) is a `CLAUDE*` variable `buildChildEnv` drops.
 - Approaching-limit warnings are **not** written to JSONL. Flag-gated wrap-up hints (`usageLimitNote:"wrap_up"|"release"`) exist but are off by default.
 - **Behaviour of the process after a hit:**
   - `-p` single-prompt mode exits after the error result. Its exit code is untested.
@@ -1169,11 +1262,15 @@ UI text:
 
 ### 5.1 Integration surface and binary
 
-- **The integration surface is the stream-json control protocol.** `@anthropic-ai/claude-agent-sdk` (0.3.273, 0.3.280, and 0.3.284 as pinned now) is a wrapper around it (`ProcessTransport` + `Query`). [S][R]
+- **The integration surface is the stream-json control protocol.** `@anthropic-ai/claude-agent-sdk` (0.3.273, 0.3.280, 0.3.284, and 0.3.292 as pinned now) is a wrapper around it (`ProcessTransport` + `Query`). [S][R]
 - **The SDK ships the CLI as a native binary** in platform optionalDependencies (`@anthropic-ai/claude-agent-sdk-{darwin-arm64,darwin-x64,linux-*,win32-*}`). There is no `cli.js`.
   - `manifest.json` carries sha256 and size for all 8 binaries.
   - `sdkCompat.testedWrapperVersions` lists 0.3.233–0.3.272; 0.3.273 itself is not listed (read on 0.3.273; not re-read on 0.3.280). [E]
     On 0.3.284 it runs 0.3.245–0.3.282 with gaps; 0.3.283 and 0.3.284 are not listed. [E]
+    On 0.3.292 it is 26 entries, 0.3.251–0.3.285 with gaps, beside `harnessSchema: 1`; 0.3.286 to 0.3.292 are not listed. MuxCode's
+    wrapper is its own (`ClaudeProcess`), so the list says nothing about it. [E]
+  - The manifest also carries `manifestSignatureEnforcement: "flag"` and a `modsCommit` beside `commit` (0.3.284 and 0.3.292 alike).
+    MuxCode checks the binary's sha256 and size against it by hand at each pin move (§8.4 item 6), not at run time. [E]
 - **Resolution without `pathToClaudeCodeExecutable`:** `createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk-<platform>-<arch>/claude")`, which must also exist on disk. On failure it throws `Native CLI binary for <platform>-<arch> not found. Reinstall … without --omit=optional, or set options.pathToClaudeCodeExecutable.` [S][E]
 - **How the SDK launches a path:** a path not ending in `.js/.mjs/.ts/.tsx/.jsx` is spawned directly. `executableArgs` are still put in front of the CLI args. [E]
 - **The SDK spawns without `-p`.** Captured argv [R]:
@@ -1186,7 +1283,7 @@ UI text:
 |---|---|---|---|
 | `env` | **Replaces** the child env (no `PATH`/`HOME` unless you include them). Then adds `CLAUDE_CODE_ENTRYPOINT=sdk-ts` only if absent (an inherited `cli` stays), `CLAUDE_AGENT_SDK_VERSION`; deletes `NODE_OPTIONS`, `DEBUG` (`DEBUG="1"` if `DEBUG_CLAUDE_AGENT_SDK` truthy). With no `env` option it strips `CLAUDE_CODE_QUESTION_EXTENDED`/`_OPTIONAL_DESCRIPTIONS`. `query()` also sets `process.env.CLAUDE_AGENT_SDK_VERSION` **in the host**. 0.3.284 also adds `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` when absent (§5.3) [S]. | Build the full env (1.5) | [E] |
 | `systemPrompt` | Sent in `initialize`. **Unset → `systemPrompt:[""]` (empty; replaces Claude Code's prompt).** Preset → no `systemPrompt` key (+`appendSystemPrompt`, `excludeDynamicSections`, `systemPromptSnapshot`). String → `[string]`, and sets `omitGitStatus`. Persisted in `prompt_snapshot` and reused on resume. | Always `{type:'preset', preset:'claude_code'}` | [R][E] |
-| `permissionMode` | `--permission-mode` **always passed, default `default`** (except undocumented `resolvePermissionModeInCli`). A profile's `permissions.defaultMode` is likely ignored [I]. | Pass explicitly | [E] |
+| `permissionMode` | `--permission-mode` **always passed, default `default`** (except undocumented `resolvePermissionModeInCli`). A profile's `permissions.defaultMode` is likely ignored [I]. **0.3.292's docs**: when omitted, Claude Code picks the starting mode as it does for `claude -p` — the loaded settings' `permissions.defaultMode`, else `auto` where that is the default (`default` where auto mode is unavailable); since 2.1.285 `claude -p` on a third-party provider or with telemetry off starts in auto mode with no mode configured [D], and a 2.1.292 lab start without the flag went through `auto` [E]. An explicit flag always wins (§5.9) | Pass explicitly (MuxCode does on every session and terminal spawn) | [E][S] |
 | `canUseTool` | `--permission-prompt-tool stdio`; throws if `permissionPromptToolName` also set. Without it, "ask" decisions are denied (`system/permission_denied`, best-effort; `result.permission_denials`, authoritative). | Required for approval UI | [R] |
 | `settingSources` | Omitted → flag not passed → all sources load. `[]` isolates; `'project'` needed for CLAUDE.md. | Leave default so the account's profile config applies | [S] |
 | `resume` / `continue` / `forkSession` / `sessionId` / `resumeSessionAt` / `resumeDropsTurn` | `--resume=`, `--continue`, `--fork-session`, `--session-id=`, `--resume-session-at=`, `--resume-drops-turn=` | `sessionId` with resume requires `forkSession` | [E][S] |
@@ -1206,18 +1303,18 @@ UI text:
 
 ### 5.3 Message union and UI mapping
 
-`SDKMessage` (the same member set in 0.3.280 and 0.3.284; 0.3.284 only adds optional fields, §5.18) = `assistant | user | user(replay) | result | system(init) | stream_event | system/compact_boundary | system/status | system/api_retry | control progress | model_refusal_fallback | model_refusal_no_fallback | system/local_command_output | system/hook_started | hook_progress | hook_response | plugin_install | tool_progress | auth_status | system/task_notification | task_started | task_updated | task_progress | system/background_tasks_changed | system/thinking_tokens | system/session_state_changed | worker_shutting_down | system/commands_changed | system/notification | files_persisted | tool_use_summary | memory_recall | rate_limit_event | elicitation_complete | system/permission_denied | prompt_suggestion | mirror_error | system/informational | conversation_reset`. [S]
+`SDKMessage` (the same member set in 0.3.280, 0.3.284 and 0.3.292; 0.3.284 and 0.3.292 only add optional fields, §5.18, §5.19) = `assistant | user | user(replay) | result | system(init) | stream_event | system/compact_boundary | system/status | system/api_retry | control progress | model_refusal_fallback | model_refusal_no_fallback | system/local_command_output | system/hook_started | hook_progress | hook_response | plugin_install | tool_progress | auth_status | system/task_notification | task_started | task_updated | task_progress | system/background_tasks_changed | system/thinking_tokens | system/session_state_changed | worker_shutting_down | system/commands_changed | system/notification | files_persisted | tool_use_summary | memory_recall | rate_limit_event | elicitation_complete | system/permission_denied | prompt_suggestion | mirror_error | system/informational | conversation_reset`. [S]
 
-The CLI's stdout can also carry `active_goal`, `control_request`, `control_response`, `control_cancel_request`, `keep_alive`, `transcript_mirror`, `system/post_turn_summary`, `system/task_summary` and `autocompact_state`. 2.1.284's wire schema adds `system/per_turn_effort_changed` and `system/session_metadata` (and the control subtype `claim_session`, §5.18); nothing was removed. [S] **Ignore unknown types.**
+The CLI's stdout can also carry `active_goal`, `control_request`, `control_response`, `control_cancel_request`, `keep_alive`, `transcript_mirror`, `system/post_turn_summary`, `system/task_summary` and `autocompact_state`. 2.1.284's wire schema adds `system/per_turn_effort_changed` and `system/session_metadata` (and the control subtype `claim_session`, §5.18); nothing was removed, nor in 2.1.292's. [S] **Ignore unknown types.**
 
 | Frame | Key fields | UI use | Tag |
 |---|---|---|---|
-| `system/init` | `session_id, cwd` (realpath), `model, permissionMode, tools[], mcp_servers[{name,status}], slash_commands, skills, plugins, agents, apiKeySource ("none" for OAuth), claude_code_version, output_style, capabilities` (2.1.280: exactly `interrupt_receipt_v1, interrupt_cancel_queued_v1, msg_lifecycle_v1, mcp_read_resource_v1, mcp_tool_ui_meta_v1` — the last two new, for MCP Apps / SEP-1865; 2.1.273 had the first three; unchanged on 2.1.284 [E]), untyped `memory_paths.auto, messaging_socket_path, fast_mode_state`. **2.1.284 adds** `per_turn_effort_active` (boolean) and `view_mode` (`'default'`, or `'focus'` after `/focus`, §5.6), and 0.3.284 types `plugin_errors?: {plugin, type, message, path?}[]`; the tool list (26 signed out) is unchanged and `terminal_slash_commands` gains `focus` [E] | Session header, version gate, slug discovery | [R] |
-| `stream_event` | `event`: `message_start`, `content_block_start` (thinking/text/tool_use), `content_block_delta` (`text_delta`, `thinking_delta{thinking, estimated_tokens}`, `signature_delta`, `input_json_delta`), `content_block_stop`, `message_delta{stop_reason, usage}`, `message_stop`; `ttft_ms?` | Live typing | [R] |
+| `system/init` | `session_id, cwd` (realpath), `model, permissionMode, tools[], mcp_servers[{name,status}], slash_commands, skills, plugins, agents, apiKeySource ("none" for OAuth), claude_code_version, output_style, capabilities` (2.1.280: exactly `interrupt_receipt_v1, interrupt_cancel_queued_v1, msg_lifecycle_v1, mcp_read_resource_v1, mcp_tool_ui_meta_v1` — the last two new, for MCP Apps / SEP-1865; 2.1.273 had the first three; unchanged on 2.1.284 [E]), untyped `memory_paths.auto, messaging_socket_path, fast_mode_state`. **2.1.284 adds** `per_turn_effort_active` (boolean) and `view_mode` (`'default'`, or `'focus'` after `/focus`, §5.6), and 0.3.284 types `plugin_errors?: {plugin, type, message, path?}[]`; the tool list (26 signed out) is unchanged and `terminal_slash_commands` gains `focus` [E]. **2.1.292** [E] keeps the key set and lists nine `capabilities`: `interrupt_receipt_v1, interrupt_cancel_queued_v1, interrupt_send_now_v1, msg_lifecycle_v1, sdk_mcp_tools_list_changed, sdk_mcp_manifests, mcp_read_resource_v1, mcp_tool_ui_meta_v1, ui_surface_v1` (§5.4 send-now, §5.14 manifests); `mcp_servers` entries of in-process servers carry `source:"sdk"` on both | Session header, version gate, slug discovery | [R] |
+| `stream_event` | `event`: `message_start`, `content_block_start` (thinking/text/tool_use), `content_block_delta` (`text_delta`, `thinking_delta{thinking, estimated_tokens}`, `signature_delta`, `input_json_delta`), `content_block_stop`, `message_delta{stop_reason, usage}`, `message_stop`; `ttft_ms?`. **2.1.292** [E]: `message_start` carries `thinking_display:'updates'`; a stream the API stops sending (lab: `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS=10000`) is closed at the idle timeout with `content_block_stop` and a `message_stop` carrying `abandoned_blocks {api_message_id, from_block_index}`, then a bare `{event:{type:'ping'}}` every 30 s while the non-streaming fallback runs, then the committed `assistant` frame — where 2.1.284 sent nothing between the last delta and that frame. MuxCode's reducer ignores the pings (no `index`) and the committed frame replaces the partial text in place | Live typing | [R][E] |
 | `assistant` | One frame **per completed content block**, sharing `message.id`; `stop_reason:null` and non-final usage on those frames; `error?` (`authentication_failed, oauth_org_not_allowed, account_on_hold, verification_required, billing_error, rate_limit, overloaded, invalid_request, model_not_found, server_error, unknown, max_output_tokens, cloud_credential_error`); `parent_tool_use_id` (subagent), `request_id` | Committed blocks; error cards | [R][S] |
 | `user` | `tool_result` blocks, `tool_use_result` (structured), `isSynthetic` | Tool result cards | [S] |
-| `result` | `subtype` (`success` or `error_during_execution/error_max_turns/error_max_budget_usd/error_max_structured_output_retries` + `errors[]`), `is_error, api_error_status, result, num_turns, stop_reason, terminal_reason, duration_ms, total_cost_usd` (cumulative per process), `usage` (incl. `cache_creation_input_tokens`, `cache_read_input_tokens`), `modelUsage{…contextWindow…}, permission_denials[]` | Turn end, cost, limit detection | [R] |
-| `system/session_state_changed` | `state: idle\|running\|requires_action` (`idle` is the authoritative turn-over signal). **Corrected (2.1.280 and 2.1.284)** [E]: it is **not emitted** unless the child env sets `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` (both) or `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` (2.1.284; its frames carry `sdk_host_only:true`). SDK 0.3.284 sets the latter in its own spawn env; `buildChildEnv` sets neither, so MuxCode sees none and ends a turn on `result` (ARCHITECTURE §5.8) | Busy indicator | [S][E] |
+| `result` | `subtype` (`success` or `error_during_execution/error_max_turns/error_max_budget_usd/error_max_structured_output_retries` + `errors[]`), `is_error, api_error_status, result, num_turns, stop_reason, terminal_reason, duration_ms, total_cost_usd` (cumulative per process), `usage` (incl. `cache_creation_input_tokens`, `cache_read_input_tokens`), `modelUsage{…contextWindow…}, permission_denials[]`. **2.1.292 adds** `first_request_input_tokens` and `safety_stops` [E], and 0.3.292 types `first_text_post_queue_wait_ms?` / `first_text_post_queued_behind?` (§5.19); MuxCode reads none of them | Turn end, cost, limit detection | [R] |
+| `system/session_state_changed` | `state: idle\|running\|requires_action` (the SDK calls `idle` the turn-over signal; on 2.1.292, with background work running, `idle` comes only after the last agent and its wake turn, §5.8, so it is no turn-over signal there). **Corrected (2.1.280 and 2.1.284)** [E]: it is **not emitted** unless the child env sets `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1` (both) or `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` (2.1.284; its frames carry `sdk_host_only:true`). SDK 0.3.284 sets the latter in its own spawn env; `buildChildEnv` sets neither, so MuxCode sees none and ends a turn on the `result` whose `user_message_uuids` clear its outstanding prompts (§5.4, ARCHITECTURE §5.8) | Busy indicator | [S][E] |
 | `system/status` | `status: requesting\|compacting\|null` | Spinner | [R] |
 | `system/thinking_tokens` | `estimated_tokens, estimated_tokens_delta` | Thinking meter | [R] |
 | `system/api_retry` | `attempt, max_retries, retry_delay_ms, error_status, error` | "Retrying…" | [S] |
@@ -1259,7 +1356,11 @@ note and vanished on reload, and the rest never showed.
   - **`next`** (the default) is folded INTO the running turn: after each round of tool calls the turn takes every queued `now`/`next`
     prompt and hands it to the model as a `queued_command` attachment. With no further tool call it runs as the next turn right after the
     `result`, merged with other matching queued prompts (same priority, no slash command, no inlined images) into one turn.
-  - **`now`** aborts the running turn (reason `interrupt`) as soon as it is queued, then runs first.
+  - **`now`** ends the running turn and then runs first. **Corrected** [E] (2.1.284 and 2.1.292, 2026-10-07): not "at once". The abort
+    has reason `interrupt`, which a running shell command ignores (`#b()` returns for it; the `interrupt` control request aborts with
+    `remote-cancel`, which kills it), so a foreground Bash runs to its end first; a foreground subagent finishes its current tool and is
+    then stopped. The turn ends with a **success** result, `terminal_reason: 'aborted_tools'`, and the `now` message runs next. On
+    2.1.292 a person's message goes further (below).
   - **`later`** is never folded into a running turn: it waits for the turn (and any `now`/`next`) to finish, and merges only with other
     `later` prompts. With no turn running it starts one at once.
   - Slash-command prompts (string content starting with `/`) are never folded in or merged.
@@ -1267,13 +1368,53 @@ note and vanished on reload, and the rest never showed.
     (`still_queued[]` runs right after the aborted `result`); `interrupt {cancel_queued:true}` clears it (`cancelled[]` = their uuids).
     `cancel_async_message {message_uuid}` → `{cancelled: boolean}` removes one still-queued message. Hosts also get
     `command_lifecycle {command_uuid, state: queued|started|completed|cancelled|discarded|refused}` frames (not in the public types).
-  - **MuxCode** writes every frame with `priority: "later"` and keeps its own queue while a turn runs (ARCHITECTURE §5.8), so a message
-    typed mid-turn never redirects the turn it arrives in; "interrupt and send" interrupts first. It does not rely on `command_lifecycle`
-    or `cancel_async_message`, which were read statically only.
+  - **MuxCode** writes ↵'s frames with `priority: "later"` and keeps its own queue while a turn runs (ARCHITECTURE §5.8), so a message
+    typed mid-turn never redirects the turn it arrives in. Send now (⌘↵) writes `priority: "now"` with origin human where the CLI has
+    `interrupt_send_now_v1` (below), and otherwise queues first and interrupts. Every frame of the owner's own words carries `origin:
+    {kind:'human'}`. It reads `command_lifecycle` only to stop waiting for a prompt the CLI dropped, and never sends `cancel_async_message`.
   - **2.1.284** [E][S] (2026-09-29): `interrupt` while idle answers `{still_queued:[]}`, with `cancel_queued` also `cancelled:[]`;
     `cancel_async_message` for an unknown uuid answers `{cancelled:false}`; the priority enum, the `{now:0,next:1,later:2}` order, the
     `priority ?? "next"` default and the `later` sites are unchanged. The `next` fold gained gating (`behind_earlier`, `not_ready`,
     `screeningPending`, `isMidTurnFoldSuspended`), read statically only; MuxCode sends `later`, which it does not touch.
+- **2.1.292: send now, the origin gate and turn binding** [E][S] (2026-10-07; a mock Messages API lab, scratch profiles, both versions):
+  - **`origin`.** A stdin frame without `origin` is unattributed: the CLI keeps a queued command's origin only when the frame says
+    `{kind:'human'}` (the SDK's own words: "A host wrapping keyboard input must stamp {kind:'human'} explicitly — absent origin is treated
+    as unattributed and fails closed at strict isHuman() trust gates"). Results echo it (`origin`), and a turn the CLI starts for a finished
+    background task carries `{kind:'task-notification', producer:'session-task'}`.
+  - **`now` from a person** (2.1.292 only; capability `interrupt_send_now_v1` in system/init, absent on 2.1.284). A `now` frame with origin
+    human that is no slash command (string content starting with `/`) and no `wait`, while a turn runs with a tool unresolved, is
+    demoted to `next` and the turn's "holders" move to the background: a foreground Bash (`task_updated {is_backgrounded:true}`, its tool
+    result "Command was moved to the background (ID: b…) so that a message that arrived while it was running can reach you; it was not
+    interrupted …" with `tool_use_result {backgroundTaskId, backgroundedToDeliverMessage:true}`), a foreground subagent (its tool result
+    becomes `async_launched`; the message joins the same turn, whose one result lists both uuids) and MCP calls; a WebFetch/WebSearch
+    steps aside with `tool_use_result {detachedToolCall:true}` and its result comes later as a `<task-notification>` whose `<task-type>`
+    is `tool_call`, naming its `<tool-use-id>`, with the tool's text in `<result>`. That notification is a queued command
+    (`mode: "task-notification"`, priority `next`) [S]: stream-json echoes no queued command without `--replay-user-messages`, which
+    MuxCode never passes, and the detach path emits no `system/task_notification` (only a registered task's end does). So the live stream
+    carries **no frame that settles a detached call**; only the transcript records the notification. None of the 2.1.292 recordings
+    has a user frame with `<task-notification>` text; no real detached WebFetch has been recorded yet. The message reaches the model within about
+    1.5 s and nothing is killed. With no tool running a streaming reply is cut instead (result `aborted_streaming`). The engine is gated
+    on two GrowthBook flags (`tengu_velvet_panda`, `tengu_bubbly_meteor`, both default on); `interrupt_send_now_v1` is a static list and
+    says nothing about them. Off, or for a message that does not qualify, `now` behaves as above. **No `now` path sweeps background
+    work** (TF 5.8).
+  - **Turn binding.** Every `result` names the stdin uuids it ran, `user_message_uuids` — also for a local command (`/context`), an unknown
+    one, and a prompt a UserPromptSubmit hook blocked (probed) — and `queued_turn_count`, the person's messages (origin human only; 0 for
+    the same send without origin) still queued behind it. A preempted turn's result names only the earlier prompt with
+    `queued_turn_count` ≥ 1 (`aborted_tools` / `aborted_streaming`), and the next result names the `now` one. The CLI's own wake turn has
+    **no** `user_message_uuids` (absent, not `[]`), origin task-notification and `queued_turn_count: 0`. The SDK documents the field as
+    absent also on delivery-failure and zeroed results.
+  - **`command_lifecycle`** {command_uuid, state} comes for every uuid-stamped stdin frame on 2.1.284 and 2.1.292 (probed, both):
+    `queued`, `started`, `completed` after the result, `cancelled` when an interrupt or a `now` ended its turn (after that turn's
+    result). A command folded into a running turn reports `completed` when it is delivered, before the turn's result.
+  - **`interrupt {send_now, message_uuid}`** (and `for_user_message_uuids`) exist on 2.1.292 but are `@internal`: not in the public 0.3.292
+    `SDKControlInterruptRequest` (only `cancel_queued`) and not in `sdk.mjs`. MuxCode never sends them, nor `rapidFollowupPreempt`
+    (initialize; it would preempt a turn that has shown nothing yet for a `next` message).
+  - **MuxCode** (ARCHITECTURE §5.8): ⌘↵ / Send now writes `{priority:'now', origin:{kind:'human'}}` and no interrupt when the live process
+    advertises `interrupt_send_now_v1`, else queues and interrupts (turn-only, TF 5.8). A turn ends when the results have named every uuid
+    it wrote; a result without the list ends it, as before.
+- **A background agent's ask comes after the turn** [E] (2.1.292, 2026-10-07): a `can_use_tool` from a background subagent carries
+  `agent_id` (the agent's task id) and can arrive after the main turn's `result`, with no turn running (the probe's came 3 s after it).
+  MuxCode shows its card but runs no turn for it (ARCHITECTURE §5.8 phases).
 - **String prompt.** The SDK writes one frame and closes stdin after the first `result`.
 - **Iterable prompt.** Stdin stays open until the iterable ends.
   - If the host has bidirectional needs, stdin stays open until at least the first `result`. Bidirectional needs = `canUseTool`, `hooks`, SDK MCP servers, `onElicitation`, `onUserDialog`, `getOAuthToken`, `getHostAuthToken`, or `workSecretAnswerer`.
@@ -1285,6 +1426,24 @@ note and vanished on reload, and the rest never showed.
   - A `result` ends a turn, but informational frames can follow it.
 - **Exit.** Closing stdin while idle exits 0. [R] More exactly (2.1.280 and 2.1.284 [E]): the exit code follows the last `result` — 1 after an
   error turn, 0 otherwise.
+  - **2.1.292 waits for a background shell** [E][S] (2026-10-07; mock API, scratch profile, fake `security`). After stdin closes, the CLI
+    does not exit while a main-agent background shell runs and that shell's background time limit is ahead (flag `tengu_tidy_sloth`,
+    default on): it holds until the limit (30 min by default for a stream-json session), and with no limit up to the 10-minute ceiling it
+    had before. 2.1.284 killed the shell after a 5 s grace and exited 0 (5.2 s after the close); 2.1.292 was still running 18 s after it.
+    MuxCode keeps stdin open and closes it only to stop a session, so that stop now ends in the SIGTERM after `STOP_WAIT_MS` (exit 143,
+    clean because the session is stopping).
+  - **A host that dies leaves the CLI running** [E] (2.1.292 only). A crash or a force-quit of the host closes the pipes the same way, and
+    the CLI holds as above. It keeps `<profile>/sessions/<pid>.json` (`entrypoint: "sdk-ts"`, `status: "idle"`), so §0 rule 6 sees the
+    session held ("open in another Claude Code process"). At the deadline it stops the shell, makes one more model call on that account and
+    exits 0. Nothing watches the parent pid of the main CLI. 2.1.284 exited about 7 s after its host died. MuxCode's answer is its crash
+    registry (ARCHITECTURE §5.4): the next start sends SIGTERM to each CLI it recorded that is still the same process.
+  - **Tool commands lead their own process groups** [E] (2.1.284 and 2.1.292). Every Bash tool command, foreground and background, runs in
+    a process group of its own (its wrapper `zsh -c …` leads it), not in the CLI's. A SIGKILL to the CLI's group never reaches them: they
+    are orphaned to launchd. Only the CLI's SIGTERM handling stops them. On SIGTERM it emits `task_notification` (status `stopped`,
+    `summary` the bare description, `output_file` ""), then `task_updated` (killed) and `background_tasks_changed` ([]), stops the shell and
+    exits 143: about 35 ms after the signal with its pipes open, about 2 s for a CLI whose host had died.
+  - **A SIGTERM stop leaves no task-notification in the transcript** [E] (also on 2.1.284). A resumed or forked session's history never says
+    that its background shell was stopped.
 - **Warm processes.** `startup({options, initializeTimeoutMs})` returns a pre-initialized `WarmQuery`. The raw-protocol equivalent is to spawn and send `initialize` ahead of time. SDK 0.3.284 adds an @alpha spare process bound later (`prewarm()`, `--await-claim`, `claim_session`; §5.18).
 - **Query methods and the control subtypes they send:**
   - `interrupt({cancelQueued})` → `interrupt`. Response: `{still_queued[], cancelled?}`.
@@ -1348,6 +1507,46 @@ type PermissionResult =
     ("…running in don't ask mode"); `auto` may deny it through the classifier, otherwise asks. No CLI-side timeout on `can_use_tool`.
   - **MuxCode** renders a question card and answers with `answers` (ARCHITECTURE §5.8 · §6); a Skip is an allow with no answers.
   - **2.1.284** [S]: the three answer texts and the `CLAUDE_CODE_QUESTION_EXTENDED` gate (dropped by `buildChildEnv`) are unchanged.
+- **`suppress_always_allow_rule` and `default_to_no`** [S][E] (2.1.284 and 2.1.292 read side by side, and lab probes, on 2026-10-07).
+  Both have been on the wire since 2.1.268 (SDK 0.3.268); `SDKControlPermissionRequest` is byte-identical in 0.3.284 and 0.3.292, and the
+  SDK hands them to `canUseTool` unchanged as `suppressAlwaysAllowRule` and `defaultToNo`.
+  - **Emission.** 2.1.284 sets `suppress_always_allow_rule` and `default_to_no` from the ask decision alone (`|| undefined`: the key is
+    absent, never `false`), and `requires_user_interaction` from the tool or the ask's `localDisplayOnly`. 2.1.292 also sets suppress when
+    the tool itself declares `suppressesAlwaysAllowRule(input)`, unless one of the suggestions is a content-scoped allow rule. On both,
+    `permission_suggestions` is emitted **unfiltered**, whatever the flag says. The rest of the key list is the same in both: `mcp_server`,
+    `display_name`, `description`, `tool_kind`, `blocked_path`, `decision_reason`, `decision_reason_type`, `decision_reason_code`,
+    `matched_ask_rule`, `classifier_approvable`, `tool_use_id`, `agent_id`. There is **no `title`** on the stdio path (the fake's `permission`
+    scenario still sends one).
+  - **Who sets suppress.** Any ask whose decision reason holds a safety check the classifier may not approve (both versions), so
+    `classifier_approvable: false` on the wire implies `suppress_always_allow_rule: true`; classifier-only tools; skill names reserved for
+    account-synced skills; plugin publishing; run-on-host asks without a suggestion; the connector `needs_approval` retry card ("The X
+    connector requires approval for this call."); Claude in Chrome host-tool asks; the CLI's own desktop computer-use server (new in
+    2.1.292); and about 25 Artifact tool asks — one of them, an upload, sends suppress **together with** suggestions. New in 2.1.292: an
+    MCP tool of a `claudeai-proxy`, `http` or `sse` server whose organisation ceiling (`toolPermissions`) is "ask", besides any MCP tool
+    whose `_meta["anthropic/requiresUserInteraction"]` is true.
+  - **Who sets `default_to_no`.** Only the Artifact tool's asks — on 2.1.284 its delete-class rulings, `delete_asset` and `delete`; 2.1.292
+    adds `access_change` and `share` — which are all `localDisplayOnly`, so they also carry `requires_user_interaction` and suppress; and
+    the repository-trust question on the headless-cloud transport path, which sets all three.
+  - **The CLI's own dialog.** With `defaultToNo` its options are [No, Yes], the focus starts on No, and the digit shortcuts are hidden. Its
+    always-allow row is hidden when the ask is suppressed or the tool declares it.
+  - **The CLI's own check of a host's answer is narrow** [S][E]. On a suppressed ask it strips only whole-tool allow rules (no
+    `ruleContent`) for the asked tool and its aliases; a content-scoped rule, another tool's rule, `addDirectories` and `setMode` in
+    `updatedPermissions` are still applied and written. A host must refuse them itself.
+  - **Lab** [E] (scratch `HOME` and `CLAUDE_CONFIG_DIR`, a fake `security`, a dummy key, a mock Messages API and MCP server on
+    127.0.0.1): an `http` server with `toolPermissions {create_issue: 'ask'}` asks on 2.1.284 with no flag and no suggestions, and on
+    2.1.292 the same ask adds `suppress_always_allow_rule: true`. An MCP tool marked `anthropic/requiresUserInteraction` gets suppress,
+    `requires_user_interaction` and `permission_suggestions: []` on both. `rm -rf ~/` on its own or inside a compound command (`npm run
+    build && rm -rf ~/`, `git status; rm -rf /`) gets `decision_reason_type: "safetyCheck"`, `decision_reason: "Dangerous rm operation on
+    critical path: …"`, `classifier_approvable: false`, suppress and `[]` on 2.1.292. Writes to `.claude/settings.json`, `~/.zshrc` and
+    `.git/config` are `classifier_approvable: true` with no suppress, offering `setMode acceptEdits` (plus `addDirectories` for
+    `~/.zshrc`): "Always allow" is legitimate there. Answering a suppressed ask with [the asked tool's whole-tool rule, `Bash(echo
+    probe:*)`, `addDirectories`] left `settings.local.json` holding `Bash(echo probe:*)` (and `additionalDirectories` on 2.1.292), and
+    the tool asked again; a non-suppressed tool's whole-tool `localSettings` suggestion echoed back was written and the tool stopped asking.
+    Every suppressed ask observed came with empty or absent suggestions, but the emission does not guarantee it. Not run: the Artifact
+    asks (they need a claude.ai account and server gates); the fake CLI's `.fake-permission-flags` stands in for them (ARCHITECTURE §7).
+  - **MuxCode** (ARCHITECTURE §5.8 · §6): main keeps both flags on the `PermissionRequest`, drops a suppressed request's suggestions and
+    refuses any `updatedPermissions` for it but an ExitPlanMode approval's two session-scoped answers; the clients draw a `default_to_no`
+    request Deny first with no key that approves it, and the phone holds its Allow (DESIGN §6.1, REMOTE.md §3.3–§3.4).
 
 ### 5.6 Wire protocol for a non-JS (Swift) client
 
@@ -1358,6 +1557,10 @@ were not re-run and still stand on 2.1.273. **Re-verified on 2.1.284 offline** [
 `initialize` keys, `list_models`, `get_settings`, `apply_flag_settings`, `get_usage` (signed-out shape), `get_context_usage`,
 `get_binary_version`, the unknown-subtype error, the control requests' results below and the local slash commands — where the local-command
 output was found to differ from what this section said on **both** versions (corrected below). Changes are marked "2.1.284".
+**Re-verified on 2.1.292 offline** [E] (2026-10-07, signed-out lab, both binaries side by side, model turns from a mock API where needed):
+the `initialize` keys, `list_models`, `get_settings` (the same `applied` keys), `get_usage` (signed-out shape), the unknown-subtype error
+(`Unsupported control request subtype: …` on both), §5.10's `set_model` rows and the in-process MCP servers (§5.14). Changes are marked
+"2.1.292".
 
 **Spawn** (no `-p`):
 ```text
@@ -1404,6 +1607,13 @@ cwd = project dir (CLI uses its realpath); env = childEnv(account) (1.5)
 - **2.1.284 adds `feedback_mode`** to that set [E] — `{kind:"bundle"}` signed out, `{kind:"disabled"}` with a dummy API key; it is not in
   `sdk.d.ts`, and MuxCode does not read it. Signed out the command list grows from 46 (2.1.280) to 47: the new built-in is `focus` (§ Slash
   commands below). Each `commands[]` entry also carries `builtin` (both versions).
+- **2.1.292 adds `capabilities: ['ui_surface_v1']`** to the response [E], and **`sdk_mcp_manifests_parked`** when the request carried
+  `sdkMcpServerManifests` and named `sdkMcpServers` (§5.14; SDK 0.3.292 types it, MuxCode reads it for a log line). The command list gains
+  one built-in, `plugin-authoring` (43 → 44 in the lab's cwd); `code-review`'s description now mentions `--max-findings`. MuxCode's
+  "/" menu takes the list as it comes. `current_permission_mode` is the mode the session starts in, which with no `--permission-mode` the
+  CLI picks itself and can restore from the transcript (§5.2, §5.9); MuxCode always passes the flag, so it reads the flag's mode.
+- **A second `initialize` answers success** [E] (2.1.284 and 2.1.292): the same key set again, an in-process server it already has
+  reported `already_connected` (§5.14). MuxCode sends one per process.
 - **`apply_flag_settings` answers with no `response` member at all** — `{"type":"control_response","response":{"subtype":"success",
   "request_id":"…"}}`, not `response: {}`. [R] `ClaudeProcess.request()` therefore resolves to `undefined` for it; read the result back
   with `get_settings` (§5.10), never off the reply. Still so on 2.1.284, and `rename_session` and `set_max_thinking_tokens` answer the same
@@ -1444,7 +1654,7 @@ The CLI may send `control_cancel_request {request_id}` to withdraw a pending ask
 
 **Host → CLI request subtypes** (`SDKControlRequestInner`) [S]:
 - Session and turn control: `interrupt {cancel_queued?}`, `initialize`, `set_permission_mode`, `set_model`, `set_max_thinking_tokens {max_thinking_tokens?, thinking_display?}` (2.1.280: `thinking_display` also takes `'highlights'`, one short title per stretch of thinking), `rename_session {title, source?, session_id?}`, `set_color`, `cancel_async_message`, `stop_task`, `background_tasks`
-- Queries: `get_context_usage {detail?}`, `get_session_cost`, `list_models`, `get_usage {skip_behaviors?}`, `get_binary_version`, `file_suggestions {query}`, `read_file`, `get_settings`, `get_hooks_listing`, `list_permission_rules`
+- Queries: `get_context_usage {detail?}`, `get_session_cost`, `list_models`, `get_usage {skip_behaviors?}`, `get_binary_version`, `file_suggestions {query}`, `read_file`, `get_settings`, `get_hooks_listing`, `list_permission_rules`, and (2.1.292) `get_task_output {task_id}` → `{output, total_bytes, truncated}`: the last 8 KiB a background shell or Monitor task wrote, escape sequences included, running or ended, with no model turn [E] (2.1.284 answers `Unsupported control request subtype: get_task_output`)
 - MCP: `mcp_status`, `mcp_call`, `mcp_message`, `mcp_set_servers`, `mcp_reconnect`, `mcp_toggle`, and (2.1.280, gated on the
   `mcp_read_resource_v1` capability) `mcp_read_resource {serverName, uri}` — one MCP Apps (SEP-1865) `ui://` resource, read-only, no model
   turn; the reply is untrusted third-party HTML and sdk-type servers are refused. MuxCode does not send it. [S]
@@ -1512,6 +1722,15 @@ header, on a personal Max account and a Team seat in another organisation; its d
 `claude-opus-4-6` and `claude-sonnet-4-6`. **No `[1m]` row** on either (2.1.280's `opus[1m]` and `claude-fable-5-1[1m]` rows are gone;
 `opus[1m]` is still a `--model` value), and the Team seat has Fable as the Max account does: both also report a "Fable weekly" usage
 window.
+
+**The model lineup on 2.1.292** [E] (signed out, 2026-10-07). The same five rows with the same `resolvedModel` and keys, except Fable:
+its row's `value` is now the alias **`fable`** (resolvedModel `claude-fable-5-1`, displayName "Fable"), where 2.1.284 listed
+`claude-fable-5-1` itself. Default, Opus, Sonnet and Haiku resolve as on 2.1.284 (`claude-opus-5-5`, `claude-sonnet-5-5`,
+`claude-haiku-4-5-20251001`). A conversation stored on 2.1.284's `claude-fable-5-1` or 2.1.280's `claude-fable-5-1[1m]` finds the `fable`
+row by the id it runs or by family (`findModelInfo`; `lib/models` tests), and `--model` still gets the stored string byte for byte; the
+session header and the picker still name such a stored value by the id itself, since only an `X[1m]` value is renamed to a listed `X`
+(`listedModelValue`). Whether a subscriber's list changes the same way needs `npm run test:live` (the header). A related change since
+2.1.284 [D]: picking Fable in `/model` on a claude.ai login now saves the alias, so a saved default follows the newest Fable (2.1.287).
 
 **MCP provenance on a permission request** (2.1.280; §5.14) [S]. `can_use_tool` now carries `mcp_server?: {name, source}`
 (`McpServerProvenance`), and `mcp_status` entries gained the same `source`. `source: 'sdk'` means an in-process server **the SDK host itself
@@ -1684,13 +1903,18 @@ bullet below is corrected. Decode every frame, record and journal line **lenient
   `N_s`]. `output_file` is `/private/tmp/claude-<uid>/<slug>/<sid>/tasks/<taskId>.output`; for a `local_agent` it is a **symlink to the agent
   JSONL**, so never load it into the renderer (the desktop only accepts a path ending in `/tasks/<id>.output`). A Monitor **event**
   notification has `<task-id>`, `<summary>`, `<event>` and **no `<status>`** — it is not a completion; ignore it for status.
-- `background_tasks_changed` [SDK L3436]: `tasks[{task_id, task_type, description, ambient?}]` with **replace** semantics — a level signal,
-  IDs only. Membership is running or pending and not `isBackgrounded===false` [CLI `jc(h)`], so foreground tasks are excluded. Use it to drop
-  tasks from the *running* set (mark ended/settled), not to delete finished ones. Nothing is emitted at startup: reset to empty on every spawn.
+- `background_tasks_changed` [SDK L3436]: `tasks[{task_id, task_type, description, ambient?}]` (2.1.292 adds `run_id` and `parent_task_id`
+  to each entry, below) with **replace** semantics — a level signal, IDs only. Membership is running or pending and not
+  `isBackgrounded===false` [CLI `jc(h)`], so foreground tasks are excluded. Use it to drop tasks from the *running* set (mark
+  ended/settled), not to delete finished ones. Nothing is emitted at startup: reset to empty on every spawn. A starting task joins it
+  before its `task_started`; a finishing one leaves it before its `task_updated`/`task_notification` on 2.1.284 and after them on 2.1.292
+  (below), so never pair it with the edge frames.
 - `tool_progress` [SDK L5687]: `tool_use_id, tool_name, parent_tool_use_id, elapsed_time_seconds, task_id?, heartbeat?, subagent_type?,
   subagent_retry?` — a heartbeat for a running Agent/Workflow tool call.
-- `system/init` marks a new process epoch: a task still running from the previous epoch materialises as **ended** ("Ended when the CLI
-  session restarted"). Reset the reducer's state on every spawn.
+- `system/init` is **not** a process epoch — **corrected** [E], 2.1.284 and 2.1.292 (2026-10-07): the CLI sends one at the start of
+  **every turn** (TF 5.9 reads the mode from "the next per-turn `system/init`"), including a turn a finishing task wakes, with the same
+  process and session id (8 in one probe process). A reducer that treated it as a restart showed every background task still running at
+  the next turn as "ended" until its own notification. Reset the reducer's state on every **spawn**, and never let `init` end a task.
 - Subagent message frames: by default only subagent `tool_use`/`tool_result` blocks are forwarded (with `parent_tool_use_id`); text/thinking
   only under `forwardSubagentText` [SDK L1743]. Workflow agents surface **only** through `workflow_progress`.
 - **Status map:** pending→queued, running→running, completed→completed, failed→failed, **killed→stopped**, paused→paused; `ended` = a
@@ -1709,15 +1933,33 @@ bullet below is corrected. Decode every frame, record and journal line **lenient
   failed, stopped, killed. A record with a `<task-notification>` and a `<status>` settles that `<task-id>`.
 
 **Control requests** (on the live process only):
+- `get_task_output` (2.1.292+; 2.1.284 answers "Unsupported control request subtype: get_task_output") — the tail of a background
+  shell's output; the 2.1.292 block below has the shape, the errors and the probe.
 - `stop_task` — request `{subtype:'stop_task', task_id}` [SDK L4745], response `{}`. Errors on a non-string id; stopping an
   already-finished task returns success, and so — **corrected** [E], 2.1.280 and 2.1.284 — does an unknown non-agent id (`{}`, nothing
   follows). MuxCode passes the reply through and does not rely on either. For a valid agentId not in the registry the CLI writes `stoppedByUser:true` into
   `agent-<id>.meta.json` [CLI `zue`]. A `task_notification` with status `stopped` follows.
 - `background_tasks` — request `{subtype:'background_tasks', tool_use_id?}` [SDK L3596]; response `{}` without `tool_use_id` (Ctrl+B
   semantics) or `{backgrounded:boolean}` with it. Errors when background tasks are disabled (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`).
-- Initialize flags: `perTaskStopAffordance:true` makes an interrupt spare running background agents/workflows — **without it (MuxCode today,
-  §5.6 initialize) Stop kills all background tasks**; the first client to attach decides. Also `agentProgressSummaries`, `forwardSubagentText`.
-  MuxCode never sends `systemPrompt`.
+- Initialize flags: `perTaskStopAffordance:true` makes an interrupt spare running background agents and workflows; the first client to
+  attach decides. **Verified** [E] (2.1.284 and 2.1.292, 2026-10-07): without it a plain `interrupt` sweeps them — every running
+  background `local_agent` (observers aside) and `local_workflow` gets `task_updated {status:'killed'}` and a `stopped` task_notification
+  within about 3 s, the agent's shell with it — **and it does so at idle too**, with no turn running (the response is `{still_queued:[]}`).
+  A background Bash (`run_in_background`) is spared either way. With the flag the same interrupt stops only the turn (its foreground Bash
+  and foreground subagent still die) and the agents finish normally, then wake the CLI (TF 5.4). The sweep (`to()` on 2.1.292, `Xe()` on
+  2.1.284) also stops detached tool calls. A `priority: "now"` message never sweeps, and the 2.1.292 `interrupt {send_now}` branch returns
+  before it — but that variant is `@internal` (TF 5.4). **MuxCode declares the flag in every session initialize** (ARCHITECTURE §5.8;
+  the probes and the tool-less handoff one-shot send none): Stop, Esc, the palette, the Session menu and the Inbox's Interrupt stop the
+  turn alone, and a task is stopped by `stop_task` (the Agents view's Stop and Stop all). Closing stdin still ends everything: with a
+  background agent or workflow running the CLI holds after stdin closes (both versions, at least 5 s) until the host's SIGTERM (exit 143,
+  the agent's shell stopped), or exits at once after an earlier flagged interrupt, taking the agent with it; a background shell holds it
+  on 2.1.292 only (TF 5.4 Exit: 2.1.284 kills the shell after a 5 s grace and exits 0) — so stop, a respawn, `/clear`, continueOn and
+  releaseForTerminal end background work either way. Also
+  `agentProgressSummaries`, `forwardSubagentText`. MuxCode never sends `systemPrompt`.
+- **session_state while background work runs** [E] (2.1.292, `CLAUDE_CODE_SDK_READS_SESSION_STATE=1`): the CLI reports `running` for the
+  whole background lifetime — no `idle` at the main turn's result, only after the last background agent and its wake turn
+  (`CLAUDE_CODE_BG_TASKS_REPORT_RUNNING`, a tri-bool defaulting on). MuxCode's env opts into neither variable (TF 5.3), so it sees no
+  state frames and keeps background work out of its turn: ↵ never queues behind an agent.
 
 **On-disk layout** (per config dir, under `projects/<slug>/<sid>/`; corrections/additions to TF 3.1):
 - `subagents/agent-<agentId>.jsonl` + `.meta.json` — one Agent-tool sub-agent. The transcript uses the main chain-record shape
@@ -1777,11 +2019,69 @@ bullet below is corrected. Decode every frame, record and journal line **lenient
   agents' `done` states before the run finishes. `background_tasks_changed` lists only tasks whose status is running or pending (and not
   `isBackgrounded:false`), so a paused workflow always drops out of it [CLI].
 
+**CLI 2.1.292 / SDK 0.3.292** (2026-10-07; [E] probes of the 2.1.292 and 2.1.284 binaries against a local mock Messages API, scratch config
+dirs, a refusing fake `security`; [S] the binaries and `sdk.d.ts`):
+- **Runs** [E][S]. `run_id` is on every `task_started`, `task_updated`, `task_progress` and `task_notification` and on every
+  `background_tasks_changed` entry; 2.1.284 has none. It names one **run** of a task: a resumed sub-agent keeps its `task_id` and gets a
+  new run id. Format: 9 base36 chars of `max(Date.now(), previous + 1)`, a dash, 8 hex chars (`0muxw1mef-5364cd99`), so a task's run ids
+  sort by plain string comparison in the order the runs opened, which is all the SDK promises; a frame naming a run that sorts before the
+  one shown is late. It is **not** the workflow `runId` (`wf_…`). The saved notification record carries it as `origin.runId`, and so does
+  the `result` of a turn a notification woke.
+- **Resumed runs** [E]. The CLI sends `task_started` again, same `task_id`, for a re-registration after a terminal notification and for
+  nothing else (2.1.292 `dn()`; 2.1.284 the same test without run ids), so "`task_started` for an ended task = a new run" is a correct
+  fallback for 2.1.284. Two causes, both common: a `SendMessage` to a finished agent (its `task_started.tool_use_id` is the SendMessage
+  call's), and a background shell the agent launched finishing (its notification wakes the agent; the `tool_use_id` stays the registry's
+  last one). The resumed agent's own frames keep `parent_tool_use_id` = the **original** Agent call (= its meta's `toolUseId`), so live
+  and on-disk nesting agree. A run's `usage.duration_ms` counts from the task's **first** start (2,176 ms and 3,071 ms in the probe, the
+  time since the first `task_started`), and `total_tokens` does not add up across runs.
+- **Parents** [E][S]. `parent_task_id` (on `task_started` and on level entries, which keep it after the parent ends) names the
+  `local_agent` task whose agent launched this sub-agent, shell, monitor or workflow: a nested agent (`spawn_depth` 2) or a shell a
+  sub-agent ran (whose `task_started` also has `owned_by_subagent:true`). Absent for the main thread, a teammate or an agent inside a
+  workflow; a resumed agent keeps its original parent; the parent may be foreground or ended, so an unknown id is no parent. The CLI
+  derives it from `parentAgentId` (agents), `spawnerAgentId` (workflows) or `agentId` (bash and monitors). The meta's `parentAgentId` says
+  the same on disk.
+- **`agent_id` on sub-agent frames** [E]. Forwarded sub-agent `assistant`/`user` frames carry `agent_id` (= its task id),
+  `subagent_type` and `task_description`. Nesting by `parent_tool_use_id` was already right (a nested agent's frames name the inner Agent
+  call), so `agent_id` is not needed for it.
+- **Effort** [E][S]. The Agent tool's new `effort` input (`low|medium|high|xhigh|max`; the model is told to set it only when asked; ignored
+  for a fork) reaches the agent and its `agent-<id>.meta.json` as `effort` (absent when none was asked). 2.1.284 writes no effort; the
+  `async_launched` result and `workflow_progress` entries carry none.
+- **Completion order** [E]. When a task ends, 2.1.292 sends `task_updated {status, end_time}` → `task_notification` →
+  `background_tasks_changed` without it, all within a millisecond; 2.1.284 sent the level first. Both orders settle the same; only
+  2.1.284's showed a same-millisecond "ended" before the notification. `stop_task` ends a task the same way.
+- **`get_task_output`** [E][S]. Request `{subtype:'get_task_output', task_id}` → `{output, total_bytes, truncated}`: at most the **last
+  8,192 bytes** of what the command wrote, decoded as UTF-8, escape codes raw (a 20,038-byte output came back as 8,192 bytes starting
+  mid-line, `truncated:true`); `''` before the command writes anything. After the command ends the tail closes with `\n[exited with code N]\n`
+  (or `\n[killed]\n` after a time-limit stop) and stays readable (checked 7 s after the end). Errors: `get_task_output: task_id must be a
+  string`; `get_task_output: no shell or Monitor task with that task_id in this session` (an agent's id, or any id that is not a
+  `local_bash` task — so `monitor_mcp`/`monitor_ws` monitors are refused); an unknown id shaped like a shell's (`b` + 8 base36) reads as
+  empty; `get_task_output is not available on this connection` on a lane that redacts what it persists. Never read the `output_file`
+  itself (above). MuxCode reads it only for a live chat process (ARCHITECTURE §5.8 `taskOutput`).
+- **Background time limit** [E][S]. 2.1.292 stops a background `Bash` command of an **unattended** session at a deadline; 2.1.284 has no
+  limit. The gate: `J6()` = the process is non-interactive (`-p`, `--print`, `--init-only`, `--sdk-url`, or **stdout not a TTY** — every
+  MuxCode chat session) and its entrypoint is not `claude-desktop`, `claude-desktop-3p`, `local-agent` or `claude-vscode`; not disabled by
+  the host (only `claude mcp serve` disables it); and the remote flag `tengu_cosmic_shore` (default on). MuxCode's terminals run the TUI on a
+  pty, so they have none. Values: background default `max(1,800,000 ms, BASH_DEFAULT_TIMEOUT_MS)` (30 min; 10 min for a single-shot `-p`
+  string prompt), background max `min(max(7,200,000 ms, foreground max), 2^31−1)` (2 h); a `run_in_background` call's `timeout` gives
+  `min(timeout, max)`; a command moved to the background later gets the default from the move (its result says "If it is still running
+  after 30m in the background, it will be stopped"); Monitor tasks have no deadline. No settings key and no initialize field change it;
+  the documented `BASH_MAX_TIMEOUT_MS` (raises the max, and the foreground max with it) and `BASH_DEFAULT_TIMEOUT_MS` (raises the default,
+  and the 2-minute foreground default with it) can only raise it, and a profile's own settings `env` beats the process env. No frame
+  carries the deadline. At the limit the host gets `task_updated {status:'killed', end_time}` → `task_notification {status:'stopped',
+  summary:'Background command "<description>" was stopped after reaching its background time limit'}` (no `reason`) →
+  `background_tasks_changed`, then the CLI starts a **turn of its own**: the transcript gets a `user` record of origin
+  `task-notification` with `<status>killed</status>`, that `<summary>` and a `<note>` telling the model to start it again with a longer
+  `timeout` or report it, and the model answers. Only the summary text tells a time-limit stop from others: `stop_task` says
+  `Background command "<d>" was stopped`, the SIGTERM teardown sends the bare description with `output_file:""`, and `reason:
+  'worker_restart'` (the SDK's only reason) is a worker restart. To restart it the model needs a new call; nothing in the protocol restarts
+  a task.
+
 ### 5.9 Permission modes
 
 Verified against CLI 2.1.273 / SDK 0.3.273 by read-only inspection of the SDK (`sdk.d.ts`/`sdk.mjs`) and the bundled binary
 (`scratchpad/reports/permission-research.md`); **re-verified on 2.1.284** [E] (2026-09-29): the mode enum and the bypass-not-launched and
-unknown-mode texts are identical on both binaries, and 2.1.284 adds an `error_code` to each rejection (§5.6). **Cite this subsection as TF 5.9.** MuxCode surfaces every mode per session (Ask / Accept
+unknown-mode texts are identical on both binaries, and 2.1.284 adds an `error_code` to each rejection (§5.6); **re-verified on 2.1.292**
+[E] (2026-10-07) for the same texts, plus plan mode on resume (below). **Cite this subsection as TF 5.9.** MuxCode surfaces every mode per session (Ask / Accept
 edits / Plan / Auto / Don't ask / Bypass); the helper contract is `src/shared/permissionModes.ts` (ARCHITECTURE §2). Decode leniently.
 
 **Enum and runtime map** [S]. `PermissionMode = 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'dontAsk' | 'auto'` (sdk.d.ts).
@@ -1853,12 +2153,30 @@ launch-time `set_permission_mode` convergence).
   conversation like `setPermissionMode`, no second control request). `setMode` validation: `mode ∈ enum(+manual)`; `destination ∈
   userSettings|projectSettings|localSettings|session|cliArg`. Optional `planModeInstructions` (sdk.d.ts) replaces the plan-mode body.
 
+**Plan mode on resume: an explicit `--permission-mode` wins** [S][E] LB (2.1.284 and 2.1.292, 2026-10-07). A transcript keeps the mode on its
+user records (`permissionMode:"plan"`); a session resumed with plan mode still open re-enters it — but only when no mode was given on the
+command line and the session is not a fork.
+- **stream-json / `-p`** (MuxCode's sessions): the gate is `OGn({sdkUrl, permissionModeSuppliedOnInvocation, forkSession})` in 2.1.292 —
+  `if(!enabled||forkSession) return false; return !!sdkUrl || permissionModeSuppliedOnInvocation===false` — where "supplied" is
+  `Boolean(dangerouslySkipPermissions || cli.permissionMode || agent frontmatter mode)`; 2.1.284 has the identical function (`gc`). [S]
+- **The interactive terminal** (2.1.290's `--continue` / `--resume <id>`, 2.1.292's picker and `/resume`, per the changelog [D]): 2.1.292's
+  `planModeOnInteractiveResume` is pinned by `startupModePinned` (the flag, or an agent's mode) and skips a fork (`xRs`), and the stored-mode
+  restore (`Ae(…, permissionModeCliSet || …)`) returns early when the flag was set. Only a `/resume` typed inside a running session ignores the
+  flag (lane `interactive_slash`). None of these names exist in 2.1.284. [S]; not run in a PTY.
+- **Probe** [E] (a fresh plan-mode session per variant, a mock API turn, then a resume; identical on both binaries): an explicit
+  `--permission-mode default` resumes in `default` and `acceptEdits` in `acceptEdits` (`system/init` and `initialize.current_permission_mode`
+  agree); no flag restores `plan` (debug: "[planModeResume] re-entering plan mode from the transcript's open plan segment (was default)"); a
+  `--fork-session --session-id` never does, flag or not. An explicit-`default` resume writes a `default` user record, which closes the segment.
+- **MuxCode** passes `--permission-mode` on every session and terminal spawn (`args.ts`, `TerminalManager`), so a resume runs in the mode
+  MuxCode stored, and SessionManager still reconciles a `system/init` mode that differs from the one it launched (ARCHITECTURE §5.8).
+
 ### 5.10 Ultracode (session flag)
 
 Written from SDK 0.3.273 (`node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts`) by read-only inspection, re-verified against CLI 2.1.280
 with a real account [R], then **re-verified against the pinned 2.1.284 on 2026-09-29 — where the coupling with effort changed** [E][S]
 (binary reads, and offline probes of both binaries with a scratch profile, no credentials and no model call), and its `set_model` rows
-on 2026-09-30 [E][S]. **Cite this subsection as
+on 2026-09-30 [E][S]. **Held on 2.1.292** [E] (2026-10-07, §8.4 item 7, signed out, a `settings.json` of `{"ultracode": true}`): all 18
+steps of the `set_model` rows (groups A–D) give the same `get_settings.applied` on 2.1.284 and 2.1.292. **Cite this subsection as
 TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the control protocol; there is no launch argument for it.
 
 - **What it is** [S]. `Settings.ultracode?: boolean` (sdk.d.ts). 0.3.280 described it as "**xhigh effort plus standing dynamic-workflow
@@ -2105,7 +2423,11 @@ HOME and CLAUDE_CONFIG_DIR). Nothing here was run against a real extension; the 
 
 Two experiments: the pinned CLI with an in-process server over stdio (10 scenarios, temp HOME and `CLAUDE_CONFIG_DIR`, no user frames, no
 sign-in needed), and the installed Google Chrome 152 with throwaway profile folders; the in-app browser's facts (last block) were measured
-on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferred.
+on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferred. **Re-run on 2.1.284 and 2.1.292 on 2026-10-07** [E][B]
+with MuxCode's own servers: its exact `initialize` (both servers, their timeouts, manifests at 2025-11-25, the real tool lists, bundled from
+the repo) under `env -i`, a scratch `CLAUDE_CONFIG_DIR` and a fake `security`, answered over `mcp_message` by MuxCode's `McpServerSession`.
+Both binaries connect both servers from the manifests with no `mcp_message` at all and `mcp_status` lists 18 and 10 tools, `scope:"dynamic"`,
+`source:"sdk"`; the changes and corrections are marked "2.1.292" below.
 
 **SDK MCP servers (a host-side MCP server with no process, port or flag).**
 - **Declaring.** Only in `initialize`: `sdkMcpServers: [name]`, `sdkMcpServerConfigs: {[name]: {timeout}}` (ms, at least 1000: the
@@ -2115,10 +2437,61 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
   `CLAUDE_AGENT_SDK_DISABLE_MCP_MANIFESTS` — MuxCode builds its own either way; the CLI accepts them [B]). `--strict-mcp-config` does
   not block sdk servers [E]. The `initialize` answer does not wait for the connection, and nothing waits before the first turn (sdk tools join
   when connected, re-read between model requests) [B], so without a manifest the first turn can miss the tools [I].
+- **What became of each manifest (2.1.292).** The `initialize` answer adds `sdk_mcp_manifests_parked: {[name]: outcome}` for each name in
+  `sdkMcpServers` that has a manifest entry; it is absent without manifests, and on 2.1.284 [E]. MuxCode's two servers come back `parked` [E].
+  The outcomes [B][E]:
+  - `parked` — kept for the connect that follows the reply, which answers the client's `initialize` and first `tools/list` from it
+    (without a `toolsListResult`, or with a paginated one, only the `initialize`: `tools/list` goes over `mcp_message`) [B].
+  - `protocol_version_mismatch` — exactly when `initializeResult.protocolVersion !== "2025-11-25"` (the constant `Cme`; 2.1.292 defines
+    `Cme="2025-11-25", jEe="2026-07-28"`) [B]. A manifest at 2025-06-18 or at 2026-07-28 gets it for both servers, and both then handshake
+    live and connect with all their tools [E]. 2.1.284 ignores such a manifest with only a debug line ("…was not captured with MCP protocol
+    2025-11-25 — ignoring it; the server will handshake over the control channel", both versions) [E].
+  - `malformed` — `initializeResult` is not an object, or `toolsListResult` is neither absent nor an object (a `null` one counts as
+    absent); every name gets it when the field itself is not an object (a `null` field counts as no manifests: no key). Only that server
+    handshakes live [E]. It is decided first, so a malformed entry stays `malformed` on a second `initialize` [B].
+  - `already_connected` — the CLI already has a connected client for it, e.g. a second `initialize` naming the same servers with their
+    manifests [E].
+  - `not_honoured` — on the CLI's own stdio transport only when the gate `tengu_sdk_mcp_manifests` (default on) is off [B]; the SDK's docs
+    list more causes, all for remote-session workers.
+  **`parked` is not "replayed"** [B][E]. At connect time the transport checks the manifest again — the version against the one its client
+  asks (`i.protocolVersion !== t.protocolVersion` → `dropManifest("protocol_version_mismatch")`), a non-empty client capabilities object
+  (`client_capabilities_declared`), then the MCP SDK's `InitializeResult` / `ListToolsResult` schemas and the version list — and a failure
+  drops the manifest with only a debug line ("Host manifest toolsListResult is not a valid ListToolsResult — handshaking over the control
+  channel instead"): `initialize` already said `parked`, and the server handshakes live. A browser manifest whose `tools` was not a list
+  showed exactly that on 2.1.292 (and 2.1.284 falls back the same way). Every fallback costs the first turn its head start: `mcp_status`
+  right after `initialize` was `[]` for both servers until the live handshakes finished (the sdk connects are settled together), where
+  replayed manifests are `connected` at once [E]; 2.1.292 also lifts the first-turn wait for streaming-input sessions with tool search on,
+  so a slow fallback could leave turn 1 without the tools [B][I]. MuxCode's answers take milliseconds. **MuxCode** builds each manifest
+  from its `McpServerSession` (`manifest()`: the very `initialize` result its handshake gives at `MCP_MANIFEST_PROTOCOL_VERSION`, the literal
+  `'2025-11-25'`, and its `tools/list`), keeps answering every `mcp_message` as if no manifest had been sent (the SDK's contract), and logs a
+  warning for an outcome other than `parked` and for a live `initialize` after a manifest — the second catches the drop the first cannot
+  see (ARCHITECTURE §5.8). The fake CLI emulates the outcomes, the replay of `parked` entries only, and the connect-time check
+  (`FAKE_CLAUDE_MCP_CLIENT_PROTOCOL`, ARCHITECTURE §7).
 - **CLI → host.** `control_request {subtype:"mcp_message", server_name, message: <JSON-RPC>}` answered by `control_response {mcp_response:
   <JSON-RPC>}`; a notification can be answered `{}` [E]. Without a manifest the handshake is `initialize` (JSON-RPC ids start at 0 per
-  connection, client capabilities `{}`: no sampling, roots or elicitation), `notifications/initialized`, `tools/list` [E]. A second
-  `initialize` control request or `mcp_set_servers` re-handshakes every sdk server [E].
+  connection, client capabilities `{}`: no sampling, roots or elicitation), `notifications/initialized`, `tools/list` [E]. The
+  `initialize` asks protocol version 2025-11-25, `clientInfo {name:"claude-code", title, description, websiteUrl, version:<CLI version>}`
+  (2.1.284 and 2.1.292) [E]. **Corrected (2.1.284 and 2.1.292)** [E]: a second `initialize` naming the same sdk servers (answered success;
+  with manifests each reads `already_connected`) and an `mcp_set_servers` with the identical set (answered `{added:[], removed:[],
+  errors:{}}`) send **no** new handshake; this section used to say both re-handshake every sdk server. A changed set was not re-tested.
+- **Version negotiation is legacy-only for sdk servers** [B][E] (2.1.292, as on 2.1.284). The client asks one version and accepts a server
+  answering any of `2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05, 2024-10-07` (`K1e`); anything else fails the connect ("Server's protocol
+  version is not supported: …"). A server answering 2025-06-18 connects with all its tools; one answering 2026-07-28 ends `failed` with
+  none [E]. 2.1.292's negotiation for the 2026-07-28 revision is wired to stdio only: `case "sdk-control": return {mode:"legacy"}`, the
+  `auto` set is `http, claudeai-proxy, ccr-proxy, stdio`, and `MCP_PROTOCOL_NEGOTIATION=auto` leaves an sdk server on legacy too (probed: the
+  `initialize` still asked 2025-11-25 and no `server/discover` went out) [B][E]. 2026-07-28 is a different protocol — a `server/discover`
+  probe, a required per-request `_meta` envelope (`io.modelcontextprotocol/protocolVersion`, `…/clientCapabilities`), `resultType` /
+  `input_required` results in place of server-to-client requests, `subscriptions/listen`, cache hints (`ttlMs`, `cacheScope`) [B] — which
+  MuxCode's `McpServerSession` does not speak: `MCP_PROTOCOL_VERSIONS` deliberately leaves it out, and `server/discover` is an unknown
+  method (-32601), which a 2026-era client reads as a legacy server.
+- **Profile MCP servers over stdio (not sdk) on 2.1.292** [E][D]: a MuxCode session loads the profile's own servers (it passes no
+  `--strict-mcp-config`), and 2.1.292 negotiates 2026-07-28 with them by default: it sends `server/discover` with the `_meta` envelope first.
+  An answer of -32601 falls back to a legacy `initialize` within a millisecond; a server that stays silent costs about 3 s (the probe
+  timeout), after which a 7-day verdict keyed by the server's command, args and env is written to `<config dir>/state/mcp-discover-verdicts.json`
+  — a new CLI-written file in every account's config dir, `~/.claude/state` for the default account — and the next spawn skips the probe.
+  `MCP_PROTOCOL_NEGOTIATION=legacy` opts out; `buildChildEnv` passes a login shell's value through (it is not a `CLAUDE*` name). Stdio
+  clients now declare `elicitation: {form:{}, url:{}}` (2.1.287 added URL prompts, e.g. to sign in); such an `elicitation` control request
+  reaches MuxCode, which answers every subtype but `mcp_message` and `can_use_tool` with an error, which the CLI turns into `cancel` [B].
 - **Failures.** An unanswered MCP request: at 60 s `notifications/cancelled` (-32001) and the server is `failed`; an unanswered notification:
   `control_cancel_request` at 70 s, then `failed`; a control error to `initialize`: `failed` at once, no retry; a JSON-RPC error to
   `tools/list`: 3 retries, then `connected` with no tools [E]. `mcp_status` shows no `pending` and no failure reason (`{name, status:"failed",
@@ -2130,7 +2503,25 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
   permission rules and the mode: otherwise a `can_use_tool` with that `tool_name` and the suggestion `{type:"addRules",
   rules:[{toolName}], behavior:"allow", destination:"localSettings"}` ("Always allow" writes a lasting allow rule, after which the tool never
   asks again in that project) [B]. `_meta["anthropic/requiresUserInteraction"]` forces a prompt; server names that normalize to
-  `Claude_Browser` or `Claude_Preview`, or start `ccd_session`, are special-cased [B].
+  `Claude_Browser` or `Claude_Preview`, or start `ccd_session`, are special-cased [B]. **2.1.292** keeps both lists; `tools/call`,
+  `can_use_tool` (`mcp_server {name, source:"sdk"}` and the `addRules`/`localSettings` suggestion) and `tool_use_result` have the same shapes
+  as on 2.1.284 [E]. A tool name over 128 characters is now left out with an MCP error (2.1.292 [D]); MuxCode's longest is 37.
+- **Tool search defers sdk tools** [E][B] (2.1.284 and 2.1.292, not new): a first-party session with no `ENABLE_TOOL_SEARCH` runs tool search
+  in mode `tst` (debug: "[ToolSearch:optimistic] mode=tst, ENABLE_TOOL_SEARCH=undefined, result=true"; off for a non-first-party
+  `ANTHROPIC_BASE_URL`), so all 28 of MuxCode's tools go to the API as names in a system-reminder behind `ToolSearch` and
+  `DeferredToolPlaceholder`, not as tool definitions, and the model searches before its first browser or computer call. A tool listed with
+  `_meta: {"anthropic/alwaysLoad": true}` in the manifest's `tools/list` is sent in full and called normally (probed on both); the SDK's
+  own `createSdkMcpServer({alwaysLoad})` works the same way, by stamping that `_meta` on each tool. `sdkMcpServerConfigs` reads only
+  `timeout` on 2.1.284, and `timeout` plus the @internal `disableAutoBackground` on 2.1.292 — never `alwaysLoad`, so a host cannot set it per
+  server through `initialize` or `mcp_set_servers`. `_meta["anthropic/searchHint"]` and `["anthropic/maxResultSizeChars"]` are read from MCP
+  tools too [B]. The 2.1.285 rule (a tool's own `alwaysLoad: false` stays deferred under a server-wide `alwaysLoad`) and the 2.1.287 one
+  (`alwaysLoad: false` on a server defers all its tools) do not touch MuxCode, which sets neither. **MuxCode sets no `_meta` on its tools**;
+  keeping some loaded up front is the owner's decision.
+- **Moving a call to the background** [B] (2.1.286+): a stream-json session may move a running MCP call into a background task when a
+  priority `now` message or a send-now arrives. An sdk server registered with the @internal `disableAutoBackground: true` is never moved
+  ("meant for a server whose calls wait on a person"; a `now` message then interrupts the turn, ending the call). Non-interactive
+  sessions have no 120 s auto-background timer unless `CLAUDE_AUTO_BACKGROUND_TASKS` is set, which `buildChildEnv` drops; whether a
+  MuxCode send can trigger the move is §5.4's.
 - **Parallel calls.** An MCP tool is concurrency-safe exactly when its `annotations.readOnlyHint` is true
   (`isConcurrencySafe(){return annotations?.readOnlyHint??false}`) [B]. The streaming executor starts a safe tool while everything running is
   safe, so the `can_use_tool` requests of a run of safe calls all go out before any `tools/call`, and a card still waiting counts as running
@@ -2140,7 +2531,10 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
 - **Results.** Text stays text; a png/jpeg/gif/webp `image` content becomes an API image block (resized, at most 512 KB), other image types
   a saved file and "[Image from <server>]"; `isError`, a JSON-RPC error or a control error make an error tool result; the `user` frame repeats
   the blocks in `tool_use_result` [B]. Output beyond `MAX_MCP_OUTPUT_TOKENS` (25 000; an image counts 1 600) is cut to 100k characters with
-  "[OUTPUT TRUNCATED - exceeded 25000 token limit]" [B].
+  "[OUTPUT TRUNCATED - exceeded 25000 token limit]" [B]. 2.1.287's omission of a `structuredContent` over 1,048,576 characters spares sdk
+  servers (`…||r.mcpInfo?.serverType==="sdk") return n`) [B]; MuxCode's tools return no `structuredContent` anyway. Sdk servers still get
+  client capabilities `{}` (`Object.freeze({})`; a non-empty object would drop the manifest), so 2.1.287's elicitation and
+  `bareElicitationCapability` changes never reach them [B][E].
 - **Instructions and tool descriptions are cut at 2,048 characters** (CLI 2.1.280; read in the binary 2026-09-29, the final review's
   re-check of computer control). `function yz(){return a.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH??kVe}` with `kVe=2048`, and
   `function Qo(e,n,r){let s=yz();if(e.length<=s)return e;…return re(e,s)+"… [truncated]"}` [B]. A server's `instructions` go
@@ -2157,7 +2551,9 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
   `mcp__lab__peek` with `readOnly`, `mcp_call` is refused ("mcp_call does not support SDK MCP servers…"), and a 3,022-character
   `instructions` and a 2,520-character tool description were cut: the debug log read "Server instructions truncated from 3022 to 2048
   chars" and "Tool \"peek\" description truncated from 2520 to 2048 chars" on both. 2.1.284's constant is `OEo=2048`; the
-  `claudecode/toolUseId` meta, `MAX_MCP_OUTPUT_TOKENS` and the "OUTPUT TRUNCATED" text are unchanged.
+  `claudecode/toolUseId` meta, `MAX_MCP_OUTPUT_TOKENS` and the "OUTPUT TRUNCATED" text are unchanged. **2.1.292** keeps the cap
+  (`CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH ?? m4o`, `m4o=2048`) [B]; MuxCode's instructions are 731 (browser) and 1,958 (computer) characters
+  and no truncation line appeared in any 2026-10-07 probe log [E].
 
 **Launching Chrome for agents (Chrome 152, playwright-core 1.63).**
 - **Finding it.** Bundle id `com.google.Chrome` in /Applications, ~/Applications, then Spotlight; the executable is
@@ -2440,7 +2836,16 @@ kind of thing a host either uses or trips over later.
   of a retry. **Precisely (2.1.280 and 2.1.284)** [S][E]: every such result — `cli_version_too_old` and `session_held_by_background` included
   — is written only when that variable is set **and** the output is stream-json, before any `initialize` answer; without it the process
   prints stderr and exits 1 (a bad `HTTPS_PROXY` proved it both ways). The worktree refusals and "No conversation found" are written
-  regardless. A cwd deleted before exec never reaches the CLI (Bun itself exits 1). The enum is the same 16 values on 2.1.284. Two cautions
+  regardless. A cwd deleted before exec never reaches the CLI (Bun itself exits 1). The enum is the same 16 values on 2.1.284, and **17 on
+  2.1.292**: `provider_not_allowed` (second, after `org_pin_api_key_conflict`) — managed settings list the API providers the machine may
+  use (`allowedProviders`, 2.1.285) and the session is set up for one that is not listed [S]. Its text names the allowed providers, the
+  cause, a blank line, "To continue: …" and an "Admins: …" line, e.g. for a claude.ai sign-in where only Amazon Bedrock is allowed:
+  "Your organization's managed settings allow Claude Code to use: Amazon Bedrock." / "This session would go to the Anthropic API directly
+  (a claude.ai or Console sign-in, or an Anthropic API key)." / "" / "To continue: configure an allowed provider — Amazon Bedrock: set
+  CLAUDE_CODE_USE_BEDROCK=1 with AWS credentials (https://code.claude.com/docs/en/amazon-bedrock) — then run claude again, or ask your
+  administrator." / "Admins: add \"anthropic\" to allowedProviders to permit it." (`KC()` in the binary) [S]. MuxCode counts it with the
+  organisation's policy reasons (`startupFailure.ts`): "Your organisation's settings for this account stopped Claude Code from starting.",
+  then the first line. Two cautions
   for a host that sets it: `errors[]` echoes the environment verbatim (a proxy URL's password with it), and the kill switch's text is five
   stderr lines. **MuxCode sets it** (since 2026-09-29, `buildChildEnv`; ARCHITECTURE §5.2, §5.8): the failed start's error is the reason in
   plain words, the proxy named by its variable only, and the result never reaches the transcript. The kill switch's words depend on which
@@ -2464,7 +2869,8 @@ kind of thing a host either uses or trips over later.
 ### 5.16 WebFetch, WebSearch, Read and Grep in transcripts (CLI 2.1.280)
 
 Read from the pinned binary (`@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`) and checked against its strings. [S] Re-read on 2.1.284:
-every cited string is present with the same count. **Cite this subsection as TF 5.16.** MuxCode's agent monitors parse these (ARCHITECTURE §5.8e, §5.8f); decode leniently.
+every cited string is present with the same count. Not re-read on 2.1.292, whose changes here come from its changelog and SDK 0.3.292's
+tool types [D][S] (below). **Cite this subsection as TF 5.16.** MuxCode's agent monitors parse these (ARCHITECTURE §5.8e, §5.8f); decode leniently.
 
 - **WebFetch** input `{ url, prompt }`. The tool_result's content is the `result` string: the small model's answer to the prompt about
   the page, in markdown. The structured copy (`toolUseResult` — present in the main transcript, usually absent from sub-agent records)
@@ -2476,6 +2882,15 @@ every cited string is present with the same count. **Cite this subsection as TF 
   - A redirect to another host is not followed: the text starts "REDIRECT DETECTED: The URL redirects to a location that was not fetched
     automatically.", then "Original URL: …", "Redirect URL (from the server's Location header — server-supplied, not verified): <url>"
     (or "Redirect URL: (withheld …)") and "Status: <code> <text>".
+  - **2.1.290** [D][S]: WebFetch no longer drops page text past 100,000 characters silently: it says how much was unread, and its input
+    takes `offset?: number` ("Character position in the page text to start reading from … with the value the previous result gave",
+    0.3.292's `sdk-tools.d.ts`). A monitor that reads `{ url, prompt }` keeps working; a call with an `offset` reads on through the same page.
+    2.1.292 also lets WebFetch, Read and Write ignore a few stray parameters, and Grep accept `file_path` for `path` [D].
+  - **2.1.292** [S]: a WebFetch or WebSearch call that stepped aside for a message the user sent carries `{ detachedToolCall: true }` in place
+    of its structured copy (`tool_use_result`); the call goes on and its result reaches the model in a later turn (§5.19). Only a priority
+    `now` message detaches one (§5.4); a reader that finds the marker should not show it as the call's result. The live stream never
+    names the call again (§5.4), so MuxCode settles the row as moved to the background; the transcript's `tool_call` notification has the
+    real result.
 - **WebSearch** input `{ query, allowed_domains?, blocked_domains? }`. The tool_result's content, trimmed, is `Web search results for
   query: "<query>"` and a blank line, then per result entry either a commentary paragraph, `Links: ` + a JSON array of `{ title, url }`,
   or `No links found.` (each followed by a blank line), then "REMINDER: You MUST include the sources above in your response to the user
@@ -3254,6 +3669,54 @@ new `core.mjs`, `core-*.mjs` chunks and `core.d.ts`.
 - **The SDK's own spawn** (not MuxCode's): 0.3.284 sets `CLAUDE_CODE_SDK_READS_SESSION_STATE=1` (§5.3) and sends `sdkMcpServerManifests`
   itself (§5.14).
 
+### 5.19 What SDK 0.3.292 changed beyond the wire (type diff 0.3.284 → 0.3.292)
+
+Read from `sdk.d.ts`, `sdk-tools.d.ts`, `bridge.d.ts`, `core.d.ts` and `package.json` of both versions, read-only, plus the binary where
+noted. [S] `sdk.d.ts` grew from 9,830 to 10,002 lines in 99 hunks, many of them blank lines that mark stripped `@internal` fields; **nothing
+exported was removed or narrowed**. `EffortLevel`, `PermissionMode`, `HOOK_EVENTS`, `EXIT_REASONS`, the `SDKMessage` union,
+`SDKSystemMessage`, `SDKResultMessage`, `SDKAssistantMessageError` and the four limit-prefix arrays (§4.2) are unchanged;
+`SDKControlRequestInner` grows from 39 to 40 members (`get_task_output`) and `SDKStartupFailureReason` from 16 to 17 (§5.15). The types
+`packages/shared/src/protocol.ts` re-exports and the contract test's SDK assertions typecheck against both versions (a scratch `tsc` with
+`skipLibCheck: false`); the contract test also pins `InitializeResponse.sdk_mcp_manifests_parked` to 0.3.292's type. `core.d.ts` and
+`browser-sdk.d.ts` are identical, and the renamed `core-*.mjs` chunks are already left out of the packaged app by `electron-builder.yml`.
+`package.json` changes only the eight platform packages' versions (the header).
+
+- **`get_task_output {task_id}`** → `{output, total_bytes, truncated}` (`SDKControlGetTaskOutputRequest` / `…Response`): the end of one
+  background shell's or Monitor task's output, at most the last 8 KiB, read-only and with no model turn, while the task runs or once after
+  it ends; refused for a task id that is neither. 2.1.292 answers it, 2.1.284 does not (§5.6, §5.8).
+- **Messages.** `agent_id?` on `assistant` and `user` messages: the subagent's `task_id`, unchanged when it is resumed, absent on the main
+  thread. `run_id?` on `task_started`, `task_progress`, `task_updated`, `task_notification` and each `background_tasks_changed` entry — one
+  run of a task; a resumed task keeps its `task_id` and gets a new run id, and run ids sort in the order the runs opened — with
+  `parent_task_id?` (the subagent task whose agent launched it) on `task_started` and the entries, whose change now also fires
+  `background_tasks_changed` (§5.8). A task notification's saved origin carries `runId?`. `system/informational` gains `tag?`, an opaque
+  feature tag hosts ignore when they do not know it. The `result` frame gains `first_text_post_queue_wait_ms?` and
+  `first_text_post_queued_behind?` (§5.3). In the usage types `fallback_credit` may now be `null` (`NonNullable` no longer applies to it);
+  MuxCode's context count reads four numeric usage keys only. `tool_use_result`'s docs add `{ detachedToolCall: true }` (§5.16). The
+  worker-restart resume reason's doc widens to a turn that goes on from a permission answer or from tool calls still in flight.
+- **Initialize.** The response's `sdk_mcp_manifests_parked?: Record<string, 'parked' | 'already_connected' | 'protocol_version_mismatch' |
+  'malformed' | 'not_honoured'>`, and the request's `sdkMcpServerManifestsOrigin?: 'host_per_send'`, which only a host on a remote-session
+  transport needs (a host on the CLI's own stdio, as MuxCode, omits it) (§5.14).
+- **Managed settings and settings.** `allowedProviders?: ('anthropic' | 'customEndpoint' | 'bedrock' | 'vertex' | 'foundry' |
+  'anthropicAws' | 'mantle' | 'gateway')[]`, managed settings only, behind `provider_not_allowed` (§5.15). `idleCompaction?: boolean`: false
+  stops compaction while a session is idle, true does not turn it on (idle compaction itself is server-gated, off by default, and was in
+  2.1.284 too [S]). `modelSettings.<model>.autoCompactWindow?: 'auto' | number` (100,000 to 1,000,000; `/autocompact` saves there).
+  `disableClaudeAiConnectors` now also stops an explicitly passed `claudeai-proxy` server. Doc-only: the sandbox keys say which
+  project-settings values are ignored under a managed lock, and `disableWorkflows` says what it does not stop.
+- **Doc changes with a behaviour behind them.** `Options.permissionMode`: when omitted, Claude Code picks the starting mode as `claude -p`
+  does (§5.2); MuxCode always passes it. `McpServerConfig.alwaysLoad`: a tool that lists `_meta['anthropic/alwaysLoad']: false` stays
+  deferred under a server-wide `true`, and `false` defers all of a server's tools (§5.14). `createSdkMcpServer` leaves out a tool whose
+  schema cannot be converted to JSON Schema, with the warning `CLAUDE_SDK_MCP_TOOL_SCHEMA_UNCONVERTIBLE` (the SDK's server, not MuxCode's).
+  The credits rejection's source is now `getUsageCreditsOnlyModelRejectionContent` (§4.2).
+- **`sdk-tools.d.ts`** (4,153 → 4,201 lines): a new `OfferChromeSetup` tool (input `{reason?}`, output `{outcome: 'connected' | 'not_now' |
+  'no_attempt_yet'}`); the Agent tool's `effort?` (`low` … `max`; set only when the user or instructions ask); WebFetch's `offset?`
+  (§5.16); Bash's `timeout` doc: with `run_in_background` it limits how long the command may run in the background (default 1,800,000 ms,
+  max 7,200,000; §5.8); the Artifact tool's `pin` / `unpin` actions, `pin?` on publish, `pinned?`, and a list's `total?`,
+  `total_at_least?` and `pins_enabled?`; ReadNotifications' `read_at?` and per-notification `arrived_at?` (RFC 3339, this machine's clock);
+  `fallback_credit?` in a usage shape; a backgrounded command's "terminated at its caller's final response" flag now also covers a headless
+  session that takes no further input.
+- **`bridge.d.ts`**: one doc line — a service's own message is passed on only as one line of at most 1,024 UTF-16 units with no control
+  or invisible characters.
+
 ---
 
 ## 6. Prior art and UX recommendations
@@ -3462,7 +3925,7 @@ Known quirks if that OAuth code is ever reused [S]:
 | Enterprise accounts retry 429s | Apparent hang | Detect subscription type; turn-level timeout |
 | Future protocol capability changes (`msg_lifecycle_v1`, …) | Unhandled frames | Ignore unknown types; log |
 | A remote kill switch (`tengu_version_config.minVersion`) or an org policy `requiredMinimumVersion` refuses the pinned binary (§5.15) | No session starts. Before 2026-09-29 the user saw only a stderr tail telling them to run `claude update`, which cannot update a bundled binary; now `buildChildEnv` sets `CLAUDE_CODE_STARTUP_FAILURE_RESULTS` and the error says "MuxCode's built-in Claude Code (X) is too old … Update MuxCode" — for the bundled binary; a system or custom claude (Settings › Claude Code › Binary) or `MUXCODE_CLAUDE_BIN` is named by its path, with the CLI's own fix (`claude update`) or Bundled, since updating MuxCode does not update it | Move the pin with the SDK (done: `cli_version_too_old` is mapped to plain words) |
-| The fake CLI encodes CLI behaviour the real binary does not show | Green tests over a broken app | On each bump run the fake and the binary through the same probes (§5.10's matrix) and fix the fake with the TF entry. 2.1.284's pass fixed the ultracode coupling, the local-command frames and unknown commands; still open: the fake emits `session_state_changed`, which the CLI sends only with an env opt-in (§5.3) |
+| The fake CLI encodes CLI behaviour the real binary does not show | Green tests over a broken app | On each bump run the fake and the binary through the same probes (§5.10's matrix) and fix the fake with the TF entry. 2.1.284's pass fixed the ultracode coupling, the local-command frames and unknown commands; 2.1.292's the turn and stop semantics (§5.4, §5.8): the fake emits `session_state_changed` only under the env opt-in (§5.3), sweeps background work on an undeclared interrupt, holds after stdin closes while it runs, orders by priority and names `user_message_uuids` |
 | Settings skew between the owner's terminal CLI and the pinned one | A key one version rejects drops the whole user settings file for it (2.1.280 drops a file holding `attribution:false`); new keys are ignored, not fatal (§5.18) | `get_settings.errors[]` names a skipped file (both versions, §5.6); MuxCode warns in the transcript (done 2026-09-29) |
 
 ### 8.2 Policy considerations (stated neutrally, with sources)
@@ -3535,7 +3998,7 @@ All without real credentials, using the lab techniques from the research:
 1. **Keychain naming.** Put a fake `security` on PATH that logs argv and exits 44. Run `auth status` with `CLAUDE_CONFIG_DIR=<lab>/D`, with `<lab>/D/`, with SECURESTORAGE `""`, and with the variable unset under a fake HOME. Compare against sha8.
 2. **Login surface.** `auth login` with a capture `BROWSER`: stdout lines, OSC-8 behaviour, listener path, failure strings (wrong state, no code, bad paste).
 3. **Resume and fork.** Dummy `ANTHROPIC_API_KEY` plus a mock API on 127.0.0.1: resume by id and by path, fork plus `--session-id`, not-found output, slug for long, unicode and `/tmp` paths.
-4. **Protocol.** `initialize` response keys and `get_usage` shape against both real profiles (no model call); unknown-subtype error; `system/init` capabilities.
+4. **Protocol.** `initialize` response keys and `get_usage` shape against both real profiles (no model call); unknown-subtype error; `system/init` capabilities; MuxCode's own `initialize` with its two in-process servers, answered by its `McpServerSession` (§5.14: what `sdk_mcp_manifests_parked` says, and whether any `mcp_message` follows).
 5. **Schema diff.** Diff the new SDK `sdk.d.ts` against the previous one for `SDKMessage`, `SDKRateLimitInfo`, `SDKControlRequestInner` and the prefix constants.
 6. **Pin facts.** sha256 and byte size of the installed binary against the SDK's `manifest.json`, and `get_binary_version` against both.
 7. **What a model change keeps.** With a scratch `settings.json` of `{"ultracode": true}`, run §5.10's `set_model` rows (a Haiku start
@@ -3559,6 +4022,37 @@ other profile need `MUXCODE_LIVE_SONNET=1` as well. Its `realSetup.test.ts` ran 
 organisations and the Sonnet 5.5 case was skipped, so that case — its turn and its fork onto the other profile — has not run; one Sonnet
 5.5 turn ran apart from it, through a throwaway spec (the header). The limited path is in no live case. The fake CLI was run through
 §5.10's matrix beside the binary and agrees with it. Item 7 ran on 2026-09-30, on 2.1.284 only (§5.10's `set_model` rows).
+
+**What the 2.1.284 → 2.1.292 pass (2026-10-07) ran**, offline and on both binaries side by side, from throwaway lab scripts (not committed):
+every run under `env -i` with a scratch `HOME`, `CLAUDE_CONFIG_DIR` and `TMPDIR`, `USER` set, a fake `security` (logging its argv, exit 44),
+`open` and `osascript` first on `PATH`; no credentials; model turns only with a dummy `ANTHROPIC_API_KEY` against a mock Messages API on
+127.0.0.1 (one variant stalls a stream). Every lab process was killed afterwards.
+- Item 1 in full (§1.3), and `auth status` on a fresh scratch dir (§1.6).
+- Item 2 against the local listener, outbound HTTPS pointed at a dead local proxy and no code pasted (§1.8).
+- Item 3 with the mock API: not-found, a cross-profile fork with `--session-id`, a resume across versions both ways with model turns, the
+  slug of a cwd with a space and non-ASCII letters (§3.3, §3.4); plan mode on resume with and without `--permission-mode`, and on a fork
+  (§5.9).
+- Item 4 signed out: the `initialize` keys and `capabilities`, `system/init` capabilities, the signed-out `get_usage`, `get_settings`, the
+  unknown-subtype error (§5.6); MuxCode's own `initialize` with both in-process servers and their bundled tool lists, plus manifests at
+  other versions, a malformed one, a second `initialize` and `mcp_set_servers` (§5.14); a background shell's last frames and
+  `get_task_output` (§5.8); closing stdin, then SIGTERM, while a background shell runs (§5.4); a stalled stream (§5.3).
+- Item 5: the type diff (§5.19), and a scratch `tsc` of `packages/shared/src/protocol.ts` and the contract test's SDK assertions against
+  0.3.284 and 0.3.292 (both exit 0; an injected error gives exit 2).
+- Item 6 (the header): sha256 and size of the installed binary against 0.3.292's `manifest.json`, `codesign --verify --strict` and `-dvv`,
+  `--version` under a scratch `HOME` and `CLAUDE_CONFIG_DIR`, `get_binary_version`.
+- Item 7 (§5.10): all 18 steps identical.
+
+In the repo: the bump (`npm install -w apps/desktop --save-exact @anthropic-ai/claude-agent-sdk@0.3.292` from the root: the SDK and its
+darwin-arm64 package changed, nothing else); `npm run typecheck`, `npm test`, `node apps/desktop/tests/fixtures/fake-claude.smoke.mjs` and
+`npm run check:privacy`, whose counts the merge with the rest of this pin move superseded (ARCHITECTURE §9.68, the entry that records
+the merge, has the merged counts and the E2E run). The fake CLI now reports 2.1.292
+and emulates its manifest outcomes, its second `initialize`, its revoked, Fable and `provider_not_allowed` texts and a kill switch above
+its own version (ARCHITECTURE §7). **Not run in this pass:** the E2E suite
+(`npm run test:e2e`, after the merge with the other changes of this pin move), `npm run build` and `npm run dist` (so the packaged
+binary's `cmp` against `node_modules`, its `--version` and its signature in the app wait for that), the plan-mode restore in a PTY (§5.9,
+read from the binary only), and anything on a real account. `npm run test:live` is the owner's next step: the lineup a subscriber sees
+(does 2.1.292 list Fable as `fable` for a subscriber too?), `get_usage` on real profiles and a real cross-account fork; the limited path
+(§4.2) is in no case, and neither the subscriber no-retry rule nor the usage-limit texts on the subscriber path were exercised.
 
 ---
 

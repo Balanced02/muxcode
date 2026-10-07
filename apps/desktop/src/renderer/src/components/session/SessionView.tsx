@@ -202,6 +202,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
                 repoName={repoName}
                 branch={summary?.branch ?? conversation?.worktree?.branch}
                 running={running}
+                canStop={phase === 'running'}
                 awaitingPermission={pending.length > 0}
                 disabledReason={disabledReason}
                 busy={phase === 'switching'}

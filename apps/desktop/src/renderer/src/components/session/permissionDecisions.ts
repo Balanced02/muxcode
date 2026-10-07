@@ -8,7 +8,7 @@
 import type { ComputerLevel } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
 import { computerCardModel, grantSuggestionFor } from '../../lib/computer';
-import { suggestionsLabel } from '@shared/permissions';
+import { offersLastingRule, suggestionsLabel } from '@shared/permissions';
 import { requestVerb } from '@shared/permissionRequest';
 import type { PermissionDecision } from '../../state/sessionStore';
 
@@ -34,17 +34,18 @@ export function allowDecision(): PermissionDecision {
   return { behavior: 'allow' };
 }
 
-/** Allow and send the request's own suggestions back (exactly what the card's second button sends); undefined when it has none. */
+/**
+ * Allow and send the request's own suggestions back (exactly what the card's second button sends); undefined when it has none, or when
+ * the CLI suppressed lasting answers (offersLastingRule, TF 5.5: main would refuse them). A computer card's suggestions are one grant
+ * per level, answered one at a time (computerAllowDecision): never all of them at once.
+ */
 export function alwaysAllowDecision(r: PermissionRequest): PermissionDecision | undefined {
-  // A computer card's suggestions are one grant per level, answered one at a time (computerAllowDecision): never all of them at once.
-  if (r.computer) return undefined;
-  return r.suggestions && r.suggestions.length > 0 ? { behavior: 'allow', updatedPermissions: r.suggestions } : undefined;
+  return offersLastingRule(r) ? { behavior: 'allow', updatedPermissions: r.suggestions } : undefined;
 }
 
-/** "Always allow", "Allow for this session", "Always allow on example.com" (suggestionsLabel); undefined when there are no suggestions. */
+/** "Always allow", "Allow for this session", "Always allow on example.com" (suggestionsLabel); undefined exactly when alwaysAllowDecision is. */
 export function alwaysAllowLabel(r: PermissionRequest): string | undefined {
-  if (r.computer) return undefined;
-  return r.suggestions && r.suggestions.length > 0 ? suggestionsLabel(r.suggestions) : undefined;
+  return offersLastingRule(r) ? suggestionsLabel(r.suggestions) : undefined;
 }
 
 /**

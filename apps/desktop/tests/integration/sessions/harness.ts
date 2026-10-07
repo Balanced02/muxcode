@@ -59,6 +59,8 @@ export interface Harness {
   browser?: SessionManagerOptions['browser'];
   /** The manager's computer control host (§5.21); default: none, so no session declares muxcode-computer. */
   computer?: SessionManagerOptions['computer'];
+  /** The manager's crash registry (§5.4); default: none, so no spawn is recorded and no refusal reaps. Read at each use. */
+  cliRegistry?: SessionManagerOptions['cliRegistry'];
   store: ConversationStore;
   activity: ActivityLog;
   usage: UsageMonitor;
@@ -183,6 +185,7 @@ export async function makeHarness(): Promise<Harness> {
         turnEnded: (c) => harness.computer?.turnEnded(c),
         permissionModeChanged: (c, mode) => harness.computer?.permissionModeChanged?.(c, mode),
       },
+      get cliRegistry() { return harness.cliRegistry; },
     });
     sm.on('event', (e: MuxEvent) => events.push(e));
     sm.notifications = notifier;

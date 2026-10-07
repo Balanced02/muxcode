@@ -10,7 +10,7 @@ import {
   APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, answersDecision, computerAllowDecision, computerInitialLevel, denyDecision, keepPlanningDecision,
   skipQuestionsDecision,
 } from './permissionDecisions';
-import { EXIT_PLAN_MODE, questionsOf } from '@shared/permissionRequest';
+import { EXIT_PLAN_MODE, oneKeyApprove, questionsOf } from '@shared/permissionRequest';
 import { latestAssistantText } from '@shared/inbox/digest';
 
 export interface PermissionPromptProps {
@@ -64,10 +64,13 @@ function planApproveAskKey(e: KeyboardEvent): boolean {
 
 /** The session's key glyphs: ↵ allows / approves, esc denies / keeps planning, ⌘↵ approves and keeps asking (DESIGN §7). */
 const SESSION_KEYS = { allow: '↵', always: undefined, deny: 'esc', approveAsk: '⌘↵', keepPlanning: 'esc' };
+/** A request Claude Code marks default_to_no (TF 5.5): no key approves it — esc still denies, and ↵ stays the composer's. */
+const DELIBERATE_SESSION_KEYS = { ...SESSION_KEYS, allow: undefined, approveAsk: undefined };
 
 /**
  * Inline permission card above the composer (DESIGN §6.1): tool + target, a diff preview for edits (a command preview for Bash),
- * Allow ↵ (primary) / Always allow (when the CLI offers suggestions) / Deny esc, and the queue count. When the pending request is
+ * Allow ↵ (primary) / Always allow (when the CLI offers a lasting rule) / Deny esc, and the queue count — Deny esc first and Allow
+ * without a key when the CLI marks the request default_to_no (TF 5.5). When the pending request is
  * ExitPlanMode it renders a plan-approval card instead (PERMISSION_SPEC §C). The card is PermissionCard; this container owns the
  * session's keys and the answering.
  */
@@ -132,19 +135,28 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
         void decideRef.current(e.key === 'Enter' ? answersDecision(answersRef.current) : skipQuestionsDecision());
         return;
       }
+      // default_to_no (TF 5.5): Claude Code wants this one confirmed deliberately, so ↵ and ⌘↵ approve nothing — the CLI's own dialog
+      // hides its digit keys. ↵ does not deny either: the composer owns it, and a stray deny is a decision too. Both are still swallowed:
+      // the empty composer leaves them to a waiting request, and would otherwise take ↵ as a new line. Esc still denies.
+      const deliberate = !oneKeyApprove(request);
       if (isPlan) {
         if (planApproveAskKey(e)) {
           e.preventDefault();
-          void decideRef.current(APPROVE_ASK);
+          if (!deliberate) void decideRef.current(APPROVE_ASK);
           return;
         }
         if ((e.key !== 'Enter' && e.key !== 'Escape') || !promptKeyTarget(e)) return;
         e.preventDefault();
+        if (e.key === 'Enter' && deliberate) return;
         if (e.key === 'Enter') void decideRef.current(APPROVE_AUTO_ACCEPT);
         else void keepPlanningRef.current();
         return;
       }
       if ((e.key !== 'Enter' && e.key !== 'Escape') || !promptKeyTarget(e)) return;
+      if (e.key === 'Enter' && deliberate) {
+        e.preventDefault();
+        return;
+      }
       if (request.computer) {
         // Never a plain allow: main answers that with "Pick what Claude may do". Nothing to give (no level offered): ↵ does nothing.
         const level = computerLevelRef.current;
@@ -184,7 +196,7 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
       cwd={cwd}
       planText={planText}
       variant="session"
-      keys={SESSION_KEYS}
+      keys={oneKeyApprove(request) ? SESSION_KEYS : DELIBERATE_SESSION_KEYS}
       conversationId={conversationId}
       computerLevel={computerLevel}
       onComputerLevel={(level) => setPicked({ requestId: request.requestId, level })}

@@ -98,6 +98,16 @@ const DESKTOP_HINTS = {
 export const FOCUS_REFUSAL = "/focus isn't available in MuxCode: it would tell Claude you only see its final message, and MuxCode shows the whole turn.";
 
 /**
+ * /clear refused by main (SessionManager.assertCanClearContext, ARCHITECTURE §5.8d), shared so the browser mock refuses in the same words.
+ * While a turn runs: the clear would interrupt it, and the turn's own result would land in a context that no longer holds it.
+ */
+export const CLEAR_BUSY_MESSAGE = 'Wait for this turn to finish, or press esc to stop it, before clearing the context.';
+/** /clear with messages waiting: they were written for what is on screen now, so they must land or be taken back first. */
+export const CLEAR_QUEUED_MESSAGE = 'Send or take back the queued messages before clearing the context.';
+/** /clear while background work runs: the clear ends the process, and every agent, workflow and background command with it (TF 5.8). */
+export const CLEAR_BACKGROUND_MESSAGE = 'Wait for the background work to finish, or stop it, before clearing the context.';
+
+/**
  * What MuxCode does itself instead of sending a typed command to the CLI (`undefined`: send it as typed). `/model <id>`, `/effort <choice>`
  * (a level, `ultracode`, or `default`/`auto` = the model's default) and `/rename <title>` go through MuxCode's own controls, so the header,
  * the stored session and the next spawn agree with the CLI. `/clear` (aliases `/reset`, `/new`) clears the session's Claude context in place

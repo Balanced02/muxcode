@@ -17,9 +17,15 @@ const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !
 
 const BG_KINDS: ReadonlySet<string> = new Set(['agent', 'workflow', 'shell', 'monitor', 'remote', 'other']);
 const BG_STATUSES: ReadonlySet<string> = new Set(['queued', 'running', 'paused', 'completed', 'failed', 'stopped', 'ended']);
+const STOP_REASONS: ReadonlySet<string> = new Set(['time_limit', 'worker_restart']);
+const EFFORTS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 const ACTIVITY_STATES: ReadonlySet<string> = new Set(['tool', 'thinking', 'idle', 'done']);
 
-/** A task list: entries with an id, a known kind and a known status. A workflow's agent list is kept only as an array. */
+/**
+ * A task list: entries with an id, a known kind and a known status. A workflow's agent list is kept only as an array. The fields a
+ * newer Mac adds (CLI 2.1.292: `stopReason`, `effort`, `parentTaskId`, `runs`, `runStartedAt`) are kept only when this build can read
+ * them, so a reason or an effort it does not know is dropped rather than drawn.
+ */
 export function asTasks(v: unknown): BackgroundTask[] {
   if (!Array.isArray(v)) return [];
   const out: BackgroundTask[] = [];
@@ -28,6 +34,11 @@ export function asTasks(v: unknown): BackgroundTask[] {
     if (typeof t.kind !== 'string' || !BG_KINDS.has(t.kind)) continue;
     if (typeof t.status !== 'string' || !BG_STATUSES.has(t.status)) continue;
     const task = { ...t, title: typeof t.title === 'string' ? t.title : '' } as unknown as BackgroundTask;
+    const loose = task as unknown as Obj;
+    if (loose.stopReason !== undefined && !(typeof t.stopReason === 'string' && STOP_REASONS.has(t.stopReason))) delete loose.stopReason;
+    if (loose.effort !== undefined && !(typeof t.effort === 'string' && EFFORTS.has(t.effort))) delete loose.effort;
+    if (loose.parentTaskId !== undefined && typeof t.parentTaskId !== 'string') delete loose.parentTaskId;
+    for (const k of ['runs', 'runStartedAt'] as const) if (loose[k] !== undefined && !(typeof t[k] === 'number' && Number.isFinite(t[k]))) delete loose[k];
     if (t.workflow !== undefined) {
       if (!isObj(t.workflow)) {
         delete (task as { workflow?: unknown }).workflow;

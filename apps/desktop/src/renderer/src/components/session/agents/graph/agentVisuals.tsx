@@ -113,12 +113,16 @@ export function NodeMonogram({ node, size, className }: { node: Pick<AgentNode, 
   );
 }
 
-/** "Explore · sonnet · worktree · retry 2": the mono meta under a card's name (the generic workflow-subagent type is hidden). */
+/**
+ * "Explore · sonnet · high effort · worktree · retry 2": the mono meta under a card's name (the generic workflow-subagent type is hidden;
+ * an effort only when the Agent call asked for one).
+ */
 export function nodeMetaParts(node: AgentNode): string[] {
   const parts: string[] = [];
   const type = shownAgentType(node.agentType);
   if (type) parts.push(type);
   if (node.model) parts.push(node.model);
+  if (node.effort) parts.push(`${node.effort} effort`);
   if (node.isolation === 'worktree') parts.push('worktree');
   if (node.attempt != null && node.attempt > 1) parts.push(`retry ${node.attempt}`);
   return parts;

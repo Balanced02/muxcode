@@ -3,8 +3,11 @@
 // Needs you with how long it has waited (PermissionRequest.createdAt, stamped by MAIN when the can_use_tool request arrives). `a` allows it
 // from the inbox once the card has been on screen DECISION_ARM_MS; the session finishes its turn and the decision shows under Cleared
 // today. The Board toggle still shows the board. Then the `agents` scenario (a sub-agent + a three-phase workflow) fills the Agents tab:
-// Graph (the default) draws the workflow's cards, and the view toggle switches to List.
+// Graph (the default) draws the workflow's cards, and the view toggle switches to List. A request the CLI marks default_to_no (TF 5.5;
+// the fake's .fake-permission-flags) has no `a`: the row reads `d`, and ↵ ↵ on its row denies rather than allows.
 import { expect, test } from '@playwright/test';
+import { rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import {
   accountsByAlias, addProjectViaApi, assistantReply, clickMenu, conversation, createSessionViaApi, createWorld, disposeWorld, launch, mux,
   sendMessage, setupAccountsViaApi, shoot, waitIdle, type AccountLite, type ConversationLite, type Launched, type ProjectLite, type World,
@@ -178,6 +181,45 @@ test('the Board toggle still shows the board', async () => {
   await views.getByRole('radio', { name: /^Inbox/ }).click();
   await expect(mission).toHaveAttribute('data-view', 'inbox');
   await expect(page.getByTestId('inbox-cleared').getByTestId('inbox-cleared-row')).toHaveCount(1);
+});
+
+test('a request Claude Code asks to have confirmed deliberately (default_to_no): `a` does nothing, the row reads d, ↵ ↵ denies', async () => {
+  const { page } = s;
+  const flags = path.join(w.defaultProfile, '.fake-permission-flags');
+  writeFileSync(flags, 'default_to_no');
+  try {
+    await mux(page, 'conversations.send', session.id, 'Write the deliberate report');
+    const needs = page.getByTestId('inbox-queue').locator('[role="group"][data-section="needs"]');
+    const row = needs.locator(`[data-testid="inbox-item"][data-conversation-id="${session.id}"]`);
+    await expect(row).toHaveAttribute('data-kind', 'permission', { timeout: 20_000 });
+    await row.click();
+    await expect(row).toHaveAttribute('aria-selected', 'true');
+    await expect(row.getByTestId('inbox-row-keys')).toHaveText('d');
+    const legend = page.getByTestId('inbox-legend');
+    await expect(legend).toContainText('deny');
+    await expect(legend).not.toContainText('allow');
+    const card = page.getByTestId('inbox-detail').getByTestId('inbox-action-card');
+    await expect(card.getByRole('button', { name: /Always allow|for this session/ })).toHaveCount(0);
+    await expect(card).toContainText('Claude Code asks you to confirm this one deliberately.');
+    await page.waitForTimeout(ARMED_AFTER_MS);
+    await row.focus();
+    await page.keyboard.press('a');
+    await page.waitForTimeout(400);
+    await expect(row).toHaveAttribute('data-section', 'needs');
+    await shoot(page, w, '03b-inbox-deliberate');
+
+    // ↵ on the row goes to the card's primary action — Deny on this card — and a second ↵ presses it.
+    await page.keyboard.press('Enter');
+    await expect(card.getByTestId('inbox-deny')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('inbox-cleared').getByTestId('inbox-cleared-row').filter({ hasText: 'Denied' })).toHaveCount(1, { timeout: 10_000 });
+    await expect.poll(async () => {
+      const x = await summaryOf(session.id);
+      return `${x?.live?.phase}/${x?.live?.pendingPermissions.length}`;
+    }, { timeout: 20_000 }).toBe('idle/0');
+  } finally {
+    rmSync(flags, { force: true });
+  }
 });
 
 test('Agents tab: Graph draws the workflow\'s agents, and the view toggle switches to List', async () => {

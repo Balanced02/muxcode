@@ -14,8 +14,8 @@ export const ALL_INBOX_KEYS: readonly [string, string][] = [
   ['k  ↑', 'Previous item'],
   ['Home  End', 'First / last item (in the queue)'],
   ['↵  →', 'On a row: go to its card (one pane: open it)'],
-  ['a', 'Allow · approve the plan'],
-  ['⇧A', "The request's own rule (Always allow…) · approve, keep asking"],
+  ['a', 'Allow · approve the plan (except one Claude Code asks you to confirm deliberately)'],
+  ['⇧A', "The request's own rule (Always allow…), when Claude Code offers one · approve, keep asking"],
   ['d', 'Deny · keep planning'],
   ['1–9', 'Pick an option of the question'],
   ['1  2', 'Limit: continue on another account · resume at reset'],
@@ -28,7 +28,7 @@ export const ALL_INBOX_KEYS: readonly [string, string][] = [
   ['?', 'Show these keys'],
   ['esc', 'Back (one pane: to the queue first); in a field, back to the queue'],
   ['⌘[', 'Back'],
-  ['⌘↵', 'In the reply box: interrupt and send'],
+  ['⌘↵', 'In the reply box: send now'],
 ];
 
 export interface LegendEntry {

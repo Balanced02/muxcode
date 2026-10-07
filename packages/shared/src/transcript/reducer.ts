@@ -47,6 +47,9 @@ export interface TranscriptInternals {
   lastTs: number;                                                 // newest record timestamp (records without one reuse it)
   results: Map<string, string[]>;                                 // user frame/record uuid -> tool_use ids it carried results for
   removed: Set<string>;                                           // item ids retracted since the last takeRemovedIds()
+  detached: Set<string>;                                          // tool_use ids that stepped aside for a person's message (detachedToolCall, TF 5.4): shown moved until their tool_call task-notification
+  foreground: Map<string, string>;                                // task id -> tool_use id of a task started in the foreground (task_started is_backgrounded:false)
+  moved: Set<string>;                                             // tool_use ids whose task moved to the background mid-call (task_updated is_backgrounded:true)
 }
 
 export interface TranscriptState {
@@ -232,7 +235,7 @@ const MAX_RECORD_BLOCKS = 64;
 function newInternals(): TranscriptInternals {
   return {
     tools: new Map(), aliases: new Map(), pending: new Map(), messages: new Map(), current: new Map(), orphans: new Map(),
-    turn: 0, seq: 0, lastTs: 0, results: new Map(), removed: new Set(),
+    turn: 0, seq: 0, lastTs: 0, results: new Map(), removed: new Set(), detached: new Set(), foreground: new Map(), moved: new Set(),
   };
 }
 
@@ -755,7 +758,18 @@ function onUserContent(s: TranscriptState, I: TranscriptInternals, tx: Tx, u: Us
         const toolUseId = str(r.tool_use_id);
         if (!toolUseId) continue;
         toolUseIds.push(toolUseId);
-        const view = resultView(r.content, r.is_error === true, results.length === 1 ? u.structured : undefined, s.images);
+        const structured = results.length === 1 ? u.structured : undefined;
+        // A WebFetch/WebSearch that stepped aside for a person's message (TF 5.4): its result goes to Claude later, as a queued tool_call
+        // <task-notification> the live stream never shows (no frame names the call again). The text here is for Claude ("[Still running.
+        // …]"), so the row settles now as moved to the background; read back from disk, the notification's record replaces it with the
+        // real result (detachedSettled).
+        if (isObj(structured) && structured.detachedToolCall === true) {
+          I.detached.add(toolUseId);
+          attach(s, I, tx, toolUseId, { text: '', isError: false, movedToBackground: true }, false);
+          continue;
+        }
+        const view = resultView(r.content, r.is_error === true, structured, s.images);
+        if (movedToBackground(I, toolUseId, structured)) view.movedToBackground = true;
         attach(s, I, tx, toolUseId, view, view.isError && (u.deniedHint || isDenialText(view.text)));
       }
       if (u.uuid && toolUseIds.length) I.results.set(u.uuid, toolUseIds);   // a retraction of this message removes those calls
@@ -763,6 +777,7 @@ function onUserContent(s: TranscriptState, I: TranscriptInternals, tx: Tx, u: Us
     }
   }
   if (u.parent) return;                         // subagent prompts
+  if (detachedSettled(s, I, tx, u.content)) return;
   if (!originIsHuman(u.origin)) return;         // task notifications, peer/channel messages
   const { text, images } = extractUserText(u.content);
   if (u.isSynthetic && isStopHookFeedback(text)) {
@@ -776,6 +791,36 @@ function onUserContent(s: TranscriptState, I: TranscriptInternals, tx: Tx, u: Us
   }
   if (u.isSynthetic && text.trim() !== CONTINUE_PROMPT) return;
   userText(s, I, tx, text, images, u.uuid, c);
+}
+
+/**
+ * A result that says its call moved to the background mid-run so a person's message could reach Claude (TF 5.4, 2.1.292): a Bash with
+ * `backgroundedToDeliverMessage`, or an Agent launch (`async_launched`) whose task started in the foreground and then moved
+ * (task_updated is_backgrounded). Neither finished nor was interrupted: it runs on as a background task.
+ */
+function movedToBackground(I: TranscriptInternals, toolUseId: string, structured: unknown): boolean {
+  if (!isObj(structured)) return false;
+  return structured.backgroundedToDeliverMessage === true || (structured.status === 'async_launched' && I.moved.has(toolUseId));
+}
+
+/**
+ * The later result of a detached call (TF 5.4): a `<task-notification>` whose `<task-type>` is `tool_call`, naming the call's
+ * `<tool-use-id>`, with its `<status>` and the tool's own text in `<result>`. It lands on that call's row, as the CLI tells Claude the
+ * owner sees it. True when the content was one.
+ */
+function detachedSettled(s: TranscriptState, I: TranscriptInternals, tx: Tx, content: unknown): boolean {
+  const { text } = extractUserText(content);
+  const t = text.trimStart();
+  if (!t.startsWith('<task-notification>') || tagContent(t, 'task-type')?.trim() !== 'tool_call') return false;
+  const toolUseId = tagContent(t, 'tool-use-id')?.trim();
+  if (!toolUseId || (!I.detached.has(toolUseId) && !I.tools.has(toolUseId))) return false;
+  I.detached.delete(toolUseId);
+  const open = t.indexOf('<result>');
+  const close = t.lastIndexOf('</result>');
+  const body = open >= 0 && close > open ? t.slice(open + '<result>'.length, close).replace(/^\n/, '').replace(/\n$/, '') : '';
+  const completed = tagContent(t, 'status')?.trim() === 'completed';
+  attach(s, I, tx, toolUseId, resultView(body || (completed ? '' : 'The call ended without a result.'), !completed, undefined, s.images), false);
+  return true;
 }
 
 /** The text a Stop hook's block sends back to Claude (TF 5.3; the CLI's own English prefix, pinned by the reducer tests). */
@@ -1117,6 +1162,36 @@ function onSystemFrame(s: TranscriptState, I: TranscriptInternals, tx: Tx, frame
       if (str(frame.parent_tool_use_id)) return;
       informationalNote(s, I, tx, { content: frame.content, level: frame.level, preventContinuation: frame.prevent_continuation === true }, uuid, c, { live: true });
       return;
+    case 'task_started': {
+      // TF 5.8: a foreground Bash or agent gets a started frame with is_backgrounded:false; a send now can move it (TF 5.4, below).
+      const taskId = str(frame.task_id);
+      const toolUseId = str(frame.tool_use_id);
+      if (taskId && toolUseId && frame.is_backgrounded === false) I.foreground.set(taskId, toolUseId);
+      return;
+    }
+    case 'task_updated': {
+      const toolUseId = I.foreground.get(str(frame.task_id) ?? '');
+      if (!toolUseId || !isObj(frame.patch) || frame.patch.is_backgrounded !== true) return;
+      I.foreground.delete(str(frame.task_id)!);
+      I.moved.add(toolUseId);
+      // An Agent's async_launched result that came first reads moved too.
+      const id = I.tools.get(toolUseId);
+      const item = id ? get(s, id) : undefined;
+      if (item?.kind === 'tool_use' && item.result && !item.result.movedToBackground && movedToBackground(I, toolUseId, item.result.structured)) {
+        put(s, tx, { ...item, result: { ...item.result, movedToBackground: true } });
+      }
+      return;
+    }
+    case 'task_notification': {
+      I.foreground.delete(str(frame.task_id) ?? '');   // a task that ended where it started: nothing left to move
+      // A detached call ended (TF 5.4; 2.1.292 sends none for a detach, a fallback): the row reads ended; its `<task-notification>` adds the text.
+      const toolUseId = str(frame.tool_use_id);
+      if (!toolUseId || !I.detached.has(toolUseId)) return;
+      I.detached.delete(toolUseId);
+      const completed = frame.status === 'completed';
+      attach(s, I, tx, toolUseId, { text: completed ? '' : 'The call ended without a result.', isError: !completed }, false);
+      return;
+    }
     default:
       return;
   }

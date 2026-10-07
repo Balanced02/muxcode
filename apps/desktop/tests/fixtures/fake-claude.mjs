@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.284 (the pin; most shapes were first taken from 2.1.273
+// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.292 (the pin; most shapes were first taken from 2.1.273
 // and re-checked since, TF header) that MuxCode uses.
-// Contract: docs/ARCHITECTURE.md §7. Shapes: docs/technical-findings.md (TF) §1.6, §1.8, §3.2-3.4, §4.2-4.3, §5.3-5.6.
+// Contract: docs/ARCHITECTURE.md §7. Shapes: docs/technical-findings.md (TF) §1.6, §1.8, §3.2-3.4, §4.2-4.3, §5.3-5.6, §5.14, §5.15.
 //
 // Surface
-//   --version | -v                          -> "2.1.284 (Claude Code)"
+//   --version | -v                          -> "2.1.292 (Claude Code)"
 //   auth status [--text]                    TF 1.6 (exit 0 logged in, 1 not)
 //   auth login [--claudeai|--console] [--email e] [--sso]   TF 1.8 (127.0.0.1 /callback listener, BROWSER <autoUrl>, stdin code#state)
 //   auth logout                             removes oauthAccount (+ account caches) from the global config
@@ -23,7 +23,24 @@
 //                  claude_enterprise->enterprise, anything else->pro
 //
 // Control files in <configDir> (checked on every use, so tests can change them while a process runs)
-//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit | agents | plan | question | monitors   (beats FAKE_CLAUDE_SCENARIO)
+//   .fake-scenario      ok | limit_on_first_turn | limit_after_n | permission | auth_failed | slow | todo | edit | agents | plan | question | monitors
+//                       | shells | bash | background   (beats FAKE_CLAUDE_SCENARIO)
+//                       bash: a foreground Bash (`sleep`, FAKE_CLAUDE_BASH_MS, default 4000) with task_started is_backgrounded:false
+//                             (at once; 2.1.292 registers one about 3 s in). Finished where it started, it ends with task_notification
+//                             completed (output_file '', summary = its description) before its tool result; an interrupt kills it
+//                             (task_updated killed, a stopped notification). A "now" message from a person (origin human, not a slash
+//                             command; 2.1.292) moves it to the background — background_tasks_changed, task_updated is_backgrounded:true,
+//                             the tool result "Command was moved to the background (ID: b…) … it was not interrupted …" with
+//                             tool_use_result {backgroundTaskId, backgroundedToDeliverMessage:true}, a success result terminal_reason
+//                             aborted_tools — and it finishes later as a background task (task_notification completed, then a wake turn).
+//                             Any other "now" waits for the command, then ends the turn aborted_tools (TF 5.4)
+//                       background: one background agent ("Index the berths": the level, then task_started is_backgrounded:true, an
+//                             async_launched launch result), then the reply and the result. FAKE_CLAUDE_BG_MS later (default 1500) it
+//                             finishes: task_updated completed, task_notification completed, background_tasks_changed, then the turn the
+//                             CLI starts by itself (a wake turn, below). On /permission/i in the prompt it first asks to write
+//                             berth-index.txt AFTER the turn's result — can_use_tool with agent_id, the background agent's ask 2.1.292
+//                             sends (TF 5.4) — and finishes FAKE_CLAUDE_BG_MS after the answer; stop_task (or an undeclared interrupt) withdraws the ask
+//                             (control_cancel_request) and stops it
 //                       question: an AskUserQuestion call (a single-choice and a multi-select question) raised as can_use_tool with
 //                             requires_user_interaction (asked in every mode but dontAsk); the allow's updatedInput.answers become the
 //                             CLI's tool result text, none at all "The user did not answer the questions." (TF 5.5)
@@ -52,8 +69,28 @@
 //                             task_notification and background_tasks_changed []. Pacing: FAKE_CLAUDE_MONITOR_GATE=<dir> writes step n only
 //                             once <dir>/go-<n> exists, then creates <dir>/done-<n>; without it a step every FAKE_CLAUDE_MONITOR_STEP_MS
 //                             (default 1500), steps 4 and 10 after FAKE_CLAUDE_MONITOR_FETCH_MS (default 4000). stop_task stops it (`stopped`).
+//                       shells: CLI 2.1.292's background shells, a nested agent and runs (TF 5.8). The first prompt: an Agent call "Survey the
+//                             berths" (researcher, run_in_background, effort 'high'; its .meta.json says effort too) whose forwarded frames
+//                             (parent_tool_use_id = its call, agent_id, subagent_type, task_description) start a nested agent "Check the
+//                             fees" (spawn_depth 2, parent_task_id; meta parentAgentId) and a shell "Watch the build" (local_bash,
+//                             parent_task_id, owned_by_subagent), then a main-thread Bash "Start the dev server" (run_in_background;
+//                             tool_use_result.backgroundTaskId), and the reply "Started the dev server and a researcher for: <prompt>". Every
+//                             FAKE_CLAUDE_SHELL_STEP_MS (default 1000): step 1 the dev server prints its banner (ANSI colours; plus
+//                             FAKE_CLAUDE_SHELL_FLOOD bytes of log lines) and the nested agent and the researcher's run end; step 2 the build
+//                             prints "build ok", ends ("[exited with code 0]") and wakes the researcher (task_started again, a new run_id);
+//                             step 3 that run ends; then one dev-server line per step (up to 200). Later prompts start nothing new: /resume/i
+//                             sends SendMessage to the researcher (2.1.292's backfilled type/recipient/recipient_kind/content; the result
+//                             {success, message, resumedAgentId}) and a new run whose tool_use_id is the SendMessage's, ending a step later;
+//                             any other prompt gets "Noted: <prompt>". FAKE_CLAUDE_BG_LIMIT_MS stops the dev server that long after it started
+//                             the way 2.1.292's background time limit does: "[killed]" on its output, task_updated killed, a `stopped`
+//                             notification 'Background command "Start the dev server" was stopped after reaching its background time limit',
+//                             the level, then a turn the CLI starts itself (a task-notification user record with <status>killed</status> and
+//                             the CLI's <note>, no user frame, a reply, a result whose `origin` names the run). stop_task stops any of them.
+//                       Background-task frames (every scenario) are 2.1.292's: run_id on every task_* frame and level entry,
+//                       monotonic per task; a starting task joins the level before its task_started; a task ends with task_updated
+//                       (completed | killed, end_time) -> task_notification -> background_tasks_changed, stop_task included.
 //   .fake-usage.json    get_usage response (beats FAKE_USAGE_JSON); a bare rate_limits object is wrapped automatically
-//   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON); default: the 2.1.284 lineup (loadModels)
+//   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON); default: the 2.1.292 lineup (loadModels)
 //   .fake-max-effort    organisation effort cap (low|medium|high|xhigh|max; beats FAKE_CLAUDE_MAX_EFFORT): get_settings applies at most it
 //   .fake-hooks.json    hooks the profile has (beats FAKE_CLAUDE_HOOKS, JSON), reported as 2.1.284 reports them (TF 5.3; loadHooks):
 //                       { "userPromptSubmit": { "block": "<reason>" } } the prompt never runs: system/informational (level warning,
@@ -67,10 +104,11 @@
 //                       { "stop": { "continue": false, "stopReason": "<r>" } } the result carries terminal_reason stop_hook_prevented;
 //                             only the transcript's hook_stopped_continuation attachment names <r>
 //
-// Models (2.1.284, TF 5.6): the lineup is default / opus (Opus 5.5), Fable, sonnet (Sonnet 5.5) and haiku, each row naming the id it runs
-//   (resolvedModel). It is 2.1.284's but for Fable, which keeps 2.1.280's claude-fable-5-1[1m] value because many tests pin it: a real
-//   2.1.284 lists Fable as claude-fable-5-1, and a subscriber seven older rows besides (TF 5.6). A session runs the RESOLVED id: --model /
-//   set_model `sonnet` runs claude-sonnet-5-5 and system/init, get_settings.applied.model and the transcript's assistant records say so;
+// Models (2.1.292, TF 5.6): the lineup is default / opus (Opus 5.5), Fable, sonnet (Sonnet 5.5) and haiku, each row naming the id it runs
+//   (resolvedModel). It is 2.1.292's but for Fable, which keeps 2.1.280's claude-fable-5-1[1m] value because many tests pin it: a real
+//   2.1.292 lists Fable signed out as `fable` (resolvedModel claude-fable-5-1; 2.1.284 listed claude-fable-5-1, and a 2.1.284 subscriber
+//   seven older rows besides, TF 5.6). A session runs the RESOLVED id: --model / set_model `sonnet` runs claude-sonnet-5-5 and
+//   system/init, get_settings.applied.model and the transcript's assistant records say so;
 //   `opus[1m]` runs claude-opus-5-5[1m]; no model runs the plan default, claude-opus-5-5. A value no row resolves runs as given
 //   (`sonnet-5-5` is no alias). Each id has its own window and default
 //   effort (MODEL_CATALOG): 1M and medium for Opus 5.5 and Sonnet 5.5, 1M and high for Sonnet 5 and Fable, 200k and none for Haiku,
@@ -99,19 +137,34 @@
 //   the ultracode flag, so applied.ultracode follows the new model's availability with nothing else sent (TF 5.10's set_model rows).
 //   .fake-subscription  subscription type string
 //   .fake-logged-out    marker: treat the profile as signed out
+//   .fake-permission-flags  comma list (beats FAKE_CLAUDE_PERMISSION_FLAGS; re-read per ask) of the TF 5.5 flags the `permission`
+//                       scenario's Write ask, the `plan` scenario's ExitPlanMode ask and every SDK server tool ask (sdkToolCall) carry, as
+//                       2.1.292 emits them: `suppress` suppress_always_allow_rule; `default_to_no` default_to_no WITH suppress and
+//                       requires_user_interaction (every source of it sets all three); `safety` a safety check the classifier may not
+//                       approve (decision_reason "Dangerous rm operation on critical path: /", decision_reason_type safetyCheck,
+//                       classifier_approvable false) WITH suppress, as the CLI derives it. The asks keep their permission_suggestions —
+//                       the CLI never filters them by the flag. An allow's updatedPermissions on a suppressed ask go through the CLI's
+//                       own narrow strip (only whole-tool allow rules for the asked tool are dropped); the rest applies (setMode).
 //
 // Env
 //   FAKE_CLAUDE_SCENARIO, FAKE_CLAUDE_LIMIT_AFTER (default 1), FAKE_CLAUDE_LIMIT_TYPE (default five_hour),
+//   FAKE_CLAUDE_NO_SEND_NOW (an older CLI, above), FAKE_CLAUDE_BASH_MS (default 4000), FAKE_CLAUDE_BG_MS (default 1500),
 //   FAKE_CLAUDE_LIMIT_TEXT, FAKE_CLAUDE_DELAY_MS (default 5), FAKE_CLAUDE_SLOW_MS (default 5000),
 //   FAKE_CLAUDE_INIT_DELAY_MS (the initialize answer waits this long; default 0),
 //   FAKE_CLAUDE_SLOW_TICK_MS (default 200), FAKE_CLAUDE_RESUME_CACHE_TOKENS (default 9485),
 //   FAKE_CLAUDE_HANG (comma list of control subtypes never answered, e.g. "get_usage"),
-//   FAKE_CLAUDE_FAIL (comma list of control subtypes answered with a control_response error, as a CLI that lacks them, e.g. "list_models"),
+//   FAKE_CLAUDE_FAIL (comma list of control subtypes answered with a control_response error, as a CLI that lacks them, e.g. "list_models";
+//     "get_task_output" is 2.1.284, which lacks it: the request otherwise answers as 2.1.292 does, see `shells`),
+//   FAKE_CLAUDE_SHELL_STEP_MS, FAKE_CLAUDE_SHELL_FLOOD, FAKE_CLAUDE_BG_LIMIT_MS (the `shells` scenario's clock, cut tail and time limit),
 //   FAKE_CLAUDE_EXIT_ON_START (exit code; stderr FAKE_CLAUDE_EXIT_MESSAGE), FAKE_CLAUDE_DEFAULT_MODEL,
-//   FAKE_CLAUDE_STARTUP_FAILURE (a startup_failure_reason, TF 5.15: a stream-json start fails the way 2.1.284's does — stderr, exit 1,
+//   FAKE_CLAUDE_STARTUP_FAILURE (a startup_failure_reason, TF 5.15: a stream-json start fails the way 2.1.292's does — stderr, exit 1,
 //     never an initialize answer — and writes the zeroed error_during_execution result naming the reason first ONLY when the child env
-//     sets CLAUDE_CODE_STARTUP_FAILURE_RESULTS; the kill switch's five stderr lines for cli_version_too_old, the proxy text naming
-//     HTTPS_PROXY and its value for proxy_invalid, else FAKE_CLAUDE_STARTUP_FAILURE_TEXT),
+//     sets CLAUDE_CODE_STARTUP_FAILURE_RESULTS; the kill switch's five stderr lines for cli_version_too_old (requiring 2.1.300, above
+//     VERSION), the proxy text naming HTTPS_PROXY and its value for proxy_invalid, 2.1.292's allowedProviders refusal of a claude.ai
+//     sign-in (managed settings that allow only Amazon Bedrock) for provider_not_allowed, else FAKE_CLAUDE_STARTUP_FAILURE_TEXT),
+//   FAKE_CLAUDE_MCP_CLIENT_PROTOCOL (the MCP protocol version the fake's sdk-control client asks an SDK MCP server for, default
+//     2025-11-25 as 2.1.292 asks it, TF 5.14): a manifest captured with another version is `protocol_version_mismatch` and that server
+//     handshakes live, asking this version (connectSdkServer),
 //   FAKE_CLAUDE_UNKNOWN_COMMAND=reply (an unknown `/x` is answered "Unknown command: /x[. Did you mean /y?]" as a local command's output,
 //     with local_command_outcome {kind:'unknown', suggestion} and no model turn, as 2.1.284 does when the server kill switch
 //     tengu_polished_quill_killswitch is on (TF 5.6); unset, it goes to the model like any prompt),
@@ -127,9 +180,32 @@
 //     error instead — exercises the host's ultracode revert + warn path either way),
 //   FAKE_CLAUDE_FLAGS_LOG (append one JSON line { settings, pid } per apply_flag_settings control request, so tests assert the exact
 //     wire shape, e.g. { ultracode: true } vs { ultracode: null }),
+//   FAKE_CLAUDE_PERMISSION_FLAGS (see .fake-permission-flags), FAKE_CLAUDE_PERMISSIONS_LOG (append one JSON line { toolName, decision,
+//     pid } per permission answer of the permission scenario's Write ask and of an SDK server tool ask, as the host sent it),
 //   FAKE_USAGE_JSON, FAKE_MODELS_JSON, FAKE_CLAUDE_MAX_EFFORT, FAKE_CLAUDE_HOOKS (see .fake-hooks.json),
 //   FAKE_LOGIN_AUTO_COMPLETE_MS (alias FAKE_LOGIN_DELAY_MS), FAKE_LOGIN_EMAIL, FAKE_LOGIN_ORG, FAKE_LOGIN_ORG_TYPE,
 //   FAKE_LOGIN_ACCOUNT_UUID, FAKE_LOGIN_ORG_UUID, FAKE_LOGIN_DISPLAY_NAME, FAKE_LOGIN_RESULT (success|fail)
+//
+// Turns, priorities and stopping (stream-json; as probed on 2.1.292 and 2.1.284, TF 5.4 and 5.8)
+//   capabilities: system/init carries 2.1.292's list (INIT_CAPABILITIES, interrupt_send_now_v1 among them), the initialize answer
+//     ['ui_surface_v1']. FAKE_CLAUDE_NO_SEND_NOW=1 stands for an older CLI: no interrupt_send_now_v1, and "now" never moves a tool.
+//   user frames queue by `priority`: now < next (the default) < later, first-in-first-out within one; a frame with a uuid gets
+//     command_lifecycle {command_uuid, state} queued / started / completed, or cancelled when an interrupt or a "now" message ended its
+//     turn. A "now" frame while a turn runs ends that turn: with origin {kind:'human'} and no slash command (2.1.292) a running `bash`
+//     command moves to the background, a streaming reply is cut (success, terminal_reason aborted_streaming), a pending permission is
+//     withdrawn (control_cancel_request, tool result "Tool permission request aborted", aborted_tools); otherwise a running command
+//     finishes first. Never touches background work. Results carry user_message_uuids (the uuid of the input they ran), origin {kind:
+//     'human'} for a person's input, and queued_turn_count (the person's messages still queued).
+//   wake turns: when a background task of the `bash` or `background` scenario finishes (not when it is stopped), the CLI queues its
+//     `<task-notification>` and runs a turn by itself: system/init, "Noted: <summary>", a result with origin {kind:'task-notification'} and
+//     no user_message_uuids (a transcript user record with that origin). None once stdin is closed.
+//   interrupt: aborts the running turn; without initialize.perTaskStopAffordance it also sweeps every running synthetic background agent
+//     and workflow (`agents`, `monitors`, `background`, the `shells` researcher and nested agent with the researcher's build shell):
+//     task_updated {status:'killed'}, a stopped task_notification, background_tasks_changed — at idle too. A main-thread background command
+//     is spared, and so is everything when the flag was declared or the request is `send_now`.
+//   session_state_changed: only when the env sets CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS or CLAUDE_CODE_SDK_READS_SESSION_STATE (the latter
+//     adds sdk_host_only:true); its idle then waits for the last running background task, as 2.1.292 reports it. MuxCode's env sets neither.
+//   stdin closed: exits 0 once idle — but while a background task runs it holds until the task ends or a SIGTERM (exit 143).
 //
 // Safety: refuses (exit 3) to touch any <real home>/.claude* profile or <real home>/.claude.json, whatever HOME says.
 // It never opens a real browser: BROWSER unset means nothing is launched.
@@ -142,7 +218,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
-const VERSION = '2.1.284';
+const VERSION = '2.1.292';
 const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 const MANUAL_REDIRECT = 'https://platform.claude.com/oauth/code/callback';
 const OAUTH_SCOPES =
@@ -175,6 +251,19 @@ const rand = (n = 12) => crypto.randomBytes(n).toString('base64url').replace(/[-
 const hex = (n) => crypto.randomBytes(Math.ceil(n / 2)).toString('hex').slice(0, n);
 const b64url = (buf) => Buffer.from(buf).toString('base64url');
 const isUuid = (s) => typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+/** A local_bash task id: `b` + 8 base36 (TF 5.8 task ids). */
+const shellId = () => `b${Array.from(crypto.randomBytes(8), (b) => (b % 36).toString(36)).join('')}`;
+/** get_task_output reads at most this many bytes, the end of the output (CLI 2.1.292). */
+const TASK_OUTPUT_TAIL_BYTES = 8192;
+/** The `shells` dev server's first output, colours and all (SYNTHETIC). */
+const DEV_SERVER_BANNER =
+  '\n> harbor@0.0.0 dev\n> vite\n\n  \x1b[32m\x1b[1mVITE\x1b[22m v5.4.2\x1b[39m  ready in \x1b[1m312\x1b[22m ms\n\n  \x1b[32m➜\x1b[39m  \x1b[1mLocal\x1b[22m:   \x1b[36mhttp://localhost:5173/\x1b[39m\n';
+/** `n` bytes of numbered log lines (FAKE_CLAUDE_SHELL_FLOOD), so a tail can be cut. */
+function floodLines(n) {
+  let out = '';
+  for (let i = 1; out.length < n; i++) out += `log line ${String(i).padStart(5, '0')} ${'.'.repeat(40)}\n`;
+  return out.slice(0, n);
+}
 
 function uuidFrom(seed) {
   const h = crypto.createHash('sha256').update(seed).digest('hex');
@@ -631,7 +720,8 @@ const LIMIT_TEXT = {
   seven_day: "You've hit your weekly limit · resets Sep 18 at 9pm (UTC)",
   seven_day_opus: "You've hit your Opus limit · resets Sep 18 at 9pm (UTC)",
   seven_day_sonnet: "You've hit your Sonnet limit · resets Sep 18 at 9pm (UTC)",
-  seven_day_overage_included: "You've reached your Fable limit. Switch to another model, or manage usage credits at claude.ai/settings/usage",
+  // 2.1.292's text in a session that is not interactive (TF 4.2): the link is https://, the sentence ends ", to continue.".
+  seven_day_overage_included: "You've reached your Fable limit. Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
   overage: "You're out of extra usage · resets Oct 1 (UTC)",
 };
 
@@ -645,12 +735,12 @@ function loadModels() {
     }
   }
   if (Array.isArray(m)) return m;
-  // The CLI 2.1.284 lineup (TF 5.6), each row with the id it runs (resolvedModel): Opus 5.5 on `default` and `opus` (the row 2.1.283
+  // The CLI 2.1.292 lineup (TF 5.6), each row with the id it runs (resolvedModel): Opus 5.5 on `default` and `opus` (the row 2.1.283
   // renamed from `opus[1m]` "Opus (1M context)"), Sonnet 5.5 on `sonnet` — but for Fable, which keeps the `[1m]` value real accounts
-  // listed on 2.1.280, since many tests pin it; 2.1.284 lists `claude-fable-5-1`, signed out and for a subscriber, and a subscriber seven
-  // older rows besides (TF 5.6). Verified with the binary signed out, where the rows also carry a "· $x/$y per Mtok" price the subscriber
-  // lineup of 2.1.280 did not: default, Opus, Fable and Sonnet list low..max with adaptive thinking and auto mode, the Opus rows fast mode
-  // too; Haiku carries no effort fields.
+  // listed on 2.1.280, since many tests pin it; 2.1.292 lists `fable` (resolvedModel claude-fable-5-1) signed out, 2.1.284 listed
+  // `claude-fable-5-1`, signed out and for a subscriber, and a subscriber seven older rows besides (TF 5.6). Verified with the binary
+  // signed out, where the rows also carry a "· $x/$y per Mtok" price the subscriber lineup of 2.1.280 did not: default, Opus, Fable and
+  // Sonnet list low..max with adaptive thinking and auto mode, the Opus rows fast mode too; Haiku carries no effort fields.
   const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true, supportsAutoMode: true };
   const opus = 'Opus 5.5 · Best for everyday, complex tasks';
   return [
@@ -815,6 +905,45 @@ function currentScenario() {
   const f = readText(path.join(CONFIG_DIR, '.fake-scenario'));
   if (f && f.trim()) return f.trim();
   return env.FAKE_CLAUDE_SCENARIO || 'ok';
+}
+
+/**
+ * The tail of a can_use_tool ask from its tool_use_id on, with the TF 5.5 flags of <configDir>/.fake-permission-flags, else
+ * FAKE_CLAUDE_PERMISSION_FLAGS (a comma list of suppress | default_to_no | safety). Keys in 2.1.292's emission order: a safety check's
+ * decision keys before tool_use_id, the flags after it; tool_use_id alone when the list is empty.
+ */
+function permissionTail(toolUseId) {
+  const raw = readText(path.join(CONFIG_DIR, '.fake-permission-flags')) ?? env.FAKE_CLAUDE_PERMISSION_FLAGS ?? '';
+  const set = new Set(raw.split(',').map((x) => x.trim()).filter(Boolean));
+  const out = {};
+  if (set.has('safety')) {
+    out.decision_reason = 'Dangerous rm operation on critical path: /';
+    out.decision_reason_type = 'safetyCheck';
+    out.classifier_approvable = false;
+  }
+  out.tool_use_id = toolUseId;
+  // classifier_approvable:false implies suppress (2.1.292's Man()); every default_to_no source also sets suppress and
+  // requires_user_interaction (the Artifact tool's asks, the repository-trust question).
+  if (set.has('suppress') || set.has('safety') || set.has('default_to_no')) out.suppress_always_allow_rule = true;
+  if (set.has('default_to_no')) {
+    out.default_to_no = true;
+    out.requires_user_interaction = true;
+  }
+  return out;
+}
+
+/**
+ * The updates an allow applies (TF 5.5): on a suppressed ask the CLI drops whole-tool allow rules (no ruleContent) for the asked tool,
+ * and nothing else — a content rule, another tool's rule, addDirectories and setMode still apply.
+ */
+function appliedUpdates(updates, toolName, suppressed) {
+  const list = Array.isArray(updates) ? updates : [];
+  if (!suppressed) return list;
+  return list.flatMap((u) => {
+    if (!u || (u.type !== 'addRules' && u.type !== 'replaceRules') || u.behavior !== 'allow' || !Array.isArray(u.rules)) return [u];
+    const rules = u.rules.filter((r) => !(r?.toolName === toolName && r?.ruleContent === undefined));
+    return rules.length ? [{ ...u, rules }] : [];
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1165,11 +1294,32 @@ class Turn {
   constructor() {
     this.aborted = false;
     this.listeners = [];
+    /** A `priority: "now"` message ended this turn early (TF 5.4): `{ move }`, see preempt. */
+    this.preempted = null;
+    /** A foreground tool (the `bash` scenario's command) is running: a "now" that does not move it waits for it. */
+    this.holdingTool = false;
+    /** Set by the running foreground tool: moves it to the background (2.1.292's send now). */
+    this.onPreempt = null;
   }
   abort() {
     if (this.aborted) return;
     this.aborted = true;
     for (const l of this.listeners.splice(0)) l();
+  }
+  /**
+   * A `priority: "now"` message arrived while this turn runs (TF 5.4). `move`: a person's message on 2.1.292 (origin human, no slash
+   * command): a running foreground command moves to the background and the turn ends at once (aborted_tools), a streaming reply is cut
+   * (aborted_streaming), a pending permission is withdrawn. Otherwise (no origin, a slash command, FAKE_CLAUDE_NO_SEND_NOW) the command
+   * runs to its end first; the turn still ends there. Never touches background work.
+   */
+  preempt(o) {
+    if (this.preempted || this.aborted) return;
+    this.preempted = o;
+    if (this.holdingTool) {
+      if (o.move && this.onPreempt) this.onPreempt();
+      return;
+    }
+    this.abort();
   }
   onAbort(fn) {
     if (this.aborted) fn();
@@ -1196,6 +1346,19 @@ const TOOLS = [
   'Task', 'Bash', 'Glob', 'Grep', 'ExitPlanMode', 'Read', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'TodoWrite',
   'WebSearch', 'BashOutput', 'KillShell', 'SlashCommand',
 ];
+// The capabilities 2.1.292 advertises (TF 5.3, probed 2026-10-07): system/init's list, and the initialize answer's one entry (2.1.284's
+// had none there). FAKE_CLAUDE_NO_SEND_NOW stands for an older CLI: no interrupt_send_now_v1, and a "now" message never moves a running
+// tool to the background (TF 5.4).
+const INIT_CAPABILITIES = [
+  'interrupt_receipt_v1', 'interrupt_cancel_queued_v1', 'interrupt_send_now_v1', 'msg_lifecycle_v1', 'sdk_mcp_tools_list_changed',
+  'sdk_mcp_manifests', 'mcp_read_resource_v1', 'mcp_tool_ui_meta_v1', 'ui_surface_v1',
+];
+const INITIALIZE_CAPABILITIES = ['ui_surface_v1'];
+const sendNowOn = () => !envTruthy(env.FAKE_CLAUDE_NO_SEND_NOW);
+/** session_state_changed only when the env opts in (TF 5.3): MuxCode's never does. */
+const stateEventsOn = () => envTruthy(env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS) || envTruthy(env.CLAUDE_CODE_SDK_READS_SESSION_STATE);
+/** Queue order of a stdin `user` frame's priority (TF 5.4): now < next (the default) < later, first-in-first-out within one. */
+const PRIORITY_RANK = { now: 0, next: 1, later: 2 };
 const SLASH_COMMANDS = ['clear', 'code-review', 'compact', 'context', 'init', 'security-review', 'usage'];
 // Claude in Chrome (TF 5.13): with --chrome the CLI wires its in-process `claude-in-chrome` MCP server. The fake lists that server and its
 // tools, answers `mcp_call` list_connected_browsers / select_browser (browsers from FAKE_CLAUDE_CHROME_BROWSERS, a JSON array; default one
@@ -1364,6 +1527,13 @@ class Engine {
     this.host = host;
     this.args = args;
     this.current = null;
+    /** The queued input the running turn is for (its uuid and origin go on the result, TF 5.4). */
+    this.input = null;
+    /** The `background` scenario's agent, and the commands a send now moved to the background (the `bash` scenario), by task id. */
+    this.bgAgent = null;
+    this.shells = new Map();
+    /** An idle (state events on) that waits for the background work to end, as 2.1.292 reports it (TF 5.8). */
+    this.idlePending = false;
   }
 
   emit(frame) {
@@ -1371,7 +1541,57 @@ class Engine {
   }
 
   stateChanged(state) {
-    this.emit({ type: 'system', subtype: 'session_state_changed', state, session_id: this.S.sid, uuid: uuid() });
+    if (!stateEventsOn()) return;
+    if (state !== 'idle') this.idlePending = false;
+    const hostOnly = envTruthy(env.CLAUDE_CODE_SDK_READS_SESSION_STATE) ? { sdk_host_only: true } : {};
+    this.emit({ type: 'system', subtype: 'session_state_changed', state, ...hostOnly, session_id: this.S.sid, uuid: uuid() });
+  }
+
+  /** The turn ended: idle now, or (CLAUDE_CODE_BG_TASKS_REPORT_RUNNING's default, TF 5.8) once the last background task has ended. */
+  idleIfDone() {
+    if (this.bgRunning() > 0) {
+      this.idlePending = stateEventsOn();
+      return;
+    }
+    this.stateChanged('idle');
+  }
+
+  /** Synthetic background tasks still running: what holds the idle and the process after stdin closes (TF 5.8). */
+  bgRunning() {
+    const mon = this.monitorState;
+    return (this.agentsState?.live.size ?? 0) + (mon && !mon.stopped && !mon.done ? 1 : 0)
+      + (this.bgAgent && !this.bgAgent.stopped && !this.bgAgent.done ? 1 : 0) + this.shells.size + this.shellsLive().length;
+  }
+
+  /** The `shells` scenario's tasks still in the level (its researcher, nested agent, build and dev server; ended ones leave it). */
+  shellsLive() {
+    const st = this.shellsState;
+    return st ? [st.agent.id, st.nested.id, ...st.shells.keys()].filter((id) => this.level?.has(id)) : [];
+  }
+
+  /** A background task ended: the held idle goes out once none runs, and a closed stdin may exit now. */
+  bgChanged() {
+    if (this.bgRunning() > 0) return;
+    if (this.idlePending && !this.current) {
+      this.idlePending = false;
+      this.stateChanged('idle');
+    }
+    this.host.bgSettled?.();
+  }
+
+  /**
+   * An interrupt without perTaskStopAffordance (TF 5.8): every running background agent and workflow is killed — task_updated killed, a
+   * stopped task_notification, the level signal — at idle as well, an agent's own shell with it. The main thread's background commands
+   * are spared.
+   */
+  sweepBackground() {
+    const ids = [...(this.agentsState?.live ?? [])];
+    const mon = this.monitorState;
+    if (mon && !mon.stopped && !mon.done) ids.push(mon.agentId);
+    if (this.bgAgent && !this.bgAgent.stopped && !this.bgAgent.done) ids.push(this.bgAgent.taskId);
+    const st = this.shellsState;
+    if (st) ids.push(...this.shellsLive().filter((id) => id === st.agent.id || id === st.nested.id || id === st.build.id));
+    for (const id of ids) this.handleStopTask(id);   // each stop emits task_updated killed first (2.1.292's order)
   }
 
   mcpServers() {
@@ -1415,7 +1635,7 @@ class Engine {
       agents: ['general-purpose', 'statusline-setup', 'Explore', 'Plan'],
       skills: [],
       plugins: [],
-      capabilities: ['interrupt_receipt_v1', 'interrupt_cancel_queued_v1', 'msg_lifecycle_v1'],
+      capabilities: sendNowOn() ? INIT_CAPABILITIES : INIT_CAPABILITIES.filter((c) => c !== 'interrupt_send_now_v1'),
       memory_paths: { auto: `${path.join(CONFIG_DIR, 'projects', projectSlug(S.cwd), 'memory')}/` },
       fast_mode_state: 'off',
       uuid: uuid(),
@@ -1483,6 +1703,15 @@ class Engine {
           }
         : {};
     frame.permission_denials = S.permissionDenials.splice(0);
+    // TF 5.4 (2.1.292): the prompts this turn ran, its origin, and the person's messages still queued behind it. A wake turn the CLI started
+    // by itself names no prompt and carries origin task-notification.
+    const input = this.input;
+    if (input?.wake) frame.origin = { kind: 'task-notification', producer: 'session-task' };
+    else if (input?.uuid) {
+      frame.user_message_uuids = [input.uuid];
+      if (input.human) frame.origin = { kind: 'human' };
+    }
+    if (this.host.queuedHuman) frame.queued_turn_count = this.host.queuedHuman();
     Object.assign(frame, extra);
     frame.uuid = uuid();
     return frame;
@@ -1544,12 +1773,15 @@ class Engine {
   }
 
   async runTurn(input) {
+    if (input?.wake && !input.message) return this.wakeTurn(input);   // a finished `bash`/`background` task; a time-limit stop's prompt runs below
     const S = this.S;
     const turn = new Turn();
     this.current = turn;
+    this.input = input;
     const started = Date.now();
     const content = input?.message?.content ?? '';
     const { text: promptText } = userText(content);
+    if (input.lifecycle) this.host.lifecycle?.(input.uuid, 'started');
     try {
       if (input.shouldQuery === false) {
         S.append('user', { message: { role: 'user', content } });
@@ -1560,6 +1792,7 @@ class Engine {
       const acct = loadAccount();
       this.emit(this.systemInit(acct));
       S.materialize();
+      if (input.wake) return await this.wokenTurn(turn, started, input);   // a turn the CLI starts itself (TF 5.8)
       if (S.apiErrorTailPending) {
         // TF 3.4 "API-error tail"
         S.apiErrorTailPending = false;
@@ -1618,14 +1851,29 @@ class Engine {
       else if (scenario === 'edit') await this.editTurn(turn, started, promptText);
       else if (scenario === 'agents') await this.agentsTurn(turn, started, promptText);
       else if (scenario === 'monitors') await this.monitorsTurn(turn, started, promptText);
+      else if (scenario === 'shells') await this.shellsTurn(turn, started, promptText);
       else if (scenario === 'plan') await this.planTurn(turn, started, promptText);
       else if (scenario === 'question') await this.questionTurn(turn, started, promptText);
       else if (scenario === 'chrome') await this.chromeTurn(turn, started, promptText);
       else if (scenario === 'browser') await this.browserTurn(turn, started, promptText);
       else if (scenario === 'computer') await this.computerTurn(turn, started, promptText);
+      else if (scenario === 'bash') await this.bashTurn(turn, started, promptText);
+      else if (scenario === 'background') await this.backgroundTurn(turn, started, promptText);
       else await this.okTurn(turn, started, promptText, userRec.uuid);
     } catch (e) {
       if (!(e instanceof Aborted)) throw e;
+      if (turn.preempted) {
+        // A "now" message ended the turn (TF 5.4): no interruption, a success result naming why, and the message runs next. A pending
+        // permission was withdrawn (control_cancel_request, then this tool result).
+        if (turn.pendingToolUseId) {
+          const blocks = [{ type: 'tool_result', content: 'Tool permission request aborted', is_error: true, tool_use_id: turn.pendingToolUseId }];
+          const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult: 'Error: Tool permission request aborted' });
+          this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp });
+        }
+        const reason = turn.pendingToolUseId ? 'aborted_tools' : 'aborted_streaming';
+        this.emit(this.resultFrame({ text: '', started, numTurns: 1, stopReason: null, extra: { terminal_reason: reason } }));
+        return;
+      }
       if (turn.pendingToolUseId) {
         const blocks = [{ type: 'tool_result', content: 'Interrupted by user', is_error: true, tool_use_id: turn.pendingToolUseId }];
         const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult: 'Error: Interrupted by user' });
@@ -1636,7 +1884,41 @@ class Engine {
       this.emit(this.resultFrame({ subtype: 'error_during_execution', isError: true, started, numTurns: 1, stopReason: null, extra: { errors: [] } }));
     } finally {
       this.current = null;
-      if (input.shouldQuery !== false) this.stateChanged('idle');
+      this.input = null;
+      // TF 5.4: a command the turn ran to its end is `completed`; one interrupted or ended early by a "now" message, `cancelled`.
+      if (input.lifecycle) this.host.lifecycle?.(input.uuid, turn.aborted || turn.endedEarly ? 'cancelled' : 'completed');
+      if (input.shouldQuery !== false) this.idleIfDone();
+    }
+  }
+
+  /**
+   * The turn 2.1.292 starts by itself when a background task finishes (TF 5.4, probed): system/init, Claude's reply to the
+   * `<task-notification>`, and a result with origin task-notification that names no prompt. No command_lifecycle (no stdin uuid).
+   */
+  async wakeTurn(input) {
+    const S = this.S;
+    const turn = new Turn();
+    this.current = turn;
+    this.input = input;
+    const started = Date.now();
+    try {
+      this.stateChanged('running');
+      this.emit(this.systemInit(loadAccount()));
+      S.materialize();
+      S.append('user', { message: { role: 'user', content: input.notification }, origin: { kind: 'task-notification' } });
+      const reply = `Noted: ${input.summary}`;
+      const usage = this.usageFor(Math.max(1, Math.ceil(reply.length / 4)), input.notification.length);
+      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
+      this.emit(this.resultFrame({ text: reply, usage, started }));
+    } catch (e) {
+      if (!(e instanceof Aborted)) throw e;
+      // A "now" message cut the reply (TF 5.4: success, aborted_streaming), or an interrupt stopped it.
+      if (turn.preempted) this.emit(this.resultFrame({ text: '', started, numTurns: 1, stopReason: null, extra: { terminal_reason: 'aborted_streaming' } }));
+      else this.emit(this.resultFrame({ subtype: 'error_during_execution', isError: true, started, numTurns: 1, stopReason: null, extra: { errors: [] } }));
+    } finally {
+      this.current = null;
+      this.input = null;
+      this.idleIfDone();
     }
   }
 
@@ -1952,8 +2234,10 @@ class Engine {
 
   async authFailedTurn(turn, started, acct) {
     const S = this.S;
+    // A signed-in profile's revoked token: 2.1.292's text in a session that is not interactive (TF 1.6; the terminal says "OAuth token
+    // revoked · Please run /login"). MuxCode goes by `error: 'authentication_failed'`, never by the text.
     const text = acct.oa
-      ? 'OAuth token has expired or been revoked · Please run /login'
+      ? 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.'
       : 'Not logged in · Please run /login';
     const requestId = `req_${rand(12)}`;
     const message = {
@@ -1975,23 +2259,29 @@ class Engine {
   }
 
   /**
-   * SDK MCP servers (TF 5.14): the host declares them in initialize.sdkMcpServers. With a manifest the server is connected with its tools at
-   * once; without one the fake runs the handshake over mcp_message (initialize, notifications/initialized, tools/list).
+   * SDK MCP servers (TF 5.14): the host declares them in initialize.sdkMcpServers. `manifest` is the entry initialize reported `parked`
+   * (undefined for any other outcome, or none): it is replayed — the server connected with its tools at once, or with only its initialize
+   * replayed when it lists no tools — unless the connect-time check drops it (mcpManifestReplay), which 2.1.292 does with only a debug
+   * line, so `parked` is not proof of a replay. Every other server runs the handshake over mcp_message: initialize asking
+   * MCP_CLIENT_PROTOCOL with capabilities {}, notifications/initialized, tools/list. A server that answers a version outside
+   * MCP_LEGACY_VERSIONS fails ("Server's protocol version is not supported").
    */
   async connectSdkServer(name, manifest) {
     this.sdkServers ??= new Map();
-    const listed = manifest?.toolsListResult?.tools;
-    if (Array.isArray(listed)) {
-      this.sdkServers.set(name, { tools: listed });
+    const replay = manifest === undefined ? 'drop' : mcpManifestReplay(manifest);
+    if (replay === 'both') {
+      this.sdkServers.set(name, { tools: manifest.toolsListResult.tools });
       return;
     }
     const mcp = (message) => this.host.request({ subtype: 'mcp_message', server_name: name, message });
-    const init = await mcp({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'claude-code', version: VERSION } } });
-    if (init.error || !init.mcp_response?.result) {
-      this.sdkServers.set(name, { tools: [], failed: true });
-      return;
+    if (replay === 'drop') {
+      const init = await mcp({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: MCP_CLIENT_PROTOCOL, capabilities: {}, clientInfo: { name: 'claude-code', version: VERSION } } });
+      if (init.error || !init.mcp_response?.result || !MCP_LEGACY_VERSIONS.includes(init.mcp_response.result.protocolVersion)) {
+        this.sdkServers.set(name, { tools: [], failed: true });
+        return;
+      }
+      await mcp({ jsonrpc: '2.0', method: 'notifications/initialized' });
     }
-    await mcp({ jsonrpc: '2.0', method: 'notifications/initialized' });
     const list = await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
     this.sdkServers.set(name, { tools: Array.isArray(list.mcp_response?.result?.tools) ? list.mcp_response.result.tools : [] });
   }
@@ -2033,8 +2323,9 @@ class Engine {
       turn.pendingToolUseId = toolUseId;
       this.stateChanged('requires_action');
       decision = await this.host.askPermission(turn, {
-        subtype: 'can_use_tool', tool_name: toolName, input, tool_use_id: toolUseId,
+        subtype: 'can_use_tool', tool_name: toolName, input,
         permission_suggestions: [{ type: 'addRules', rules: [{ toolName }], behavior: 'allow', destination: 'localSettings' }],
+        ...permissionTail(toolUseId),
       });
       if (turn.aborted || decision?.cancelled) throw new Aborted();
       recordPermissionAnswer(toolName, decision);
@@ -2210,6 +2501,7 @@ class Engine {
     turn.pendingToolUseId = toolUseId;
 
     let decision;
+    let suppressed = false;
     if (S.permissionMode === 'bypassPermissions' || S.permissionMode === 'acceptEdits') {
       decision = { behavior: 'allow' };
     } else if (S.permissionMode === 'dontAsk') {
@@ -2219,6 +2511,8 @@ class Engine {
       decision = { behavior: 'deny', message: `Permission to use Write has been denied because Claude Code is running in a non-interactive mode.` };
     } else {
       this.stateChanged('requires_action');
+      const tail = permissionTail(toolUseId);
+      suppressed = tail.suppress_always_allow_rule === true;
       decision = await this.host.askPermission(turn, {
         subtype: 'can_use_tool',
         tool_name: 'Write',
@@ -2226,18 +2520,20 @@ class Engine {
         input,
         description: `Write ${path.basename(filePath)}`,
         title: `Claude wants to create ${path.basename(filePath)}`,
+        // Kept under suppress too: the CLI never filters its suggestions by the flag (TF 5.5).
         permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
         blocked_path: filePath,
-        tool_use_id: toolUseId,
+        ...tail,
       });
       if (turn.aborted || decision?.cancelled) throw new Aborted();
+      recordPermissionAnswer('Write', decision);
       this.stateChanged('running');
     }
     turn.pendingToolUseId = null;
 
     const behavior = decision?.behavior === 'allow' ? 'allow' : 'deny';
     if (behavior === 'allow') {
-      for (const upd of Array.isArray(decision.updatedPermissions) ? decision.updatedPermissions : []) {
+      for (const upd of appliedUpdates(decision.updatedPermissions, 'Write', suppressed)) {
         if (upd?.type === 'setMode' && PERMISSION_MODES.includes(upd.mode)) S.permissionMode = upd.mode;
       }
       const effectiveInput = decision.updatedInput && Object.keys(decision.updatedInput).length ? decision.updatedInput : input;
@@ -2317,7 +2613,7 @@ class Engine {
           { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
           { type: 'setMode', mode: 'default', destination: 'session' },
         ],
-        tool_use_id: toolUseId,
+        ...permissionTail(toolUseId),
       });
       if (turn.aborted || decision?.cancelled) throw new Aborted();
       this.stateChanged('running');
@@ -2364,6 +2660,77 @@ class Engine {
     return { type: 'system', subtype, session_id: this.S.sid, uuid: uuid(), ...extra };
   }
 
+  // Background-task frames as CLI 2.1.292 sends them (TF 5.8): a `run_id` on every task_* frame and every level entry, monotonic per
+  // task; the level signal lists a starting task before its task_started; a task ends with task_updated {status, end_time} →
+  // task_notification → background_tasks_changed without it (2.1.284 sent the level first and had no run ids).
+
+  /** A task's current run id (9 base36 chars of max(now, previous + 1), a dash, 8 hex); `next` opens a new run of the same task. */
+  runIdOf(taskId, next = false) {
+    const runs = (this.runIds ??= new Map());
+    const prev = runs.get(taskId);
+    if (prev && !next) return prev;
+    const at = Math.max(Date.now(), prev ? parseInt(prev.split('-')[0], 36) + 1 : 0);
+    const id = `${at.toString(36).padStart(9, '0')}-${hex(8)}`;
+    runs.set(taskId, id);
+    return id;
+  }
+
+  /**
+   * The level signal: every live task (replace semantics), each entry with its run_id and, when it has one, its parent_task_id; then the
+   * `bash` scenario's moved commands and the `background` scenario's agent, which keep their own state (with their run_ids too).
+   */
+  emitLevel() {
+    const tasks = [...(this.level ?? new Map()).values()].map((e) => ({
+      task_id: e.task_id, run_id: this.runIdOf(e.task_id), task_type: e.task_type, description: e.description,
+      ...(e.parent_task_id ? { parent_task_id: e.parent_task_id } : {}),
+    }));
+    for (const [id, sh] of this.shells) tasks.push({ task_id: id, run_id: this.runIdOf(id), task_type: 'local_bash', description: sh.description });
+    const a = this.bgAgent;
+    if (a && !a.stopped && !a.done) tasks.push({ task_id: a.taskId, run_id: this.runIdOf(a.taskId), task_type: 'local_agent', description: a.description });
+    this.emit(this.sys('background_tasks_changed', { tasks }));
+  }
+
+  /** A task, or a new run of one (`resume`), starts: it joins the level, then its task_started. `frame`: the rest of task_started. */
+  startTask(entry, frame = {}, { resume = false } = {}) {
+    const runId = this.runIdOf(entry.task_id, resume);
+    (this.level ??= new Map()).set(entry.task_id, entry);
+    this.emitLevel();
+    this.emit(this.sys('task_started', {
+      task_id: entry.task_id, run_id: runId, ...(entry.parent_task_id ? { parent_task_id: entry.parent_task_id } : {}),
+      task_type: entry.task_type, description: entry.description, ...frame,
+    }));
+  }
+
+  /** A task_progress frame of the task's current run. */
+  taskProgress(taskId, frame) {
+    this.emit(this.sys('task_progress', { task_id: taskId, run_id: this.runIdOf(taskId), ...frame }));
+  }
+
+  /**
+   * A task's run ends, in 2.1.292's order: task_updated (completed | failed | killed, end_time), task_notification (completed | failed |
+   * stopped, with `n`: summary, tool_use_id, usage, reason…), then the level without it.
+   */
+  endTask(taskId, status, n = {}) {
+    const runId = this.runIdOf(taskId);
+    this.emit(this.sys('task_updated', { task_id: taskId, run_id: runId, patch: { status: status === 'stopped' ? 'killed' : status, end_time: Date.now() } }));
+    this.emit(this.sys('task_notification', { task_id: taskId, run_id: runId, status, output_file: this.outputFile(taskId), summary: '', ...n }));
+    this.level?.delete(taskId);
+    this.emitLevel();
+  }
+
+  /** Where the CLI keeps a task's output (`/private/tmp/claude-<uid>/<slug>/<sid>/tasks/<id>.output`; TF 5.8). Named, never written. */
+  outputFile(taskId) {
+    return path.join('/private/tmp', `claude-${process.getuid?.() ?? 0}`, projectSlug(this.S.cwd), this.S.sid, 'tasks', `${taskId}.output`);
+  }
+
+  /** A main-thread tool result: the transcript record and its `user` frame (with `tool_use_result` when given). */
+  toolResult(toolUseId, content, toolUseResult, assistantUuid) {
+    const S = this.S;
+    const blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content, is_error: false }];
+    const rec = S.append('user', { message: { role: 'user', content: blocks }, ...(toolUseResult ? { toolUseResult } : {}), sourceToolAssistantUUID: assistantUuid });
+    this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, ...(toolUseResult ? { tool_use_result: toolUseResult } : {}) });
+  }
+
   /**
    * Launch one background sub-agent (local_agent) and one dynamic workflow (local_workflow) with phases/agents. Emits the real
    * task_started / background_tasks_changed / task_progress (with workflow_progress) frames and writes the on-disk journal, agent
@@ -2389,20 +2756,19 @@ class Engine {
       { type: 'workflow_agent', index: 2, label: 'Run the tests', state: 'start', phaseIndex: 2, phaseTitle: 'Verify', queuedAt: startedAtMs, agentId: wfa[2] },
     ];
 
+    // The CLI persists the run's script and the agent's meta before the tasks start, so a host's disk read never sees a run's journal
+    // without its script (the merge names a live run's disk twin by the script's `meta.name`).
+    writeAgentsDisk(sessionDir, { agentId, runId, wfa, toolUseId, model, sid: S.sid, cwd: S.cwd, branch: S.branch });
+
     // Live frames. For a workflow `prompt` is the whole script and for an agent the full prompt — both are placeholders that must
     // never be stored anywhere on the task (the reducer drops them after deriving a title).
-    this.emit(this.sys('task_started', { task_id: workflowId, task_type: 'local_workflow', description: 'Verify the changes', workflow_name: 'Verify', spawn_depth: 1, prompt: 'WORKFLOW SCRIPT SOURCE — export const meta = {…} — MUST NOT BE STORED' }));
-    this.emit(this.sys('task_started', { task_id: agentId, task_type: 'local_agent', description: 'Review the diff', subagent_type: 'reviewer', is_backgrounded: true, spawn_depth: 1, tool_use_id: toolUseId, prompt: 'AGENT PROMPT — MUST NOT BE STORED' }));
-    this.emit(this.sys('background_tasks_changed', { tasks: [
-      { task_id: workflowId, task_type: 'local_workflow', description: 'Verify the changes' },
-      { task_id: agentId, task_type: 'local_agent', description: 'Review the diff' },
-    ] }));
-    this.emit(this.sys('task_progress', { task_id: workflowId, description: 'Implement: Add the repeat helper', usage: { total_tokens: 2000, tool_uses: 5, duration_ms: Date.now() - startedAtMs }, workflow_progress: wfProgress }));
-    this.emit(this.sys('task_progress', { task_id: agentId, description: 'Reading src/app.ts', subagent_type: 'reviewer', last_tool_name: 'Read', usage: { total_tokens: 900, tool_uses: 2, duration_ms: Date.now() - startedAtMs } }));
+    this.startTask({ task_id: workflowId, task_type: 'local_workflow', description: 'Verify the changes' }, { workflow_name: 'Verify', spawn_depth: 1, prompt: 'WORKFLOW SCRIPT SOURCE — export const meta = {…} — MUST NOT BE STORED' });
+    this.startTask({ task_id: agentId, task_type: 'local_agent', description: 'Review the diff' }, { subagent_type: 'reviewer', is_backgrounded: true, spawn_depth: 1, tool_use_id: toolUseId, prompt: 'AGENT PROMPT — MUST NOT BE STORED' });
+    this.taskProgress(workflowId, { description: 'Implement: Add the repeat helper', usage: { total_tokens: 2000, tool_uses: 5, duration_ms: Date.now() - startedAtMs }, workflow_progress: wfProgress });
+    this.taskProgress(agentId, { tool_use_id: toolUseId, description: 'Reading src/app.ts', subagent_type: 'reviewer', last_tool_name: 'Read', usage: { total_tokens: 900, tool_uses: 2, duration_ms: Date.now() - startedAtMs } });
 
-    writeAgentsDisk(sessionDir, { agentId, runId, wfa, toolUseId, model, sid: S.sid, cwd: S.cwd, branch: S.branch });
     this.agentsState = {
-      runId, workflowId, agentId, sessionDir, startedAtMs, wfProgress, model,
+      runId, workflowId, agentId, toolUseId, sessionDir, startedAtMs, wfProgress, model,
       scriptPath: path.join(sessionDir, 'workflows', 'scripts', `Verify-${runId}.js`),
       agentMetaPath: path.join(sessionDir, 'subagents', `agent-${agentId}.meta.json`),
       live: new Set([workflowId, agentId]),
@@ -2448,9 +2814,8 @@ class Engine {
     const model = 'claude-sonnet-4-6';
     const startedAtMs = Date.now();
     const description = 'Research berth pricing';
-    this.emit(this.sys('task_started', { task_id: agentId, task_type: 'local_agent', description, subagent_type: 'researcher', is_backgrounded: true, spawn_depth: 1, tool_use_id: toolUseId, prompt: 'AGENT PROMPT — MUST NOT BE STORED' }));
-    this.emit(this.sys('background_tasks_changed', { tasks: [{ task_id: agentId, task_type: 'local_agent', description }] }));
-    this.emit(this.sys('task_progress', { task_id: agentId, description: 'Searching the web', subagent_type: 'researcher', last_tool_name: 'WebSearch', usage: { total_tokens: 400, tool_uses: 1, duration_ms: 10 } }));
+    this.startTask({ task_id: agentId, task_type: 'local_agent', description }, { subagent_type: 'researcher', is_backgrounded: true, spawn_depth: 1, tool_use_id: toolUseId, prompt: 'AGENT PROMPT — MUST NOT BE STORED' });
+    this.taskProgress(agentId, { tool_use_id: toolUseId, description: 'Searching the web', subagent_type: 'researcher', last_tool_name: 'WebSearch', usage: { total_tokens: 400, tool_uses: 1, duration_ms: 10 } });
     const subagents = path.join(sessionDir, 'subagents');
     fs.mkdirSync(subagents, { recursive: true });
     writeJsonAtomic(path.join(subagents, `agent-${agentId}.meta.json`), { agentType: 'researcher', description, toolUseId, spawnDepth: 1, requestShape: 'background', requestNonInteractive: true, model });
@@ -2487,27 +2852,205 @@ class Engine {
     }
     if (st.stopped) return;
     st.done = true;
-    this.emit(this.sys('task_notification', { task_id: st.agentId, status: 'completed', summary: `${st.description} finished`, usage: { total_tokens: 3200, tool_uses: 8, duration_ms: Date.now() - st.startedAtMs } }));
-    this.emit(this.sys('background_tasks_changed', { tasks: [] }));
+    this.endTask(st.agentId, 'completed', { tool_use_id: st.toolUseId, summary: `${st.description} finished`, usage: { total_tokens: 3200, tool_uses: 8, duration_ms: Date.now() - st.startedAtMs } });
+    this.bgChanged();
   }
 
-  /** Honour a stop_task control request: settle the named background task (emit a `stopped` task_notification + an updated level signal). */
+  // ---------------------------------------------------------------------------------------------------------------
+  // Scenario `bash`: a foreground command a send now moves to the background (TF 5.4, as 2.1.292 does it). SYNTHETIC labels.
+
+  /**
+   * A foreground Bash (`sleep`, FAKE_CLAUDE_BASH_MS long, default 4000) with its task_started `is_backgrounded:false`. An interrupt kills
+   * it. A "now" message from a person (2.1.292) moves it to the background: background_tasks_changed, task_updated is_backgrounded, the
+   * "moved to the background" tool result with `backgroundedToDeliverMessage`, and the turn ends aborted_tools; the command finishes later
+   * as a background task (task_notification completed, then the CLI's own wake turn). Any other "now" waits for it, then ends the turn
+   * aborted_tools.
+   */
+  async bashTurn(turn, started, promptText) {
+    const S = this.S;
+    const ms = intEnv('FAKE_CLAUDE_BASH_MS', 4000);
+    const toolUseId = `toolu_${rand(12)}`;
+    const input = { command: `sleep ${Math.max(1, Math.ceil(ms / 1000))}`, description: 'Run the berth import' };
+    const usage1 = this.usageFor(30, promptText.length);
+    await this.assistantMessage(turn, [{ type: 'text', text: 'Running the berth import.' }, { type: 'tool_use', id: toolUseId, name: 'Bash', input }],
+      { stopReason: 'tool_use', usage: usage1 });
+    const assistantUuid = S.lastUuid;
+    const taskId = `b${hex(8)}`;
+    const t0 = Date.now();
+    this.emit(this.sys('task_started', { task_id: taskId, run_id: this.runIdOf(taskId), tool_use_id: toolUseId, description: input.description, is_backgrounded: false, task_type: 'local_bash' }));
+    turn.holdingTool = true;
+    const outcome = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve('done'), ms);
+      turn.onAbort(() => {
+        clearTimeout(timer);
+        resolve('aborted');
+      });
+      turn.onPreempt = () => {
+        clearTimeout(timer);
+        resolve('moved');
+      };
+    });
+    turn.holdingTool = false;
+    turn.onPreempt = null;
+    if (outcome === 'aborted') {
+      // An interrupt kills a foreground command (Exit code 137 in the real CLI); its task ends with it, or a host would list it running.
+      this.emit(this.sys('task_updated', { task_id: taskId, run_id: this.runIdOf(taskId), patch: { status: 'killed', end_time: Date.now() } }));
+      this.emit(this.sys('task_notification', { task_id: taskId, run_id: this.runIdOf(taskId), tool_use_id: toolUseId, status: 'stopped', output_file: '', summary: input.description }));
+      turn.pendingToolUseId = toolUseId;
+      throw new Aborted();
+    }
+    const tool = (content, toolUseResult) => {
+      const blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content, is_error: false }];
+      const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult, sourceToolAssistantUUID: assistantUuid });
+      this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: toolUseResult });
+    };
+    const plain = { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false };
+    if (outcome === 'moved') {
+      this.emit(this.sys('background_tasks_changed', { tasks: [...this.shells.keys(), taskId].map((id) => ({ task_id: id, run_id: this.runIdOf(id), task_type: 'local_bash', description: input.description })) }));
+      this.emit(this.sys('task_updated', { task_id: taskId, run_id: this.runIdOf(taskId), patch: { is_backgrounded: true } }));
+      const outputFile = path.join(os.tmpdir(), 'claude-fake', S.sid, 'tasks', `${taskId}.output`);
+      tool(`Command was moved to the background (ID: ${taskId}) so that a message that arrived while it was running can reach you; it was not interrupted. Output is being written to: ${outputFile}. You will be notified when it completes. If it is still running after 30m in the background, it will be stopped and you will be notified. To check interim output, use Read on that file path.`,
+        { ...plain, backgroundTaskId: taskId, backgroundedToDeliverMessage: true });
+      const left = Math.max(50, ms - (Date.now() - t0));
+      this.shells.set(taskId, { toolUseId, description: input.description, timer: setTimeout(() => this.shellDone(taskId), left) });
+      turn.endedEarly = true;
+      this.emit(this.resultFrame({ text: '', usage: usage1, started, numTurns: 2, stopReason: 'tool_use', extra: { terminal_reason: 'aborted_tools' } }));
+      return;
+    }
+    // Finished where it started (bash-now-292): the registered task's notification, then the tool result.
+    this.emit(this.sys('task_notification', { task_id: taskId, run_id: this.runIdOf(taskId), tool_use_id: toolUseId, status: 'completed', output_file: '', summary: input.description }));
+    tool('(Bash completed with no output)', plain);
+    if (turn.preempted) {
+      // A "now" that did not move the command waited for it, and ends the turn here (TF 5.4: aborted_tools after the tool returned).
+      turn.endedEarly = true;
+      this.emit(this.resultFrame({ text: '', usage: usage1, started, numTurns: 2, stopReason: 'tool_use', extra: { terminal_reason: 'aborted_tools' } }));
+      return;
+    }
+    await turn.pause();
+    const reply = 'The berth import finished.';
+    const usage2 = this.usageFor(8, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
+  }
+
+  /** A command moved to the background finished: its notification, the level signal, then the CLI's wake turn (TF 5.4). */
+  shellDone(taskId) {
+    const sh = this.shells.get(taskId);
+    if (!sh) return;
+    this.shells.delete(taskId);
+    const summary = `Background command "${sh.description}" completed (exit code 0)`;
+    this.emit(this.sys('task_updated', { task_id: taskId, run_id: this.runIdOf(taskId), patch: { status: 'completed', end_time: Date.now() } }));
+    this.emit(this.sys('task_notification', { task_id: taskId, run_id: this.runIdOf(taskId), tool_use_id: sh.toolUseId, status: 'completed', output_file: '', summary }));
+    this.emitLevel();
+    this.bgChanged();
+    this.host.wake?.({ taskId, toolUseId: sh.toolUseId, taskType: 'local_bash', status: 'completed', summary });
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Scenario `background`: one background agent that finishes on its own and wakes the CLI (TF 5.4). SYNTHETIC labels.
+
+  /**
+   * Launches one background agent ("Index the berths"), replies and ends the turn. The agent finishes FAKE_CLAUDE_BG_MS later (default
+   * 1500): task_updated completed, task_notification completed, background_tasks_changed, then the turn 2.1.292 starts by itself for it. On
+   * /permission/i in the prompt it first asks to write a file AFTER the turn's result — can_use_tool with `agent_id` (TF 5.4, probed) — and
+   * finishes FAKE_CLAUDE_BG_MS after the answer (allow or deny; a withdrawn ask ends it as stopped).
+   */
+  async backgroundTurn(turn, started, promptText) {
+    const S = this.S;
+    const taskId = `a${hex(16)}`;
+    const toolUseId = `toolu_${rand(12)}`;
+    const description = 'Index the berths';
+    const usage1 = this.usageFor(30, promptText.length);
+    await this.assistantMessage(turn, [{ type: 'tool_use', id: toolUseId, name: 'Agent', input: { description, prompt: 'AGENT PROMPT — MUST NOT BE STORED', subagent_type: 'general-purpose', run_in_background: true } }],
+      { stopReason: 'tool_use', usage: usage1 });
+    const assistantUuid = S.lastUuid;
+    // 2.1.292's order: the level lists the starting task, then its task_started.
+    const st = { taskId, toolUseId, description, ask: /permission/i.test(promptText), stopped: false, done: false, cancelAsk: null, timer: null };
+    this.bgAgent = st;
+    this.emitLevel();
+    this.emit(this.sys('task_started', { task_id: taskId, run_id: this.runIdOf(taskId), tool_use_id: toolUseId, description, subagent_type: 'general-purpose', is_backgrounded: true, spawn_depth: 1, task_type: 'local_agent', prompt: 'AGENT PROMPT — MUST NOT BE STORED' }));
+    const launched = { isAsync: true, status: 'async_launched', agentId: taskId, description, resolvedModel: S.model };
+    const blocks = [{ tool_use_id: toolUseId, type: 'tool_result', content: [{ type: 'text', text: `Async agent launched successfully.\nagentId: ${taskId}` }] }];
+    const rec = S.append('user', { message: { role: 'user', content: blocks }, toolUseResult: launched, sourceToolAssistantUUID: assistantUuid });
+    this.emit({ type: 'user', message: { role: 'user', content: blocks }, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, timestamp: rec.timestamp, tool_use_result: launched });
+    await turn.pause();
+    const reply = `Started a background agent for: ${promptText}`;
+    const usage2 = this.usageFor(12, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
+    // After the result: the agent works on (and maybe asks) with no turn running.
+    st.timer = setTimeout(() => void this.runBackgroundAgent(st).catch(() => undefined), st.ask ? 50 : intEnv('FAKE_CLAUDE_BG_MS', 1500));
+  }
+
+  async runBackgroundAgent(st) {
+    if (st.stopped || st.done) return;
+    if (st.ask) {
+      const filePath = path.join(this.S.cwd, 'berth-index.txt');
+      const decision = await this.host.askDetached({
+        subtype: 'can_use_tool', tool_name: 'Write', display_name: 'Write', input: { file_path: filePath, content: 'berth index\n' },
+        description: 'Write berth-index.txt', blocked_path: filePath, tool_use_id: `toolu_${rand(12)}`, agent_id: st.taskId,
+      }, st);
+      if (st.stopped || st.done || decision?.cancelled) return;
+      await new Promise((resolve) => {
+        st.timer = setTimeout(resolve, intEnv('FAKE_CLAUDE_BG_MS', 1500));
+      });
+      if (st.stopped || st.done) return;
+    }
+    st.done = true;
+    const summary = `${st.description} finished`;
+    this.emit(this.sys('task_updated', { task_id: st.taskId, run_id: this.runIdOf(st.taskId), patch: { status: 'completed', end_time: Date.now() } }));
+    this.emit(this.sys('task_notification', { task_id: st.taskId, run_id: this.runIdOf(st.taskId), tool_use_id: st.toolUseId, status: 'completed', output_file: '', summary, usage: { total_tokens: 1200, tool_uses: 3, duration_ms: 1500 } }));
+    this.emitLevel();
+    this.bgChanged();
+    this.host.wake?.({ taskId: st.taskId, toolUseId: st.toolUseId, taskType: 'local_agent', status: 'completed', summary });
+  }
+
+  /**
+   * Honour a stop_task control request: settle the named background task in 2.1.292's order (task_updated killed, a `stopped`
+   * task_notification, the level without it). MuxCode's own stop names no cause: `Agent "<d>" was stopped`, `Background command "<d>"
+   * was stopped` (TF 5.8).
+   */
   handleStopTask(taskId) {
+    const a = this.bgAgent;
+    if (a && a.taskId === taskId) {
+      if (a.stopped || a.done) return;
+      a.stopped = true;
+      clearTimeout(a.timer);
+      a.cancelAsk?.();
+      this.emit(this.sys('task_updated', { task_id: taskId, run_id: this.runIdOf(taskId), patch: { status: 'killed', end_time: Date.now() } }));
+      this.emit(this.sys('task_notification', { task_id: taskId, run_id: this.runIdOf(taskId), tool_use_id: a.toolUseId, status: 'stopped', summary: `Agent "${a.description}" was stopped` }));
+      this.emitLevel();
+      this.bgChanged();
+      return;
+    }
+    const sh = this.shells.get(taskId);
+    if (sh) {
+      clearTimeout(sh.timer);
+      this.shells.delete(taskId);
+      this.emit(this.sys('task_updated', { task_id: taskId, run_id: this.runIdOf(taskId), patch: { status: 'killed', end_time: Date.now() } }));
+      this.emit(this.sys('task_notification', { task_id: taskId, run_id: this.runIdOf(taskId), tool_use_id: sh.toolUseId, status: 'stopped', summary: `Background command "${sh.description}" was stopped` }));
+      this.emitLevel();
+      this.bgChanged();
+      return;
+    }
     const mon = this.monitorState;
     if (mon && mon.agentId === taskId) {
       if (mon.stopped || mon.done) return;
       mon.stopped = true;
-      this.emit(this.sys('task_notification', { task_id: taskId, status: 'stopped', summary: `Agent "${mon.description}" was stopped`, usage: { total_tokens: 900, tool_uses: 2, duration_ms: Date.now() - mon.startedAtMs } }));
-      this.emit(this.sys('background_tasks_changed', { tasks: [] }));
+      this.endTask(taskId, 'stopped', { tool_use_id: mon.toolUseId, summary: `Agent "${mon.description}" was stopped`, usage: { total_tokens: 900, tool_uses: 2, duration_ms: Date.now() - mon.startedAtMs } });
+      this.bgChanged();
       return;
     }
+    if (this.stopShellsTask(taskId)) return;
     const st = this.agentsState;
     if (!st || !st.live.has(taskId)) return;
     st.live.delete(taskId);
     if (taskId === st.workflowId) {
       // The run has ended: write the snapshot (status killed -> stopped) so the disk view agrees, then notify.
       writeRunSnapshot(st, 'killed');
-      this.emit(this.sys('task_notification', { task_id: taskId, status: 'stopped', summary: 'Dynamic workflow "Verify" was stopped' }));
+      this.endTask(taskId, 'stopped', { summary: 'Dynamic workflow "Verify" was stopped' });
     } else if (taskId === st.agentId) {
       // A stopped agent's authoritative marker is stoppedByUser in its meta (research-agents §1.3).
       try {
@@ -2517,9 +3060,225 @@ class Engine {
       } catch {
         /* best effort */
       }
-      this.emit(this.sys('task_notification', { task_id: taskId, status: 'stopped', summary: 'Agent "Review the diff" was stopped', usage: { total_tokens: 900, tool_uses: 2, duration_ms: 3200 } }));
+      this.endTask(taskId, 'stopped', { tool_use_id: st.toolUseId, summary: 'Agent "Review the diff" was stopped', usage: { total_tokens: 900, tool_uses: 2, duration_ms: 3200 } });
     }
-    this.emit(this.sys('background_tasks_changed', { tasks: [...st.live].map((id) => ({ task_id: id, task_type: id === st.workflowId ? 'local_workflow' : 'local_agent' })) }));
+    this.bgChanged();
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Scenario `shells`: CLI 2.1.292's background shells, a nested agent and an agent's runs (TF 5.8). Labels, ids and output are SYNTHETIC.
+
+  /**
+   * The first prompt launches the work (header: `shells`). Later prompts start nothing new: one matching /resume/i resumes the
+   * researcher with SendMessage once its run has ended, any other gets a short reply (a second turn, with its own system/init).
+   */
+  async shellsTurn(turn, started, promptText) {
+    const S = this.S;
+    if (!this.shellsState) return this.launchShells(turn, started, promptText);
+    if (/resume/i.test(promptText)) return this.resumeResearcher(turn, started, promptText);
+    const reply = `Noted: ${promptText}`;
+    const usage = this.usageFor(8, promptText.length);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage, started }));
+  }
+
+  async launchShells(turn, started, promptText) {
+    const S = this.S;
+    const subagents = path.join(path.dirname(S.transcriptPath), S.sid, 'subagents');
+    const model = 'claude-sonnet-4-6';
+    const agent = { id: `a${hex(16)}`, toolUseId: `toolu_${rand(8)}`, description: 'Survey the berths', type: 'researcher', startedAtMs: Date.now() };
+    agent.lastToolUseId = agent.toolUseId; // the registry's tool_use_id: a SendMessage that resumes the agent replaces it
+    const nested = { id: `a${hex(16)}`, toolUseId: `toolu_${rand(8)}`, description: 'Check the fees', type: 'general-purpose' };
+    const build = { id: shellId(), toolUseId: `toolu_${rand(8)}`, description: 'Watch the build', command: 'npm run build -- --watch', out: '' };
+    const dev = { id: shellId(), toolUseId: `toolu_${rand(8)}`, description: 'Start the dev server', command: 'npm run dev', out: '' };
+    const st = { agent, nested, build, dev, shells: new Map([[build.id, build], [dev.id, dev]]) };
+    this.shellsState = st;
+    const bgText = (id) =>
+      `Command running in background with ID: ${id}. Output is being written to: ${this.outputFile(id)}. You will be notified when it completes. To check interim output, use Read on that file path.`;
+    // A sub-agent's frames reach the host with its Agent call as parent_tool_use_id, and on 2.1.292 its agent_id, type and description.
+    const fwd = (role, content) =>
+      this.emit({
+        type: role, message: role === 'assistant' ? { id: `msg_${rand(12)}`, type: 'message', role, model, content, stop_reason: 'tool_use', stop_sequence: null, usage: { input_tokens: 4, output_tokens: 12 } } : { role, content },
+        parent_tool_use_id: agent.toolUseId, agent_id: agent.id, subagent_type: agent.type, task_description: agent.description, session_id: S.sid, uuid: uuid(),
+      });
+
+    // 1. The main thread starts the researcher in the background and asks for high effort (2.1.292's Agent `effort`; its meta says so).
+    const agentInput = { description: agent.description, prompt: 'AGENT PROMPT — MUST NOT BE STORED', subagent_type: agent.type, run_in_background: true, effort: 'high' };
+    const usage1 = this.usageFor(30, promptText.length);
+    await this.assistantMessage(turn, [{ type: 'tool_use', id: agent.toolUseId, name: 'Agent', input: agentInput }], { stopReason: 'tool_use', usage: usage1 });
+    const agentAssistant = S.lastUuid;
+    writeJsonAtomic(path.join(subagents, `agent-${agent.id}.meta.json`), { agentType: agent.type, description: agent.description, toolUseId: agent.toolUseId, spawnDepth: 1, requestShape: 'background', requestNonInteractive: true, model, effort: 'high' });
+    writeJsonl(path.join(subagents, `agent-${agent.id}.jsonl`), agentTranscriptRecords({ sid: S.sid, cwd: S.cwd, branch: S.branch, agentId: agent.id, model, userText: 'Survey the berth pricing pages', assistantText: 'Started on the fee schedule.' }));
+    this.startTask({ task_id: agent.id, task_type: 'local_agent', description: agent.description }, { tool_use_id: agent.toolUseId, is_backgrounded: true, spawn_depth: 1, subagent_type: agent.type, prompt: agentInput.prompt });
+    this.toolResult(agent.toolUseId, [{ type: 'text', text: `Async agent launched successfully.\nagentId: ${agent.id} (internal ID - do not mention to user. Use SendMessage with to: '${agent.id}' to continue this agent.)\nThe agent is working in the background. You will be notified automatically when it completes.` }],
+      { isAsync: true, status: 'async_launched', agentId: agent.id, description: agent.description, resolvedModel: model, prompt: agentInput.prompt, outputFile: this.outputFile(agent.id) }, agentAssistant);
+    await turn.pause();
+
+    // 2. The researcher starts a nested agent (spawn_depth 2, parent_task_id; its meta names the parent) and a shell of its own.
+    fwd('assistant', [{ type: 'tool_use', id: nested.toolUseId, name: 'Agent', input: { description: nested.description, prompt: 'NESTED PROMPT — MUST NOT BE STORED', subagent_type: nested.type, run_in_background: true } }]);
+    writeJsonAtomic(path.join(subagents, `agent-${nested.id}.meta.json`), { agentType: nested.type, description: nested.description, toolUseId: nested.toolUseId, parentAgentId: agent.id, spawnDepth: 2, requestShape: 'background', requestNonInteractive: true, model });
+    writeJsonl(path.join(subagents, `agent-${nested.id}.jsonl`), agentTranscriptRecords({ sid: S.sid, cwd: S.cwd, branch: S.branch, agentId: nested.id, model, userText: 'Check the mooring fees', assistantText: 'Checked the fee table.' }));
+    this.startTask({ task_id: nested.id, task_type: 'local_agent', description: nested.description, parent_task_id: agent.id }, { tool_use_id: nested.toolUseId, is_backgrounded: true, spawn_depth: 2, subagent_type: nested.type, prompt: 'NESTED PROMPT — MUST NOT BE STORED' });
+    fwd('user', [{ tool_use_id: nested.toolUseId, type: 'tool_result', content: [{ type: 'text', text: `Async agent launched successfully.\nagentId: ${nested.id}` }] }]);
+    await turn.pause();
+    fwd('assistant', [{ type: 'tool_use', id: build.toolUseId, name: 'Bash', input: { command: build.command, description: build.description, run_in_background: true } }]);
+    this.startTask({ task_id: build.id, task_type: 'local_bash', description: build.description, parent_task_id: agent.id }, { owned_by_subagent: true, tool_use_id: build.toolUseId, is_backgrounded: true });
+    fwd('user', [{ tool_use_id: build.toolUseId, type: 'tool_result', content: bgText(build.id), is_error: false }]);
+    await turn.pause();
+
+    // 3. The main thread starts the dev server in the background.
+    const usage2 = this.usageFor(20, 0);
+    await this.assistantMessage(turn, [{ type: 'tool_use', id: dev.toolUseId, name: 'Bash', input: { command: dev.command, description: dev.description, run_in_background: true } }], { stopReason: 'tool_use', usage: usage2 });
+    const devAssistant = S.lastUuid;
+    this.startTask({ task_id: dev.id, task_type: 'local_bash', description: dev.description }, { tool_use_id: dev.toolUseId, is_backgrounded: true });
+    this.toolResult(dev.toolUseId, bgText(dev.id), { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: dev.id }, devAssistant);
+    await turn.pause();
+    const reply = `Started the dev server and a researcher for: ${promptText}`;
+    const usage3 = this.usageFor(16, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage3 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(sumUsage(usage1, usage2), usage3), started, numTurns: 3 }));
+
+    const limitMs = intEnv('FAKE_CLAUDE_BG_LIMIT_MS', 0);
+    if (limitMs > 0) setTimeout(() => this.shellTimeLimit(st, dev), limitMs).unref();
+    void this.runShellSteps(st).catch(() => undefined);
+  }
+
+  /** The shells' clock (header: `shells`): runs end, the build wakes the researcher, the dev server's output grows. */
+  async runShellSteps(st) {
+    const stepMs = intEnv('FAKE_CLAUDE_SHELL_STEP_MS', 1000);
+    const flood = intEnv('FAKE_CLAUDE_SHELL_FLOOD', 0);
+    const unrefSleep = (ms) => new Promise((r) => setTimeout(r, ms).unref());
+    const { agent, nested, build, dev } = st;
+    for (let n = 1; n <= 200; n++) {
+      await unrefSleep(stepMs);
+      if (this.shellsState !== st) return;
+      if (n === 1) {
+        if (this.level?.has(dev.id)) dev.out += DEV_SERVER_BANNER + (flood > 0 ? floodLines(flood) : '');
+        this.endIfLive(nested.id, 'completed', { tool_use_id: nested.toolUseId, summary: 'Checked the fee table', usage: { total_tokens: 640, tool_uses: 1, duration_ms: Date.now() - agent.startedAtMs } });
+        this.endIfLive(agent.id, 'completed', { tool_use_id: agent.lastToolUseId, summary: 'Surveyed the berth pages', usage: { total_tokens: 1200, tool_uses: 4, duration_ms: Date.now() - agent.startedAtMs } });
+      } else if (n === 2) {
+        if (!this.level?.has(build.id)) continue;
+        build.out += 'build ok\n\n[exited with code 0]\n';
+        this.endIfLive(build.id, 'completed', { tool_use_id: build.toolUseId, summary: `Background command "${build.description}" completed (exit code 0)` });
+        // The shell's notification wakes the agent that launched it: a new run of the same task (TF 5.8).
+        if (!this.level?.has(agent.id)) {
+          this.startTask({ task_id: agent.id, task_type: 'local_agent', description: agent.description }, { tool_use_id: agent.lastToolUseId, is_backgrounded: true, spawn_depth: 1, subagent_type: agent.type, prompt: `<task-notification>\n<task-id>${build.id}</task-id>\n<status>completed</status>\n</task-notification>` }, { resume: true });
+        }
+      } else if (n === 3) {
+        this.endIfLive(agent.id, 'completed', { tool_use_id: agent.lastToolUseId, summary: 'Read the build result', usage: { total_tokens: 300, tool_uses: 1, duration_ms: Date.now() - agent.startedAtMs } });
+      } else if (this.level?.has(dev.id)) {
+        dev.out += `\x1b[2m12:00:${String(n % 60).padStart(2, '0')}\x1b[22m \x1b[36m[vite]\x1b[39m page reload src/App.tsx\n`;
+      }
+    }
+  }
+
+  /**
+   * endTask for a task that is still in the level; false when it already ended (a stop or the clock got there first). The held idle and a
+   * closed stdin hear of it (bgChanged).
+   */
+  endIfLive(taskId, status, n) {
+    if (!this.level?.has(taskId)) return false;
+    this.endTask(taskId, status, n);
+    this.bgChanged();
+    return true;
+  }
+
+  /** On a /resume/i prompt: SendMessage to the researcher, which starts a new run of its task (TF 5.8), ending a step later. */
+  async resumeResearcher(turn, started, promptText) {
+    const S = this.S;
+    const st = this.shellsState;
+    const a = st.agent;
+    const usage1 = this.usageFor(20, promptText.length);
+    if (this.level?.has(a.id)) {
+      const busy = 'The researcher is still working.';
+      await this.assistantMessage(turn, [{ type: 'text', text: busy }], { usage: usage1 });
+      S.okTurns++;
+      this.emit(this.resultFrame({ text: busy, usage: usage1, started }));
+      return;
+    }
+    const sendId = `toolu_${rand(8)}`;
+    const message = 'Check the weekend rates too';
+    // 2.1.292 appends the observable fields after the model's own keys (type, recipient, recipient_kind, content cut to 50 chars).
+    const input = { to: a.id, message, summary: 'resume the survey', type: 'message', recipient: a.id, recipient_kind: 'agent', content: message.slice(0, 50) };
+    await this.assistantMessage(turn, [{ type: 'tool_use', id: sendId, name: 'SendMessage', input }], { stopReason: 'tool_use', usage: usage1 });
+    const assistantUuid = S.lastUuid;
+    a.lastToolUseId = sendId;
+    this.startTask({ task_id: a.id, task_type: 'local_agent', description: a.description }, { tool_use_id: sendId, is_backgrounded: true, spawn_depth: 1, subagent_type: a.type, prompt: message }, { resume: true });
+    const result = { success: true, message: `Resuming agent ${a.id.slice(0, 7)}`, resumedAgentId: a.id };
+    this.toolResult(sendId, [{ type: 'text', text: JSON.stringify(result) }], result, assistantUuid);
+    await turn.pause();
+    const reply = 'Resumed the researcher.';
+    const usage2 = this.usageFor(8, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
+    setTimeout(() => {
+      if (this.shellsState === st) this.endIfLive(a.id, 'completed', { tool_use_id: sendId, summary: 'Checked the weekend rates', usage: { total_tokens: 400, tool_uses: 2, duration_ms: Date.now() - a.startedAtMs } });
+    }, intEnv('FAKE_CLAUDE_SHELL_STEP_MS', 1000)).unref();
+  }
+
+  /**
+   * CLI 2.1.292 stops a chat session's background command at its background time limit (TF 5.8; FAKE_CLAUDE_BG_LIMIT_MS after the dev
+   * server started): the output's closing "[killed]" line, task_updated killed → a `stopped` notification whose summary names the limit →
+   * the level, then a turn the CLI starts on its own with the notification.
+   */
+  shellTimeLimit(st, sh) {
+    if (this.shellsState !== st || !this.level?.has(sh.id)) return;
+    sh.out += '\n[killed]\n';
+    const runId = this.runIdOf(sh.id);
+    const summary = `Background command "${sh.description}" was stopped after reaching its background time limit`;
+    this.endTask(sh.id, 'stopped', { tool_use_id: sh.toolUseId, summary });
+    const content = [
+      '<task-notification>', `<task-id>${sh.id}</task-id>`, `<tool-use-id>${sh.toolUseId}</tool-use-id>`, `<output-file>${this.outputFile(sh.id)}</output-file>`,
+      '<status>killed</status>', `<summary>${summary}</summary>`,
+      '<note>If the work in progress still needs it, start it again with `run_in_background` and a longer `timeout`. If it already had the longest `timeout` allowed, do not restart it. Either way, report that it was stopped.</note>',
+      '</task-notification>',
+    ].join('\n');
+    this.host.wake?.({ type: 'user', message: { role: 'user', content }, wake: true, origin: { kind: 'task-notification', producer: 'session-task', runId } });
+    this.bgChanged();   // after the wake: its turn holds the idle; with stdin closed (no wake) the process may exit now
+  }
+
+  /**
+   * A turn the CLI starts on its own for a task notification (TF 5.8): the notification becomes a `user` record of origin
+   * task-notification (no `user` frame), the model answers, and the result carries the same origin.
+   */
+  async wokenTurn(turn, started, input) {
+    const S = this.S;
+    S.append('user', { message: { role: 'user', content: input.message.content }, origin: input.origin, promptSource: 'system', turnOrigin: 'task_notification' });
+    const reply = 'The dev server was stopped at its background time limit. Start it again with a longer timeout if it is still needed.';
+    const usage = this.usageFor(24, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage, started, extra: { origin: input.origin } }));
+  }
+
+  /**
+   * get_task_output (CLI 2.1.292; SDK 0.3.292; TF 5.8): the last 8 KiB of a background shell's output decoded as UTF-8, `truncated`
+   * when that is only the end, readable after the shell ended. An unknown id shaped like a shell's (`b` + 8 base36) reads as empty;
+   * anything else (an agent's id) is refused: undefined.
+   */
+  taskOutput(taskId) {
+    const sh = this.shellsState?.shells.get(taskId);
+    if (sh) {
+      const buf = Buffer.from(sh.out, 'utf8');
+      const tail = buf.length > TASK_OUTPUT_TAIL_BYTES ? buf.subarray(buf.length - TASK_OUTPUT_TAIL_BYTES) : buf;
+      return { output: tail.toString('utf8'), total_bytes: buf.length, truncated: tail.length < buf.length };
+    }
+    return /^b[0-9a-z]{8}$/.test(taskId) ? { output: '', total_bytes: 0, truncated: false } : undefined;
+  }
+
+  /** stop_task for a `shells` task (TF 5.8): `Background command "<d>" was stopped` or `Agent "<d>" was stopped`. False: not one of them. */
+  stopShellsTask(taskId) {
+    const st = this.shellsState;
+    if (!st) return false;
+    const sh = st.shells.get(taskId);
+    const ag = [st.agent, st.nested].find((a) => a.id === taskId);
+    if (!sh && !ag) return false;
+    if (sh) this.endIfLive(taskId, 'stopped', { tool_use_id: sh.toolUseId, summary: `Background command "${sh.description}" was stopped` });
+    else this.endIfLive(taskId, 'stopped', { tool_use_id: ag.lastToolUseId ?? ag.toolUseId, summary: `Agent "${ag.description}" was stopped` });
+    return true;
   }
 }
 
@@ -2763,16 +3522,30 @@ function notFoundExit(id, streamJson) {
 const envTruthy = (v) => typeof v === 'string' && ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase());
 
 /**
- * FAKE_CLAUDE_STARTUP_FAILURE (the header): the start-up failure 2.1.284 reports for that reason. Its text goes to stderr; with
+ * 2.1.292's provider_not_allowed text (TF 5.15) for a claude.ai sign-in on a machine whose managed settings list only Amazon Bedrock in
+ * allowedProviders: the allowed providers, the cause, a blank line, the fix and the admins' line, as `KC()` in the binary builds them.
+ */
+const PROVIDER_NOT_ALLOWED_TEXT = [
+  "Your organization's managed settings allow Claude Code to use: Amazon Bedrock.",
+  'This session would go to the Anthropic API directly (a claude.ai or Console sign-in, or an Anthropic API key).',
+  '',
+  'To continue: configure an allowed provider — Amazon Bedrock: set CLAUDE_CODE_USE_BEDROCK=1 with AWS credentials (https://code.claude.com/docs/en/amazon-bedrock) — then run claude again, or ask your administrator.',
+  'Admins: add "anthropic" to allowedProviders to permit it.',
+].join('\n');
+
+/**
+ * FAKE_CLAUDE_STARTUP_FAILURE (the header): the start-up failure 2.1.292 reports for that reason. Its text goes to stderr; with
  * CLAUDE_CODE_STARTUP_FAILURE_RESULTS set (stream-json only, as here) a zeroed result carrying it and the reason comes first, before any
- * initialize answer (the kill switch's without a result_index). Then exit 1.
+ * initialize answer (the kill switch's without a result_index). Then exit 1. The kill switch asks for 2.1.300, a version above VERSION.
  */
 function startupFailureExit(reason) {
   const text = reason === 'cli_version_too_old'
-    ? `It looks like your version of Claude Code (${VERSION}) needs an update.\nA newer version (2.1.290 or higher) is required to continue.\n\nTo update, please run:\n    claude update\n\nThis will ensure you have access to the latest features and improvements.`
+    ? `It looks like your version of Claude Code (${VERSION}) needs an update.\nA newer version (2.1.300 or higher) is required to continue.\n\nTo update, please run:\n    claude update\n\nThis will ensure you have access to the latest features and improvements.`
     : reason === 'proxy_invalid'
       ? `Invalid proxy URL in HTTPS_PROXY: "${env.HTTPS_PROXY ?? ''}" cannot be parsed as a URL.\nProxy settings must be a complete URL including the scheme, e.g. "http://proxy.example.com:8080".\nFix or unset HTTPS_PROXY and restart Claude Code.`
-      : env.FAKE_CLAUDE_STARTUP_FAILURE_TEXT || `Claude Code could not start (${reason}).`;
+      : reason === 'provider_not_allowed'
+        ? PROVIDER_NOT_ALLOWED_TEXT
+        : env.FAKE_CLAUDE_STARTUP_FAILURE_TEXT || `Claude Code could not start (${reason}).`;
   if (envTruthy(env.CLAUDE_CODE_STARTUP_FAILURE_RESULTS)) {
     const zero = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
     out(`${JSON.stringify({
@@ -2783,6 +3556,56 @@ function startupFailureExit(reason) {
   }
   err(`\n${text}\n`);
   return finish(1);
+}
+
+// SDK MCP servers (TF 5.14). The CLI's sdk-control client negotiates the legacy way only: it asks one version (2025-11-25 on 2.1.292,
+// FAKE_CLAUDE_MCP_CLIENT_PROTOCOL here) and accepts a server answering any of MCP_LEGACY_VERSIONS — never 2026-07-28.
+const MCP_LEGACY_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05', '2024-10-07'];
+const MCP_CLIENT_PROTOCOL = env.FAKE_CLAUDE_MCP_CLIENT_PROTOCOL || '2025-11-25';
+const isRecord = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * initialize.sdk_mcp_manifests_parked as 2.1.292 answers it (TF 5.14), for each declared name with a manifest entry, checked in the
+ * CLI's order: `malformed` when the field is not an object (every declared name), or the entry or its initializeResult is not one, or its
+ * toolsListResult is neither absent (null counts as absent) nor an object; `already_connected` for a server this process has connected
+ * (`connected(name)`: a second initialize); `protocol_version_mismatch` when initializeResult's protocolVersion is not exactly the version
+ * the client asks; else `parked`. Undefined (no key) when initialize carried no manifests (absent or null) or named no servers.
+ */
+function mcpManifestOutcomes(manifests, names, connected) {
+  if (manifests === undefined || manifests === null || names.length === 0) return undefined;
+  const outcomes = {};
+  for (const name of names) {
+    if (isRecord(manifests) && !Object.prototype.hasOwnProperty.call(manifests, name)) continue;
+    const entry = isRecord(manifests) ? manifests[name] : undefined;
+    const list = isRecord(entry) ? entry.toolsListResult ?? undefined : undefined;
+    outcomes[name] = !isRecord(entry) || !isRecord(entry.initializeResult) || (list !== undefined && !isRecord(list)) ? 'malformed'
+      : connected(name) ? 'already_connected'
+        : entry.initializeResult.protocolVersion !== MCP_CLIENT_PROTOCOL ? 'protocol_version_mismatch'
+          : 'parked';
+  }
+  return outcomes;
+}
+
+/**
+ * The connect-time check a parked manifest still has to pass before it is replayed (2.1.292 runs the MCP SDK's InitializeResult and
+ * ListToolsResult schemas and the version list; approximated here). `drop` — the whole handshake goes over mcp_message — unless
+ * initializeResult has the version the client asks (one it knows), capabilities, serverInfo {name, version} and, if any, string
+ * instructions, and a toolsListResult that is there is a tools array whose every tool has a name and an object inputSchema. Then
+ * `initialize` when there is no toolsListResult (null counts as none) or it is paginated (nextCursor): only initialize is replayed and
+ * tools/list goes over mcp_message; else `both`.
+ */
+function mcpManifestReplay(m) {
+  const init = m?.initializeResult;
+  const list = m?.toolsListResult ?? undefined;
+  const initOk = isRecord(init) && init.protocolVersion === MCP_CLIENT_PROTOCOL && MCP_LEGACY_VERSIONS.includes(init.protocolVersion)
+    && isRecord(init.capabilities) && isRecord(init.serverInfo) && typeof init.serverInfo.name === 'string'
+    && typeof init.serverInfo.version === 'string' && (init.instructions === undefined || typeof init.instructions === 'string');
+  if (!initOk) return 'drop';
+  if (list === undefined) return 'initialize';
+  const listOk = isRecord(list) && Array.isArray(list.tools)
+    && list.tools.every((t) => isRecord(t) && typeof t.name === 'string' && isRecord(t.inputSchema) && t.inputSchema.type === 'object');
+  if (!listOk) return 'drop';
+  return list.nextCursor !== undefined ? 'initialize' : 'both';
 }
 
 function streamJsonMode(args) {
@@ -2809,9 +3632,47 @@ function streamJsonMode(args) {
   const fail = new Set((env.FAKE_CLAUDE_FAIL || '').split(',').map((s) => s.trim()).filter(Boolean));
   const pending = new Map(); // our outbound control requests (can_use_tool) -> resolver
   const send = (frame) => out(`${JSON.stringify(frame)}\n`);
+  /** initialize flags: perTaskStopAffordance spares background agents and workflows from an interrupt (TF 5.8). */
+  const initFlags = { perTaskStopAffordance: false };
 
   const host = {
     emit: send,
+    /** command_lifecycle for a stdin frame that carried a uuid (TF 5.4; both 2.1.284 and 2.1.292 send it). */
+    lifecycle(commandUuid, state) {
+      send({ type: 'command_lifecycle', command_uuid: commandUuid, state, uuid: uuid(), session_id: S.sid });
+    },
+    /** result.queued_turn_count: a person's messages still queued (only origin human counts, TF 5.4). */
+    queuedHuman: () => queue.filter((q) => q.human).length,
+    /** A background agent's ask: no turn to abort it; stopping the agent withdraws it (control_cancel_request). */
+    askDetached(request, st) {
+      const requestId = uuid();
+      send({ type: 'control_request', request_id: requestId, request });
+      return new Promise((resolve) => {
+        pending.set(requestId, resolve);
+        st.cancelAsk = () => {
+          if (pending.delete(requestId)) {
+            send({ type: 'control_cancel_request', request_id: requestId });
+            resolve({ cancelled: true });
+          }
+        };
+      });
+    },
+    /**
+     * A turn the CLI starts on its own, queued like a prompt and never once stdin closed (TF 5.4, TF 5.8): a finished `bash`/`background`
+     * task ({ taskId, toolUseId, taskType, status, summary }: its notification is built here), or a ready-made task-notification prompt
+     * ({ type: 'user', message, wake: true, origin }: the `shells` scenario's time-limit stop).
+     */
+    wake(arg) {
+      if (stdinClosed) return;
+      if (arg?.type === 'user') enqueue({ ...arg, priority: 'later' });
+      else {
+        const { taskId, toolUseId, taskType, status, summary } = arg;
+        const notification = `<task-notification>\n<task-id>${taskId}</task-id>\n<tool-use-id>${toolUseId}</tool-use-id>\n<task-type>${taskType}</task-type>\n<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>`;
+        enqueue({ wake: true, priority: 'later', notification, summary });
+      }
+      void pump();
+    },
+    bgSettled: () => maybeExit(),
     /** A control request to the host (mcp_message): the success response, or `{ error }`. */
     request(request) {
       const requestId = uuid();
@@ -2833,17 +3694,33 @@ function streamJsonMode(args) {
     },
   };
   const engine = new Engine(S, host, args);
-  let initialized = false;
+  const sdkDeclared = new Set();   // the SDK MCP servers an initialize declared (a later one connects none of them again)
   let stdinClosed = false;
   let running = false;
+  let hold = null;
   const queue = [];
+  /** Into the queue by priority (TF 5.4): now < next < later, first-in-first-out within one. */
+  function enqueue(item) {
+    const at = queue.findIndex((q) => PRIORITY_RANK[q.priority] > PRIORITY_RANK[item.priority]);
+    queue.splice(at < 0 ? queue.length : at, 0, item);
+  }
 
   const success = (requestId, response, extra = {}) =>
     send({ type: 'control_response', response: { subtype: 'success', request_id: requestId, response, ...extra } });
   const failure = (requestId, error) => send({ type: 'control_response', response: { subtype: 'error', request_id: requestId, error } });
 
+  /**
+   * stdin closed: exit once idle. With background tasks running the process holds (2.1.284 and 2.1.292, TF 5.8: the CLI waits for them),
+   * until they end or the host's SIGTERM.
+   */
   function maybeExit() {
-    if (stdinClosed && !running && queue.length === 0) finish(0);
+    if (!stdinClosed || running || queue.length > 0) return;
+    if (engine.bgRunning() > 0) {
+      hold ??= setInterval(() => undefined, 60_000);
+      return;
+    }
+    if (hold) clearInterval(hold);
+    finish(0);
   }
 
   async function pump() {
@@ -2868,11 +3745,11 @@ function streamJsonMode(args) {
     const acct = loadAccount();
     switch (subtype) {
       case 'initialize': {
-        if (initialized) return failure(id, 'Already initialized');
-        initialized = true;
+        // A second initialize answers success like the first, as the real CLI does (2.1.284 and 2.1.292, TF 5.14).
         if (Object.prototype.hasOwnProperty.call(req, 'systemPrompt')) {
           err('fake-claude: warning: initialize contained systemPrompt (MuxCode must never send it)\n');
         }
+        initFlags.perTaskStopAffordance = req.perTaskStopAffordance === true;
         const account = { apiProvider: 'firstParty' };
         if (acct.oauthLoggedIn) {
           account.email = acct.oa.emailAddress;
@@ -2880,10 +3757,17 @@ function streamJsonMode(args) {
           account.subscriptionType = SUBSCRIPTION_LABEL[acct.subscriptionType] ?? acct.subscriptionType;
         }
         if (acct.apiKeySource) account.apiKeySource = acct.apiKeySource;
-        // SDK MCP servers (TF 5.14) connect after the answer, in the background, like the CLI.
+        // SDK MCP servers (TF 5.14) connect after the answer, in the background, like the CLI: a parked manifest is replayed, any other
+        // server handshakes live, and one an earlier initialize declared is not connected again.
         const sdkServers = Array.isArray(req.sdkMcpServers) ? req.sdkMcpServers.filter((n) => typeof n === 'string' && n) : [];
+        const connected = (name) => engine.sdkServers?.has(name) === true && !engine.sdkServers.get(name).failed;
+        const parked = mcpManifestOutcomes(req.sdkMcpServerManifests, sdkServers, connected);
+        const connect = [...new Set(sdkServers)].filter((name) => !sdkDeclared.has(name));
+        for (const name of connect) sdkDeclared.add(name);
         queueMicrotask(() => {
-          for (const name of sdkServers) void engine.connectSdkServer(name, req.sdkMcpServerManifests?.[name]).catch(() => undefined);
+          for (const name of connect) {
+            void engine.connectSdkServer(name, parked?.[name] === 'parked' ? req.sdkMcpServerManifests[name] : undefined).catch(() => undefined);
+          }
         });
         // FAKE_CLAUDE_INIT_DELAY_MS: the answer waits this long (a CLI that is slow to start).
         const initDelay = intEnv('FAKE_CLAUDE_INIT_DELAY_MS', 0);
@@ -2898,16 +3782,20 @@ function streamJsonMode(args) {
             models: loadModels(),
             account,
             current_permission_mode: S.permissionMode,
+            ...(parked ? { sdk_mcp_manifests_parked: parked } : {}),
             session_state: running ? 'running' : 'idle',
             pid: process.pid,
             fast_mode_state: 'off',
             analytics_disabled: false,
+            capabilities: INITIALIZE_CAPABILITIES,
           },
           { pending_permission_requests: [], pending_user_dialog_requests: [] },
         );
       }
       case 'interrupt': {
-        const cancelled = req.cancel_queued ? queue.splice(0).length : undefined;
+        const dropped = req.cancel_queued ? queue.splice(0) : undefined;
+        for (const q of dropped ?? []) if (q.lifecycle) host.lifecycle(q.uuid, 'cancelled');
+        const cancelled = dropped ? dropped.length : undefined;
         const waiting = engine.pendingMcp;
         if (waiting) {
           void engine.host.request({
@@ -2915,6 +3803,9 @@ function streamJsonMode(args) {
             message: { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: waiting.requestId, reason: 'The user interrupted' } },
           }).catch(() => undefined);
         }
+        // TF 5.8: without perTaskStopAffordance the interrupt also kills every background agent and workflow — at idle too. The @internal
+        // send_now variant never does.
+        if (!initFlags.perTaskStopAffordance && req.send_now !== true) engine.sweepBackground();
         if (engine.current) engine.current.abort();
         return success(id, { still_queued: queue.map((q) => q.uuid).filter(Boolean), ...(cancelled !== undefined ? { cancelled } : {}) });
       }
@@ -3044,6 +3935,13 @@ function streamJsonMode(args) {
           },
         });
       }
+      case 'get_task_output': {
+        // CLI 2.1.292 (TF 5.8): FAKE_CLAUDE_FAIL=get_task_output answers as 2.1.284 does ("Unsupported control request subtype").
+        const taskId = req.task_id;
+        if (typeof taskId !== 'string') return failure(id, 'get_task_output: task_id must be a string');
+        const r = engine.taskOutput(taskId);
+        return r ? success(id, r) : failure(id, 'get_task_output: no shell or Monitor task with that task_id in this session');
+      }
       case 'stop_task': {
         // research-agents §1.3: response is {}, errors on a non-string id; afterwards a `stopped` task_notification arrives.
         const taskId = req.task_id;
@@ -3084,10 +3982,21 @@ function streamJsonMode(args) {
         else resolve({ behavior: 'deny', message: r.error || 'Permission request failed', error: r.error || 'failed' });
         break;
       }
-      case 'user':
-        queue.push(msg);
+      case 'user': {
+        // TF 5.4: priority now / next (the default) / later orders the queue; a uuid gets command_lifecycle frames; origin human marks a
+        // person's message (queued_turn_count, and 2.1.292's send now).
+        const priority = Object.prototype.hasOwnProperty.call(PRIORITY_RANK, msg.priority) ? msg.priority : 'next';
+        const item = { ...msg, priority, uuid: typeof msg.uuid === 'string' ? msg.uuid : uuid(), lifecycle: typeof msg.uuid === 'string', human: msg.origin?.kind === 'human' };
+        if (item.lifecycle) host.lifecycle(item.uuid, 'queued');
+        enqueue(item);
+        if (priority === 'now' && engine.current && running) {
+          const content = msg.message?.content;
+          const slash = typeof content === 'string' && content.trimStart().startsWith('/');
+          engine.current.preempt({ move: sendNowOn() && item.human && !slash });
+        }
         void pump();
         break;
+      }
       case 'control_cancel_request':
       case 'keep_alive':
       default:

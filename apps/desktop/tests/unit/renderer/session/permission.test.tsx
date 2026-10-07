@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-// Permission card (DESIGN §6.1): ↵ allows, esc denies, not while typing or inside an overlay; Always allow only with suggestions;
-// queue count; diff preview for edits.
+// Permission card (DESIGN §6.1): ↵ allows, esc denies, not while typing or inside an overlay; Always allow only with suggestions the
+// CLI did not suppress; default_to_no puts Deny first and takes ↵ away (TF 5.5); queue count; diff preview for edits.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LiveSessionState, PermissionRequest } from '@shared/models';
@@ -185,6 +185,49 @@ describe('PermissionPrompt keyboard shortcuts', () => {
     setup([edit]);
     const diff = screen.getByTestId('diff-view');
     expect([...diff.querySelectorAll('[data-kind]')].map((r) => r.getAttribute('data-kind'))).toEqual(['del', 'add']);
+  });
+
+  it('offers no lasting answer on a request the CLI suppresses it for, even with suggestions (TF 5.5)', () => {
+    setup([{ ...edit, suppressAlwaysAllowRule: true }]);
+    expect(screen.getByRole('button', { name: /^Allow/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Always allow|for this session/ })).toBeNull();
+  });
+
+  it('default_to_no: Deny first and on esc, Allow neither primary nor on ↵ — ↵ in the empty composer does nothing (TF 5.5)', async () => {
+    const { respond } = setup([{ ...bash, defaultToNo: true, suppressAlwaysAllowRule: true }]);
+    const buttons = screen.getAllByRole('button');
+    const allow = screen.getByRole('button', { name: 'Allow' });
+    const deny = screen.getByRole('button', { name: /^Deny/ });
+    expect(buttons.indexOf(deny)).toBeLessThan(buttons.indexOf(allow));
+    expect(allow.className).not.toContain('bg-primary');
+    expect(allow.getAttribute('aria-keyshortcuts')).toBeNull();
+    expect(allow.textContent).toBe('Allow');
+    expect(deny.getAttribute('aria-keyshortcuts')).toBe('Escape');
+    expect(screen.getByTestId('permission-deliberate').textContent).toBe('Claude Code asks you to confirm this one deliberately.');
+    const composer = document.createElement('textarea');
+    composer.setAttribute('data-permission-keys', 'composer');
+    document.body.appendChild(composer);
+    let typed = true;
+    await act(async () => {
+      typed = fireEvent.keyDown(composer, { key: 'Enter' });   // false: swallowed, so the empty composer takes no new line
+      fireEvent.keyDown(window, { key: 'Enter' });
+    });
+    expect(typed).toBe(false);
+    expect(respond).not.toHaveBeenCalled();
+    expect(screen.getByTestId('permission-prompt')).toBeTruthy();
+    await act(async () => {
+      fireEvent.keyDown(composer, { key: 'Escape' });
+    });
+    expect(respond).toHaveBeenCalledWith('conv-1', 'perm-1', { behavior: 'deny', message: expect.any(String) });
+    composer.remove();
+  });
+
+  it('default_to_no: a click on Allow still allows', async () => {
+    const { respond } = setup([{ ...bash, defaultToNo: true }]);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Allow' }));
+    });
+    expect(respond).toHaveBeenCalledWith('conv-1', 'perm-1', { behavior: 'allow' });
   });
 
   it('restores the request when answering fails', async () => {

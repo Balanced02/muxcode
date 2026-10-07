@@ -33,7 +33,7 @@ test('discovery lists Claude Code, both accounts (claude, claude-work), the git 
   await expect(onboarding).toContainText('alias claude-work in ~/.zshrc');
   await expect(onboarding).toContainText('Alex · alex@example.com');
   await expect(onboarding).toContainText('1 in ~/Projects');
-  await expect(onboarding).toContainText('v2.1.284');
+  await expect(onboarding).toContainText('v2.1.292');
 
   // Every check shows its badge once the reveal finished; Continue unlocks then.
   const continueButton = page.getByRole('button', { name: /^Continue/ });

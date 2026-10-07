@@ -1,7 +1,8 @@
 // The side column of the big monitor panel (DESIGN §6.1 "Agents view styles"; graph-2d closeup.png): NOW, ACTIVITY, TESTS, DETAILS.
 // Only what MuxCode knows: the call on screen (or the CLI's prose and its age), the agent's recent calls from its own transcript, a
-// test run only when the agent's output carried a runner's summary, and the task's own facts. The sample's Steps, Files, "Next:
-// Review" card and context meter are not here — there is no data for them.
+// test run only when the agent's output carried a runner's summary, and the task's own facts (the effort only when the Agent call asked
+// for one, and the agent that started it when that agent is in the view). The sample's Steps, Files, "Next: Review" card and context
+// meter are not here — there is no data for them.
 
 import type { ReactNode } from 'react';
 import { formatClock, formatElapsed } from '@shared/format';
@@ -38,6 +39,8 @@ export function MonitorSidebar({ node, now, stacked }: MonitorSidebarProps) {
   const type = shownAgentType(node.agentType);
   if (type) details.push(['Type', type]);
   if (node.model) details.push(['Model', node.model]);
+  if (node.effort) details.push(['Effort', node.effort]);
+  if (node.parentName) details.push(['Started by', node.parentName]);
   if (node.phaseTitle) details.push(['Phase', node.phaseTitle]);
   if (node.attempt != null && node.attempt > 1) details.push(['Attempt', String(node.attempt)]);
   if (node.branch) details.push(['Worktree', <Chip key="b" kind="branch" shape="rounded">{node.branch}</Chip>]);

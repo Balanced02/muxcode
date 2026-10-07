@@ -36,6 +36,7 @@ function recordingWindows() {
       return c;
     },
     setEdited: (...a) => record('setEdited', ...a),
+    setInterruptible: (...a) => record('setInterruptible', ...a),
     keepOpen: (...a) => record('keepOpen', ...a),
     hostOwner: (id) => hosts.get(id) ?? 'window-main',
     closeFor: (...a) => record('closeFor', ...a),
@@ -120,6 +121,7 @@ describe('without a windows binding (a headless graph)', () => {
     await expect(api.windows.showMain({ hash: '#/settings' })).rejects.toThrow('Not available');
     await expect(api.windows.stash(id, carry())).rejects.toThrow('Not available');
     await expect(api.windows.setEdited(true)).rejects.toThrow('Not available');
+    await expect(api.windows.setInterruptible(true)).rejects.toThrow('Not available');
     await expect(api.windows.keepOpen()).rejects.toThrow('Not available');
     expect(await api.windows.list()).toEqual({ popped: [], handover: [] });
     expect(await api.windows.takeCarry(id)).toBeNull();
@@ -269,6 +271,13 @@ describe('with a windows binding', () => {
     await s.handlersFor('window-7').windows.setEdited(true);
     await s.handlersFor('window-main').windows.setEdited('yes' as never);
     expect(windows!.calls).toEqual([{ method: 'setEdited', args: ['window-7', true] }, { method: 'setEdited', args: ['window-main', false] }]);
+  });
+
+  it('setInterruptible names the calling window (Session › Interrupt follows the focused window, §5.10)', async () => {
+    await start(true);
+    await s.handlersFor('window-7').windows.setInterruptible(true);
+    await s.handlersFor('window-main').windows.setInterruptible('yes' as never);
+    expect(windows!.calls).toEqual([{ method: 'setInterruptible', args: ['window-7', true] }, { method: 'setInterruptible', args: ['window-main', false] }]);
   });
 
   it('keepOpen (Cancel in the unsaved-edits question) names the calling window', async () => {

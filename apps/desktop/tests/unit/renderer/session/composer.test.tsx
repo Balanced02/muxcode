@@ -132,6 +132,17 @@ describe('Composer', () => {
     expect(textarea().value).toBe('Half a thought');       // the draft stays
   });
 
+  it('while the process is still starting it queues, but offers no Stop and esc stops nothing: no turn runs yet (§5.8)', () => {
+    const interrupt = vi.spyOn(api.conversations, 'interrupt').mockResolvedValue(undefined);
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running canStop={false} />);
+    expect(screen.getByRole('button', { name: 'Queue message' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    type('Half a thought');
+    fireEvent.keyDown(textarea(), { key: 'Escape' });
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('Half a thought');
+  });
+
   it('shows stop while running and is disabled with the reason as placeholder when the account is limited', () => {
     const interrupt = vi.spyOn(api.conversations, 'interrupt').mockResolvedValue(undefined);
     const { rerender } = render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
@@ -241,14 +252,14 @@ describe('message queue (§5.8)', () => {
   const seed = (live: LiveSessionState) => useSessionStore.setState({ sessions: { [CONV]: { status: 'ready', items: [], index: {}, live } } });
   const QUEUED: QueuedMessage[] = [{ id: 'q1', text: 'Also update the README', ts: 1 }, { id: 'q2', text: 'Run the tests', ts: 2 }];
 
-  it('while a turn runs: only Stop until something is typed, then Stop + Queue; ↵ queues, ⌘↵ interrupts and sends', async () => {
+  it('while a turn runs: Stop, then Queue (unavailable until something is typed); ↵ queues, ⌘↵ and ⌃↵ send now', async () => {
     const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
     render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
-    expect(screen.queryByRole('button', { name: 'Queue message' })).toBeNull();
-    expect(textarea().placeholder).toContain('↵ queues a message, ⌘↵ interrupts and sends');
+    expect(screen.getByRole('button', { name: 'Queue message' }).getAttribute('aria-disabled')).toBe('true');
+    expect(textarea().placeholder).toContain('↵ queues a message, ⌘↵ sends now');
     type('Also update the README');
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Queue message' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Queue message' }).getAttribute('aria-disabled')).toBeNull();
     await act(async () => {
       fireEvent.keyDown(textarea(), { key: 'Enter' });
     });
@@ -260,6 +271,51 @@ describe('message queue (§5.8)', () => {
       fireEvent.keyDown(textarea(), { key: 'Enter', metaKey: true });
     });
     expect(send).toHaveBeenLastCalledWith(CONV, 'Stop, fix the build first', { interrupt: true });
+    type('And the docs');
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter', ctrlKey: true });   // the terminal's send now, the same here
+    });
+    expect(send).toHaveBeenLastCalledWith(CONV, 'And the docs', { interrupt: true });
+  });
+
+  it('⌘↵ on a slash command queues it like ↵ (the CLI never sends one now)', async () => {
+    const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    type('/compact keep the berth notes');
+    await act(async () => {
+      fireEvent.keyDown(textarea(), { key: 'Enter', metaKey: true });
+    });
+    expect(send).toHaveBeenLastCalledWith(CONV, '/compact keep the berth notes');
+  });
+
+  it('Stop sits left of the send button, which never unmounts: not while a send is in flight, not when the turn starts', async () => {
+    let release: () => void = () => {};
+    const send = vi.spyOn(api.conversations, 'send').mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+    const { rerender } = render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
+    const sendButton = screen.getByTestId('composer-send');
+    type('Check the berths');
+    await act(async () => {
+      fireEvent.click(sendButton);
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+    // In flight, and the turn has started: the same button, still the last one, a spinner in it; Stop appears to its left.
+    rerender(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    expect(screen.getByTestId('composer-send')).toBe(sendButton);
+    const stop = screen.getByRole('button', { name: 'Stop' });
+    expect(stop.compareDocumentPosition(sendButton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // A second click where the button was lands on the button again — never on Stop — and sends nothing more.
+    fireEvent.click(screen.getByTestId('composer-send'));
+    expect(send).toHaveBeenCalledTimes(1);
+    await act(async () => release());
+    expect(screen.getByTestId('composer-send')).toBe(sendButton);
+    expect(screen.getByRole('button', { name: 'Queue message' })).toBe(sendButton);
+  });
+
+  it("Stop says it stops the turn and not the background agents", async () => {
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    fireEvent.focus(screen.getByRole('button', { name: 'Stop' }));
+    fireEvent.pointerEnter(screen.getByRole('button', { name: 'Stop' }));
+    expect(await screen.findByText('Stop this turn — background agents keep running')).toBeTruthy();
   });
 
   it('lists queued messages; Edit puts one back into the draft, Send now sends it with interrupt, Remove drops it', async () => {
@@ -277,7 +333,7 @@ describe('message queue (§5.8)', () => {
     expect(textarea().value).toBe('Also update the README');
 
     await act(async () => {
-      fireEvent.click(within(rows[1]!).getByRole('button', { name: 'Send now (interrupts the turn)' }));
+      fireEvent.click(within(rows[1]!).getByRole('button', { name: 'Send now' }));
     });
     expect(dequeue).toHaveBeenLastCalledWith(CONV, 'q2');
     expect(send).toHaveBeenCalledWith(CONV, 'Run the tests', { interrupt: true });
@@ -315,8 +371,16 @@ describe('message queue (§5.8)', () => {
     expect(textarea().value).toBe('Also update the README\n\nRun the tests');
 
     rerender(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} />);
-    expect(screen.queryByRole('button', { name: 'Send now (interrupts the turn)' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Send now' })).toBeNull();
     expect(screen.getAllByRole('button', { name: 'Remove from queue' })).toHaveLength(2);
+  });
+
+  it('a queued slash command has no Send now: it waits for the turn like ↵', () => {
+    seed(liveWith([{ id: 'q1', text: '/compact', ts: 1 }, { id: 'q2', text: 'Run the tests', ts: 2 }]));
+    render(<Composer conversationId={CONV} cwd={HARBOR} account={ACCOUNTS.work} running />);
+    const rows = screen.getAllByTestId('queued-message');
+    expect(within(rows[0]!).queryByRole('button', { name: 'Send now' })).toBeNull();
+    expect(within(rows[1]!).getByRole('button', { name: 'Send now' })).toBeTruthy();
   });
 });
 

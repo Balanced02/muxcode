@@ -9,9 +9,11 @@
 // End to end: the default `computer` scenario (list_apps → request_access → screenshot) with the card, the image, the live state and the
 // audit; a never-listed app refused with no card; bypass mode granting without one; two sessions on different accounts looking at once
 // (viewing holds no lock); Stop taking the grants back.
+// The manifests (TF 5.14): the CLI replays both from the one initialize, with no handshake; a CLI whose client asks another protocol
+// version reports them mismatched, and both servers connect through the live handshake all the same, with the log saying so.
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { computerPolicyDocument, type ComputerAccessRequest, type ComputerLevel } from '@shared/computer';
 import type { McpToolResult } from '../../../src/main/browser/mcpServer';
@@ -42,6 +44,14 @@ const answersIn = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file,
   .map((l) => JSON.parse(l) as { toolName: string; decision: Record<string, unknown> }) : []);
 const turnDone = (id: string, n = 1) => H.waitFor(() => (H.state(id)?.phase === 'idle' && ofKind(H.items(id), 'turn_result').length >= n ? true : undefined), 'the turn');
 const PREVIEW = { bundleId: 'com.apple.Preview', teamId: null, name: 'Preview', platform: true, signed: true };
+const HARBOR_BROWSER = {
+  hasProfile: (id: string) => id === 'profile-harbor-0001', tools: () => [{ name: 'tabs', description: 'tabs', inputSchema: { type: 'object' } }],
+  instructions: 'browser (test)', version: '9.9.9', call: async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }), siteFor: () => undefined,
+  release: async () => undefined,
+};
+/** SessionManager's manifest diagnostics (TF 5.14) among the console.warn calls a spy saw. */
+const manifestWarnings = (warn: { mock: { calls: unknown[][] } }) =>
+  warn.mock.calls.filter(([m]) => typeof m === 'string' && m.startsWith('[SessionManager] sdk MCP manifest'));
 
 /** A host that records calls and asks the owner through ctx.ask for request_access, offering `offer`. */
 function scriptedComputer(o: { offer?: ComputerLevel[] } = {}) {
@@ -77,13 +87,11 @@ const ASK = { tool: 'request_access', args: { app: 'com.apple.Preview', level: '
 
 describe('computer control in SessionManager (scripted host)', () => {
   it('declares muxcode-computer beside muxcode-browser in one initialize, allows its calls at once and never shows the CLI card', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    onTestFinished(() => warn.mockRestore());
     const computer = scriptedComputer();
     H.computer = computer.host;
-    H.browser = {
-      hasProfile: (id) => id === 'profile-harbor-0001', tools: () => [{ name: 'tabs', description: 'tabs', inputSchema: { type: 'object' } }],
-      instructions: 'browser (test)', version: '9.9.9', call: async () => ({ content: [{ type: 'text', text: 'ok' }] }), siteFor: () => undefined,
-      release: async () => undefined,
-    };
+    H.browser = HARBOR_BROWSER;
     const permissionsLog = path.join(H.userData, 'permissions.log');
     H.extraEnv.FAKE_CLAUDE_PERMISSIONS_LOG = permissionsLog;
     H.settings.computerControl = true;
@@ -109,6 +117,42 @@ describe('computer control in SessionManager (scripted host)', () => {
     expect(H.state(conv.id)!.computer).toMatchObject({ connected: true, grants: [], phase: 'idle', holdsLock: false });
     // The turn's end is the host's to know (the lock goes then).
     expect(computer.turns).toContain(conv.id);
+    // Both manifests were parked and replayed: no handshake over mcp_message, so nothing to warn about.
+    expect(manifestWarnings(warn)).toEqual([]);
+  });
+
+  it('a CLI whose client asks another protocol version reports both manifests mismatched; the live handshake connects both anyway', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const computer = scriptedComputer();
+      H.computer = computer.host;
+      H.browser = HARBOR_BROWSER;
+      H.settings.computerControl = true;
+      H.settings.computerNewSessions = true;
+      H.settings.defaultBrowserProfileId = 'profile-harbor-0001';
+      H.extraEnv.FAKE_CLAUDE_MCP_CLIENT_PROTOCOL = '2025-06-18';
+      scripted([{ tool: 'list_apps' }]);
+      const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+      // The first turn needs no tool: a live handshake may still be under way when it starts (the CLI's first turn can lack the tools).
+      await H.sendAndWait(conv.id, 'Hello');
+      setScenario(H.defaultProfile.dir, 'computer');
+      await H.sendAndWait(conv.id, 'Look at the report');
+      expect(H.log()).toHaveLength(1);
+      const servers = H.state(conv.id)!.mcpServers ?? [];
+      expect(servers.find((s) => s.name === 'muxcode-computer')).toMatchObject({ status: 'connected' });
+      expect(servers.find((s) => s.name === 'muxcode-browser')).toMatchObject({ status: 'connected' });
+      expect(computer.calls.map((c) => c.tool)).toEqual(['list_apps']);
+      const warned = manifestWarnings(warn);
+      expect(warned).toHaveLength(4);
+      expect(warned).toEqual(expect.arrayContaining([
+        ['[SessionManager] sdk MCP manifest not used', 'muxcode-browser', 'protocol_version_mismatch'],
+        ['[SessionManager] sdk MCP manifest not used', 'muxcode-computer', 'protocol_version_mismatch'],
+        ['[SessionManager] sdk MCP manifest not replayed; live handshake', 'muxcode-browser'],
+        ['[SessionManager] sdk MCP manifest not replayed; live handshake', 'muxcode-computer'],
+      ]));
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('tells the host of every permission mode change, so what bypass mode granted goes when the session leaves it', async () => {
@@ -213,6 +257,78 @@ describe('computer control in SessionManager (scripted host)', () => {
     expect(computer.answers[1]).toEqual({ cancelled: true });
     expect(computer.released).toContainEqual([conv.id, 'stop']);
     expect(computer.released).toContainEqual([conv.id, 'exit']);
+  });
+
+  it('a card raised during a turn is the turn\'s, withdrawn by its interrupt even with no notifications/cancelled; one raised with no turn stays, phase idle (§5.8 phases)', async () => {
+    // scripted-claude, which never cancels a tools/call on its own: only MuxCode's withdrawal can end the first card.
+    const computer = scriptedComputer();
+    H.computer = computer.host;
+    H.settings.computerControl = true;
+    const call = (id: number) => ({ frame: { type: 'control_request', request_id: `mcp-${id}`, request: { subtype: 'mcp_message', server_name: 'muxcode-computer',
+      message: { jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'request_access', arguments: ASK.args } } } } });
+    const init = { frame: { type: 'system', subtype: 'init', session_id: '$SID', model: 'claude-opus-4-5', permissionMode: 'default', mcp_servers: [] } };
+    const result = { frame: { type: 'result', subtype: 'success', is_error: false, result: 'Done.', session_id: '$SID', usage: { input_tokens: 3, output_tokens: 2 } } };
+    const file = H.h.path('scripted-turns.json');
+    fs.writeFileSync(file, JSON.stringify([[init, call(1), { waitMs: 600 }, result], [init, result, { waitMs: 200 }, call(2)]]));
+    H.extraEnv.SCRIPT_TURNS = file;
+    H.binary.path = path.join(__dirname, 'scripted-claude.mjs');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.setComputer(conv.id, true);
+    await H.sm.send(conv.id, 'Look');
+    await H.waitFor(() => H.state(conv.id)?.pendingPermissions.find((p) => p.computer), 'the card');
+    expect(H.state(conv.id)!.phase).toBe('requires_action');
+    await H.sm.interrupt(conv.id);
+    await H.waitFor(() => computer.answers.length === 1, 'the cancelled answer');
+    expect(computer.answers).toEqual([{ cancelled: true }]);
+    await turnDone(conv.id);
+    expect(H.state(conv.id)!.pendingPermissions).toEqual([]);
+
+    // After the next turn's result, a call with no turn running is a background agent's: its card shows, the phase stays idle.
+    await H.sm.send(conv.id, 'Again');
+    const card = await H.waitFor(() => H.state(conv.id)?.pendingPermissions.find((p) => p.computer), 'the card with no turn');
+    expect(H.state(conv.id)!.phase).toBe('idle');
+    await H.sm.respondPermission(conv.id, card.requestId, { behavior: 'allow', updatedPermissions: [(card.suggestions as unknown[])[0]] });
+    await H.waitFor(() => computer.answers.length === 2, 'the answer');
+    expect(computer.answers[1]).toMatchObject({ granted: 'see' });
+    expect(H.state(conv.id)!.phase).toBe('idle');
+  });
+
+  it("a background agent's card raised during the owner's turn is the agent's, kept past the turn's result; a foreground sub-agent's goes with the turn", async () => {
+    const computer = scriptedComputer();
+    H.computer = computer.host;
+    H.settings.computerControl = true;
+    const [BG, FG] = ['a0123456789abcdef', 'afedcba9876543210'];
+    const init = { frame: { type: 'system', subtype: 'init', session_id: '$SID', model: 'claude-opus-4-5', permissionMode: 'default', mcp_servers: [] } };
+    const started = (agent: string, toolUseId: string, backgrounded: boolean) => ({ frame: { type: 'system', subtype: 'task_started', task_id: agent,
+      task_type: 'local_agent', description: 'Survey the berths', tool_use_id: toolUseId, is_backgrounded: backgrounded, session_id: '$SID', uuid: '$UUID' } });
+    // A forwarded sub-agent frame carries agent_id (its task id, TF 5.8); the tools/call names the call in _meta (TF 5.14).
+    const agentAsks = (agent: string, parent: string, toolUseId: string) => ({ frame: { type: 'assistant', agent_id: agent, parent_tool_use_id: parent,
+      session_id: '$SID', uuid: '$UUID', message: { id: '$UUID', role: 'assistant', model: 'claude-opus-4-5',
+        content: [{ type: 'tool_use', id: toolUseId, name: 'mcp__muxcode-computer__request_access', input: ASK.args }] } } });
+    const call = (id: number, toolUseId: string) => ({ frame: { type: 'control_request', request_id: `mcp-${id}`, request: { subtype: 'mcp_message',
+      server_name: 'muxcode-computer', message: { jsonrpc: '2.0', id, method: 'tools/call',
+        params: { name: 'request_access', arguments: ASK.args, _meta: { 'claudecode/toolUseId': toolUseId } } } } } });
+    const result = { frame: { type: 'result', subtype: 'success', is_error: false, result: 'Done.', session_id: '$SID', usage: { input_tokens: 3, output_tokens: 2 },
+      user_message_uuids: ['$USER_UUID'] } };
+    const file = H.h.path('scripted-turns.json');
+    fs.writeFileSync(file, JSON.stringify([[init, started(BG, 'toolu_agent_bg', true), started(FG, 'toolu_agent_fg', false),
+      agentAsks(BG, 'toolu_agent_bg', 'toolu_bg'), call(1, 'toolu_bg'), agentAsks(FG, 'toolu_agent_fg', 'toolu_fg'), call(2, 'toolu_fg'), { waitMs: 600 }, result]]));
+    H.extraEnv.SCRIPT_TURNS = file;
+    H.binary.path = path.join(__dirname, 'scripted-claude.mjs');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.setComputer(conv.id, true);
+    await H.sm.send(conv.id, 'Look');
+    await H.waitFor(() => H.state(conv.id)?.pendingPermissions.filter((p) => p.computer).length === 2, 'both cards');
+    expect(H.state(conv.id)!.phase).toBe('requires_action');
+    await turnDone(conv.id);
+    await H.waitFor(() => computer.answers.length === 1, "the foreground agent's card withdrawn");
+    expect(computer.answers).toEqual([{ cancelled: true }]);
+    const kept = H.state(conv.id)!.pendingPermissions;
+    expect(kept.map((p) => p.toolUseId)).toEqual(['toolu_bg']);
+    expect(H.state(conv.id)!.phase).toBe('idle');
+    await H.sm.respondPermission(conv.id, kept[0]!.requestId, { behavior: 'allow', updatedPermissions: [(kept[0]!.suggestions as unknown[])[0]] });
+    await H.waitFor(() => computer.answers.length === 2, 'the answer');
+    expect(computer.answers[1]).toMatchObject({ granted: 'see' });
   });
 
   it('turning it on and off restarts an idle process with its note; off takes the grants back; a stale process is refused', async () => {

@@ -447,6 +447,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       tasks: (id) => sessions.tasks(id),
       backgroundTasks: (id) => sessions.backgroundTasks(id),
       stopBackgroundTask: (id, taskId) => sessions.stopBackgroundTask(id, taskId),
+      taskOutput: (id, taskId) => sessions.taskOutput(id, taskId),
       agentTranscript: (id, opts) => sessions.agentTranscript(id, opts),
       async watchAgents(id) {
         const c = conversationOrThrow(id);
@@ -820,6 +821,9 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       },
       async setEdited(edited) {
         windowsOrThrow().setEdited(scope.owner, edited === true);
+      },
+      async setInterruptible(on) {
+        windowsOrThrow().setInterruptible?.(scope.owner, on === true);
       },
     },
     remote: {

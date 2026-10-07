@@ -1,8 +1,10 @@
 // "Always allow" answers to a CLI permission request (TF 5.5): the renderer echoes the request's `permission_suggestions` back as
 // `updatedPermissions`. The CLI writes those rules into the account's settings (userSettings, projectSettings, …), so main (and the
-// mock, which rejects what main rejects) only accepts entries that are exactly one of the request's own suggestions.
+// mock, which rejects what main rejects) only accepts entries that are exactly one of the request's own suggestions — and none at all
+// on a request the CLI marked `suppress_always_allow_rule`.
 
 import { BROWSER_SITE_SUGGESTION } from './browser';
+import type { PermissionRequest } from './models';
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
@@ -14,6 +16,9 @@ export function canonicalJson(value: unknown): string {
 }
 
 export const PERMISSION_UPDATE_MISMATCH = 'Permission update does not match the CLI suggestions';
+
+/** Main's (and the mock's) refusal of any lasting answer to a request the CLI marked `suppress_always_allow_rule` (TF 5.5). */
+export const ALWAYS_ALLOW_SUPPRESSED_MESSAGE = 'Claude Code asks about this every time, so it can only be allowed once.';
 
 /**
  * The label of the button that sends a request's suggestions back: "Always allow", or — when every suggestion only lasts for the session
@@ -63,4 +68,26 @@ export function matchingExitPlanModeSuggestions(updates: readonly unknown[], sug
     return !allowed.has(c) && !EXIT_PLAN_MODE_ANSWERS.has(c);
   })) throw new Error(PERMISSION_UPDATE_MISMATCH);
   return [...updates];
+}
+
+/**
+ * Whether a request offers a lasting answer ("Always allow", "Allow for this session"): it has suggestions and the CLI did not mark it
+ * `suppress_always_allow_rule` (TF 5.5: the CLI's own dialog then hides its always-allow row). A computer card's suggestions are its
+ * levels, never a rule. Main drops a suppressed request's suggestions as well; this is the clients' own check, for data that kept them.
+ */
+export function offersLastingRule(r: Pick<PermissionRequest, 'computer' | 'suppressAlwaysAllowRule' | 'suggestions'>): boolean {
+  return !r.computer && r.suppressAlwaysAllowRule !== true && Array.isArray(r.suggestions) && r.suggestions.length > 0;
+}
+
+/**
+ * Throws ALWAYS_ALLOW_SUPPRESSED_MESSAGE when `updates` would answer a suppressed request with anything lasting. The CLI emits
+ * permission_suggestions unfiltered whatever the flag says, and its own strip of an answer drops only whole-tool allow rules for the
+ * asked tool (TF 5.5): a content rule, another tool's rule, addDirectories or setMode would still be written. So the refusal covers the
+ * CLI's own suggestions too. The one exception is an ExitPlanMode approval whose every entry is one of the two documented session-scoped
+ * setMode answers (EXIT_PLAN_MODE_ANSWERS): they answer the plan rather than write a rule.
+ */
+export function refuseSuppressedUpdates(request: Pick<PermissionRequest, 'toolName' | 'suppressAlwaysAllowRule'>, updates: readonly unknown[]): void {
+  if (request.suppressAlwaysAllowRule !== true || updates.length === 0) return;
+  if (request.toolName === 'ExitPlanMode' && updates.every((u) => EXIT_PLAN_MODE_ANSWERS.has(canonicalJson(u)))) return;
+  throw new Error(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
 }

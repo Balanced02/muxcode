@@ -47,8 +47,10 @@ async function test(name, fn) {
 // tiny process driver
 
 class Fake {
-  constructor(args, { env, cwd, stdin = 'pipe' }) {
-    this.child = spawn(FAKE_CLAUDE_BIN, args, { env, cwd, stdio: [stdin, 'pipe', 'pipe'] });
+  /** `stateEvents` (default on): the env opts in to session_state_changed (TF 5.3), which `turn()` waits for; MuxCode's never does. */
+  constructor(args, { env, cwd, stdin = 'pipe', stateEvents = true }) {
+    const childEnv = stateEvents ? { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1', ...env } : env;
+    this.child = spawn(FAKE_CLAUDE_BIN, args, { env: childEnv, cwd, stdio: [stdin, 'pipe', 'pipe'] });
     this.frames = [];
     this.stdout = '';
     this.stderr = '';
@@ -176,7 +178,7 @@ await test('--version', async () => {
   const home = tempHome();
   const r = await run(['--version'], { env: fakeClaudeEnv(home) });
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, '2.1.284 (Claude Code)\n');
+  assert.equal(r.stdout, '2.1.292 (Claude Code)\n');
 });
 
 await test('auth status: signed out, signed in, custom dir, --text, logged-out marker', async () => {
@@ -380,7 +382,7 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(sysInit.model, 'claude-haiku-4-5-20251001');   // the id the alias runs, as the real CLI names it (TF 5.6)
   assert.equal(sysInit.permissionMode, 'default');
   assert.equal(sysInit.apiKeySource, 'none');
-  assert.equal(sysInit.claude_code_version, '2.1.284');
+  assert.equal(sysInit.claude_code_version, '2.1.292');
   assert.equal(sysInit.memory_paths.auto, `${path.join(home, '.claude', 'projects', projectSlug(cwd), 'memory')}/`);
   assert.ok(t.includes('rate_limit_event'));
   const rle = frames.find((f) => f.type === 'rate_limit_event').rate_limit_info;
@@ -413,7 +415,7 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(asst.uuid, assistant[0].uuid);
   assert.equal(user.sessionId, sid);
   assert.equal(user.cwd, cwd);
-  assert.equal(user.version, '2.1.284');
+  assert.equal(user.version, '2.1.292');
   assert.equal(user.entrypoint, 'sdk-ts');
 
   const { code } = await p.closeAndWait();
@@ -425,7 +427,8 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(log[0].CLAUDE_CONFIG_DIR, null);
   assert.equal(log[0].hasUser, true);
   assert.equal(log[0].hasHome, true);
-  assert.deepEqual(log[0].leakedKeys, ['ANTHROPIC_BASE_URL']);
+  // The smoke driver's own opt-in to session_state_changed counts as leaked: a MuxCode child never carries it (buildChildEnv, TF 5.3).
+  assert.deepEqual(log[0].leakedKeys, ['ANTHROPIC_BASE_URL', 'CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS']);
   assert.equal(log[0].CLAUDE_CODE_ENTRYPOINT, 'sdk-ts');
   assert.ok(log[0].argv.includes('--permission-mode'));
 
@@ -582,6 +585,54 @@ await test('todo: TodoWrite tool_use + successful tool_result + reply, recorded 
   await p.closeAndWait();
 });
 
+await test('permission flags (TF 5.5): the ask carries them as 2.1.292 does, keeps its suggestions, and the CLI strip spares setMode', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'permission');
+  const flagsFile = path.join(personal.dir, '.fake-permission-flags');
+  fs.writeFileSync(flagsFile, 'default_to_no');
+  const cwd = project(home);
+  const log = path.join(home, 'permission-answers.jsonl');
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_PERMISSIONS_LOG: log, FAKE_CLAUDE_PERMISSION_FLAGS: 'safety' } }), cwd });
+  await p.request('initialize');
+
+  // default_to_no comes with suppress and requires_user_interaction; the suggestions are not filtered by the flag.
+  let from = p.frames.length;
+  p.sendUser('write a file');
+  let req = await p.frame((f) => f.type === 'control_request' && f.request.subtype === 'can_use_tool', 'can_use_tool', from);
+  assert.equal(req.request.suppress_always_allow_rule, true);
+  assert.equal(req.request.default_to_no, true);
+  assert.equal(req.request.requires_user_interaction, true);
+  assert.equal(req.request.classifier_approvable, undefined, 'the file beats FAKE_CLAUDE_PERMISSION_FLAGS');
+  assert.deepEqual(req.request.permission_suggestions, [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }]);
+  // The CLI's own strip drops only the whole-tool allow rule for the asked tool: setMode still applies.
+  const updates = [
+    { type: 'addRules', rules: [{ toolName: 'Write' }, { toolName: 'Bash', ruleContent: 'echo probe:*' }], behavior: 'allow', destination: 'localSettings' },
+    { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+  ];
+  p.send({ type: 'control_response', response: { subtype: 'success', request_id: req.request_id, response: { behavior: 'allow', updatedInput: req.request.input, updatedPermissions: updates, toolUseID: req.request.tool_use_id } } });
+  await p.frame((f) => f.type === 'system' && f.subtype === 'session_state_changed' && f.state === 'idle', 'idle', from);
+  assert.deepEqual(readJsonl(log).map((l) => [l.toolName, l.decision.updatedPermissions]), [['Write', updates]]);
+  const auto = await p.turn('again');
+  assert.ok(!auto.some((f) => f.type === 'control_request'), 'acceptEdits applied: no ask');
+
+  // safety (from the env once the file is gone): a safety check the classifier may not approve, which implies suppress.
+  fs.rmSync(flagsFile);
+  assert.equal((await p.request('set_permission_mode', { mode: 'default' })).subtype, 'success');
+  from = p.frames.length;
+  p.sendUser('write it again');
+  req = await p.frame((f) => f.type === 'control_request' && f.request.subtype === 'can_use_tool', 'can_use_tool 2', from);
+  assert.equal(req.request.decision_reason_type, 'safetyCheck');
+  assert.equal(req.request.classifier_approvable, false);
+  assert.equal(req.request.suppress_always_allow_rule, true);
+  assert.equal(req.request.default_to_no, undefined);
+  assert.deepEqual(Object.keys(req.request).slice(-5), ['decision_reason', 'decision_reason_type', 'classifier_approvable', 'tool_use_id', 'suppress_always_allow_rule'],
+    "2.1.292's emission order: the safety check's keys before tool_use_id, the flag after it");
+  p.send({ type: 'control_response', response: { subtype: 'success', request_id: req.request_id, response: { behavior: 'deny', message: 'No', toolUseID: req.request.tool_use_id } } });
+  await p.frame((f) => f.type === 'system' && f.subtype === 'session_state_changed' && f.state === 'idle', 'idle 2', from);
+  assert.equal((await p.closeAndWait()).code, 0);
+});
+
 await test('permission: allow -> tool_result success; deny -> permission_denied + is_error tool_result', async () => {
   const home = tempHome();
   const personal = writeDefaultProfile(home);
@@ -646,7 +697,7 @@ await test('permission: allow -> tool_result success; deny -> permission_denied 
   assert.equal((await p.closeAndWait()).code, 0);
 });
 
-await test('models: the 2.1.284 lineup (Fable keeping 2.1.280\'s [1m] value), each alias running its resolved id with that model\'s window and default effort (TF 5.6)', async () => {
+await test('models: the 2.1.292 lineup (Fable keeping 2.1.280\'s [1m] value), each alias running its resolved id with that model\'s window and default effort (TF 5.6)', async () => {
   const home = tempHome();
   writeDefaultProfile(home);
   const cwd = project(home);
@@ -688,7 +739,7 @@ await test('unknown control subtype -> error response, process keeps running; ke
   p.send({ type: 'control_cancel_request', request_id: 'whatever' });
   p.child.stdin.write('not json\n');
   assert.equal((await p.request('initialize')).subtype, 'success');
-  assert.equal((await p.request('initialize')).subtype, 'error');
+  assert.equal((await p.request('initialize')).subtype, 'success');   // a second one too, as the real CLI answers it (TF 5.14)
   assert.equal((await p.request('set_model', { model: 'opus' })).subtype, 'success');
   const f = await p.turn('model?');
   assert.equal(f.find((x) => x.subtype === 'init').model, 'claude-opus-5-5');
@@ -907,6 +958,159 @@ await test('print mode, interactive (terminal) mode, .fake-scenario beats FAKE_C
   assert.equal(fs.readdirSync(path.join(personal.dir, 'sessions')).length, 0);
 });
 
+await test('shells: 2.1.292 run ids, the completion order, parents, effort, get_task_output, resume and the time limit (TF 5.8)', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'shells');
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_SHELL_STEP_MS: '60', FAKE_CLAUDE_BG_LIMIT_MS: '700', FAKE_CLAUDE_SHELL_FLOOD: '20038' } }), cwd });
+  assert.equal((await p.request('initialize')).subtype, 'success');
+  // A turn's own result, not idle: with session-state events on, idle waits for the shells and agents (TF 5.8).
+  const turn = async (text) => {
+    const from = p.frames.length;
+    p.sendUser(text);
+    await p.frame((f) => f.type === 'result' && f.origin?.kind !== 'task-notification', `the result of "${text}"`, from);
+    return p.frames.slice(from);
+  };
+  const frames = await turn('start the dev server');
+  const sys = (sub, from = 0) => p.frames.slice(from).filter((f) => f.type === 'system' && f.subtype === sub);
+  const started = sys('task_started');
+  assert.equal(started.length, 4);
+  const [agent, nested, build, dev] = started;
+  for (const f of started) assert.match(f.run_id, /^[0-9a-z]{9}-[0-9a-f]{8}$/);
+  assert.equal(agent.task_type, 'local_agent');
+  assert.equal(nested.parent_task_id, agent.task_id);
+  assert.equal(nested.spawn_depth, 2);
+  assert.equal(build.parent_task_id, agent.task_id);
+  assert.equal(build.owned_by_subagent, true);
+  assert.match(dev.task_id, /^b[0-9a-z]{8}$/);
+  assert.equal(dev.parent_task_id, undefined);
+  // The level lists a starting task (with its run_id and parent) before its task_started.
+  const order = types(frames).filter((t) => t === 'system/background_tasks_changed' || t === 'system/task_started');
+  assert.deepEqual(order.slice(0, 2), ['system/background_tasks_changed', 'system/task_started']);
+  const lastLevel = sys('background_tasks_changed').at(-1);
+  assert.equal(lastLevel.tasks.length, 4);
+  assert.equal(lastLevel.tasks.find((t) => t.task_id === build.task_id).parent_task_id, agent.task_id);
+  assert.ok(lastLevel.tasks.every((t) => typeof t.run_id === 'string'));
+  // The Agent call asks for high effort; the meta records it, and the nested agent's meta names its parent.
+  const call = frames.find((f) => f.type === 'assistant' && f.message.content[0]?.name === 'Agent' && !f.parent_tool_use_id);
+  assert.equal(call.message.content[0].input.effort, 'high');
+  const subagents = path.join(personal.dir, 'projects', projectSlug(cwd), agent.session_id, 'subagents');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(subagents, `agent-${agent.task_id}.meta.json`), 'utf8')).effort, 'high');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(subagents, `agent-${nested.task_id}.meta.json`), 'utf8')).parentAgentId, agent.task_id);
+  const forwarded = frames.find((f) => f.type === 'assistant' && f.parent_tool_use_id === agent.tool_use_id);
+  assert.equal(forwarded.agent_id, agent.task_id);
+  assert.equal(forwarded.task_description, 'Survey the berths');
+
+  // get_task_output: errors as 2.1.292 words them; an unknown shell-shaped id reads empty.
+  assert.equal((await p.request('get_task_output', { task_id: 7 })).error, 'get_task_output: task_id must be a string');
+  assert.equal((await p.request('get_task_output', { task_id: agent.task_id })).error, 'get_task_output: no shell or Monitor task with that task_id in this session');
+  assert.deepEqual((await p.request('get_task_output', { task_id: 'bzzzzzzzz' })).response, { output: '', total_bytes: 0, truncated: false });
+
+  // Completion in 2.1.292's order: task_updated → task_notification → background_tasks_changed; the build wakes the agent (run 2).
+  await p.until(() => sys('task_notification').filter((f) => f.task_id === agent.task_id).length >= 2, "the researcher's second run ending", 5000);
+  const ends = p.frames.filter((f) => f.type === 'system' && ['task_updated', 'task_notification', 'background_tasks_changed'].includes(f.subtype));
+  const at = ends.findIndex((f) => f.subtype === 'task_updated' && f.task_id === nested.task_id);
+  assert.deepEqual(ends.slice(at, at + 3).map((f) => f.subtype), ['task_updated', 'task_notification', 'background_tasks_changed']);
+  assert.equal(ends[at].patch.status, 'completed');
+  const runs = sys('task_started').filter((f) => f.task_id === agent.task_id);
+  assert.equal(runs.length, 2);
+  assert.ok(runs[1].run_id > runs[0].run_id, 'a new run sorts after the old one');
+  const buildOut = (await p.request('get_task_output', { task_id: build.task_id })).response;
+  assert.equal(buildOut.output, 'build ok\n\n[exited with code 0]\n');
+  const devOut = (await p.request('get_task_output', { task_id: dev.task_id })).response;
+  assert.equal(devOut.truncated, true);
+  assert.equal(Buffer.byteLength(devOut.output), 8192);
+  assert.ok(devOut.total_bytes > 20_038);
+
+  // /resume/i: SendMessage starts a new run whose tool_use_id is the SendMessage call's.
+  const before = p.frames.length;
+  const resumed = await turn('please resume the survey');
+  const send = resumed.find((f) => f.type === 'assistant' && f.message.content[0]?.name === 'SendMessage').message.content[0];
+  assert.equal(send.input.recipient_kind, 'agent');
+  const run3 = sys('task_started', before).find((f) => f.task_id === agent.task_id);
+  assert.equal(run3.tool_use_id, send.id);
+  assert.ok(run3.run_id > runs[1].run_id);
+  assert.equal(resumed.find((f) => f.type === 'user' && f.tool_use_result?.resumedAgentId === agent.task_id).tool_use_result.success, true);
+
+  // The time limit: killed → stopped with the 2.1.292 summary → level; then a turn the CLI starts on its own.
+  const notif = await p.frame((f) => f.subtype === 'task_notification' && f.task_id === dev.task_id, 'the time-limit stop', 0, 5000);
+  assert.equal(notif.status, 'stopped');
+  assert.equal(notif.summary, 'Background command "Start the dev server" was stopped after reaching its background time limit');
+  assert.equal(notif.reason, undefined);
+  const woke = await p.frame((f) => f.type === 'result' && f.origin?.kind === 'task-notification', 'the woken turn');
+  assert.equal(woke.origin.runId, dev.run_id);
+  assert.match((await p.request('get_task_output', { task_id: dev.task_id })).response.output, /\n\[killed\]\n$/);
+  const recs = readJsonl(path.join(personal.dir, 'projects', projectSlug(cwd), `${agent.session_id}.jsonl`));
+  const rec = recs.find((r) => r.origin?.kind === 'task-notification');
+  assert.match(rec.message.content, /<status>killed<\/status>/);
+  assert.match(rec.message.content, /was stopped after reaching its background time limit<\/summary>/);
+  await p.closeAndWait();
+
+  // 2.1.284 has no get_task_output: FAKE_CLAUDE_FAIL reproduces its refusal.
+  const q = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_FAIL: 'get_task_output' } }), cwd });
+  assert.equal((await q.request('get_task_output', { task_id: 'bzzzzzzzz' })).error, 'Unsupported control request subtype: get_task_output');
+  await q.closeAndWait();
+});
+
+await test('shells: its tasks hold the idle and a closed stdin; an undeclared interrupt sweeps the agents and their shell, not the dev server', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'shells');
+  const cwd = project(home);
+  for (const close of [true, false]) {
+    const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_SHELL_STEP_MS: '60000' } }), cwd });
+    await p.request('initialize');
+    p.sendUser('start the dev server');
+    await p.frame((f) => f.type === 'result', 'result');
+    const started = p.frames.filter((f) => f.subtype === 'task_started');
+    assert.equal(started.length, 4);
+    if (close) {
+      p.close();
+      const early = await Promise.race([p.exited, new Promise((r) => setTimeout(() => r('held'), 600))]);
+      assert.equal(early, 'held');
+      assert.ok(!p.frames.some((f) => f.subtype === 'session_state_changed' && f.state === 'idle'), 'no idle while they run');
+      p.child.kill('SIGTERM');
+      assert.equal((await p.exited).code, 143);
+      continue;
+    }
+    const from = p.frames.length;
+    await p.request('interrupt');   // idle, no perTaskStopAffordance
+    await p.frame((f) => f.subtype === 'background_tasks_changed' && f.tasks.length === 1, 'the sweep', from);
+    const killed = p.frames.slice(from).filter((f) => f.subtype === 'task_updated' && f.patch?.status === 'killed').map((f) => f.task_id);
+    const [agent, nested, build, dev] = started.map((f) => f.task_id);
+    assert.deepEqual(killed.sort(), [agent, nested, build].sort());
+    assert.equal(p.frames.slice(from).filter((f) => f.subtype === 'task_notification' && f.status === 'stopped').length, 3);
+    assert.equal(p.frames.filter((f) => f.subtype === 'background_tasks_changed').at(-1).tasks[0].task_id, dev);
+    p.child.kill('SIGTERM');
+    await p.exited;
+  }
+});
+
+await test('agents: stop_task settles in 2.1.292 order, with run ids', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'agents');
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd });
+  // The turn's result, not idle: with session-state events on, 2.1.292 reports 'running' while background work runs (TF 5.4).
+  p.sendUser('run the checks');
+  await p.frame((f) => f.type === 'result', 'result');
+  const agent = p.frames.find((f) => f.subtype === 'task_started' && f.task_type === 'local_agent');
+  assert.match(agent.run_id, /^[0-9a-z]{9}-[0-9a-f]{8}$/);
+  const from = p.frames.length;
+  await p.request('stop_task', { task_id: agent.task_id });
+  await p.frame((f) => f.subtype === 'background_tasks_changed', 'the level', from);
+  const after = p.frames.slice(from).filter((f) => f.type === 'system');
+  assert.deepEqual(after.map((f) => f.subtype), ['task_updated', 'task_notification', 'background_tasks_changed']);
+  assert.equal(after[0].patch.status, 'killed');
+  assert.equal(after[1].status, 'stopped');
+  assert.equal(after[1].run_id, agent.run_id);
+  assert.equal(after[2].tasks.length, 1); // the workflow still runs
+  p.child.kill('SIGTERM');   // a closed stdin would hold while the workflow runs (TF 5.4 Exit)
+  await p.exited;
+});
+
 await test('SIGTERM removes sessions/<pid>.json; real-profile guard; FAKE_CLAUDE_HANG', async () => {
   const home = tempHome();
   writeDefaultProfile(home);
@@ -930,6 +1134,314 @@ await test('SIGTERM removes sessions/<pid>.json; real-profile guard; FAKE_CLAUDE
   const r = await run(['auth', 'status'], { env: { ...fakeClaudeEnv(home), HOME: os.userInfo().homedir }, cwd: scratch });
   assert.equal(r.code, 3);
   assert.match(r.stderr, /refusing to use real Claude profile/);
+});
+
+await test("2.1.292's texts: a revoked sign-in, the Fable limit, the kill switch above VERSION and provider_not_allowed", async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  const cwd = project(home);
+  setScenario(personal.dir, 'auth_failed');
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd });
+  const frames = await p.turn('hi');
+  const a = frames.find((f) => f.type === 'assistant');
+  assert.equal(a.error, 'authentication_failed');
+  assert.equal(a.message.content[0].text, 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.');
+  await p.closeAndWait();
+
+  setScenario(personal.dir, 'limit_on_first_turn');
+  const q = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_LIMIT_TYPE: 'seven_day_overage_included' } }), cwd });
+  const limited = (await q.turn('hi')).find((f) => f.type === 'result');
+  assert.equal(limited.result, "You've reached your Fable limit. Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.");
+  await q.closeAndWait();
+
+  const env = (reason) => fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_STARTUP_FAILURE: reason, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1' } });
+  const tooOld = await run(sessionArgs(), { env: env('cli_version_too_old'), cwd });
+  assert.equal(tooOld.code, 1);
+  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.292\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
+  const provider = await run(sessionArgs(), { env: env('provider_not_allowed'), cwd });
+  assert.equal(provider.code, 1);
+  const res = JSON.parse(provider.stdout.trim());
+  assert.equal(res.startup_failure_reason, 'provider_not_allowed');
+  assert.equal(res.result_index, 0);
+  assert.equal(res.errors[0].split('\n')[0], "Your organization's managed settings allow Claude Code to use: Amazon Bedrock.");
+  assert.match(provider.stderr, /^\nYour organization's managed settings allow Claude Code to use: Amazon Bedrock\.\n.*\n\nTo continue: .*\nAdmins: add "anthropic" to allowedProviders to permit it\.\n$/);
+});
+
+/** Answers the fake's mcp_message requests as a tiny server would (`version` picks the initialize answer); records [server, method, params]. */
+function serveMcp(p, version = (asked) => asked) {
+  const seen = [];
+  const tools = [{ name: 'tabs', description: 'tabs', inputSchema: { type: 'object', properties: {} } }];
+  let at = 0;
+  p.waiters.add(() => {
+    for (; at < p.frames.length; at++) {
+      const f = p.frames[at];
+      if (f.type !== 'control_request' || f.request?.subtype !== 'mcp_message') continue;
+      const { server_name: server, message } = f.request;
+      seen.push([server, message.method, message.params]);
+      const result = message.method === 'initialize'
+        ? { protocolVersion: version(message.params.protocolVersion), capabilities: { tools: { listChanged: false } }, serverInfo: { name: server, version: '1.0.0' } }
+        : { tools };
+      const mcp_response = message.id === undefined ? {} : { jsonrpc: '2.0', id: message.id, result };
+      p.send({ type: 'control_response', response: { subtype: 'success', request_id: f.request_id, response: { mcp_response } } });
+    }
+  });
+  return seen;
+}
+
+await test('SDK MCP manifests as 2.1.292 takes them (TF 5.14): parked, mismatched and malformed; replay, live handshake, a second initialize', async () => {
+  const home = tempHome();
+  writeDefaultProfile(home);
+  const cwd = project(home);
+  const tools = [{ name: 'tabs', description: 'tabs', inputSchema: { type: 'object', properties: {} } }];
+  const manifest = (protocolVersion, list = { tools }) => ({
+    initializeResult: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'srv', version: '1.0.0' } }, toolsListResult: list,
+  });
+  const manifests = {
+    parked: manifest('2025-11-25'),
+    newer: manifest('2026-07-28'),
+    bare: { toolsListResult: { tools } },
+    badtools: manifest('2025-11-25', { tools: 'not-a-list' }),
+    listless: manifest('2025-11-25', null),
+  };
+  const sdkMcpServers = ['parked', 'newer', 'bare', 'badtools', 'listless', 'nomanifest'];
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd });
+  const seen = serveMcp(p);
+  const init = await p.request('initialize', { sdkMcpServers, sdkMcpServerManifests: manifests });
+  assert.equal(init.subtype, 'success');
+  // Only names with a manifest entry are reported; a bad tools list is still `parked` here (the connect-time check drops it later), and a
+  // null toolsListResult counts as none.
+  assert.deepEqual(init.response.sdk_mcp_manifests_parked, {
+    parked: 'parked', newer: 'protocol_version_mismatch', bare: 'malformed', badtools: 'parked', listless: 'parked',
+  });
+  const live = ['newer', 'bare', 'badtools', 'nomanifest'];
+  await p.until(() => [...live, 'listless'].every((n) => seen.some(([s, m]) => s === n && m === 'tools/list')), 'the live handshakes');
+  // A server counts as connected once its tools/list answer is read, a moment after the request went out.
+  const statusOf = async () => (await p.request('mcp_status')).response.mcpServers;
+  let status = await statusOf();
+  for (let i = 0; i < 40 && !sdkMcpServers.every((n) => status.some((s) => s.name === n)); i++) {
+    await new Promise((r) => setTimeout(r, 25));
+    status = await statusOf();
+  }
+  for (const name of sdkMcpServers) assert.deepEqual(status.find((s) => s.name === name), { name, status: 'connected' }, name);
+  // The parked manifest was replayed: no traffic at all. One without tools replayed its initialize and listed the tools over
+  // mcp_message. The others asked 2025-11-25 with capabilities {}, then listed the tools.
+  assert.ok(!seen.some(([s]) => s === 'parked'));
+  assert.deepEqual(seen.filter(([s]) => s === 'listless').map(([, m]) => m), ['tools/list']);
+  for (const name of live) {
+    assert.deepEqual(seen.filter(([s]) => s === name).map(([, m]) => m), ['initialize', 'notifications/initialized', 'tools/list'], name);
+    const asked = seen.find(([s, m]) => s === name && m === 'initialize')[2];
+    assert.equal(asked.protocolVersion, '2025-11-25');
+    assert.deepEqual(asked.capabilities, {});
+  }
+
+  // A second initialize answers success and connects nothing again: each well-formed manifest reads already_connected, a malformed one
+  // still malformed (the CLI sorts those out first).
+  const traffic = seen.length;
+  const again = await p.request('initialize', { sdkMcpServers, sdkMcpServerManifests: manifests });
+  assert.equal(again.subtype, 'success');
+  assert.deepEqual(again.response.sdk_mcp_manifests_parked, {
+    parked: 'already_connected', newer: 'already_connected', bare: 'malformed', badtools: 'already_connected', listless: 'already_connected',
+  });
+  await p.request('mcp_status');
+  assert.equal(seen.length, traffic);
+  await p.closeAndWait();
+
+  // No manifests (null is none): no key. A server that answers 2026-07-28 is not supported by the legacy client and fails.
+  const q = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd });
+  serveMcp(q, () => '2026-07-28');
+  const plain = await q.request('initialize', { sdkMcpServers: ['newest'], sdkMcpServerManifests: null });
+  assert.ok(!('sdk_mcp_manifests_parked' in plain.response));
+  await q.until(() => q.frames.some((f) => f.request?.subtype === 'mcp_message'), 'the live initialize');
+  let newest;
+  for (let i = 0; i < 40 && !newest; i++) {
+    newest = (await q.request('mcp_status')).response.mcpServers.find((s) => s.name === 'newest');
+    if (!newest) await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.deepEqual(newest, { name: 'newest', status: 'failed' });
+  await q.closeAndWait();
+
+  // FAKE_CLAUDE_MCP_CLIENT_PROTOCOL: a client that asks another version finds a 2025-11-25 manifest mismatched and handshakes asking its own.
+  const r = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_MCP_CLIENT_PROTOCOL: '2025-06-18' } }), cwd });
+  const rSeen = serveMcp(r);
+  const rInit = await r.request('initialize', { sdkMcpServers: ['parked'], sdkMcpServerManifests: { parked: manifests.parked } });
+  assert.deepEqual(rInit.response.sdk_mcp_manifests_parked, { parked: 'protocol_version_mismatch' });
+  await r.until(() => rSeen.some(([, m]) => m === 'tools/list'), 'the live handshake');
+  assert.equal(rSeen[0][2].protocolVersion, '2025-06-18');
+  await r.closeAndWait();
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Turns, priorities and stopping (TF 5.4, 5.8; as 2.1.292 does them)
+
+const userFrame = (text, o = {}) => ({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '', ...o });
+
+await test('capabilities: 2.1.292\'s lists; FAKE_CLAUDE_NO_SEND_NOW drops send now; session_state_changed only with the env opt-in', async () => {
+  const home = tempHome();
+  writeDefaultProfile(home);
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd, stateEvents: false });
+  assert.deepEqual((await p.request('initialize', { perTaskStopAffordance: true })).response.capabilities, ['ui_surface_v1']);
+  const from = p.frames.length;
+  p.send(userFrame('hi', { uuid: crypto.randomUUID(), priority: 'later', origin: { kind: 'human' } }));
+  const result = await p.frame((f) => f.type === 'result', 'result', from);
+  const turn = p.frames.slice(from);
+  assert.ok(turn.find((f) => f.subtype === 'init').capabilities.includes('interrupt_send_now_v1'));
+  assert.ok(!turn.some((f) => f.subtype === 'session_state_changed'), 'no state events without the opt-in');
+  assert.deepEqual(result.origin, { kind: 'human' });
+  assert.equal(result.queued_turn_count, 0);
+  assert.equal((await p.closeAndWait()).code, 0);
+
+  const old = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_NO_SEND_NOW: '1' } }), cwd });
+  await old.request('initialize');
+  const frames = await old.turn('hi');
+  assert.ok(!frames.find((f) => f.subtype === 'init').capabilities.includes('interrupt_send_now_v1'));
+  assert.ok(frames.some((f) => f.subtype === 'session_state_changed'));
+  await old.closeAndWait();
+});
+
+await test('bash: "now" from a person moves the command to the background, ends the turn aborted_tools, and its end wakes the CLI', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'bash');
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_BASH_MS: '1500' } }), cwd, stateEvents: false });
+  await p.request('initialize', { perTaskStopAffordance: true });
+  const first = crypto.randomUUID();
+  const now = crypto.randomUUID();
+  const from = p.frames.length;
+  p.send(userFrame('import the berths', { uuid: first, priority: 'later', origin: { kind: 'human' } }));
+  const started = await p.frame((f) => f.subtype === 'task_started' && f.task_type === 'local_bash', 'task_started', from);
+  assert.equal(started.is_backgrounded, false);
+  setScenario(personal.dir, 'ok');
+  p.send(userFrame('also check the README', { uuid: now, priority: 'now', origin: { kind: 'human' } }));
+  const aborted = await p.frame((f) => f.type === 'result', 'the preempted result', from);
+  assert.deepEqual([aborted.subtype, aborted.terminal_reason, aborted.user_message_uuids, aborted.queued_turn_count], ['success', 'aborted_tools', [first], 1]);
+  const moved = p.frames.slice(from).find((f) => f.type === 'user' && f.tool_use_result?.backgroundedToDeliverMessage);
+  assert.equal(moved.tool_use_result.backgroundTaskId, started.task_id);
+  assert.match(moved.message.content[0].content, /^Command was moved to the background \(ID: b[0-9a-f]{8}\)/);
+  assert.ok(p.frames.slice(from).some((f) => f.subtype === 'task_updated' && f.patch?.is_backgrounded === true));
+  const second = await p.frame((f) => f.type === 'result' && f.user_message_uuids?.[0] === now, 'the "now" turn', from);
+  assert.equal(second.queued_turn_count, 0);
+  // The command finishes as a background task, and the CLI runs a turn by itself for it: no uuids, origin task-notification.
+  await p.frame((f) => f.subtype === 'task_notification' && f.task_id === started.task_id && f.status === 'completed', 'the command finished', from, 5000);
+  const wake = await p.frame((f) => f.type === 'result' && f.origin?.kind === 'task-notification', 'the wake turn', from, 5000);
+  assert.equal(wake.user_message_uuids, undefined);
+  // command_lifecycle as probed: the preempted command is cancelled, the "now" one starts after it and completes; the wake turn has none.
+  const lifecycle = p.frames.slice(from).filter((f) => f.type === 'command_lifecycle').map((f) => [f.command_uuid === first ? 'first' : 'now', f.state]);
+  assert.deepEqual(lifecycle, [['first', 'queued'], ['first', 'started'], ['now', 'queued'], ['first', 'cancelled'], ['now', 'started'], ['now', 'completed']], JSON.stringify(lifecycle));
+  assert.equal((await p.closeAndWait()).code, 0);
+});
+
+await test('bash: "now" with no origin (or from an older CLI) waits for the command, then ends the turn aborted_tools', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'bash');
+  const cwd = project(home);
+  for (const [extra, origin] of [[{}, undefined], [{ FAKE_CLAUDE_NO_SEND_NOW: '1' }, { kind: 'human' }]]) {
+    const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_BASH_MS: '600', ...extra } }), cwd, stateEvents: false });
+    await p.request('initialize', { perTaskStopAffordance: true });
+    const from = p.frames.length;
+    p.send(userFrame('import the berths', { uuid: crypto.randomUUID(), priority: 'later' }));
+    await p.frame((f) => f.subtype === 'task_started', 'task_started', from);
+    p.send(userFrame('also this', { uuid: crypto.randomUUID(), priority: 'now', ...(origin ? { origin } : {}) }));
+    const r = await p.frame((f) => f.type === 'result', 'result', from);
+    assert.equal(r.terminal_reason, 'aborted_tools');
+    const done = p.frames.findIndex((f, i) => i >= from && f.type === 'user' && f.message?.content?.[0]?.content === '(Bash completed with no output)');
+    assert.ok(done > 0);
+    // Finished where it started: its task ends with a completed notification before the tool result (bash-now-292), so none stays live.
+    const started = p.frames.slice(from).find((f) => f.subtype === 'task_started');
+    const ended = p.frames.findIndex((f, i) => i >= from && f.subtype === 'task_notification' && f.task_id === started.task_id);
+    assert.ok(ended > 0 && ended < done, 'the notification comes before the tool result');
+    assert.deepEqual([p.frames[ended].status, p.frames[ended].summary, p.frames[ended].run_id], ['completed', 'Run the berth import', started.run_id]);
+    assert.ok(!p.frames.slice(from).some((f) => f.subtype === 'task_updated'), 'nothing moved');
+    await p.frame((f) => f.type === 'result' && f !== r, 'the "now" turn', from);
+    await p.closeAndWait();
+  }
+});
+
+await test('bash: an interrupt kills the foreground command, and its task ends with it', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'bash');
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_BASH_MS: '5000' } }), cwd, stateEvents: false });
+  await p.request('initialize', { perTaskStopAffordance: true });
+  const from = p.frames.length;
+  p.send(userFrame('import the berths', { uuid: crypto.randomUUID(), priority: 'later', origin: { kind: 'human' } }));
+  const started = await p.frame((f) => f.subtype === 'task_started', 'task_started', from);
+  await p.request('interrupt');
+  await p.frame((f) => f.type === 'result', 'the interrupted result', from);
+  const ends = p.frames.slice(from).filter((f) => f.task_id === started.task_id && (f.subtype === 'task_updated' || f.subtype === 'task_notification'));
+  assert.deepEqual(ends.map((f) => [f.subtype, f.patch?.status ?? f.status, f.run_id]), [['task_updated', 'killed', started.run_id], ['task_notification', 'stopped', started.run_id]]);
+  await p.closeAndWait();
+});
+
+await test('interrupt: without perTaskStopAffordance it kills background agents and workflows, at idle too; with it, only the turn', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'agents');
+  const cwd = project(home);
+  for (const declared of [false, true]) {
+    const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd, stateEvents: false });
+    await p.request('initialize', declared ? { perTaskStopAffordance: true } : {});
+    const from = p.frames.length;
+    p.sendUser('run the checks');
+    await p.frame((f) => f.type === 'result', 'result', from);
+    const ir = await p.request('interrupt');   // idle: no turn runs
+    assert.deepEqual(ir.response, { still_queued: [] });
+    await new Promise((r) => setTimeout(r, 100));
+    const killed = p.frames.slice(from).filter((f) => f.subtype === 'task_updated' && f.patch?.status === 'killed');
+    const stopped = p.frames.slice(from).filter((f) => f.subtype === 'task_notification' && f.status === 'stopped');
+    assert.equal(killed.length, declared ? 0 : 2, `killed with the flag ${declared}`);
+    assert.equal(stopped.length, declared ? 0 : 2);
+    p.child.kill('SIGTERM');
+    await p.exited;
+  }
+});
+
+await test('background: the agent asks after the turn\'s result (agent_id), finishes once answered, and the CLI wakes for it', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'background');
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_BG_MS: '200' } }), cwd, stateEvents: false });
+  await p.request('initialize', { perTaskStopAffordance: true });
+  const from = p.frames.length;
+  p.send(userFrame('index with permission', { uuid: crypto.randomUUID(), priority: 'later', origin: { kind: 'human' } }));
+  const result = await p.frame((f) => f.type === 'result', 'the turn', from);
+  const started = p.frames.slice(from).find((f) => f.subtype === 'task_started');
+  // 2.1.292's order and run ids: the level lists the starting agent (its run_id) before its task_started.
+  const level = p.frames.slice(from).find((f) => f.subtype === 'background_tasks_changed');
+  assert.ok(p.frames.indexOf(level) < p.frames.indexOf(started), 'the level first');
+  assert.match(started.run_id, /^[0-9a-z]{9}-[0-9a-f]{8}$/);
+  assert.equal(level.tasks[0].run_id, started.run_id);
+  const ask = await p.frame((f) => f.type === 'control_request' && f.request.subtype === 'can_use_tool', 'the agent\'s ask', from);
+  assert.ok(p.frames.indexOf(ask) > p.frames.indexOf(result), 'asked after the result');
+  assert.equal(ask.request.agent_id, started.task_id);
+  p.send({ type: 'control_response', response: { subtype: 'success', request_id: ask.request_id, response: { behavior: 'allow', updatedInput: ask.request.input } } });
+  const completed = await p.frame((f) => f.subtype === 'task_notification' && f.status === 'completed', 'completed', from, 5000);
+  assert.equal(completed.run_id, started.run_id);
+  const wake = await p.frame((f) => f.type === 'result' && f.origin?.kind === 'task-notification', 'the wake turn', from, 5000);
+  assert.match(p.frames.slice(p.frames.indexOf(ask)).find((f) => f.type === 'assistant').message.content[0].text, /^Noted: Index the berths finished/);
+  assert.equal(wake.user_message_uuids, undefined);
+  assert.equal((await p.closeAndWait()).code, 0);
+});
+
+await test('stdin closed while a background task runs: the process holds until a SIGTERM', async () => {
+  const home = tempHome();
+  const personal = writeDefaultProfile(home);
+  setScenario(personal.dir, 'agents');
+  const cwd = project(home);
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd, stateEvents: false });
+  await p.request('initialize', { perTaskStopAffordance: true });
+  const from = p.frames.length;
+  p.sendUser('run the checks');
+  await p.frame((f) => f.type === 'result', 'result', from);
+  p.close();
+  const early = await Promise.race([p.exited, new Promise((r) => setTimeout(() => r('held'), 600))]);
+  assert.equal(early, 'held');
+  p.child.kill('SIGTERM');
+  assert.equal((await p.exited).code, 143);
 });
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -1,8 +1,12 @@
-// MuxCode's in-process MCP servers (TF 5.14): Claude Code 2.1.273 sends a server declared in `initialize.sdkMcpServers` its JSON-RPC messages
-// inside `mcp_message` control requests, and the host answers each with `{ mcp_response }`. This is the JSON-RPC side for one process: the
-// handshake (every `initialize` starts over), tools/list and tools/call. A failing tool is an `isError` result the model reads, never a
-// JSON-RPC error. A `notifications/cancelled {requestId}` aborts that call's signal (the CLI sends it on an interrupt or when its own
-// tool timeout runs out): a computer control card waiting for the owner goes away with it (ARCHITECTURE §5.21).
+// MuxCode's in-process MCP servers (TF 5.14): Claude Code (2.1.273 through the pinned 2.1.292) sends a server declared in
+// `initialize.sdkMcpServers` its JSON-RPC messages inside `mcp_message` control requests, and the host answers each with
+// `{ mcp_response }`. This is the JSON-RPC side for one process: the manifest `initialize` carries (so the CLI connects the server with no
+// round trip), the handshake (every `initialize` starts over), tools/list and tools/call. A failing tool is an `isError` result the model
+// reads, never a JSON-RPC error. A `notifications/cancelled {requestId}` aborts that call's signal (the CLI sends it on an interrupt or
+// when its own tool timeout runs out): a computer control card waiting for the owner goes away with it (ARCHITECTURE §5.21).
+//
+// Only the 2025-era handshake: the CLI's sdk-control client negotiates the legacy way (TF 5.14), so the 2026-07-28 revision (server/discover,
+// per-request `_meta` envelopes, input_required results) is deliberately not spoken; server/discover is an unknown method (-32601).
 
 export interface McpTool {
   name: string;
@@ -25,8 +29,8 @@ export interface McpServerOptions {
 }
 
 /**
- * What a tools/call carries besides its arguments: Claude Code 2.1.273 puts the tool_use id in `_meta["claudecode/toolUseId"]` (TF 5.14);
- * `signal` aborts when the client cancels the call (`notifications/cancelled`).
+ * What a tools/call carries besides its arguments: Claude Code (2.1.273 through 2.1.292) puts the tool_use id in
+ * `_meta["claudecode/toolUseId"]` (TF 5.14); `signal` aborts when the client cancels the call (`notifications/cancelled`).
  */
 export interface McpCallMeta { toolUseId?: string; signal: AbortSignal }
 
@@ -38,17 +42,59 @@ export interface McpCallMeta { toolUseId?: string; signal: AbortSignal }
  */
 export const MCP_TEXT_MAX = 2048;
 
-/** Protocol versions MuxCode's servers speak; the client's is echoed when known (2.1.273 asks for 2025-11-25). */
+/** Protocol versions MuxCode's servers speak; the client's is echoed when known (2.1.273 through 2.1.292 ask for 2025-11-25). */
 export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'] as const;
+
+/**
+ * The protocol version a manifest's initializeResult is captured with: the version the pinned CLI's sdk-control client asks (2.1.292's
+ * `Cme`, the first of the versions it accepts). Any other value makes 2.1.292 report the server `protocol_version_mismatch` in
+ * initialize's `sdk_mcp_manifests_parked`, and the server handshakes live (TF 5.14). A literal, not MCP_PROTOCOL_VERSIONS[0], so that
+ * reordering the versions the server speaks never moves it.
+ */
+export const MCP_MANIFEST_PROTOCOL_VERSION = '2025-11-25' as const;
+
+/**
+ * What `initialize.sdkMcpServerManifests` carries for one server (TF 5.14): the answers to the client's initialize and tools/list, as the
+ * SDK's own captureSdkMcpServerManifests takes them — verbatim results for an initialize at MCP_MANIFEST_PROTOCOL_VERSION with
+ * capabilities {}.
+ */
+export interface McpServerManifest {
+  initializeResult: Record<string, unknown>;
+  toolsListResult: { tools: McpTool[] };
+}
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export class McpServerSession {
   private initialized = false;
+  private manifestOut = false;
   /** In-flight tools/call requests by JSON-RPC id, so a cancellation can reach the one it names. */
   private readonly inflight = new Map<string | number, AbortController>();
 
   constructor(private readonly o: McpServerOptions) {}
+
+  /**
+   * The manifest for `initialize.sdkMcpServerManifests` (TF 5.14): the same initialize result the handshake gives at
+   * MCP_MANIFEST_PROTOCOL_VERSION, and the tools tools/list gives, so the two cannot drift. Taking it marks the session (manifestSent).
+   */
+  manifest(): McpServerManifest {
+    this.manifestOut = true;
+    return { initializeResult: this.initializeResult(MCP_MANIFEST_PROTOCOL_VERSION), toolsListResult: { tools: this.o.tools() } };
+  }
+
+  /** Whether manifest() was taken: an `initialize` over mcp_message after it means the CLI did not replay it (TF 5.14). */
+  get manifestSent(): boolean {
+    return this.manifestOut;
+  }
+
+  private initializeResult(protocolVersion: string): Record<string, unknown> {
+    return {
+      protocolVersion,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: this.o.name, version: this.o.version },
+      ...(this.o.instructions ? { instructions: this.o.instructions } : {}),
+    };
+  }
 
   /** The answer to one JSON-RPC message: a response for a request (id present), `{}` for a notification or a response. */
   async handle(message: unknown): Promise<Record<string, unknown>> {
@@ -70,12 +116,7 @@ export class McpServerSession {
         this.initialized = false;
         const asked = typeof params.protocolVersion === 'string' ? params.protocolVersion : '';
         const protocolVersion = (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(asked) ? asked : MCP_PROTOCOL_VERSIONS[1];
-        return ok({
-          protocolVersion,
-          capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: this.o.name, version: this.o.version },
-          ...(this.o.instructions ? { instructions: this.o.instructions } : {}),
-        });
+        return ok(this.initializeResult(protocolVersion));
       }
       case 'ping':
         return ok({});

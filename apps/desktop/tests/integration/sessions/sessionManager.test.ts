@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
 import { CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE, SUMMARIES_DEBOUNCE_MS } from '../../../src/main/sessions/SessionManager';
+import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE } from '@shared/permissions';
 import { listTranscripts, projectSlug, readJsonl, setScenario, writeLiveSession } from '../../fixtures/home.mjs';
 import { alive, makeHarness, type Harness } from './harness';
 
@@ -187,6 +188,54 @@ describe('respondPermission: Always allow (updatedPermissions)', () => {
     expect(respond.mock.calls[0]![1]).toMatchObject({ behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] });
     expect(H.state(conv.id)!.permissionMode).toBe('acceptEdits');
     await H.waitFor(() => H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length === 1, 'the allowed turn');
+  });
+});
+
+describe('can_use_tool suppress_always_allow_rule and default_to_no (TF 5.5)', () => {
+  it('keeps both flags and no suggestions; refuses every lasting answer, the CLI\'s own included, and a plain allow still runs', async () => {
+    setScenario(H.defaultProfile.dir, 'permission');
+    fs.writeFileSync(path.join(H.defaultProfile.dir, '.fake-permission-flags'), 'default_to_no');
+    const log = path.join(H.home, 'permission-answers.jsonl');
+    H.extraEnv.FAKE_CLAUDE_PERMISSIONS_LOG = log;
+    const respond = vi.spyOn(ClaudeProcess.prototype, 'respond');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sm.send(conv.id, 'Create the output file');
+    const req = await H.waitFor(() => H.state(conv.id)?.pendingPermissions[0], 'a permission request');
+    // The fake keeps the CLI's setMode suggestion on the wire (the CLI never filters by the flag); main does not keep it.
+    expect(req).toMatchObject({ toolName: 'Write', suppressAlwaysAllowRule: true, defaultToNo: true, requiresUserInteraction: true });
+    expect(req.suggestions).toBeUndefined();
+    const modeBefore = H.state(conv.id)!.permissionMode;
+
+    const allow = (updatedPermissions: unknown[]) => H.sm.respondPermission(conv.id, req.requestId, { behavior: 'allow', updatedPermissions });
+    await expect(allow([{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }])).rejects.toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    await expect(allow([{ type: 'addRules', behavior: 'allow', destination: 'localSettings', rules: [{ toolName: 'Bash', ruleContent: 'echo probe:*' }] }]))
+      .rejects.toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    expect(respond).not.toHaveBeenCalled();
+    expect(H.state(conv.id)).toMatchObject({ permissionMode: modeBefore, phase: 'requires_action' });
+    expect(H.state(conv.id)!.pendingPermissions.map((p) => p.requestId)).toEqual([req.requestId]);
+
+    await H.sm.respondPermission(conv.id, req.requestId, { behavior: 'allow' });
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length === 1, 'the allowed turn');
+    expect(ofKind(H.items(conv.id), 'tool_use').find((t) => t.toolUseId === req.toolUseId)?.status).toBe('done');
+    const answers = readJsonl(log);
+    expect(answers).toHaveLength(1);
+    expect(answers[0].decision).toMatchObject({ behavior: 'allow' });
+    expect(answers[0].decision.updatedPermissions).toBeUndefined();
+    expect(H.state(conv.id)!.permissionMode).toBe(modeBefore);
+  });
+
+  it('a suppressed ExitPlanMode approval still takes its two session-scoped setMode answers', async () => {
+    setScenario(H.defaultProfile.dir, 'plan');
+    fs.writeFileSync(path.join(H.defaultProfile.dir, '.fake-permission-flags'), 'suppress');
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, permissionMode: 'plan' });
+    await H.sm.send(conv.id, 'Plan the header change');
+    const req = await H.waitFor(() => H.state(conv.id)?.pendingPermissions[0], 'the plan request');
+    expect(req).toMatchObject({ toolName: 'ExitPlanMode', suppressAlwaysAllowRule: true });
+    expect(req.suggestions).toBeUndefined();
+    expect(req.defaultToNo).toBeUndefined();
+    await H.sm.respondPermission(conv.id, req.requestId, { behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }] });
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle' && ofKind(H.items(conv.id), 'turn_result').length === 1, 'the approved plan');
+    expect(H.state(conv.id)!.permissionMode).toBe('default');
   });
 });
 
@@ -455,7 +504,9 @@ describe('message queue (§5.8)', () => {
     expect(items.findIndex((i) => i.kind === 'user' && i.text === 'Also update the README')).toBeGreaterThan(items.findIndex((i) => i.kind === 'turn_result'));
   });
 
-  it('"interrupt and send" stops the running turn and sends that message first, alone; what was queued before follows', async () => {
+  // A CLI with send now takes the message at once and never interrupts (tests/integration/sessions/sendNow.test.ts, TF 5.4).
+  it('"interrupt and send" on an older CLI stops the running turn and sends that message first, alone; what was queued before follows', async () => {
+    H.extraEnv.FAKE_CLAUDE_NO_SEND_NOW = '1';   // no interrupt_send_now_v1 in system/init
     const { id, sent } = await slowTurn('20000');
     await H.sm.send(id, 'Also update the README');
     await H.sm.send(id, 'Stop, fix the build first', { interrupt: true });
@@ -1060,7 +1111,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'bundled';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = "MuxCode's built-in Claude Code (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update MuxCode to start sessions again.";
+    const message = "MuxCode's built-in Claude Code (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.";
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
     expect(H.items(conv.id).filter((i) => i.kind !== 'user')).toEqual([]);   // the result is no turn: no note, no turn_result
@@ -1073,7 +1124,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'system';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = `The Claude Code at ${H.binary.path} (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
+    const message = `The Claude Code at ${H.binary.path} (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
   });

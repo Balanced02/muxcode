@@ -338,8 +338,9 @@ describe('launch tool results (live user frames)', () => {
     expect(taskById(state, 'a-00000000000aa004').model).toBeUndefined();
   });
 
-  it('holds at most 32 early results (oldest dropped) and forgets them on a new process epoch', () => {
+  it('holds at most 32 early results (oldest dropped), across a per-turn init, and a fresh state (a new process) holds none', () => {
     const state = createBackgroundState();
+    applyBackgroundFrame(state, init(), 0); // the process's first turn
     const id = (i: number) => `w-held${String(i).padStart(4, '0')}`;
     for (let i = 0; i <= 32; i++) applyBackgroundFrame(state, toolResult({ ...workflowLaunch, taskId: id(i), runId: `wf_run-${i}` }), i);
     applyBackgroundFrame(state, started({ task_id: id(0), task_type: 'local_workflow' }), 40);
@@ -348,9 +349,14 @@ describe('launch tool results (live user frames)', () => {
     expect(taskById(state, id(32)).workflow?.runId).toBe('wf_run-32');
 
     applyBackgroundFrame(state, toolResult({ ...workflowLaunch, taskId: 'w-0000aa05' }), 41);
-    applyBackgroundFrame(state, init(), 42); // that result's process is gone
+    expect(applyBackgroundFrame(state, init(), 42)).toBe(false); // the next turn of the same process (TF 5.8): nothing is forgotten
     applyBackgroundFrame(state, started({ task_id: 'w-0000aa05', task_type: 'local_workflow' }), 43);
-    expect(taskById(state, 'w-0000aa05').workflow?.runId).toBeUndefined();
+    expect(taskById(state, 'w-0000aa05').workflow?.runId).toBe('wf_00000000-001');
+
+    // The caller's reset for a new process is a fresh state: a result held by the old one never reaches it.
+    const fresh = createBackgroundState();
+    applyBackgroundFrame(fresh, started({ task_id: 'w-0000aa05', task_type: 'local_workflow' }), 44);
+    expect(taskById(fresh, 'w-0000aa05').workflow?.runId).toBeUndefined();
   });
 });
 
@@ -473,7 +479,7 @@ describe('background_tasks_changed (level signal)', () => {
   });
 });
 
-describe('parent liveness and epochs', () => {
+describe('parent liveness and per-turn init', () => {
   it('turns live tasks to ended when parentAlive is false', () => {
     const state = createBackgroundState();
     applyBackgroundFrame(state, started({ task_id: 'a-00000000000e0001', task_type: 'local_agent', description: 'A' }), 1);
@@ -485,15 +491,21 @@ describe('parent liveness and epochs', () => {
     expect(list.find((t) => t.id === 'w-000e0001')?.status).toBe('completed'); // a real terminal status still wins
   });
 
-  it('a new init bumps the epoch so a prior running task materialises as ended', () => {
+  it('a per-turn init keeps running tasks running (the CLI sends system/init at the start of every turn, TF 5.8)', () => {
     const state = createBackgroundState();
+    // A fresh state's first init (a new process's first turn) reports a change once, so the caller replaces the list it last published.
+    expect(applyBackgroundFrame(state, init(), 0)).toBe(true);
+    expect(backgroundTasks(state, { parentAlive: true })).toEqual([]);
     applyBackgroundFrame(state, started({ task_id: 'a-00000000000e0002', task_type: 'local_agent', description: 'A' }), 1);
+    applyBackgroundFrame(state, started({ task_id: 'b0000e002', task_type: 'local_bash', description: 'ticker', is_backgrounded: true }), 1);
+    applyBackgroundFrame(state, changed(['a-00000000000e0002', 'b0000e002']), 1);
+    expect(applyBackgroundFrame(state, init(), 2)).toBe(false); // the next turn, the same process
     expect(taskById(state, 'a-00000000000e0002').status).toBe('running');
-    expect(applyBackgroundFrame(state, init(), 2)).toBe(true);
+    expect(taskById(state, 'b0000e002').status).toBe('running');
+    // The level signal stays known across it: a task that leaves it after the init still reads ended.
+    applyBackgroundFrame(state, changed(['b0000e002']), 3);
     expect(taskById(state, 'a-00000000000e0002').status).toBe('ended');
-    // A task started in the new epoch is still running.
-    applyBackgroundFrame(state, started({ task_id: 'a-00000000000e0003', task_type: 'local_agent', description: 'B' }), 3);
-    expect(taskById(state, 'a-00000000000e0003').status).toBe('running');
+    expect(taskById(state, 'b0000e002').status).toBe('running');
   });
 });
 
@@ -588,5 +600,291 @@ describe('backgroundTasks ordering', () => {
     applyBackgroundFrame(state, notification({ task_id: 'a-3', status: 'completed' }), 300);
     const ids = backgroundTasks(state, { parentAlive: true }).map((t) => t.id);
     expect(ids).toEqual(['a-2', 'a-1', 'a-3']); // live by startedAt desc, then the finished one
+  });
+});
+
+// ---- CLI 2.1.292: runs, parents, efforts, the completion order and stop reasons (TF 5.8) -------------------------------------------
+
+describe('runs: a resumed task is live again (TF 5.8)', () => {
+  const A = 'a00000000000000a1';
+
+  it('a later run_id starts a new run: running, the run\'s own facts cleared, startedAt and the first tool_use_id kept', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: A, run_id: '0run00001-aaaaaaaa', task_type: 'local_agent', description: 'Agent A', tool_use_id: 'toolu_agent_a' }), 100);
+    applyBackgroundFrame(state, progress({ task_id: A, run_id: '0run00001-aaaaaaaa', description: 'Reading', usage: { total_tokens: 10, tool_uses: 1, duration_ms: 5 } }), 110);
+    applyBackgroundFrame(state, updated(A, { status: 'completed', end_time: 150 }), 150);
+    applyBackgroundFrame(state, notification({ task_id: A, run_id: '0run00001-aaaaaaaa', status: 'completed', summary: 'A done', usage: { total_tokens: 28, tool_uses: 2, duration_ms: 75 } }), 150);
+    expect(taskById(state, A).status).toBe('completed');
+
+    // A SendMessage resumes it: the same task id, a new run, the resuming call's tool_use_id.
+    applyBackgroundFrame(state, started({ task_id: A, run_id: '0run00002-bbbbbbbb', task_type: 'local_agent', description: 'Agent A', tool_use_id: 'toolu_send' }), 2_000);
+    const t = taskById(state, A);
+    expect(t.status).toBe('running');
+    expect(t.runs).toBe(2);
+    expect(t.taskRunId).toBe('0run00002-bbbbbbbb');
+    expect(t.runStartedAt).toBe(2_000);
+    expect(t.startedAt).toBe(100); // the first start: colour and order stay put
+    expect(t.toolUseId).toBe('toolu_agent_a'); // the launching Agent call, which the agent's frames and meta name
+    expect(t.endedAt).toBeUndefined();
+    expect(t.summary).toBeUndefined();
+    expect(t.usage).toBeUndefined();
+
+    applyBackgroundFrame(state, updated(A, { status: 'completed', end_time: 2_500 }), 2_500);
+    applyBackgroundFrame(state, notification({ task_id: A, run_id: '0run00002-bbbbbbbb', status: 'completed', summary: 'A resumed and done', usage: { total_tokens: 26, tool_uses: 3, duration_ms: 2_400 } }), 2_500);
+    const done = taskById(state, A);
+    expect(done.status).toBe('completed');
+    expect(done.summary).toBe('A resumed and done');
+    expect(done.runs).toBe(2);
+  });
+
+  it('without run ids (2.1.284) a task_started for an ended task is a new run; for a live one it is not', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: A, task_type: 'local_agent', description: 'Agent A', tool_use_id: 'toolu_agent_a' }), 100);
+    applyBackgroundFrame(state, started({ task_id: A, task_type: 'local_agent', description: 'Agent A' }), 120); // a repeat while live
+    expect(taskById(state, A).runs).toBeUndefined();
+    applyBackgroundFrame(state, notification({ task_id: A, status: 'completed', summary: 'A done' }), 150);
+    applyBackgroundFrame(state, started({ task_id: A, task_type: 'local_agent', description: 'Agent A', tool_use_id: 'toolu_send' }), 300);
+    const t = taskById(state, A);
+    expect(t.status).toBe('running');
+    expect(t.runs).toBe(2);
+    expect(t.runStartedAt).toBe(300);
+    expect(t.toolUseId).toBe('toolu_agent_a');
+  });
+
+  it('drops frames of an older run (the stale-run guard), a late task_started included', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: A, run_id: '0run00001-aaaaaaaa', task_type: 'local_agent', description: 'Agent A' }), 100);
+    applyBackgroundFrame(state, notification({ task_id: A, run_id: '0run00001-aaaaaaaa', status: 'completed', summary: 'A done' }), 150);
+    applyBackgroundFrame(state, started({ task_id: A, run_id: '0run00002-bbbbbbbb', task_type: 'local_agent', description: 'Agent A' }), 200);
+
+    expect(applyBackgroundFrame(state, updated(A, { status: 'failed' }), 210)).toBe(true); // no run_id: applies (it is the current run's)
+    applyBackgroundFrame(state, started({ task_id: A, run_id: '0run00002-bbbbbbbb', task_type: 'local_agent', description: 'Agent A' }), 215);
+    expect(taskById(state, A).status).toBe('failed'); // the same run again is no new run
+
+    const fresh = createBackgroundState();
+    applyBackgroundFrame(fresh, started({ task_id: A, run_id: '0run00002-bbbbbbbb', task_type: 'local_agent', description: 'Agent A' }), 200);
+    const late = (o: Record<string, unknown>) => ({ task_id: A, run_id: '0run00001-aaaaaaaa', ...o });
+    expect(applyBackgroundFrame(fresh, { type: 'system', subtype: 'task_updated', ...late({ patch: { status: 'completed', end_time: 220 } }) }, 220)).toBe(false);
+    expect(applyBackgroundFrame(fresh, progress(late({ description: 'old activity' })), 221)).toBe(false);
+    expect(applyBackgroundFrame(fresh, notification(late({ status: 'completed', summary: 'old run done' })), 222)).toBe(false);
+    expect(applyBackgroundFrame(fresh, started(late({ task_type: 'local_agent', description: 'Agent A' })), 223)).toBe(false);
+    const t = taskById(fresh, A);
+    expect(t.status).toBe('running');
+    expect(t.lastActivity).toBeUndefined();
+    expect(t.summary).toBeUndefined();
+    expect(t.taskRunId).toBe('0run00002-bbbbbbbb');
+  });
+});
+
+describe('parent tasks and efforts (TF 5.8)', () => {
+  it('takes parent_task_id from task_started, else from a level-signal entry, and never changes it', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'a00000000000000p1', task_type: 'local_agent', description: 'Agent A' }), 1);
+    applyBackgroundFrame(state, started({ task_id: 'a00000000000000c1', task_type: 'local_agent', description: 'Nested', spawn_depth: 2, parent_task_id: 'a00000000000000p1' }), 2);
+    applyBackgroundFrame(state, started({ task_id: 'bshell001', task_type: 'local_bash', description: 'A shell', owned_by_subagent: true }), 3);
+    expect(taskById(state, 'a00000000000000c1').parentTaskId).toBe('a00000000000000p1');
+    expect(taskById(state, 'bshell001').parentTaskId).toBeUndefined();
+    applyBackgroundFrame(state, { type: 'system', subtype: 'background_tasks_changed', tasks: [
+      { task_id: 'a00000000000000p1', task_type: 'local_agent' },
+      { task_id: 'a00000000000000c1', task_type: 'local_agent', parent_task_id: 'a00000000000000zz' },
+      { task_id: 'bshell001', task_type: 'local_bash', parent_task_id: 'a00000000000000p1' },
+    ] }, 4);
+    expect(taskById(state, 'bshell001').parentTaskId).toBe('a00000000000000p1');
+    expect(taskById(state, 'a00000000000000c1').parentTaskId).toBe('a00000000000000p1');
+    expect(taskById(state, 'a00000000000000p1').parentTaskId).toBeUndefined(); // the main thread's own task has none
+  });
+
+  it("gives a sub-agent the effort its Agent call asked for, held until its task_started; never one nobody asked for", () => {
+    const state = createBackgroundState();
+    const agentCall = (id: string, input: Record<string, unknown>) => ({
+      type: 'assistant', parent_tool_use_id: null, message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Agent', input }] },
+    });
+    // The call arrives before its task_started (2.1.292): nothing to show yet, so nothing changed.
+    expect(applyBackgroundFrame(state, agentCall('toolu_hi', { description: 'Agent A', prompt: 'x', run_in_background: true, effort: 'high' }), 1)).toBe(false);
+    applyBackgroundFrame(state, agentCall('toolu_none', { description: 'Agent B', prompt: 'x' }), 1);
+    applyBackgroundFrame(state, agentCall('toolu_bad', { description: 'Agent C', prompt: 'x', effort: 'turbo' }), 1);
+    applyBackgroundFrame(state, started({ task_id: 'a0000000000000e01', task_type: 'local_agent', description: 'Agent A', tool_use_id: 'toolu_hi' }), 2);
+    applyBackgroundFrame(state, started({ task_id: 'a0000000000000e02', task_type: 'local_agent', description: 'Agent B', tool_use_id: 'toolu_none' }), 2);
+    applyBackgroundFrame(state, started({ task_id: 'a0000000000000e03', task_type: 'local_agent', description: 'Agent C', tool_use_id: 'toolu_bad' }), 2);
+    expect(taskById(state, 'a0000000000000e01').effort).toBe('high');
+    expect(taskById(state, 'a0000000000000e02').effort).toBeUndefined();
+    expect(taskById(state, 'a0000000000000e03').effort).toBeUndefined();
+    // A call that lands after its task (a forwarded frame) attaches at once.
+    applyBackgroundFrame(state, started({ task_id: 'a0000000000000e04', task_type: 'local_agent', description: 'Agent D', tool_use_id: 'toolu_late' }), 3);
+    expect(applyBackgroundFrame(state, agentCall('toolu_late', { description: 'Agent D', prompt: 'x', effort: 'max' }), 4)).toBe(true);
+    expect(taskById(state, 'a0000000000000e04').effort).toBe('max');
+  });
+
+  it('fills effort and the parent agent from the disk meta (applyDiskAgentMeta), keeping what the frames gave', () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: 'a0000000000000m01', task_type: 'local_agent', description: 'Nested' }), 1);
+    const disk: BackgroundTask = {
+      id: 'a0000000000000m01', kind: 'agent', status: 'running', background: true, title: 'Nested', source: 'disk',
+      effort: 'xhigh', parentTaskId: 'a0000000000000p01',
+    };
+    expect(applyDiskAgentMeta(state, [disk])).toBe(true);
+    const t = taskById(state, 'a0000000000000m01');
+    expect(t.effort).toBe('xhigh');
+    expect(t.parentTaskId).toBe('a0000000000000p01');
+    expect(applyDiskAgentMeta(state, [{ ...disk, effort: 'low' }])).toBe(false); // filled once, never overwritten
+  });
+});
+
+describe('the completion order (TF 5.8)', () => {
+  const S = 'bseq00001';
+  const run = '0run0000a-cccccccc';
+  const seen = (state: BackgroundState) => taskById(state, S).status;
+  const begin = () => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, { type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: S, run_id: run, task_type: 'local_bash' }] }, 1);
+    applyBackgroundFrame(state, started({ task_id: S, run_id: run, task_type: 'local_bash', description: 'ticker', is_backgrounded: true }), 1);
+    applyBackgroundFrame(state, changed([S]), 1);
+    return state;
+  };
+
+  it('2.1.292 (task_updated → task_notification → background_tasks_changed) never shows the task ended', () => {
+    const state = begin();
+    applyBackgroundFrame(state, { type: 'system', subtype: 'task_updated', task_id: S, run_id: run, patch: { status: 'completed', end_time: 50 } }, 50);
+    expect(seen(state)).toBe('completed');
+    applyBackgroundFrame(state, notification({ task_id: S, run_id: run, status: 'completed', summary: 'Background command "ticker" completed (exit code 0)' }), 50);
+    expect(seen(state)).toBe('completed');
+    applyBackgroundFrame(state, changed([]), 50);
+    expect(seen(state)).toBe('completed');
+    expect(taskById(state, S).endedAt).toBe(50);
+  });
+
+  it('2.1.284 (background_tasks_changed first) settles the same way once its notification lands', () => {
+    const state = begin();
+    applyBackgroundFrame(state, changed([]), 50);
+    expect(seen(state)).toBe('ended'); // the same-millisecond blip the 2.1.292 order removed
+    applyBackgroundFrame(state, updated(S, { status: 'completed', end_time: 50 }), 50);
+    applyBackgroundFrame(state, notification({ task_id: S, status: 'completed' }), 50);
+    expect(seen(state)).toBe('completed');
+  });
+});
+
+describe('why a task stopped (TF 5.8)', () => {
+  const S = 'bdev00001';
+  const timeLimit = 'Background command "Start the dev server" was stopped after reaching its background time limit';
+  const stop = (o: Record<string, unknown>) => {
+    const state = createBackgroundState();
+    applyBackgroundFrame(state, started({ task_id: S, task_type: 'local_bash', description: 'Start the dev server', is_backgrounded: true }), 1);
+    applyBackgroundFrame(state, updated(S, { status: 'killed', end_time: 1_800_001 }), 1_800_001);
+    applyBackgroundFrame(state, notification({ task_id: S, status: 'stopped', output_file: '/private/tmp/claude-501/x/tasks/bdev00001.output', ...o }), 1_800_001);
+    return state;
+  };
+
+  it('the CLI\'s time-limit summary gives time_limit; a worker restart gives worker_restart', () => {
+    expect(taskById(stop({ summary: timeLimit }), S)).toMatchObject({ status: 'stopped', stopReason: 'time_limit', summary: timeLimit });
+    expect(taskById(stop({ summary: 'Agent "x" was stopped', reason: 'worker_restart' }), S).stopReason).toBe('worker_restart');
+  });
+
+  it('MuxCode\'s own stop_task and the SIGTERM teardown give no reason', () => {
+    expect(taskById(stop({ summary: 'Background command "Start the dev server" was stopped' }), S).stopReason).toBeUndefined();
+    expect(taskById(stop({ summary: 'Start the dev server', output_file: '' }), S).stopReason).toBeUndefined(); // SIGTERM: the bare description
+  });
+
+  it('only a stop has a reason: a completion with that text has none, a resumed run or a dead parent shows none', () => {
+    const done = createBackgroundState();
+    applyBackgroundFrame(done, started({ task_id: S, task_type: 'local_bash', description: 'x' }), 1);
+    applyBackgroundFrame(done, notification({ task_id: S, status: 'completed', summary: timeLimit }), 2);
+    expect(taskById(done, S).stopReason).toBeUndefined();
+
+    const state = stop({ summary: timeLimit });
+    applyBackgroundFrame(state, started({ task_id: S, task_type: 'local_bash', description: 'Start the dev server' }), 2_000_000);
+    expect(taskById(state, S).stopReason).toBeUndefined();
+    expect(taskById(state, S, false).status).toBe('ended');
+    expect(taskById(state, S, false).stopReason).toBeUndefined();
+  });
+
+  it('a transcript reload reads <status>killed</status>, the <summary> and the ISO timestamp the same way', () => {
+    const state = createBackgroundState();
+    const content = [
+      '<task-notification>', `<task-id>${S}</task-id>`, '<tool-use-id>toolu_dev</tool-use-id>',
+      `<output-file>/private/tmp/claude-501/x/tasks/${S}.output</output-file>`, '<status>killed</status>', `<summary>${timeLimit}</summary>`,
+      '<note>If the work in progress still needs it, start it again with `run_in_background` and a longer `timeout`.</note>',
+      '</task-notification>',
+    ].join('\n');
+    const ok = applyBackgroundRecord(state, {
+      type: 'user', timestamp: '2026-10-07T09:07:19.152Z', origin: { kind: 'task-notification', producer: 'session-task', runId: '0run0000z-dddddddd' },
+      message: { role: 'user', content },
+    });
+    expect(ok).toBe(true);
+    const t = taskById(state, S);
+    expect(t.status).toBe('stopped');
+    expect(t.stopReason).toBe('time_limit');
+    expect(t.summary).toBe(timeLimit);
+    expect(t.endedAt).toBe(Date.parse('2026-10-07T09:07:19.152Z'));
+  });
+});
+
+describe('a 2.1.292 recording, replayed (synthetic ids; TF 5.8)', () => {
+  // Trimmed from a probe of CLI 2.1.292 against a local mock API: Agent A starts a nested agent and a shell, the main thread a ticker;
+  // A finishes, is resumed by a SendMessage (run 2), finishes, and is woken again when its shell finishes (run 3). system/init starts
+  // every turn. `t` is the frame's time.
+  const A = 'a5a00000000000001';
+  const B = 'ab800000000000002';
+  const SH = 'b0shell01';
+  const TK = 'btick0001';
+  const sys = (subtype: string, o: Record<string, unknown>) => ({ type: 'system', subtype, ...o });
+  const level = (...entries: [string, string, string?][]) =>
+    sys('background_tasks_changed', { tasks: entries.map(([task_id, run_id, parent_task_id]) => ({ task_id, run_id, task_type: task_id.startsWith('b') ? 'local_bash' : 'local_agent', ...(parent_task_id ? { parent_task_id } : {}) })) });
+  const frames: [number, unknown][] = [
+    [343, sys('init', {})],
+    [362, { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: 'toolu_a', name: 'Agent', input: { description: 'Agent A', prompt: 'p', run_in_background: true, effort: 'high' } }] } }],
+    [366, level([A, '0r1a-01'])],
+    [366, sys('task_started', { task_id: A, run_id: '0r1a-01', tool_use_id: 'toolu_a', task_type: 'local_agent', description: 'Agent A', is_backgrounded: true, spawn_depth: 1, subagent_type: 'general-purpose' })],
+    [384, level([A, '0r1a-01'], [B, '0r1b-01', A])],
+    [385, sys('task_started', { task_id: B, run_id: '0r1b-01', parent_task_id: A, tool_use_id: 'toolu_b', task_type: 'local_agent', description: 'Agent B nested', is_backgrounded: true, spawn_depth: 2 })],
+    [416, level([A, '0r1a-01'], [B, '0r1b-01', A], [SH, '0r1s-01', A])],
+    [416, sys('task_started', { task_id: SH, run_id: '0r1s-01', owned_by_subagent: true, parent_task_id: A, tool_use_id: 'toolu_sh', task_type: 'local_bash', description: 'A shell', is_backgrounded: true })],
+    [421, level([A, '0r1a-01'], [B, '0r1b-01', A], [SH, '0r1s-01', A], [TK, '0r1t-01'])],
+    [421, sys('task_started', { task_id: TK, run_id: '0r1t-01', tool_use_id: 'toolu_tk', task_type: 'local_bash', description: 'ticker', is_backgrounded: true })],
+    [439, sys('task_updated', { task_id: A, run_id: '0r1a-01', patch: { status: 'completed', end_time: 439 } })],
+    [439, sys('task_notification', { task_id: A, run_id: '0r1a-01', tool_use_id: 'toolu_a', status: 'completed', summary: 'A done', usage: { total_tokens: 28, tool_uses: 2, duration_ms: 75 } })],
+    [439, level([B, '0r1b-01', A], [SH, '0r1s-01', A], [TK, '0r1t-01'])],
+    [449, sys('task_updated', { task_id: B, run_id: '0r1b-01', patch: { status: 'completed', end_time: 449 } })],
+    [449, sys('task_notification', { task_id: B, run_id: '0r1b-01', tool_use_id: 'toolu_b', status: 'completed', summary: 'B done' })],
+    [449, level([SH, '0r1s-01', A], [TK, '0r1t-01'])],
+    [460, sys('init', {})],
+    [2509, sys('init', {})],
+    [2518, level([A, '0r1a-02'], [SH, '0r1s-01', A], [TK, '0r1t-01'])],
+    [2518, sys('task_started', { task_id: A, run_id: '0r1a-02', tool_use_id: 'toolu_send', task_type: 'local_agent', description: 'Agent A', is_backgrounded: true, spawn_depth: 1 })],
+    [2541, sys('task_updated', { task_id: A, run_id: '0r1a-02', patch: { status: 'completed', end_time: 2541 } })],
+    [2541, sys('task_notification', { task_id: A, run_id: '0r1a-02', tool_use_id: 'toolu_send', status: 'completed', summary: 'A resumed and done', usage: { total_tokens: 26, tool_uses: 3, duration_ms: 2176 } })],
+    [2542, level([SH, '0r1s-01', A], [TK, '0r1t-01'])],
+    [2638, sys('init', {})],
+    [3428, sys('task_updated', { task_id: SH, run_id: '0r1s-01', patch: { status: 'completed', end_time: 3428 } })],
+    [3428, sys('task_notification', { task_id: SH, run_id: '0r1s-01', tool_use_id: 'toolu_sh', status: 'completed', summary: 'Background command "A shell" completed (exit code 0)' })],
+    [3428, level([TK, '0r1t-01'])],
+    [3430, level([A, '0r1a-03'], [TK, '0r1t-01'])],
+    [3430, sys('task_started', { task_id: A, run_id: '0r1a-03', tool_use_id: 'toolu_send', task_type: 'local_agent', description: 'Agent A', is_backgrounded: true, spawn_depth: 1 })],
+    [3436, sys('task_updated', { task_id: A, run_id: '0r1a-03', patch: { status: 'completed', end_time: 3436 } })],
+    [3437, sys('task_notification', { task_id: A, run_id: '0r1a-03', tool_use_id: 'toolu_send', status: 'completed', summary: 'A: ok', usage: { total_tokens: 18, tool_uses: 3, duration_ms: 3071 } })],
+    [3437, level([TK, '0r1t-01'])],
+    [3454, sys('init', {})],
+    [8478, sys('task_updated', { task_id: TK, run_id: '0r1t-01', patch: { status: 'completed', end_time: 8478 } })],
+    [8478, sys('task_notification', { task_id: TK, run_id: '0r1t-01', tool_use_id: 'toolu_tk', status: 'completed', summary: 'Background command "ticker" completed (exit code 0)' })],
+    [8478, level()],
+  ];
+
+  it('keeps the shells running across every turn, shows each run of A, links the parent, and never reads ended', () => {
+    const state = createBackgroundState();
+    const statusAt = new Map<number, Record<string, BgStatus>>();
+    for (const [t, frame] of frames) {
+      applyBackgroundFrame(state, frame, t);
+      statusAt.set(t, Object.fromEntries(backgroundTasks(state, { parentAlive: true }).map((x) => [x.id, x.status])));
+    }
+    for (const statuses of statusAt.values()) expect(Object.values(statuses)).not.toContain('ended');
+    expect(statusAt.get(460)).toMatchObject({ [SH]: 'running', [TK]: 'running', [A]: 'completed' }); // the next turn's init
+    expect(statusAt.get(2518)).toMatchObject({ [A]: 'running', [SH]: 'running' }); // run 2 (SendMessage)
+    expect(statusAt.get(3430)).toMatchObject({ [A]: 'running', [SH]: 'completed' }); // run 3 (its shell woke it)
+    const list = backgroundTasks(state, { parentAlive: true });
+    const a = list.find((x) => x.id === A)!;
+    expect(a).toMatchObject({ status: 'completed', runs: 3, runStartedAt: 3430, startedAt: 366, toolUseId: 'toolu_a', effort: 'high', summary: 'A: ok' });
+    expect(list.find((x) => x.id === B)).toMatchObject({ parentTaskId: A, spawnDepth: 2 });
+    expect(list.find((x) => x.id === SH)).toMatchObject({ parentTaskId: A, kind: 'shell', status: 'completed' });
+    expect(list.find((x) => x.id === TK)?.parentTaskId).toBeUndefined();
+    expect(list.every((x) => x.status === 'completed')).toBe(true);
   });
 });

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, splitChannel, type IpcChannel, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import type { LiveSessionState } from '@shared/models';
+import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE } from '@shared/permissions';
 import { decodeHostFrame, encodeFrame, isRemoteError, type ItemsBody, type RemoteError } from '@protocol/frames';
 import { DeltaEncoder, DeltaExpander } from '@protocol/deltas';
 import type { SessionItemsEvent } from '@protocol/coalesce';
@@ -614,6 +615,29 @@ describe('remote dispatch: the guards, wired to the real handlers', () => {
     expect(needsRules.message).toMatch(/Permission rules/);
     arm('rules');
     expect((await refuse('conversations:respondPermission', [f.convId, 'req-none', { behavior: 'allow', updatedPermissions: [rule] }])).code).toBe('HANDLER_ERROR');
+  });
+
+  it('permissionAnswer on a request the CLI marked suppress_always_allow_rule: main refuses every lasting answer, at every capability (TF 5.5)', async () => {
+    await seed();
+    fs.writeFileSync(path.join(h.home, '.claude', '.fake-scenario'), 'permission');
+    fs.writeFileSync(path.join(h.home, '.claude', '.fake-permission-flags'), 'suppress');
+    await api.conversations.send(f.convId, 'Create the output file');
+    const req = await waitFor(() => lastState(f.convId)?.pendingPermissions[0], 'the suppressed request');
+    expect(req.suppressAlwaysAllowRule).toBe(true);
+    expect(req.suggestions).toBeUndefined();
+
+    // The guard lets the session-scoped setMode through without `rules` (it cannot see the request); the handler refuses it.
+    const setMode = { type: 'setMode', mode: 'acceptEdits', destination: 'session' };
+    const free = await refuse('conversations:respondPermission', [f.convId, req.requestId, { behavior: 'allow', updatedPermissions: [setMode] }]);
+    expect([free.code, free.message]).toEqual(['HANDLER_ERROR', ALWAYS_ALLOW_SUPPRESSED_MESSAGE]);
+    arm('rules');
+    const rule = { type: 'addRules', rules: [{ toolName: 'Write' }], behavior: 'allow', destination: 'localSettings' };
+    const armed = await refuse('conversations:respondPermission', [f.convId, req.requestId, { behavior: 'allow', updatedPermissions: [rule] }]);
+    expect([armed.code, armed.message]).toEqual(['HANDLER_ERROR', ALWAYS_ALLOW_SUPPRESSED_MESSAGE]);
+    expect(lastState(f.convId)!.pendingPermissions.map((p) => p.requestId)).toEqual([req.requestId]);
+
+    await viaPhone('conversations:respondPermission', [f.convId, req.requestId, { behavior: 'allow' }]);
+    await waitFor(() => lastState(f.convId)?.phase === 'idle' && lastState(f.convId)!.pendingPermissions.length === 0, 'the allowed turn');
   });
 
   it('pageLimit: the history calls insist on their anchor and clamp the page for a phone', async () => {

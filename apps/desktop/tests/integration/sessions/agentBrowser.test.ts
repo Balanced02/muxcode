@@ -3,14 +3,17 @@
 // turn has them) and answers its tools/call over mcp_message; the per-site permission ("Allow on example.com for this session" covers the
 // next call, never reaches the CLI) and its screenshot as an image URL; connecting or disconnecting restarts an idle process, moving to
 // another profile doesn't, and every change closes the conversation's tabs. Also: a browser call after the profile was cleared mid-turn is
-// refused without a card (never the CLI's lasting "Always allow"); upload_file always asks, naming its files; the site is checked again when
+// refused without a card (never the CLI's lasting "Always allow"); no site approval is offered on, or answers, an ask the CLI marks
+// suppress_always_allow_rule (TF 5.5); upload_file always asks, naming its files; the site is checked again when
 // the call runs; undoing one queued change keeps the restart another still needs; a profile picked during an account switch or another
-// restart gets connected.
+// restart gets connected. And the manifest (TF 5.14): a manifest 2.1.292 drops when it connects (it still reported it 'parked') leaves the
+// server to the live handshake, which connects it all the same, and the log says the manifest was not replayed.
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { siteOf } from '@shared/browser';
+import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE } from '@shared/permissions';
 import { BROWSER_DISCONNECTED_MESSAGE, BROWSER_OFF_NOTE, BROWSER_ON_NOTE, BROWSER_UNKNOWN_TOOL_MESSAGE, CHROME_ON_NOTE, type SessionBrowserHost } from '../../../src/main/sessions/SessionManager';
 import { setScenario } from '../../fixtures/home.mjs';
 import { makeHarness, type Harness } from './harness';
@@ -123,6 +126,38 @@ describe('agent browser sessions', () => {
     expect(browser.calls).toHaveLength(4);
     expect(answers()).toHaveLength(4);
     expect(shown()).toEqual(['mcp__muxcode-browser__navigate']);
+  });
+
+  it("a manifest the CLI drops when it connects (still reported 'parked') leaves the live handshake to connect the server, and the log says so", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const browser = scriptedBrowser();
+      // The manifest takes the first tools() list: a tool whose inputSchema is not an object fails the CLI's connect-time schema check,
+      // which 2.1.292 does after initialize already said 'parked'. The live tools/list then lists the tools as they are.
+      let first = true;
+      H.browser = {
+        ...browser.host,
+        tools: () => {
+          const tools = browser.host.tools();
+          if (!first) return tools;
+          first = false;
+          return [...tools, { name: 'broken', description: 'broken tool', inputSchema: { type: 'string' } }];
+        },
+      };
+      H.settings.defaultBrowserProfileId = HARBOR_PROFILE;
+      H.extraEnv.FAKE_CLAUDE_BROWSER_CALLS = JSON.stringify([{ tool: 'tabs' }]);
+      const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+      await H.sendAndWait(conv.id, 'Hello');
+      setScenario(H.defaultProfile.dir, 'browser');
+      await H.sendAndWait(conv.id, 'List the tabs');
+      expect(H.log()).toHaveLength(1);                                 // one process: the second turn ran on it
+      expect(H.state(conv.id)!.mcpServers?.find((s) => s.name === 'muxcode-browser')).toMatchObject({ status: 'connected' });
+      expect(browser.calls.map((c) => c.tool)).toEqual(['tabs']);
+      const manifestWarnings = warn.mock.calls.filter(([m]) => typeof m === 'string' && m.startsWith('[SessionManager] sdk MCP manifest'));
+      expect(manifestWarnings).toEqual([['[SessionManager] sdk MCP manifest not replayed; live handshake', 'muxcode-browser']]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('connecting restarts an idle process with the server, another profile needs no restart, disconnecting restarts without it', async () => {
@@ -264,6 +299,46 @@ describe('agent browser sessions', () => {
       ['mcp__muxcode-browser__navigate', 'error'], ['mcp__muxcode-browser__screenshot', 'error'], ['mcp__muxcode-browser__tabs', 'error'],
     ]);
     expect(tools[1]!.result!.text).toContain(BROWSER_DISCONNECTED_MESSAGE);
+  });
+
+  it('withholds the site approval when the CLI suppresses lasting answers (TF 5.5): each call on the site asks again', async () => {
+    const browser = scriptedBrowser();
+    H.browser = browser.host;
+    H.settings.defaultBrowserProfileId = HARBOR_PROFILE;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    setScenario(H.defaultProfile.dir, 'browser');
+    const flags = path.join(H.defaultProfile.dir, '.fake-permission-flags');
+    fs.writeFileSync(flags, 'suppress');
+    await H.sm.send(conv.id, 'Open the berths page');
+
+    const navigate = await H.waitFor(() => H.state(conv.id)?.pendingPermissions[0], 'the site permission');
+    expect(navigate).toMatchObject({ toolName: 'mcp__muxcode-browser__navigate', description: 'Allow Claude to open pages on example.com?', suppressAlwaysAllowRule: true });
+    expect(navigate.suggestions).toBeUndefined();
+    await expect(H.sm.respondPermission(conv.id, navigate.requestId, { behavior: 'allow', updatedPermissions: [{ type: 'muxcodeBrowserSite', site: 'example.com', destination: 'session' }] }))
+      .rejects.toThrow(ALWAYS_ALLOW_SUPPRESSED_MESSAGE);
+    await H.sm.respondPermission(conv.id, navigate.requestId, { behavior: 'allow' });
+    // Nothing was remembered, so the screenshot on the same site asks too.
+    const screenshot = await H.waitFor(() => H.state(conv.id)?.pendingPermissions.find((p) => p.toolName === 'mcp__muxcode-browser__screenshot'), 'the screenshot permission');
+    expect(screenshot.suggestions).toBeUndefined();
+    expect(H.state(conv.id)!.browser!.sites).toEqual([]);
+    await H.sm.respondPermission(conv.id, screenshot.requestId, { behavior: 'allow' });
+    await turnDone(conv.id);
+    expect(browser.calls.map((c) => c.tool)).toEqual(['navigate', 'screenshot']);
+
+    // A site the session allowed on an ordinary ask does not answer a suppressed one: that approval is the lasting answer it refuses.
+    fs.rmSync(flags);
+    await H.sm.send(conv.id, 'Look again');
+    const again = await H.waitFor(() => H.state(conv.id)?.pendingPermissions[0], 'the second site permission');
+    expect(again).toMatchObject({ toolName: 'mcp__muxcode-browser__navigate', suggestions: [{ type: 'muxcodeBrowserSite', site: 'example.com', destination: 'session' }] });
+    fs.writeFileSync(flags, 'suppress');   // read by the screenshot's ask, which the CLI sends once the navigate has run
+    await H.sm.respondPermission(conv.id, again.requestId, { behavior: 'allow', updatedPermissions: again.suggestions });
+    const shot = await H.waitFor(() => H.state(conv.id)?.pendingPermissions.find((p) => p.toolName === 'mcp__muxcode-browser__screenshot'), 'the suppressed screenshot permission');
+    expect(H.state(conv.id)!.browser!.sites).toEqual(['example.com']);
+    expect(shot).toMatchObject({ description: 'Allow Claude to take screenshots on example.com?', suppressAlwaysAllowRule: true });
+    expect(shot.suggestions).toBeUndefined();
+    await H.sm.respondPermission(conv.id, shot.requestId, { behavior: 'allow' });
+    await turnDone(conv.id, 2);
+    expect(browser.calls.map((c) => c.tool)).toEqual(['navigate', 'screenshot', 'navigate', 'screenshot']);
   });
 
   it('upload_file always asks, naming the files and their full paths, with no site approval to offer; the call gets the upload folders', async () => {

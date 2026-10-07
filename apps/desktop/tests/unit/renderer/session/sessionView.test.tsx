@@ -99,6 +99,20 @@ describe('SessionView', () => {
     await waitFor(() => expect(window.location.hash).toBe('#/accounts'));
   });
 
+  it("offers the composer's Stop only while a turn runs: a process still starting has none for main's interrupt to stop (§5.8)", async () => {
+    await renderSession();
+    const setPhase = (phase: LiveSessionState['phase']) => act(() => {
+      const sessions = useSessionStore.getState().sessions;
+      const entry = sessions[CONV]!;
+      useSessionStore.setState({ sessions: { ...sessions, [CONV]: { ...entry, live: { ...entry.live!, phase } } } });
+    });
+    setPhase('starting');
+    expect(screen.getByRole('button', { name: 'Queue message' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    setPhase('running');
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+  });
+
   it('renames the session by double-click: Enter saves, Esc cancels', async () => {
     const rename = vi.spyOn(api.conversations, 'rename');
     await renderSession();

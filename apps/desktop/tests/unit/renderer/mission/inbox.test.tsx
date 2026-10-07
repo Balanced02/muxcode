@@ -116,6 +116,36 @@ describe('Mission Control inbox (mock=inbox)', () => {
     expect(respond).toHaveBeenLastCalledWith('conv-pontoon-form', 'perm-pontoon-edit', { behavior: 'deny', message: DENY_MESSAGE });
   });
 
+  it('default_to_no (TF 5.5): `a` is inert and off the legend, the row shows d, ↵ on the row focuses Deny, a click on Allow answers', async () => {
+    // The berth request as main hands over one the CLI marked default_to_no (with suppress, as every source sets both): no suggestions.
+    const open = api.conversations.open.bind(api.conversations);
+    vi.spyOn(api.conversations, 'open').mockImplementation(async (id, o) => {
+      const r = await open(id, o);
+      if (!r.live) return r;
+      const pendingPermissions = r.live.pendingPermissions.map((p) => ({ ...p, defaultToNo: true, suppressAlwaysAllowRule: true, suggestions: undefined }));
+      return { ...r, live: { ...r.live, pendingPermissions } };
+    });
+    const respond = vi.spyOn(api.conversations, 'respondPermission').mockResolvedValue(undefined);
+    await mount();
+    const first = selected()!;
+    expect(first.getAttribute('data-conversation-id')).toBe('conv-berth-allocator');
+    await waitFor(() => expect(within(first).getByTestId('inbox-row-keys').textContent).toBe('d'));
+    expect(screen.getByTestId('inbox-legend').textContent).not.toContain('allow');
+    const detail = screen.getByTestId('inbox-detail');
+    expect(within(detail).queryByRole('button', { name: /Always allow/ })).toBeNull();
+    expect(within(detail).getByTestId('inbox-allow').getAttribute('aria-keyshortcuts')).toBeNull();
+    press('a');
+    press('A', { shiftKey: true, code: 'KeyA' });
+    await sleep(0);
+    expect(respond).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(first);
+    press('Enter');
+    expect(document.activeElement).toBe(within(detail).getByTestId('inbox-deny'));
+    fireEvent.click(within(detail).getByTestId('inbox-allow'));
+    await sleep(0);
+    expect(respond).toHaveBeenCalledWith('conv-berth-allocator', 'perm-berth-migrate', { behavior: 'allow' });
+  });
+
   it('the reply note: r focuses it, typing never decides, ↵ denies with the note, esc goes back to the queue and never interrupts', async () => {
     const respond = vi.spyOn(api.conversations, 'respondPermission').mockResolvedValue(undefined);
     const interrupt = vi.spyOn(api.conversations, 'interrupt').mockResolvedValue(undefined);

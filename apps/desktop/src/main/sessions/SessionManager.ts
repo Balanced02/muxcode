@@ -12,6 +12,7 @@ import { existsSync, promises as fsp, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ARCHIVED_MESSAGE } from '@shared/models';
+import { CLEAR_BACKGROUND_MESSAGE, CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE } from '@shared/slashCommands';
 import type {
   Account, AccountModel, AccountUsageState, AppSettings, ArchivedSession, BinaryInfo, ChromeSessionState, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
   LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, QueuedMessage, RemovalObstacle, RemoveConversationOptions,
@@ -36,7 +37,7 @@ import {
   type BackgroundTask,
 } from '@shared/transcript/background';
 import { orgLabel } from '@shared/accounts';
-import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
+import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions, refuseSuppressedUpdates } from '@shared/permissions';
 import { ASK_USER_QUESTION, sanitizeAnswers } from '@shared/askUserQuestion';
 import { CHROME_LIST_BROWSERS_TOOL, CHROME_MCP_SERVER, CHROME_SELECT_BROWSER_TOOL, mcpResultText, parseConnectedBrowsers } from '@shared/chrome';
 import {
@@ -58,6 +59,7 @@ import { LiveLock } from './liveLock';
 import { diffProfiles, globalConfigPath } from './configDiff';
 import { extractTitle, readHeadTail, readJsonlRecords } from './jsonl';
 import { backgroundDisk, mergeBackgroundTasks } from './backgroundDisk';
+import type { TaskOutputResult } from '@shared/agents/taskOutput';
 import { buildHandoffPackage, recommendMode, regenerateWithClaude, renderHandoffSummary, transcriptExcerpt } from './handoff';
 import {
   contextTokensFromUsage, crossesOrgBoundary, endReasonForBlock, findTranscript, isLimitEndReason, limitItemId, limitLabel,
@@ -69,6 +71,7 @@ import { needsCandidateBoost, type UsageMonitor } from '../usage/UsageMonitor';
 import type { GitService } from '../git/GitService';
 import type { ActivityLog } from '../activity/ActivityLog';
 import { ClaudeProcess, ControlRequestError } from '../claude/ClaudeProcess';
+import type { CliRegistry } from '../claude/cliRegistry';
 import { commandsFromList, modelsFromList } from '../claude/probe';
 import { stderrForUi } from '../claude/stderrForUi';
 import { settingsErrorsOf, settingsSkippedNotes } from '../claude/settingsErrors';
@@ -111,6 +114,11 @@ export interface SessionManagerOptions {
   browser?: SessionBrowserHost;
   /** Computer control (§5.21): services.ts backs it with ComputerService; without it no session gets computer tools. */
   computer?: SessionComputerHost;
+  /**
+   * The crash registry (§5.4, claude/cliRegistry.ts): every session CLI is recorded while it runs, and a previous run's CLI holding a
+   * session is reaped before the "open in another Claude Code process" refusal. Without it, neither.
+   */
+  cliRegistry?: Pick<CliRegistry, 'record' | 'forget' | 'reapLeftover'>;
 }
 
 /** What SessionManager needs of the agent browser (§5.19). */
@@ -165,6 +173,7 @@ export type ComputerAccessAnswer = { granted: ComputerLevel; by: 'owner' | 'phon
 export const COMPUTER_ON_NOTE = 'Restarting session to connect computer control';
 export const COMPUTER_OFF_NOTE = 'Restarting session to disconnect computer control';
 export const COMPUTER_PENDING_NOTE = 'Computer control changes when the current task finishes.';
+export const COMPUTER_PENDING_BACKGROUND_NOTE = 'Computer control changes when the background work finishes.';
 export { COMPUTER_DISCONNECTED_MESSAGE, COMPUTER_UNKNOWN_TOOL_MESSAGE };
 /** A computer control tool call's limit: request_access may wait for the owner (the card answers NO_ANSWER at 590 s). */
 const COMPUTER_TOOL_TIMEOUT_MS = 600_000;
@@ -202,14 +211,25 @@ export function claudeInChromeFor(conv: Pick<Conversation, 'chrome' | 'browserPr
 /** An archived session is put away: MuxCode will not start it again until it is restored (§5.8). Re-exported so main's own callers and
  *  its tests keep one import site; the sentence itself is shared with the phone (`@shared/models`). */
 export { ARCHIVED_MESSAGE };
-/** /clear while a turn runs: the clear would interrupt it, and the turn's own result would land in a context that no longer holds it. */
-export const CLEAR_BUSY_MESSAGE = 'Wait for this turn to finish, or press esc to stop it, before clearing the context.';
-/** /clear with messages waiting: they were written for what is on screen now, so they must land or be taken back first (§5.8d). */
-export const CLEAR_QUEUED_MESSAGE = 'Send or take back the queued messages before clearing the context.';
+/** /clear's refusals (§5.8d), re-exported like ARCHIVED_MESSAGE: the sentences live in `@shared/slashCommands`, which the browser mock
+ *  refuses with too. */
+export { CLEAR_BACKGROUND_MESSAGE, CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE };
+/**
+ * The system/init capability of a CLI whose `priority: "now"` moves the running tools to the background to deliver a person's message
+ * (2.1.292, TF 5.4): ⌘↵ and Send now write the message with it and send no interrupt (§5.8 message queue).
+ */
+export const SEND_NOW_CAPABILITY = 'interrupt_send_now_v1';
+/**
+ * A respawn deferred behind background work runs this long after the work ended: the CLI starts a turn of its own to tell Claude a task
+ * finished (its system/init comes a few ms after the last task_notification, TF 5.4), and that turn runs first.
+ */
+const WAKE_GRACE_MS = 1_500;
 export const DENY_MESSAGE = "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.";
 const INIT_TIMEOUT_MS = 60_000;
 /** §5.8f: tool calls remembered as denied without a prompt (permissionPending), per live session. */
 const DENIED_KEPT = 64;
+/** Sub-agent tool calls remembered by tool_use id (agentToolUses), per process, oldest dropped first. */
+const AGENT_TOOL_USES_KEPT = 256;
 const CONTROL_TIMEOUT_MS = 10_000;
 const CONTEXT_USAGE_TIMEOUT_MS = 3_000;
 const INTERRUPT_WAIT_MS = 5_000;
@@ -231,16 +251,21 @@ export const BYPASS_OFF_NOTE = 'Bypass permissions is off in Settings; restartin
 export const BYPASS_PENDING_NOTE = 'Bypass permissions will start when the current task finishes.';
 /** System note pushed when a bypass-OFF respawn (Settings gate turned off) is DEFERRED behind an active turn (B2). */
 export const BYPASS_OFF_PENDING_NOTE = 'Bypass permissions turns off when the current task finishes.';
+/** The same two notes when no turn runs but background work does: a restart would end it (§5.8 respawns, TF 5.8). */
+export const BYPASS_PENDING_BACKGROUND_NOTE = 'Bypass permissions will start when the background work finishes.';
+export const BYPASS_OFF_PENDING_BACKGROUND_NOTE = 'Bypass permissions turns off when the background work finishes.';
 /** System notes when a session restarts to turn Claude in Chrome on or off (a launch flag, TF 5.13), and when that waits for the task. */
 export const CHROME_ON_NOTE = 'Restarting session to turn on Claude in Chrome';
 export const CHROME_OFF_NOTE = 'Restarting session to turn off Claude in Chrome';
 export const CHROME_PENDING_NOTE = 'Claude in Chrome changes when the current task finishes.';
+export const CHROME_PENDING_BACKGROUND_NOTE = 'Claude in Chrome changes when the background work finishes.';
 /** Why a process started with --chrome has no claude-in-chrome server (TF 5.13: a claude.ai sign-in with user:inference; org policy). */
 export const CHROME_NOT_WIRED_MESSAGE = "Claude Code didn't start Claude in Chrome for this account. It needs a claude.ai sign-in, and an organization can turn it off.";
 /** System notes when a session restarts to connect or disconnect the agent browser (its tools are declared at start, TF 5.14). */
 export const BROWSER_ON_NOTE = 'Restarting session to connect the agent browser';
 export const BROWSER_OFF_NOTE = 'Restarting session to disconnect the agent browser';
 export const BROWSER_PENDING_NOTE = 'The agent browser changes when the current task finishes.';
+export const BROWSER_PENDING_BACKGROUND_NOTE = 'The agent browser changes when the background work finishes.';
 /** The answer to a browser tool request from a process that still has the tools after the session's profile was cleared (§5.19). */
 export const BROWSER_DISCONNECTED_MESSAGE = 'The agent browser was disconnected for this session.';
 /**
@@ -311,6 +336,21 @@ interface Live {
   switchAborted?: boolean;
   /** A turn is in progress (independent of the phase, which reads `switching`/`limited`/`error` while a turn may still run). */
   turnRunning: boolean;
+  /**
+   * The uuids of the prompts MuxCode wrote that no `result` has named yet (`user_message_uuids`, TF 5.4). MuxCode's turn ends when this
+   * empties: a send-now's preempted turn ends first and names only the earlier prompt (§5.8 turn binding).
+   */
+  outstanding: Set<string>;
+  /**
+   * Cards no turn's end takes away (§5.8 phases): a subagent's ask (can_use_tool `agent_id`; a background agent's outlives the turn and can
+   * come after its result, TF 5.4) and any card that came with no CLI turn running — then shown and answerable, but no turn: the phase
+   * stays where it was. The CLI withdraws one it no longer wants (control_cancel_request); the process exiting clears them.
+   */
+  keptAsks?: Set<string>;
+  /** system/init `capabilities` of the current process (TF 5.3): SEND_NOW_CAPABILITY picks the send-now path (§5.8 message queue). */
+  capabilities?: string[];
+  /** A respawn deferred behind background work: the check that runs it once the work has ended (WAKE_GRACE_MS). */
+  respawnTimer?: NodeJS.Timeout;
   /** A prompt of this turn went out and the owner has not been told how it ended: armed by writeUser, spent once (§5.8b). */
   turnNotify?: boolean;
   /**
@@ -366,8 +406,18 @@ interface Live {
   /** The `--permission-mode` the current process was LAUNCHED with: onInit reconciles only a CLI decline of THIS (not a mode the user
    *  has since queued for the next respawn). */
   launchedPermissionMode?: PermissionMode;
-  /** A respawn deferred to the next idle boundary (bypass gate on/off): run by maybeRunPendingRespawn, never mid-turn. */
+  /**
+   * A respawn deferred to the next idle boundary (bypass gate on/off, Chrome, the agent browser, computer control): run by
+   * maybeRunPendingRespawn, never mid-turn and never while background work runs (a restart would end it, TF 5.8).
+   */
   pendingRespawn?: { note: string };
+  /** Counts the stops the owner asked for (stop, releaseForTerminal): a respawn already stopping the old process starts no new one after one. */
+  stops?: number;
+  /**
+   * The tool calls sub-agents made, by tool_use id, to the agent's id (`agent_id` on a forwarded sub-agent's assistant frame, TF 5.8): a
+   * computer card one of them raises is that agent's, not the turn's (askComputer). Per process, bounded.
+   */
+  agentToolUses?: Map<string, string>;
   /**
    * The current process runs the owner's settings-file ultracode paired with xhigh by MuxCode, or found at xhigh already
    * (alignSettingsUltracode), which stored nothing: a model change re-clamps that xhigh, not Conversation.effort (syncEffort). Cleared by
@@ -377,7 +427,7 @@ interface Live {
   /** The in-flight respawn (stop + resume with new launch flags); guards against overlapping respawns. */
   respawning?: Promise<void>;
   /** Messages sent while a turn ran, held until it ends (§5.8 message queue); mirrored to state.queuedMessages. */
-  queue: QueuedMessage[];
+  queue: QueuedEntry[];
   /**
    * An interrupt with `holdQueue` (a window that does not hold the session stopped it, §6 session windows): no turn end, idle or respawn
    * sends the queue. The owner's next send (queued or not) ends it, and so does an empty queue.
@@ -385,6 +435,22 @@ interface Live {
   queueHeld?: boolean;
   /** The slash commands of the latest process (initialize.commands, replaced by system/commands_changed); kept after it exits. */
   commands?: SlashCommandInfo[];
+}
+
+/** A queued message, and whether MuxCode wrote it (a scheduled resume's prompt): only the owner's own words carry origin human (TF 5.4). */
+interface QueuedEntry extends QueuedMessage { generated?: boolean }
+
+/** Text the CLI treats as a slash command (TF 5.4: never folded, merged or sent now). */
+const isSlashText = (text: string): boolean => text.trimStart().startsWith('/');
+
+/**
+ * Main-thread output only a running turn produces (TF 5.4: no system/init before the first prompt, and one per turn; system/status
+ * `requesting` opens each model request). Seen while MuxCode knows of no turn, it is one the CLI started by itself.
+ */
+function startsTurn(frame: Record<string, any>): boolean {
+  if (frame.type === 'system') return frame.subtype === 'init' || (frame.subtype === 'status' && frame.status === 'requesting');
+  if (frame.type === 'assistant' || frame.type === 'stream_event') return !frame.parent_tool_use_id;
+  return false;
 }
 
 /** One in-process MCP server's part of `initialize` (TF 5.14). */
@@ -500,6 +566,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private readonly activeAccounts = new Map<string, number>();
   /** conversationId -> the permission mode computer control last heard of (emitState tells it of each change). */
   private readonly computerModes = new Map<string, PermissionMode>();
+  /** The in-process MCP servers whose manifest the CLI did not replay, already warned about (warnLiveHandshake). */
+  private readonly liveHandshakes = new WeakSet<McpServerSession>();
   /** cwd -> the git status summaries() uses: `value` once it has resolved (noteGitStatus compares against it). */
   private readonly gitCache = new Map<string, { at: number; status: Promise<GitStatus | undefined>; value?: GitStatus }>();
   private readonly tailCache = new Map<string, { key: string; activity?: SessionActivity }>();
@@ -507,6 +575,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private readonly bgCountsCache = new Map<string, { at: number; sig: string; counts: { running: number; total: number } | undefined }>();
   /** transcriptPath -> the importDiscovered call importing it (one conversation per Claude session, even for concurrent calls). */
   private readonly importsInFlight = new Map<string, Promise<Conversation>>();
+  /** taskOutput (§B): per CLI process, the get_task_output read in flight for each task id, so a poll never stacks a second one. */
+  private readonly taskOutputReads = new WeakMap<ClaudeProcess, Map<string, Promise<TaskOutputResult>>>();
+  /** taskOutput (§B): CLI processes that answered get_task_output as an unknown subtype (2.1.284): never asked again. */
+  private readonly taskOutputUnsupported = new WeakSet<ClaudeProcess>();
   private summariesTimer?: NodeJS.Timeout;
   /** When the last recompute started, for the leading edge, and the payload it produced, so an identical array is not sent again. */
   private lastSummariesAt = 0;
@@ -707,7 +779,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   // ---------------------------------------------------------------------------------------------------------------
   // send / interrupt / stop / model / permissions
 
-  async send(conversationId: string, text: string, opts: SendOptions = {}): Promise<void> {   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
+  /**
+   * `internal` is for main-process callers only, like `create`'s: `generated` marks a prompt MuxCode wrote (the scheduled resume's
+   * continuation prompt), which never carries origin human (TF 5.4). The IPC handler passes three arguments, so the renderer and a phone
+   * always send the owner's own words.
+   */
+  async send(conversationId: string, text: string, opts: SendOptions = {}, internal: { generated?: boolean } = {}): Promise<void> {   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
     if (typeof text !== 'string' || !text.trim()) throw new Error('A message is required');
     this.assertNotDisposed();
     this.assertNotArchived(conversationId);
@@ -715,12 +792,24 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     await this.ensureLoaded(live);
     await this.waitStarting(live);
     if (live.switching) throw new Error('This session is switching accounts');
+    const human = internal.generated !== true;
     // §5.8 message queue: while a turn runs the message waits for it to end. Written now it would take the CLI's default priority
-    // "next", which folds it into the running turn at the next tool result (TF 5.4). "Interrupt and send" stops the turn instead;
-    // the interrupted turn's end sends the message.
+    // "next", which folds it into the running turn at the next tool result (TF 5.4). Send now (⌘↵, the queue row's Send now, the phone's
+    // send-now) reaches Claude at once instead. A slash command never does: the CLI never sends one now (TF 5.4), so it waits like ↵.
     if (this.procAlive(live) && this.isTurnActive(live)) {
-      this.enqueue(live, text, opts.interrupt === true);
-      if (opts.interrupt) {
+      const now = opts.interrupt === true && !isSlashText(text);
+      if (now && this.canSendNow(live)) {
+        // 2.1.292 (TF 5.4): priority "now" from a person moves the running tools to the background and delivers the message; it never
+        // stops background work. No interrupt: that would stop the turn's own foreground work as well. What an interrupt held goes when
+        // this turn ends, as with any send of the owner's.
+        live.queueHeld = false;
+        this.writeUser(live, text, { priority: 'now', human });
+        return;
+      }
+      // An older CLI: queued ahead of the rest, then the turn is interrupted (with perTaskStopAffordance that stops the turn only, TF 5.8)
+      // and the interrupted turn's end sends it.
+      this.enqueue(live, text, now, !human);
+      if (now) {
         await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS).catch((e) => {
           this.notice('warn', `Couldn't interrupt the running turn (${errorMessage(e)}); the message is sent when it ends`, live.id);
         });
@@ -731,11 +820,16 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     await this.ensureProcess(live, () => this.startForSend(live));
     if (live.queue.length) {
       // Messages still held (their turn ended while nothing could be sent, e.g. the process exited) go out first, in order.
-      this.enqueue(live, text, false);
+      this.enqueue(live, text, false, !human);
       this.flushQueue(live, { force: true });
       return;
     }
-    this.writeUser(live, text);
+    this.writeUser(live, text, { human });
+  }
+
+  /** The live CLI delivers a `priority: "now"` message without an interrupt (SEND_NOW_CAPABILITY in its system/init, TF 5.4). */
+  private canSendNow(live: Live): boolean {
+    return this.procAlive(live) && live.capabilities?.includes(SEND_NOW_CAPABILITY) === true;
   }
 
   /** conversations.dequeue (§5.8): takes one queued message (all when `messageId` is omitted) back out and returns the texts, oldest first. */
@@ -758,16 +852,18 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * Stops the running turn, and only the turn: every initialize declares perTaskStopAffordance, so the session's background agents and
+   * workflows keep running (TF 5.8; stopBackgroundTask stops one). With no turn running it does nothing: there is nothing to stop.
    * `holdQueue` (§5.8): what is queued stays queued when the interrupted turn ends, instead of going out as the next turn — a stop from a
    * window that does not hold the session, which cannot take the queue into that window's draft first (§6 session windows).
    */
   async interrupt(conversationId: string, o: InterruptOptions = {}): Promise<void> {
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
-    if (!live || !this.procAlive(live)) return;
+    if (!live || !this.procAlive(live) || !this.isTurnActive(live)) return;
     live.turnNotify = false;   // the owner stopped this turn themselves: they do not need telling it stopped
     live.awaitingStart = false;   // whatever the CLI answers an interrupt with ends the turn, even before it said it started
-    this.cancelComputerAsks(live);
+    this.cancelComputerAsks(live, { keepKept: true });
     const held = live.queueHeld;
     // Before the request: the interrupted turn's result may come before the request's own answer.
     if (o.holdQueue === true && live.queue.length) live.queueHeld = true;
@@ -777,14 +873,36 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.queueHeld = held;   // nothing was stopped: the queue goes when the turn ends, as it would have
       throw e;
     }
-    // The CLI withdraws its pending asks (control_cancel_request); drop them here as well.
-    if (live.state.pendingPermissions.length) {
-      live.state.pendingPermissions = [];
+    // The CLI withdraws the turn's pending asks (control_cancel_request); drop them here as well. A background agent's ask stays.
+    const kept = live.state.pendingPermissions.filter((p) => live.keptAsks?.has(p.requestId));
+    if (kept.length !== live.state.pendingPermissions.length) {
+      live.state.pendingPermissions = kept;
       this.emitState(live);
     }
   }
 
-  async stop(conversationId: string): Promise<void> {                         // interrupt if running, closeInput, wait, release lock
+  /**
+   * Computer control's emergency Stop (§5.21): `stop_task` for each of the session's running background agents and workflows. An interrupt
+   * no longer ends them (perTaskStopAffordance, TF 5.8), and one left running could ask for the Mac again — granted without a card in bypass
+   * mode or by a standing rule. Background commands are left alone (they cannot call a tool). Never rejects.
+   */
+  async stopBackgroundAgents(conversationId: string): Promise<void> {
+    const live = this.lives.get(conversationId);
+    if (!live || !this.procAlive(live)) return;
+    const proc = live.proc!;
+    const ids = materialiseBackground(live.bg, { parentAlive: true })
+      .filter((t) => (t.kind === 'agent' || t.kind === 'workflow') && !t.ambient && t.background !== false
+        && (t.status === 'running' || t.status === 'queued' || t.status === 'paused'))
+      .map((t) => t.id);
+    await Promise.allSettled(ids.map((id) => proc.request('stop_task', { task_id: id }, CONTROL_TIMEOUT_MS)));
+  }
+
+  /**
+   * Interrupts a running turn, closes stdin, waits, releases the lock. The process ends, and every background agent, workflow and command
+   * with it: a CLI with background work holds after stdin closes until the SIGTERM (TF 5.8). So do continueOn, releaseForTerminal, archive
+   * and remove, which stop the process the same way.
+   */
+  async stop(conversationId: string): Promise<void> {
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
     if (!live) return;
@@ -794,6 +912,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (live.switching) live.switchAborted = true;
     live.turnNotify = false;   // as with interrupt: a stop the owner asked for is not news
     this.cancelComputerAsks(live);
+    this.cancelRespawn(live);
     await this.waitStarting(live);
     await this.stopProcess(live, true, STOP_WAIT_MS);
     // A Stop takes back the session's computer grants (a respawn, which stops the process too, keeps them: it never comes through here).
@@ -923,6 +1042,32 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * After initialize (TF 5.14), diagnostics only: each server whose manifest 2.1.292 reports anything but 'parked' in
+   * sdk_mcp_manifests_parked (an older CLI sends no such key) handshakes over mcp_message instead, which its McpServerSession answers
+   * anyway — but its tools may reach the first turn late. Server names are MuxCode's own, so the log holds nothing personal.
+   */
+  private warnUnusedManifests(serversInit: Record<string, unknown> | undefined, init: InitializeResponse | undefined): void {
+    const outcomes: unknown = init?.sdk_mcp_manifests_parked;
+    const manifests = serversInit?.sdkMcpServerManifests;
+    if (!isObject(outcomes) || !isObject(manifests)) return;
+    for (const name of Object.keys(manifests)) {
+      const outcome: unknown = outcomes[name];
+      if (outcome !== undefined && outcome !== 'parked') console.warn('[SessionManager] sdk MCP manifest not used', name, outcome);
+    }
+  }
+
+  /**
+   * The CLI asking a server whose manifest went out to `initialize` over mcp_message (TF 5.14): the manifest was not replayed — 2.1.292
+   * still reports 'parked' when its connect-time check drops one, so warnUnusedManifests cannot see it — and the server handshakes live.
+   * Diagnostics only, once per process's server.
+   */
+  private warnLiveHandshake(server: McpServerSession, name: string, message: unknown): void {
+    if (!server.manifestSent || this.liveHandshakes.has(server) || !isObject(message) || message.method !== 'initialize') return;
+    this.liveHandshakes.add(server);
+    console.warn('[SessionManager] sdk MCP manifest not replayed; live handshake', name);
+  }
+
+  /**
    * Computer control for the process about to start (§5.21): declared only when Settings › Computer control is on, the conversation has it
    * on and this build has the helper — never in the Claude TUI terminal or the copied command, like the agent browser. A fresh
    * McpServerSession answers its `mcp_message` requests; every call goes to the host's guard with a context that can raise MuxCode's own
@@ -959,15 +1104,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     return {
       sdkMcpServers: [COMPUTER_MCP_SERVER],
       sdkMcpServerConfigs: { [COMPUTER_MCP_SERVER]: { timeout: COMPUTER_TOOL_TIMEOUT_MS } },
-      sdkMcpServerManifests: {
-        [COMPUTER_MCP_SERVER]: {
-          initializeResult: {
-            protocolVersion: '2025-11-25', capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: COMPUTER_MCP_SERVER, version: host.version }, instructions: host.instructions,
-          },
-          toolsListResult: { tools: host.tools() },
-        },
-      },
+      // The server's own handshake answers at MCP_MANIFEST_PROTOCOL_VERSION, the version the CLI's client asks (TF 5.14).
+      sdkMcpServerManifests: { [COMPUTER_MCP_SERVER]: live.computerMcp.manifest() },
     };
   }
 
@@ -1004,11 +1142,37 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       (live.computerAsks ??= new Map()).set(requestId, { request, resolve: finish });
       const wasWaiting = live.state.pendingPermissions.length > 0;
       live.state.pendingPermissions = [...live.state.pendingPermissions, request];
-      if (!live.switching && live.state.phase !== 'limited' && live.state.phase !== 'error') live.state.phase = 'requires_action';
+      // A call with no turn running is a background agent's (the main thread calls tools only inside a turn): kept, no phase. So is one a
+      // background agent makes during a turn, known by its call's tool_use id (agentToolUses). Any other call during a turn is the turn's —
+      // a foreground sub-agent's too, which ends with it — and its end and an interrupt withdraw it, as before (the CLI's own
+      // notifications/cancelled for it is still unverified, TF 5.17 B7).
+      this.askArrived(live, requestId, !live.turnRunning || this.backgroundAgentCall(live, toolUseId));
       this.flushItems(live);
       this.emitState(live);
       if (!wasWaiting) this.notify('approval', live.id, approvalBody(request));
     });
+  }
+
+  /**
+   * The tool call is a background agent's: a sub-agent's frame named it (agentToolUses) and the agent is a background task of this
+   * process (a local_agent's task id is its agent id, TF 5.8). A foreground sub-agent (`is_backgrounded:false`) is the turn's.
+   */
+  private backgroundAgentCall(live: Live, toolUseId: string | undefined): boolean {
+    const agentId = toolUseId ? live.agentToolUses?.get(toolUseId) : undefined;
+    if (!agentId) return false;
+    return materialiseBackground(live.bg, { parentAlive: true }).some((t) => t.id === agentId && t.kind === 'agent' && t.background !== false);
+  }
+
+  /** Records the tool calls of a forwarded sub-agent assistant frame (`agent_id`, TF 5.8) for backgroundAgentCall. */
+  private noteAgentToolUses(live: Live, frame: Record<string, any>): void {
+    const agentId = frame.agent_id;
+    if (typeof agentId !== 'string' || !agentId || !isObject(frame.message) || !Array.isArray(frame.message.content)) return;
+    for (const block of frame.message.content) {
+      if (!isObject(block) || block.type !== 'tool_use' || typeof block.id !== 'string') continue;
+      const uses = (live.agentToolUses ??= new Map());
+      uses.set(block.id, agentId);
+      if (uses.size > AGENT_TOOL_USES_KEPT) uses.delete(uses.keys().next().value!);
+    }
   }
 
   /** Removes one card from the session's pending list (a computer card answered or withdrawn). */
@@ -1016,14 +1180,50 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const before = live.state.pendingPermissions.length;
     live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== requestId);
     if (live.state.pendingPermissions.length === before) return;
-    if (live.state.phase === 'requires_action' && live.state.pendingPermissions.length === 0) live.state.phase = 'running';
+    this.asksSettled(live);
     this.emitState(live);
   }
 
-  /** Every computer card of the session answered as cancelled (interrupt, a turn's end, the process gone). */
-  private cancelComputerAsks(live: Live): void {
+  /**
+   * Every computer card of the session answered as cancelled (interrupt, a turn's end, the process gone). `keepKept`: a card that came with
+   * no turn running is a background agent's, which neither the turn's end nor its interrupt ends (TF 5.8).
+   */
+  private cancelComputerAsks(live: Live, o: { keepKept?: boolean } = {}): void {
     if (!live.computerAsks?.size) return;
-    for (const { resolve } of [...live.computerAsks.values()]) resolve({ cancelled: true });
+    for (const [requestId, { resolve }] of [...live.computerAsks]) {
+      if (!o.keepKept || !live.keptAsks?.has(requestId)) resolve({ cancelled: true });
+    }
+  }
+
+  /**
+   * A card arrived (can_use_tool, or MuxCode's own computer card). With a CLI turn running the session waits on it (`requires_action`). A
+   * background agent can ask after the turn's result (can_use_tool `agent_id`, TF 5.4): its card shows, but no turn runs, so the phase stays
+   * where it was — ↵ still sends, and no Stop shows for a turn that is not there. A subagent's card is kept past the turn's end either way
+   * (`keptAsks`): a background one still waits on it. A main-thread ask with no turn known is a turn the CLI started by itself.
+   */
+  private askArrived(live: Live, requestId: string, fromAgent: boolean): void {
+    if (!live.turnRunning && !fromAgent) this.beginCliTurn(live);
+    if (fromAgent || !live.turnRunning) (live.keptAsks ??= new Set()).add(requestId);
+    if (!live.turnRunning) return;
+    if (!live.switching && live.state.phase !== 'limited' && live.state.phase !== 'error') live.state.phase = 'requires_action';
+  }
+
+  /**
+   * A card was answered or withdrawn: the phase goes back to the turn once no card is left (a kept one shown during the turn waits on the
+   * owner as much as the turn's own, as askArrived said), or to idle with no turn.
+   */
+  private asksSettled(live: Live): void {
+    const pending = new Set(live.state.pendingPermissions.map((p) => p.requestId));
+    for (const id of [...(live.keptAsks ?? [])]) if (!pending.has(id)) live.keptAsks!.delete(id);
+    if (live.state.phase !== 'requires_action') return;
+    if (!live.turnRunning) live.state.phase = 'idle';
+    else if (pending.size === 0) live.state.phase = 'running';
+  }
+
+  /** A turn ended (its result, the CLI's idle): its cards go, a subagent's and a no-turn card stay (TF 5.4). */
+  private clearTurnAsks(live: Live): void {
+    this.cancelComputerAsks(live, { keepKept: true });
+    live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => live.keptAsks?.has(p.requestId));
   }
 
   /** LiveSessionState.computer: what ComputerService published, and whether the running process has the server. Absent when off. */
@@ -1076,10 +1276,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       return;
     }
     const note = want ? COMPUTER_ON_NOTE : COMPUTER_OFF_NOTE;
-    if (this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error') {
+    if (this.respawnWaits(live)) {
       if (!live.pendingRespawn || computerNote(live.pendingRespawn.note)) live.pendingRespawn = { note };
       this.emitState(live, { summaries: false });
-      if (this.isTurnActive(live)) this.pushSystemNote(live, 'info', COMPUTER_PENDING_NOTE);
+      const pending = this.pendingNote(live, COMPUTER_PENDING_NOTE, COMPUTER_PENDING_BACKGROUND_NOTE);
+      if (pending) this.pushSystemNote(live, 'info', pending);
       return;
     }
     this.emitState(live, { summaries: false });
@@ -1136,15 +1337,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     return {
       sdkMcpServers: [BROWSER_MCP_SERVER],
       sdkMcpServerConfigs: { [BROWSER_MCP_SERVER]: { timeout: BROWSER_TOOL_TIMEOUT_MS } },
-      sdkMcpServerManifests: {
-        [BROWSER_MCP_SERVER]: {
-          initializeResult: {
-            protocolVersion: '2025-11-25', capabilities: { tools: { listChanged: false } },
-            serverInfo: { name: BROWSER_MCP_SERVER, version: host.version }, instructions: host.instructions,
-          },
-          toolsListResult: { tools: host.tools() },
-        },
-      },
+      // The server's own handshake answers at MCP_MANIFEST_PROTOCOL_VERSION, the version the CLI's client asks (TF 5.14).
+      sdkMcpServerManifests: { [BROWSER_MCP_SERVER]: live.browserMcp.manifest() },
     };
   }
 
@@ -1191,10 +1385,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       return;
     }
     const note = next ? BROWSER_ON_NOTE : BROWSER_OFF_NOTE;
-    if (this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error') {
+    if (this.respawnWaits(live)) {
       if (!live.pendingRespawn || browserNote(live.pendingRespawn.note)) live.pendingRespawn = { note };
       this.emitState(live, { summaries: false });
-      if (this.isTurnActive(live)) this.pushSystemNote(live, 'info', BROWSER_PENDING_NOTE);
+      const pending = this.pendingNote(live, BROWSER_PENDING_NOTE, BROWSER_PENDING_BACKGROUND_NOTE);
+      if (pending) this.pushSystemNote(live, 'info', pending);
       return;
     }
     this.emitState(live, { summaries: false });
@@ -1281,12 +1476,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       return;
     }
     const note = next ? CHROME_ON_NOTE : CHROME_OFF_NOTE;
-    if (this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error') {
+    if (this.respawnWaits(live)) {
       // A queued restart (a bypass change) already restarts with the stored choice; otherwise queue one for the idle boundary.
       if (!live.pendingRespawn || chromeNote(live.pendingRespawn.note)) live.pendingRespawn = { note };
       live.state.chrome = { ...(live.state.chrome ?? { launched }), pending: true };
       this.emitState(live, { summaries: false });
-      if (this.isTurnActive(live)) this.pushSystemNote(live, 'info', CHROME_PENDING_NOTE);
+      const pending = this.pendingNote(live, CHROME_PENDING_NOTE, CHROME_PENDING_BACKGROUND_NOTE);
+      if (pending) this.pushSystemNote(live, 'info', pending);
       return;
     }
     await this.runRespawn(live, note);
@@ -1377,17 +1573,19 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
 
     // (b) Bypass allowed, but the live process was not launched with the gate flag: it cannot enter bypass mid-session (research §2).
-    //     Persist the mode and respawn WITH the flag at the next idle boundary; if a turn is running, defer (never mid-turn).
+    //     Persist the mode and respawn WITH the flag at the next idle boundary; if a turn is running, defer (never mid-turn), and while
+    //     background work runs too (the restart would end it, TF 5.8).
     if (mode === 'bypassPermissions' && live && this.procAlive(live) && !live.spawnedWithBypassFlag) {
       this.o.store.updateConversation(conversationId, { permissionMode: mode });
       live.state.permissionMode = mode;
       this.emitState(live, { summaries: false });
-      if (this.isTurnActive(live)) {
+      const pending = this.pendingNote(live, BYPASS_PENDING_NOTE, BYPASS_PENDING_BACKGROUND_NOTE);
+      if (pending) {
         live.pendingRespawn = { note: BYPASS_RESTART_NOTE };   // picked up by maybeRunPendingRespawn at the idle boundary
         // B2: the bypass respawn is queued, not live yet — flag it (the ModeChip shows a pending affordance) and say so in the transcript.
         live.state.permissionModePending = true;
         this.emitState(live, { summaries: false });
-        this.pushSystemNote(live, 'info', BYPASS_PENDING_NOTE);
+        this.pushSystemNote(live, 'info', pending);
         return;
       }
       await this.runRespawn(live, BYPASS_RESTART_NOTE);
@@ -1449,8 +1647,28 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * Background work runs in the process (§B, TF 5.8): an agent, a workflow or a background command still running, queued or paused. It
+   * is no turn — ↵ sends and Stop stops nothing of it — but the process ending ends all of it, so a respawn waits for it and /clear refuses.
+   */
+  private hasRunningBackground(live: Live): boolean {
+    return this.procAlive(live) && backgroundCounts(materialiseBackground(live.bg, { parentAlive: true })).running > 0;
+  }
+
+  /** A queued respawn has to wait: a turn runs, the session is limited or in error, or background work runs that the restart would end. */
+  private respawnWaits(live: Live): boolean {
+    return this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error' || this.hasRunningBackground(live);
+  }
+
+  /** The note a deferred respawn leaves in the transcript: the task's while a turn runs, the background work's when only that holds it. */
+  private pendingNote(live: Live, turnNote: string, backgroundNote: string): string | undefined {
+    if (this.isTurnActive(live)) return turnNote;
+    return this.hasRunningBackground(live) ? backgroundNote : undefined;
+  }
+
+  /**
    * Called after settings change (wire from index.ts `onSettingsChanged`): a live session still running in bypass while the Settings
-   * gate is now off drops to Ask and respawns without the flag at the next idle boundary (research §Bypass / managed-policy fallback).
+   * gate is now off drops to Ask at once, live, and respawns without the gate flag at the next idle boundary (research §Bypass /
+   * managed-policy fallback).
    */
   applySettingsChanged(): void {
     if (this.disposed || this.o.settings().allowBypassPermissions === true) return;
@@ -1460,21 +1678,51 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.o.store.updateConversation(live.id, { permissionMode: 'default' });
       live.state.permissionMode = 'default';
       this.emitState(live, { summaries: false });
+      this.leaveBypassLive(live);
       this.requestRespawn(live, BYPASS_OFF_NOTE);
     }
   }
 
-  /** Queue a respawn (new launch flags) for the next idle boundary; runs at once when the session is already idle. */
+  /**
+   * Bypass turned off in Settings: the running process leaves it now with `set_permission_mode` (leaving needs no launch flag; setModeLive
+   * does the same mid-turn). The restart that drops the gate flag can wait for hours behind background work (respawnWaits), and every turn
+   * the old process runs meanwhile — the owner's, a wake turn — starts with a system/init carrying the CLI's mode (TF 5.8), which computer
+   * control's guard follows (§5.21). Should the switch fail, bypass holds until that restart: the pending affordance says so.
+   */
+  private leaveBypassLive(live: Live): void {
+    const proc = live.proc!;
+    void proc.request('set_permission_mode', { mode: 'default' }, CONTROL_TIMEOUT_MS).catch((e) => {
+      if (live.proc !== proc || proc.exited || live.pendingRespawn?.note !== BYPASS_OFF_NOTE) return;   // the restart is under way or done
+      console.warn('[SessionManager] leaving bypass live failed; the restart without the flag ends it', errorMessage(e));
+      const pending = this.pendingNote(live, BYPASS_OFF_PENDING_NOTE, BYPASS_OFF_PENDING_BACKGROUND_NOTE);
+      if (!pending) return;
+      // B2: the mode drop is queued behind an active turn or background work — flag it and note it in the transcript (cleared when
+      // runRespawn fires).
+      live.state.permissionModePending = true;
+      this.emitState(live, { summaries: false });
+      this.pushSystemNote(live, 'info', pending);
+    });
+  }
+
+  /**
+   * Queue the restart that drops the bypass gate flag for the next idle boundary; runs at once when the session is already idle. The mode
+   * itself has already left bypass live (leaveBypassLive), so nothing about it is pending.
+   */
   private requestRespawn(live: Live, note: string): void {
     if (!this.procAlive(live)) return;   // no process: the next send spawns fresh with the right flags
     live.pendingRespawn = { note };
-    if (this.isTurnActive(live)) {
-      // B2: the mode drop is queued behind an active turn — flag it and note it in the transcript (cleared when runRespawn fires).
-      live.state.permissionModePending = true;
-      this.emitState(live, { summaries: false });
-      this.pushSystemNote(live, 'info', BYPASS_OFF_PENDING_NOTE);
-    }
     this.maybeRunPendingRespawn(live);
+  }
+
+  /**
+   * A stop (Stop, archive, removal, a Claude terminal taking over) ends the process for good: no queued restart may start a new one after
+   * it — neither one waiting for the turn's end, which the stop's interrupt brings about, nor one already stopping the old process.
+   */
+  private cancelRespawn(live: Live): void {
+    live.stops = (live.stops ?? 0) + 1;
+    live.pendingRespawn = undefined;
+    this.cancel(live.respawnTimer);
+    live.respawnTimer = undefined;
   }
 
   /** B2: clear a queued permission-mode-pending flag (the respawn was cancelled or superseded), emitting only when it was set. */
@@ -1484,13 +1732,29 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.emitState(live, { summaries: false });
   }
 
-  /** Runs a queued respawn once the process is idle (not mid-turn, not switching, not blocked). */
+  /**
+   * Runs a queued respawn once the process is idle: not mid-turn, not switching, not blocked, and with no background work running — a
+   * restart ends the process and every agent, workflow and background command in it (TF 5.8), so it waits for them (respawnAfterBackground).
+   */
   private maybeRunPendingRespawn(live: Live): void {
     const pending = live.pendingRespawn;
     if (!pending || live.respawning) return;
     if (!this.procAlive(live)) { live.pendingRespawn = undefined; this.clearPermissionModePending(live); return; }
-    if (live.switching || this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error') return;
+    // A process being stopped (the turn a Stop interrupted just ended) is never restarted: onExit drops what was queued.
+    if (live.switching || live.stopping || this.disposed || this.respawnWaits(live)) return;
     void this.runRespawn(live, pending.note);
+  }
+
+  /**
+   * Background work just changed with a respawn waiting for it: once none runs, the respawn gets its chance WAKE_GRACE_MS later — the CLI
+   * starts a turn of its own to tell Claude a task finished (TF 5.4), and the restart waits for that turn too.
+   */
+  private respawnAfterBackground(live: Live): void {
+    if (!live.pendingRespawn || live.respawnTimer || this.hasRunningBackground(live)) return;
+    live.respawnTimer = this.later(() => {
+      live.respawnTimer = undefined;
+      this.maybeRunPendingRespawn(live);
+    }, WAKE_GRACE_MS);
   }
 
   /**
@@ -1500,10 +1764,15 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   private runRespawn(live: Live, note: string): Promise<void> {
     if (live.respawning) return live.respawning;
+    const stops = live.stops;
     const p = (async () => {
       live.pendingRespawn = undefined;
+      this.cancel(live.respawnTimer);
+      live.respawnTimer = undefined;
       live.state.permissionModePending = undefined;   // B2: the queued mode change is now being applied (the respawn carries it)
       await this.stopProcess(live, true, STOP_WAIT_MS);   // idle: interrupt is a no-op, just closeInput + wait
+      // A stop that came while the old process was ending (Stop, archive, a Claude terminal) wins: nothing starts after it.
+      if (live.stops !== stops || this.disposed) return;
       this.pushSystemNote(live, 'info', note);
       if (!live.switching) live.state.phase = 'starting';
       live.state.lastError = undefined;
@@ -1520,6 +1789,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
     }).finally(() => {
       if (live.respawning === p) live.respawning = undefined;
+      if (live.stops !== stops) return;   // stopped meanwhile: neither a restart nor the queue goes to a process a stop is ending
       // A change made while this restart started asked for a restart this one already covered (runRespawn returned it), and spawnProcess
       // queued what the new process still lacks: that runs now rather than after a turn that may never come.
       this.maybeRunPendingRespawn(live);
@@ -1562,6 +1832,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         response.updatedInput = { ...request.input, answers: sanitizeAnswers(request.input, decision.answers) };
       }
       if (Array.isArray(decision.updatedPermissions) && decision.updatedPermissions.length) {
+        // A request the CLI marked suppress_always_allow_rule takes no lasting answer at all, not even one it suggested (TF 5.5): the
+        // CLI's own strip would still write a content rule, another tool's rule, addDirectories or setMode. Only an ExitPlanMode
+        // approval's two session-scoped setMode answers pass. Thrown before anything reaches the CLI: the request stays pending.
+        refuseSuppressedUpdates(request, decision.updatedPermissions);
         // "Always allow" may only accept what the CLI itself suggested for THIS request: a forged rule (e.g. allow Bash in
         // userSettings, or setMode bypassPermissions) would be written into the account's profile for good (§0 rule 4). The one
         // exception is an ExitPlanMode approval, where the two documented session-scoped setMode answers (acceptEdits/default,
@@ -1611,7 +1885,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (this.o.store.getConversation(conversationId)?.permissionMode !== mode) this.o.store.updateConversation(conversationId, { permissionMode: mode });
     }
     live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== requestId);
-    if (live.state.phase === 'requires_action') live.state.phase = live.state.pendingPermissions.length ? 'requires_action' : 'running';
+    this.asksSettled(live);
     this.emitState(live);
   }
 
@@ -1863,18 +2137,20 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (current.titleSource === 'user' && this.procAlive(live)) {
         live.proc!.request('rename_session', { title: current.title }, CONTROL_TIMEOUT_MS).catch(() => undefined);
       }
-      // Only a message the user wrote may name an unnamed session (§9.4): never the summary or the fork's resume prompt.
+      // Only a message the user wrote may name an unnamed session (§9.4), or carry origin human (TF 5.4): never the summary or the fork's
+      // resume prompt.
       if (firstText !== undefined) {
-        this.writeUser(live, firstText, { handoffSummary: effective === 'summary', autoTitle: effective !== 'summary' && message !== undefined });
+        const own = effective !== 'summary' && message !== undefined;
+        this.writeUser(live, firstText, { handoffSummary: effective === 'summary', autoTitle: own, human: own });
       }
       this.scheduleSummaries();   // a clean continuation that sends nothing has no turn to schedule them
     } catch (e) {
       live.switching = false;
       live.switchAborted = false;
       if (live.state.phase === 'switching') {
-        // A failure before the source was stopped leaves it running: restore what it was doing.
+        // A failure before the source was stopped leaves it running: restore what it was doing (a card with no turn is no turn, askArrived).
         const alive = this.procAlive(live);
-        live.state.phase = alive && live.state.pendingPermissions.length ? 'requires_action'
+        live.state.phase = alive && live.turnRunning && live.state.pendingPermissions.length ? 'requires_action'
           : alive && live.turnRunning ? 'running'
             : live.state.limit ? 'limited'
               : alive && live.authFailed ? 'error'
@@ -1901,6 +2177,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // A clear would interrupt the turn and then hand the queue an emptied context: the messages were written for what is on screen
     // now, so the owner is asked to land them first rather than have them arrive somewhere they were not meant for.
     if (live && this.isTurnActive(live)) throw new Error(CLEAR_BUSY_MESSAGE);
+    // A clear ends the process, and every background agent, workflow and command with it (TF 5.8): the owner stops them, or waits.
+    if (live && this.hasRunningBackground(live)) throw new Error(CLEAR_BACKGROUND_MESSAGE);
     if (live && (live.state.queuedMessages?.length ?? 0) > 0) throw new Error(CLEAR_QUEUED_MESSAGE);
   }
 
@@ -1997,14 +2275,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
       // What the owner typed after `/clear`. Sent here rather than by the caller so the fresh context cannot be written to by anything
       // else in between, and `autoTitle` is true because these are the owner's own words (§9.4) — unlike the prompt a handoff invents.
-      if (message) this.writeUser(live, message, { autoTitle: true });
+      if (message) this.writeUser(live, message, { autoTitle: true, human: true });
       this.scheduleSummaries();
     } catch (e) {
       live.switching = false;
       live.switchAborted = false;
       if (live.state.phase === 'switching') {
         const alive = this.procAlive(live);
-        live.state.phase = alive && live.state.pendingPermissions.length ? 'requires_action'
+        live.state.phase = alive && live.turnRunning && live.state.pendingPermissions.length ? 'requires_action'
           : alive && live.turnRunning ? 'running'
             : live.state.limit ? 'limited'
               : alive && live.authFailed ? 'error'
@@ -2090,6 +2368,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /**
    * conversations.stopBackgroundTask (§B): chat/live only. Sends the `stop_task` control request (research-agents §1.3); the CLI answers
    * `{}` and later emits a `stopped` task_notification. A terminal/external session is read-only (stop it with /tasks in the terminal).
+   * It is the only way the owner stops one background task (the Agents view's Stop, and its Stop all one by one): an interrupt stops the
+   * turn alone (perTaskStopAffordance, TF 5.8).
    */
   async stopBackgroundTask(conversationId: string, taskId: string): Promise<void> {
     this.conv(conversationId);
@@ -2097,6 +2377,58 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const live = this.lives.get(conversationId);
     if (!live || !this.procAlive(live)) throw new Error('Only a running chat session can stop a background task');
     await live.proc!.request('stop_task', { task_id: taskId }, CONTROL_TIMEOUT_MS);
+  }
+
+  /**
+   * conversations.taskOutput (§B · TF 5.8): the tail of one background shell's output, from the `get_task_output` control request
+   * (CLI 2.1.292+): at most the last 8 KiB, escape codes included, readable after the command ended. The live chat process only, and
+   * never the task's output_file on disk. Answers rather than throws for what a poll should stop on: `not-live` (no live chat process),
+   * `unknown-task` (not a shell this process announced: the CLI reads only `local_bash` tasks, so an agent's or a remote monitor's id is
+   * refused without a round trip, as is the CLI's own "no shell or Monitor task"), `unsupported` (a CLI without the request, remembered
+   * per process) and `unavailable` (a lane that redacts what it persists). A timeout rejects: the next poll may do better. One read per
+   * task is in flight per process; a second call shares it.
+   */
+  async taskOutput(conversationId: string, taskId: string): Promise<TaskOutputResult> {
+    this.conv(conversationId);
+    // A shell's id: `b` + 8 base36 (TF 5.8 task ids).
+    if (typeof taskId !== 'string' || !/^b[0-9a-z]{8}$/.test(taskId)) return { ok: false, reason: 'unknown-task' };
+    const live = this.lives.get(conversationId);
+    if (!live || !this.procAlive(live)) return { ok: false, reason: 'not-live' };
+    const proc = live.proc!;
+    if (this.taskOutputUnsupported.has(proc)) return { ok: false, reason: 'unsupported' };
+    // Only a task this process announced: the CLI answers ANY unknown id of a shell's shape with an empty output (TF 5.8), so a row
+    // left from the previous process after a respawn would read as "printed nothing".
+    const known = materialiseBackground(live.bg, { parentAlive: true }).find((t) => t.id === taskId);
+    if (!known || (known.wireType !== undefined && known.wireType !== 'local_bash')) return { ok: false, reason: 'unknown-task' };
+    let reads = this.taskOutputReads.get(proc);
+    if (!reads) this.taskOutputReads.set(proc, (reads = new Map()));
+    const inFlight = reads.get(taskId);
+    if (inFlight) return inFlight;
+    const read = this.readTaskOutput(proc, taskId).finally(() => reads!.delete(taskId));
+    reads.set(taskId, read);
+    return read;
+  }
+
+  private async readTaskOutput(proc: ClaudeProcess, taskId: string): Promise<TaskOutputResult> {
+    let r: unknown;
+    try {
+      r = await proc.request('get_task_output', { task_id: taskId }, CONTROL_TIMEOUT_MS);
+    } catch (e) {
+      if (e instanceof ControlRequestError && (e.kind === 'exit' || e.kind === 'not_sent')) return { ok: false, reason: 'not-live' };
+      if (!(e instanceof ControlRequestError) || e.kind !== 'error') throw e;
+      const msg = errorMessage(e);
+      if (/unsupported control request subtype/i.test(msg)) {
+        this.taskOutputUnsupported.add(proc);
+        return { ok: false, reason: 'unsupported' };
+      }
+      if (/no shell or monitor task/i.test(msg)) return { ok: false, reason: 'unknown-task' };
+      return { ok: false, reason: 'unavailable' }; // "get_task_output is not available on this connection", or anything else it refuses
+    }
+    // Lenient: SDK 0.3.292 declares { output, total_bytes, truncated }.
+    const o = isObject(r) ? r : {};
+    const output = typeof o.output === 'string' ? o.output : '';
+    const totalBytes = typeof o.total_bytes === 'number' && Number.isFinite(o.total_bytes) ? o.total_bytes : Buffer.byteLength(output);
+    return { ok: true, output, totalBytes, truncated: o.truncated === true, at: this.now() };
   }
 
   /**
@@ -2515,6 +2847,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // During a switch the process being started belongs to the NEW segment: the terminal would pick the wrong session id.
     if (live.switching) throw new Error('This session is switching accounts. Try again when the switch has finished.');
     this.cancelScheduledResume(conversationId);   // the terminal becomes the writer: a later chat resume would collide with it
+    this.cancelRespawn(live);
     await this.waitStarting(live);
     if (live.switching) throw new Error('This session is switching accounts. Try again when the switch has finished.');
     await this.stopProcess(live, true, STOP_WAIT_MS);
@@ -2658,6 +2991,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live = {
       id, state, tx: createTranscriptState({ images: this.o.toolImages }), loaded: false, newSegment: false, stopping: false, switching: false, turnRunning: false, authFailed: false,
       denied: new Set(), pendingItems: new Map(), pendingRemoved: new Set(), turnWaiters: [], bg: createBackgroundState(), queue: [],
+      outstanding: new Set(),
     };
     this.lives.set(id, live);
     this.syncComputerState(live);
@@ -2876,12 +3210,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /**
    * A turn ended: tell the owner, once. `turnNotify` is armed when the prompt goes out and spent here, so a CLI that sends both a
    * `result` and a `session_state_changed: idle` still pings once. It only fires when the session really came to rest: a limit, an
-   * error, a switch, a respawn, a message still queued or an owner-pressed Stop each have their own story, and none of them is
-   * "Claude finished". A turn that ends while the owner is in the app is silent anyway — §5.8b only notifies turns while unfocused.
+   * error, a switch, a message still queued or an owner-pressed Stop each have their own story, and none of them is "Claude finished".
+   * A restart queued for the turn's end is not one of them: the callers ring before it runs, and one deferred behind background work
+   * would otherwise swallow the news for as long as that work runs. A turn that ends while the owner is in the app is silent anyway —
+   * §5.8b only notifies turns while unfocused.
    */
   private maybeNotifyTurnEnd(live: Live): void {
     if (!live.turnNotify || live.turnRunning) return;
-    if (live.switching || live.stopping || live.respawning || live.pendingRespawn) return;
+    if (live.switching || live.stopping || live.respawning) return;
     if (live.queue.length || live.state.phase !== 'idle') return;
     live.turnNotify = false;
     this.notify('turn', live.id, TURN_DONE_BODY);
@@ -3097,8 +3433,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     applyDiskAgentMeta(live.bg, disk);
     const liveTasks = materialiseBackground(live.bg, { parentAlive: parentAliveNow });
     const tasks = mergeBackgroundTasks(liveTasks, disk);
-    // A session that has never had any background task (a plain chat turn; system/init alone bumps the epoch and gets us here) stays
-    // untouched — no session.background and no backgroundTasks on its state/summary. Once any task exists, `total` keeps this truthy.
+    // A session that has never had any background task (a plain chat turn: its process's first system/init reports a change once; or the
+    // empty level signal the CLI sends after a repeated initialize) stays untouched — no session.background and no backgroundTasks on its
+    // state/summary. Once any task exists, `total` keeps this truthy.
     if (tasks.length === 0 && !live.state.backgroundTasks) return;
     const counts = backgroundCounts(tasks);
     const prevRunning = live.state.backgroundTasks?.running;
@@ -3211,7 +3548,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (holder !== undefined && holder !== owner) {
         throw new Error(holder.startsWith('terminal:') ? 'This session is open in a terminal. Close it first.' : 'This session is already open in MuxCode.');
       }
-      const holders = await this.o.index.findLiveHolders(sid);
+      let holders = await this.o.index.findLiveHolders(sid);
+      // MuxCode's own CLI from before a crash, still holding the session for a background shell (TF 5.4 Exit): reaped, then asked once more.
+      const registry = this.o.cliRegistry;
+      if (holders.length > 0 && registry && (await Promise.all(holders.map((h) => registry.reapLeftover(h.pid)))).some(Boolean)) {
+        holders = await this.o.index.findLiveHolders(sid);
+      }
       if (holders.length > 0) throw new Error(`This session is open in another Claude Code process (pid ${holders[0]!.pid})`);
     }
   }
@@ -3334,6 +3676,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.mcpInit = undefined;
     live.memoryProjectDir = undefined;
     live.newSegment = false;
+    live.capabilities = undefined;   // this process says its own in its system/init
+    live.agentToolUses = undefined;
+    live.outstanding.clear();
     // Whether THIS process can enter bypassPermissions live (research §Bypass): true only when it was launched with the gate flag.
     // Derived from the built argv so it holds for every spawn path (send/resume/continueOn). A fresh spawn satisfies any pending respawn.
     live.spawnedWithBypassFlag = plan.args.includes('--allow-dangerously-skip-permissions');
@@ -3347,7 +3692,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // The agent browser rides on this process when the session has a profile, and computer control when the session has it on (their
     // tools are declared in initialize, TF 5.14): one params object for both.
     const serversInit = this.sdkServersInit(live);
-    // §B: a fresh background epoch for each process (the CLI resets its background registry on every spawn; research-agents §1.2).
+    // §B: a fresh background state for each process (the CLI resets its background registry on every spawn; research-agents §1.2). This
+    // is the only reset: system/init starts every turn, not a process (TF 5.8).
     this.cancel(live.bgTimer);
     live.bgTimer = undefined;
     live.bg = createBackgroundState();
@@ -3359,6 +3705,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       binary: binary.path, cwd: plan.cwd, env, args: plan.args,
       onFrame: (frame) => this.onFrame(live, proc, frame),
       onExit: (code, signal) => this.onExit(live, proc, code, signal, env),
+      ...(this.o.cliRegistry ? { registry: this.o.cliRegistry } : {}),
     });
     live.proc = proc;
     if (proc.pid !== undefined) live.state.pid = proc.pid;
@@ -3367,8 +3714,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     try {
       try {
         if (proc.spawnError) throw proc.spawnError;
-        // initialize never carries systemPrompt, so Claude Code's default prompt applies (§0 rule 5, TF 5.6).
-        const init = await proc.request<InitializeResponse>('initialize', serversInit, INIT_TIMEOUT_MS);
+        // initialize never carries systemPrompt, so Claude Code's default prompt applies (§0 rule 5, TF 5.6). perTaskStopAffordance, in
+        // every initialize: an interrupt stops the turn only, never the background agents and workflows — without it the CLI sweeps them
+        // all, even at idle (TF 5.8). rapidFollowupPreempt is never declared (TF 5.4).
+        const init = await proc.request<InitializeResponse>('initialize', { ...serversInit, perTaskStopAffordance: true }, INIT_TIMEOUT_MS);
+        this.warnUnusedManifests(serversInit, init);
         const commands = commandsFromList(init?.commands);   // this cwd's list: project commands and skills included (TF 5.6)
         if (commands) live.commands = commands;
         try {
@@ -3737,9 +4087,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }, () => undefined);
   }
 
-  /** §5.8: holds a message for the end of the running turn ("interrupt and send" ones lead, in the order they came). Emits. */
-  private enqueue(live: Live, text: string, interrupt: boolean): void {
-    const message: QueuedMessage = { id: randomUUID(), text, ts: this.now() };
+  /**
+   * §5.8: holds a message for the end of the running turn ("interrupt and send" ones lead, in the order they came; only an older CLI's send
+   * now queues one, see send). `generated`: MuxCode wrote it, so it goes out without origin human (TF 5.4). Emits.
+   */
+  private enqueue(live: Live, text: string, interrupt: boolean, generated = false): void {
+    const message: QueuedEntry = { id: randomUUID(), text, ts: this.now(), ...(generated ? { generated: true } : {}) };
     if (interrupt) {
       message.interrupt = true;
       const at = live.queue.findIndex((m) => !m.interrupt);
@@ -3753,7 +4106,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   private syncQueueState(live: Live): void {
-    if (live.queue.length) live.state.queuedMessages = live.queue.map((m) => ({ ...m }));
+    if (live.queue.length) live.state.queuedMessages = live.queue.map(({ generated: _generated, ...m }) => ({ ...m }));
     else {
       delete live.state.queuedMessages;
       live.queueHeld = false;
@@ -3763,12 +4116,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /**
    * §5.8: sends what the queue holds once no turn runs — an "interrupt and send" message alone (it answers the interruption), otherwise
    * everything queued at once (the CLI merges queued prompts into one turn, TF 5.4). Nothing goes out without a process, during a turn, a
-   * start, a stop, a switch or a respawn, nor — unless `force` (the user's own send) — while limited, in error, signed out or held by an
-   * interrupt (`queueHeld`): the next turn end, respawn or send retries. Each message keeps its queue id as the frame uuid (the transcript
-   * item id).
+   * start, a stop, a switch or a respawn in flight, nor — unless `force` (the user's own send) — while limited, in error, signed out or
+   * held by an interrupt (`queueHeld`): the next turn end, respawn or send retries. A respawn that is only queued does not hold it: one
+   * deferred behind background work could wait for hours, and the running process takes the messages meanwhile. Each message keeps its
+   * queue id as the frame uuid (the transcript item id) and, but for a prompt MuxCode wrote, origin human (TF 5.4).
    */
   private flushQueue(live: Live, o: { force?: boolean } = {}): void {
-    if (!live.queue.length || this.disposed || live.stopping || live.switching || live.respawning || live.pendingRespawn) return;
+    if (!live.queue.length || this.disposed || live.stopping || live.switching || live.respawning) return;
     if (!this.procAlive(live) || this.isTurnActive(live) || live.state.phase === 'starting') return;
     if (!o.force && (live.state.phase === 'limited' || live.state.phase === 'error' || live.authFailed || live.queueHeld)) return;
     const batch = live.queue[0]!.interrupt ? live.queue.slice(0, 1) : live.queue.slice();
@@ -3776,7 +4130,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.queue.splice(live.queue.indexOf(m), 1);
       this.syncQueueState(live);
       try {
-        this.writeUser(live, m.text, { uuid: m.id });   // emits the state (queue included)
+        this.writeUser(live, m.text, { uuid: m.id, human: m.generated !== true });   // emits the state (queue included)
       } catch (e) {
         live.queue.unshift(m);
         this.syncQueueState(live);
@@ -3787,14 +4141,25 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
   }
 
-  private writeUser(live: Live, text: string, o: { handoffSummary?: boolean; autoTitle?: boolean; uuid?: string } = {}): void {
+  /**
+   * Writes one prompt. `human`: the owner's own words (typed on the desktop, a phone or the Inbox, a queued message, /clear's rest of the
+   * line), stamped origin `{kind:'human'}` — the CLI treats a frame without one as unattributed and fails it closed at its isHuman() gates,
+   * and counts only human ones in `queued_turn_count` (TF 5.4); a prompt MuxCode wrote (the continuation prompt, a handoff summary, a
+   * scheduled resume) never is. `priority: 'now'` is send now (§5.8): a person's message the CLI delivers into the running turn.
+   */
+  private writeUser(live: Live, text: string, o: { handoffSummary?: boolean; autoTitle?: boolean; uuid?: string; human?: boolean; priority?: 'now' | 'later' } = {}): void {
     const proc = live.proc;
     const uuid = o.uuid ?? randomUUID();
-    // A uuid makes the frame idempotent in the reducer (§3). Priority "later" (TF 5.4): the CLI never folds it into a turn already running
-    // (the default "next" does, at the next tool result); with no turn running it starts one at once. So a race with MuxCode's own turn
-    // tracking can't turn a message into a mid-turn interruption either (§5.8 message queue).
-    const frame = { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '', uuid, priority: 'later' };
+    // A uuid makes the frame idempotent in the reducer (§3), and the result that ran it names it (user_message_uuids, TF 5.4). Priority
+    // "later" (TF 5.4): the CLI never folds it into a turn already running (the default "next" does, at the next tool result); with no turn
+    // running it starts one at once. So a race with MuxCode's own turn tracking can't turn a message into a mid-turn interruption either
+    // (§5.8 message queue).
+    const frame = {
+      type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '', uuid, priority: o.priority ?? 'later',
+      ...(o.human ? { origin: { kind: 'human' } } : {}),
+    };
     if (!proc || !proc.trySend(frame)) throw new Error('Claude Code is not accepting input (the process has exited)');
+    live.outstanding.add(uuid);
     let changed = applyFrame(live.tx, frame, { segmentIndex: live.segment?.index ?? 0, now: this.now() });
     if (o.handoffSummary) {
       changed = changed.map((it) => {
@@ -3876,8 +4241,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.unmarkActive(live);
     live.turnRunning = false;
     live.awaitingStart = false;
+    live.outstanding.clear();
     this.finishOpenItems(live);
     live.state.pendingPermissions = [];
+    live.keptAsks?.clear();
+    this.cancel(live.respawnTimer);
+    live.respawnTimer = undefined;
     delete live.state.pid;
     // A queued bypass respawn is moot now the process is gone (the next send spawns fresh with the persisted mode): drop it and its
     // pending chip so the UI doesn't keep showing "Bypass starts when the current task finishes" on a dead/errored session. (onExit
@@ -3952,7 +4321,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.startupFailure = failure;
       return;
     }
+    // A turn MuxCode did not start: the CLI's own, for a background task that finished (TF 5.4). It runs until its result.
+    if (!live.turnRunning && startsTurn(frame)) this.beginCliTurn(live);
     switch (frame.type) {
+      case 'command_lifecycle':
+        // TF 5.4: a prompt the CLI dropped from its queue gets no result naming it, so the turn binding stops waiting for it.
+        if (typeof frame.command_uuid === 'string' && ['cancelled', 'discarded', 'refused'].includes(frame.state)) live.outstanding.delete(frame.command_uuid);
+        break;
       case 'control_request':
         this.onControlRequest(live, proc, frame);
         return;
@@ -3981,9 +4356,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
           (live.deniedCalls ??= []).push(frame.tool_use_id);
           if (live.deniedCalls.length > DENIED_KEPT) live.deniedCalls.splice(0, live.deniedCalls.length - DENIED_KEPT);
         }
-        // §B: task_started/updated/progress/notification/background_tasks_changed and init feed the background reducer. applyBackgroundFrame
-        // ignores every other subtype; a task_notification flushes the throttle at once so a completion is not held back up to 250 ms.
-        if (applyBackgroundFrame(live.bg, frame, this.now())) this.scheduleBackgroundEmit(live, frame.subtype === 'task_notification');
+        // §B: task_started/updated/progress/notification, background_tasks_changed and init feed the background reducer. applyBackgroundFrame
+        // ignores every other subtype. The CLI sends a system/init at the start of EVERY turn (TF 5.8), so it ends nothing (a still-running
+        // task stays running across turns); only a fresh state's first one reports a change, so a respawned process's list replaces the
+        // previous one's. A task_notification flushes the throttle at once so a completion is not held back up to 250 ms.
+        if (applyBackgroundFrame(live.bg, frame, this.now())) {
+          this.scheduleBackgroundEmit(live, frame.subtype === 'task_notification');
+          this.respawnAfterBackground(live);
+        }
         break;
       case 'user':
         // §B: a Workflow launch's tool result is the only live source of its runId/transcriptDir/scriptPath, and an Agent launch's of its
@@ -4001,6 +4381,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
           const tokens = contextTokensFromUsage(frame.message.usage);
           if (tokens !== undefined && tokens !== live.state.contextTokens) live.state.contextTokens = tokens;
         }
+        // §B: an Agent call's `effort` input (2.1.292) is the only live source of the effort its sub-agent was asked to run at.
+        if (applyBackgroundFrame(live.bg, frame, this.now())) this.scheduleBackgroundEmit(live, false);
+        this.noteAgentToolUses(live, frame);
         break;
       default:
         break;
@@ -4030,6 +4413,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (req.subtype === 'mcp_message' && req.server_name === BROWSER_MCP_SERVER && live.browserMcp && live.proc === proc) {
       // The agent browser's MCP traffic (TF 5.14): answered by the process's McpServerSession, a notification with `{}`.
       const server = live.browserMcp;
+      this.warnLiveHandshake(server, BROWSER_MCP_SERVER, req.message);
       server.handle(req.message).then(
         (mcpResponse) => { if (!proc.exited) proc.respond(requestId, { mcp_response: mcpResponse }); },
         (e) => { if (!proc.exited) proc.respondError(requestId, errorMessage(e)); },
@@ -4040,6 +4424,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       // Computer control's MCP traffic (§5.21), the same way. A tools/call may wait minutes for the owner; the CLI cancels it with
       // notifications/cancelled, which the session turns into the call's abort signal.
       const server = live.computerMcp;
+      this.warnLiveHandshake(server, COMPUTER_MCP_SERVER, req.message);
       server.handle(req.message).then(
         (mcpResponse) => { if (!proc.exited) proc.respond(requestId, { mcp_response: mcpResponse }); },
         (e) => { if (!proc.exited) proc.respondError(requestId, errorMessage(e)); },
@@ -4089,8 +4474,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       } catch {
         browserSite = undefined;   // not a web page: the tool refuses it itself
       }
-      // An upload always asks, naming the files: approving a site never covers sending local files to it.
-      if (browserTool !== 'upload_file' && (!browserSite || live.browserSites?.has(browserSite))) {
+      // An upload always asks, naming the files: approving a site never covers sending local files to it. Nor does it cover a call the CLI
+      // marked suppress_always_allow_rule (TF 5.5): the site approval is the lasting answer the CLI refuses for it.
+      const siteApproved = !!browserSite && live.browserSites?.has(browserSite) === true && req.suppress_always_allow_rule !== true;
+      if (browserTool !== 'upload_file' && (!browserSite || siteApproved)) {
         // The site checked now is checked again when the call runs (the current tab can move in between).
         if (toolUseId) (live.browserCallSites ??= new Map()).set(toolUseId, browserSite);
         proc.respond(requestId, { behavior: 'allow', toolUseID: toolUseId, updatedInput: isObject(req.input) ? req.input : {} });
@@ -4106,6 +4493,15 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (typeof req.blocked_path === 'string') p.blockedPath = req.blocked_path;
     if (Array.isArray(req.permission_suggestions)) p.suggestions = req.permission_suggestions;
     if (req.requires_user_interaction === true) p.requiresUserInteraction = true;
+    // TF 5.5 flags. default_to_no: the clients draw Deny first and take one-key approval away. suppress_always_allow_rule: no lasting
+    // rule. The CLI emits permission_suggestions unfiltered whatever the flag says, and its own strip of an answer drops only whole-tool
+    // allow rules, so the suggestions are not kept (every client, an older phone included, then offers no Always allow) and
+    // respondPermission refuses updatedPermissions for it.
+    if (req.default_to_no === true) p.defaultToNo = true;
+    if (req.suppress_always_allow_rule === true) {
+      p.suppressAlwaysAllowRule = true;
+      delete p.suggestions;
+    }
     // TF 5.5 can_use_tool: when the request arrived, for Mission Control's "waiting 6m" and oldest-first order (DESIGN §6.8 Inbox). A
     // re-sent request with the same id keeps its first stamp, so re-asking never makes it look newer than it is.
     p.createdAt = live.state.pendingPermissions.find((x) => x.requestId === requestId)?.createdAt ?? this.now();
@@ -4131,12 +4527,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         p.blockedPath = paths.join(', ');
       } else {
         p.description = `Allow Claude to ${browserActionLabel(browserTool)} ${where}?`;
-        if (browserSite) p.suggestions = [{ type: BROWSER_SITE_SUGGESTION, site: browserSite, destination: 'session' }];
+        // Withheld when the CLI suppresses lasting answers (TF 5.5): approving the site would be one.
+        if (browserSite && !p.suppressAlwaysAllowRule) p.suggestions = [{ type: BROWSER_SITE_SUGGESTION, site: browserSite, destination: 'session' }];
       }
     }
     const wasWaiting = live.state.pendingPermissions.length > 0;
     live.state.pendingPermissions = [...live.state.pendingPermissions.filter((x) => x.requestId !== requestId), p];
-    if (!live.switching && live.state.phase !== 'limited' && live.state.phase !== 'error') live.state.phase = 'requires_action';
+    this.askArrived(live, requestId, typeof req.agent_id === 'string' && req.agent_id !== '');
     this.flushItems(live);
     this.emitState(live);
     // Only the first card of a run (§5.8b): the CLI can ask for three tools in one breath, and three chimes is three interruptions
@@ -4149,7 +4546,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const before = live.state.pendingPermissions.length;
     live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== frame.request_id);
     if (live.state.pendingPermissions.length === before) return;
-    if (live.state.phase === 'requires_action' && live.state.pendingPermissions.length === 0) live.state.phase = 'running';
+    this.asksSettled(live);
     this.emitState(live);
   }
 
@@ -4201,7 +4598,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.notice('warn', `Claude Code started session ${sid} instead of ${seg.claudeSessionId}`, live.id);
     }
     if (typeof frame.model === 'string' && frame.model) live.state.model = frame.model;
-    if (isPermissionMode(frame.permissionMode)) {
+    // TF 5.3: the process's capabilities; SEND_NOW_CAPABILITY decides how ⌘↵ and Send now reach Claude (§5.8 message queue).
+    if (Array.isArray(frame.capabilities)) live.capabilities = frame.capabilities.filter((c: unknown): c is string => typeof c === 'string');
+    // Bypass that Settings switched off is never taken back from an init (every turn has one, TF 5.8): a process still in it — its live
+    // switch failed, and the restart without the flag waits (leaveBypassLive) — keeps the stored mode, which computer control follows.
+    const bypassRefused = frame.permissionMode === 'bypassPermissions' && this.o.settings().allowBypassPermissions !== true;
+    if (isPermissionMode(frame.permissionMode) && !bypassRefused) {
       live.state.permissionMode = frame.permissionMode;
       // The CLI can decline the mode this process was LAUNCHED with and start in a fallback — a managed policy
       // (permissions.disableBypassPermissionsMode / disableAutoMode) or the one-time bypass-consent gate (research §Managed / §Bypass).
@@ -4243,6 +4645,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.emitState(live, { summaries: false });
   }
 
+  /**
+   * `session_state_changed` (TF 5.3) comes only from a CLI whose env opts in, which MuxCode's never does (buildChildEnv): with it, the CLI
+   * would report `running` for as long as background work runs (TF 5.8), and ↵ would queue behind it. Kept for a CLI that sends it anyway.
+   */
   private onSessionState(live: Live, state: unknown): void {
     if (state === 'running' || state === 'requires_action') live.awaitingStart = false;
     // The previous turn's trailing idle, arriving after MuxCode already wrote the next prompt (awaitingStart): the new turn is not over.
@@ -4250,18 +4656,18 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (state === 'running' || state === 'requires_action') live.turnRunning = true;
     else if (state === 'idle') {
       live.turnRunning = false;
+      live.outstanding.clear();   // the CLI says its queue is empty: nothing MuxCode wrote is still to run
       this.resolveWaiters(live);
     }
     if (live.switching) return;
     const phase = live.state.phase;
     const blocked = phase === 'limited' || phase === 'error';
     if (state === 'running') {
-      if (!blocked) live.state.phase = live.state.pendingPermissions.length ? 'requires_action' : 'running';
+      if (!blocked) live.state.phase = live.state.pendingPermissions.some((p) => !live.keptAsks?.has(p.requestId)) ? 'requires_action' : 'running';
     } else if (state === 'requires_action') {
       if (!blocked) live.state.phase = 'requires_action';
     } else if (state === 'idle') {
-      this.cancelComputerAsks(live);
-      live.state.pendingPermissions = [];
+      this.clearTurnAsks(live);
       if (phase === 'running' || phase === 'requires_action' || phase === 'starting') live.state.phase = 'idle';
       this.o.computer?.turnEnded(live.id);   // the lock goes at the turn's end; the grants stay for the session
     } else {
@@ -4269,14 +4675,45 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     if (live.state.phase !== phase || state === 'idle') this.emitState(live);
     if (state === 'idle') {
-      this.maybeRunPendingRespawn(live);   // a deferred bypass respawn runs at the idle boundary
-      this.flushQueue(live);
       this.maybeNotifyTurnEnd(live);
+      this.maybeRunPendingRespawn(live);   // a deferred respawn runs at the idle boundary
+      this.flushQueue(live);
     }
   }
 
+  /**
+   * A turn the CLI started by itself while MuxCode knew of none (TF 5.4): a background task's wake turn, or a main-thread ask with no turn
+   * known. It shows as running until its result; nothing of the owner's is in it, so its end rings nothing.
+   */
+  private beginCliTurn(live: Live): void {
+    if (live.turnRunning || live.stopping || live.switching || !this.procAlive(live) || live.state.phase === 'starting') return;
+    live.turnRunning = true;
+    if (live.state.phase === 'idle' || live.state.phase === 'closed') live.state.phase = 'running';
+    this.emitState(live);
+  }
+
+  /**
+   * Whether a `result` ends MuxCode's turn (§5.8 turn binding, TF 5.4). It names the prompts it ran (`user_message_uuids`): each leaves
+   * `live.outstanding`, and the turn ends once none is left. A send now's preempted turn ends first (aborted_tools or aborted_streaming,
+   * `queued_turn_count` ≥ 1) naming only the earlier prompt, so the session stays running for the new one. A turn the CLI started by itself
+   * (a background task's wake turn: no uuids, `origin` task-notification) ends only a turn MuxCode did not start. A result without the list
+   * (an older CLI, a zeroed delivery failure) ends the turn, as before.
+   */
+  private resultEndsTurn(live: Live, frame: Record<string, any>): boolean {
+    const uuids = Array.isArray(frame.user_message_uuids) ? frame.user_message_uuids.filter((u: unknown): u is string => typeof u === 'string') : undefined;
+    const origin = isObject(frame.origin) && typeof frame.origin.kind === 'string' ? frame.origin.kind : undefined;
+    if (uuids) {
+      for (const u of uuids) live.outstanding.delete(u);
+      return live.outstanding.size === 0;
+    }
+    if (origin !== undefined && origin !== 'human') return live.outstanding.size === 0;
+    live.outstanding.clear();
+    return true;
+  }
+
   private onResult(live: Live, frame: Record<string, any>): void {
-    live.awaitingStart = false;   // the CLI ran what was written: the idle that follows is this turn's own
+    const ends = this.resultEndsTurn(live, frame);
+    if (ends) live.awaitingStart = false;   // the CLI ran what was written: the idle that follows is this turn's own
     const accountId = live.segment?.accountId ?? live.state.accountId;
     const now = this.now();
     if (typeof frame.total_cost_usd === 'number' && Number.isFinite(frame.total_cost_usd)) live.state.costUsd = frame.total_cost_usd;
@@ -4305,21 +4742,27 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.lastErrorUuid = undefined;
     if (r.block) this.onLimit(live, r.block, errorUuid ?? (typeof frame.uuid === 'string' ? frame.uuid : undefined));
     else if (!live.authFailed && live.state.phase !== 'limited' && frame.is_error !== true) live.state.lastError = undefined;
-    // No session_state_changed from older CLIs: a result also ends the turn.
+    this.resolveWaiters(live);   // a stop waiting on the interrupted turn has its answer either way
+    if (!ends) {
+      // An earlier prompt's turn ended and MuxCode's newest is still to run (a send now preempted it), or a wake turn ended in front of a
+      // prompt of MuxCode's: the session stays running, and nothing is sent, rung or restarted yet.
+      this.flushItems(live);
+      this.emitState(live);
+      return;
+    }
+    // No session_state_changed (MuxCode's env never opts in, TF 5.3): a result ends the turn.
     live.turnRunning = false;
     if (live.state.phase === 'running' || live.state.phase === 'requires_action') {
       live.state.phase = 'idle';
-      this.cancelComputerAsks(live);
-      live.state.pendingPermissions = [];
+      this.clearTurnAsks(live);
     }
     this.o.computer?.turnEnded(live.id);
-    this.resolveWaiters(live);
     this.flushItems(live);
     this.emitState(live);
-    this.maybeRunPendingRespawn(live);   // a bypass switch deferred mid-turn respawns now that the turn ended (never mid-turn)
+    this.maybeNotifyTurnEnd(live);
+    this.maybeRunPendingRespawn(live);   // a respawn deferred mid-turn runs now that the turn ended (never mid-turn, never over background work)
     this.refreshContextWindow(live);
     this.flushQueue(live);               // §5.8: messages queued during the turn go out now (after a respawn instead, when one started)
-    this.maybeNotifyTurnEnd(live);
     void this.afterTurn(live);
   }
 
@@ -4338,8 +4781,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!live.switching) live.state.phase = 'limited';   // continueOn owns the phase (its failure path restores 'limited')
     live.state.limit = block;
     delete live.state.warning;
-    this.cancelComputerAsks(live);
-    live.state.pendingPermissions = [];
+    this.clearTurnAsks(live);   // the turn's cards go; a background agent's stays, the CLI still waits on it (§5.8 phases)
     if (seg) live.segment = this.o.store.endSegment(live.id, seg.id, endReasonForBlock(block));
     this.o.usage.ingestBlock(block);
     this.emitState(live);
@@ -4362,8 +4804,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const alias = this.o.accounts().find((a) => a.id === accountId)?.alias ?? 'This account';
     if (!live.switching) live.state.phase = 'error';
     live.state.lastError = `${alias} needs to sign in again`;
-    this.cancelComputerAsks(live);
-    live.state.pendingPermissions = [];
+    this.clearTurnAsks(live);   // as onLimit: a background agent's card stays while the CLI waits on it
     if (live.segment) live.segment = this.o.store.endSegment(live.id, live.segment.id, 'auth');
     this.notice('warn', `${alias} needs to sign in again. Reconnect it in Accounts, or continue this session with another account.`, live.id);
     live.turnNotify = false;
@@ -4468,7 +4909,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     delete live.state.limit;
     if (live.state.phase === 'limited') live.state.phase = this.procAlive(live) ? 'idle' : 'closed';
     this.emitState(live);
-    this.send(live.id, CONTINUE_PROMPT).catch((e) => this.notice('error', `Couldn't resume the session: ${errorMessage(e)}`, live.id));
+    // MuxCode's own words, not the owner's: no origin human (TF 5.4).
+    this.send(live.id, CONTINUE_PROMPT, {}, { generated: true }).catch((e) => this.notice('error', `Couldn't resume the session: ${errorMessage(e)}`, live.id));
   }
 
   private async switchPreview(conversationId: string, toAccountId: string): Promise<{

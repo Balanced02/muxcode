@@ -41,7 +41,8 @@ export function SessionBar({ item, modelText, onInterrupt, onStop, onContinue, o
   onArchive(): void;
 }) {
   const phase = item.live?.phase;
-  const canInterrupt = phase === 'starting' || phase === 'running' || phase === 'requires_action';
+  // A turn only: main's interrupt does nothing while the process is still starting (§5.8), like the palette's and the menu's Interrupt.
+  const canInterrupt = phase === 'running' || phase === 'requires_action';
   const canStop = !!item.live && phase !== 'closed';
   const waiting = item.kind === 'permission' || item.kind === 'plan' || item.kind === 'question';
   return (

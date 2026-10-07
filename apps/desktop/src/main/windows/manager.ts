@@ -241,6 +241,11 @@ export interface WindowManager {
    * the menu greys Move Back to Main Window, and moveBack does nothing — nothing of it goes back (DESIGN §6.20 "Gone").
    */
   menuSessionGone(focusedOwner: string | null): boolean;
+  /**
+   * The focused window's on-screen session (the main window's when none has the focus) has a turn running (setInterruptible): Session ›
+   * Interrupt is enabled. With nothing running it is greyed — there is nothing for it to stop (§5.8, TF 5.8).
+   */
+  menuInterruptible(focusedOwner: string | null): boolean;
   /** A native menu action, routed by menuRoute from the focused window (`focusedOwner`); held for a page that has not loaded. */
   runMenuAction(action: MenuAction, focusedOwner: string | null): void;
   /**
@@ -283,6 +288,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const mainReloads: number[] = [];
   /** Windows whose close button shows the edited dot (setEdited), by owner. */
   const edited = new Set<string>();
+  /** Windows whose on-screen session has a turn running (setInterruptible), by owner: Session › Interrupt is enabled for them. */
+  const interruptible = new Set<string>();
   /** What each windows.dock waiting on a session window will hear: it went ({}), or its page refused ({ refused: true }). By owner. */
   const dockAnswers = new Map<string, ((answer: { refused?: true }) => void)[]>();
   const answerDocks = (owner: string, answer: { refused?: true }): void => {
@@ -307,6 +314,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
    * dot it left would stay on a window with nothing unsaved: it is cleared here, for either kind of window.
    */
   const pageLeft = (win: ManagedWindow, reason: PageGoneReason): void => {
+    if (interruptible.delete(win.owner)) deps.menuChanged?.();   // the page that comes next says again when its session runs
     if (!edited.delete(win.owner) || reason === 'destroyed' || !alive(win)) return;
     win.setDocumentEdited(false);
   };
@@ -784,6 +792,12 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       if (on) edited.add(owner);
       else edited.delete(owner);
     },
+    setInterruptible(owner, on) {
+      if (!windowOf(owner) || interruptible.has(owner) === on) return;
+      if (on) interruptible.add(owner);
+      else interruptible.delete(owner);
+      deps.menuChanged?.();
+    },
     hostOwner: (conversationId) => registry.hostOwner(conversationId),
   };
 
@@ -829,6 +843,10 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     menuSessionGone(focusedOwner) {
       const role = roleOfFocused(focusedOwner)?.role;
       return role?.kind === 'session' && gone.has(role.conversationId);
+    },
+    menuInterruptible(focusedOwner) {
+      const win = roleOfFocused(focusedOwner)?.win ?? (alive(mainWin) ? mainWin : undefined);
+      return !!win && interruptible.has(win.owner);
     },
     moveBack,
     runMenuAction(action, focusedOwner) {

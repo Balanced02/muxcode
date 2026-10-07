@@ -19,6 +19,7 @@ import type {
 import type { AgentActivity } from './transcript/agentActivity';
 import type { AttachmentUpload } from './attachments';
 import type { BackgroundTask } from './transcript/background';
+import type { TaskOutputResult } from './agents/taskOutput';
 import type { AppRef, ComputerApp, ComputerAuditEntry, ComputerRule, ComputerRuleInput, ComputerState, ComputerTestCapture } from './computer';
 import type { AdoptedTerminal, PopOutOptions, SessionCarry, WindowsList } from './sessionWindows';
 
@@ -41,8 +42,10 @@ export interface CreateConversationOptions {
 export interface ContinueOnOptions { mode: HandoffMode; message?: string; acknowledgeCrossOrg?: boolean; package?: HandoffPackage }
 
 /**
- * conversations.send options (ARCHITECTURE §5.8 message queue). While a turn runs a message is queued until the turn ends; `interrupt`
- * interrupts that turn instead and sends the message as soon as it has stopped (before anything else queued).
+ * conversations.send options (ARCHITECTURE §5.8 message queue). While a turn runs a message is queued until the turn ends. `interrupt` is
+ * send now (⌘↵, the queue row's Send now, the phone's send-now): a CLI that has it (2.1.292, TF 5.4) takes the message into the running
+ * turn at once, moving what runs to the background; an older one has the turn interrupted and the message sent first, before anything else
+ * queued. Neither stops background agents (perTaskStopAffordance, TF 5.8). A slash command is never sent now: it queues.
  */
 export interface SendOptions { interrupt?: boolean }
 
@@ -141,9 +144,9 @@ export interface MuxApi {
     clearContext(id: string, opts?: { message?: string }): Promise<void>;   // /clear: a fresh Claude context in the SAME session on the SAME account (§5.8d). Stops the process, spawns a new session id with no --resume, appends a `cleared` segment and sends NO first message — the session lands idle with an empty context — unless `opts.message` is given (what the owner typed after `/clear`), which is sent as the first message of the fresh one. Nothing is deleted: the previous segment and its transcript stay
     previewRemove(id: string): Promise<RemoveConversationPreview>;       // what a full removal would destroy (transcripts, the app-created worktree) and what it would leave behind
     remove(id: string, opts?: RemoveConversationOptions): Promise<RemoveConversationResult>;  // no opts: app record only (transcripts/worktrees stay). opts: also the worktree, then the session's files, then the record. The result says what was really deleted and what was left behind
-    send(id: string, text: string, opts?: SendOptions): Promise<void>;  // queued while a turn runs (LiveSessionState.queuedMessages); opts.interrupt interrupts it and sends first
+    send(id: string, text: string, opts?: SendOptions): Promise<void>;  // queued while a turn runs (LiveSessionState.queuedMessages); opts.interrupt sends now (SendOptions)
     dequeue(id: string, messageId?: string): Promise<string[]>;        // takes one queued message (all when omitted) back out; returns the texts, oldest first
-    interrupt(id: string, opts?: InterruptOptions): Promise<void>;   // opts.holdQueue: the interrupted turn's end sends nothing queued (§5.8)
+    interrupt(id: string, opts?: InterruptOptions): Promise<void>;   // the running turn only (background agents keep running, TF 5.8); nothing when no turn runs. opts.holdQueue: the interrupted turn's end sends nothing queued (§5.8)
     stop(id: string): Promise<void>;
     setModel(id: string, model: string): Promise<void>;
     listModels(id: string): Promise<AccountModel[]>;                    // list_models control request on the live process (falls back to the account's cached models)
@@ -168,6 +171,7 @@ export interface MuxApi {
     tasks(id: string): Promise<TaskItem[]>;
     backgroundTasks(id: string): Promise<BackgroundTask[]>;             // sub-agents/workflows/background tasks (live frames + on-disk journals)
     stopBackgroundTask(id: string, taskId: string): Promise<void>;      // chat/live only; sends the stop_task control request
+    taskOutput(id: string, taskId: string): Promise<TaskOutputResult>; // the tail (≤ 8 KiB) of one background shell's output: get_task_output on the live chat process (CLI 2.1.292+), never the output_file (§5.8)
     agentTranscript(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]>;   // read-only drawer, capped
     watchAgents(id: string): Promise<AgentActivity[]>;                 // ref-counted: follow the session's sub-agent transcripts and emit session.agentActivity while watched; resolves with the seed
     unwatchAgents(id: string): Promise<void>;                          // drops one watch; the last one stops the file watch, so a closed view costs nothing
@@ -281,6 +285,7 @@ export interface MuxApi {
     stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the window that holds the session only: its carry, for whichever window holds it next
     takeCarry(conversationId: string): Promise<SessionCarry | null>;                 // the window that holds the session only; read once
     setEdited(edited: boolean): Promise<void>;                                       // the calling window's close button shows unsaved edits
+    setInterruptible(on: boolean): Promise<void>;                                    // the session on the calling window's screen has a turn running: Session › Interrupt is enabled there
     keepOpen(): Promise<void>;                                                       // Cancel in the calling window's unsaved-edits question: a Move back that asked to close it is called off
   };
 
@@ -495,6 +500,7 @@ export const IPC_CHANNELS = [
   'conversations:tasks',
   'conversations:backgroundTasks',
   'conversations:stopBackgroundTask',
+  'conversations:taskOutput',
   'conversations:agentTranscript',
   'conversations:watchAgents',
   'conversations:unwatchAgents',
@@ -582,6 +588,7 @@ export const IPC_CHANNELS = [
   'windows:stash',
   'windows:takeCarry',
   'windows:setEdited',
+  'windows:setInterruptible',
   'windows:keepOpen',
 
   'remote:getState',

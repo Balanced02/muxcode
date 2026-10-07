@@ -1,9 +1,11 @@
 // Mock: background work (sub-agents, workflows, background tasks) for the Agents tab / header pill / mission indicators.
 // Placeholder data only (no real labels/paths/UUIDs). One target session (the main conversation) carries running sub-agents (one in
-// a worktree, one from the terminal that has gone quiet, a researcher on the web), finished, stopped, ended and failed ones, a shell and a monitor (List
-// only), a running workflow with three phases and eleven slots (a retry, a failure, one known only from the CLI's prose), and a
-// finished terminal workflow for the scope picker; a timer advances progress and emits `session.background`, and
-// `stopBackgroundTask` settles a task. `watchAgents` plays live per-agent activity for those same agents (agentActivityMock.ts).
+// a worktree, one from the terminal that has gone quiet, a researcher on the web, one asked to run at high effort), finished, stopped,
+// ended and failed ones (the failed one started by another agent), a dev server one agent started, a monitor and a preview server stopped
+// at its background time limit (List only; the shells are `local_bash` with `b…` ids, so their rows open an Output block), a running
+// workflow with three phases and eleven slots (a retry, a failure, one known only from the CLI's prose), and a finished terminal
+// workflow for the scope picker; a timer advances progress and emits `session.background`, `stopBackgroundTask` settles a task, and
+// `taskOutput` reads a growing placeholder tail. `watchAgents` plays live per-agent activity for those same agents (agentActivityMock.ts).
 // `?agents=crowd` adds a 30-agent workflow (3 phases × 10), a static snapshot for the Agents views' stress case.
 // Browser-only: no node/electron imports.
 
@@ -14,7 +16,7 @@ import { createAgentActivityMock, type MockActivityAgent } from './agentActivity
 import type { MockContext } from './context';
 import { MIN, MOCK_MAIN_CONVERSATION_ID } from './data';
 
-type BgMethods = Pick<MuxApi['conversations'], 'backgroundTasks' | 'stopBackgroundTask' | 'agentTranscript' | 'watchAgents' | 'unwatchAgents'>;
+type BgMethods = Pick<MuxApi['conversations'], 'backgroundTasks' | 'stopBackgroundTask' | 'taskOutput' | 'agentTranscript' | 'watchAgents' | 'unwatchAgents'>;
 
 export interface BackgroundMock {
   conversations: BgMethods;
@@ -23,6 +25,15 @@ export interface BackgroundMock {
 
 /** How often the mock advances progress. */
 const TICK_MS = 2_500;
+/** The dev server whose output tail grows (taskOutput). */
+const DEV_SERVER_ID = 'bdevsrv01';
+/** Placeholder output the mock's shells print, a line per read; the dev server's keeps growing, ANSI colours and all. */
+const DEV_SERVER_LINES = [
+  '> harbor@0.0.0 dev', '> vite', '', '  \x1b[32m\x1b[1mVITE\x1b[22m v5.4.2\x1b[39m  ready in \x1b[1m312\x1b[22m ms', '',
+  '  \x1b[32m➜\x1b[39m  \x1b[1mLocal\x1b[22m:   \x1b[36mhttp://localhost:5173/\x1b[39m',
+];
+const DEPLOY_LINES = ['Waiting for the build…', 'Build 1182 queued', 'Build 1182 running'];
+const PREVIEW_LINES = ['Serving dist/ on http://localhost:4173', '', '[killed]'];
 const TOKEN_STEP = 1_200;
 /** The verify workflow runs at most this many agents at once; each finishes after RUN_TICKS ticks and the next queued one starts. */
 const MAX_RUNNING = 3;
@@ -63,7 +74,7 @@ export function createBackgroundMock(ctx: MockContext): BackgroundMock {
     },
     {
       id: 'agent-migration-tests', kind: 'agent', status: 'running', background: true, source: 'live',
-      title: 'Write migration tests', agentType: 'general-purpose', model: 'opus', toolUseId: 'toolu_agent_2',
+      title: 'Write migration tests', agentType: 'general-purpose', model: 'opus', effort: 'high', toolUseId: 'toolu_agent_2',
       spawnDepth: 1, startedAt: now0 - 30_000, lastActivity: 'Running npm test -- sync',
       usage: { tokens: 12_600, toolUses: 18 },
     },
@@ -116,16 +127,23 @@ export function createBackgroundMock(ctx: MockContext): BackgroundMock {
     {
       id: 'agent-failed-lint', kind: 'agent', status: 'failed', background: true, source: 'live',
       title: 'Lint the pontoon form', agentType: 'general-purpose', model: 'haiku', toolUseId: 'toolu_agent_5',
-      spawnDepth: 1, startedAt: now0 - 5 * MIN, endedAt: now0 - 4 * MIN, error: 'Lint failed: 3 errors', usage: { tokens: 1_100, toolUses: 3 },
+      spawnDepth: 2, parentTaskId: 'agent-migration-tests', startedAt: now0 - 5 * MIN, endedAt: now0 - 4 * MIN, error: 'Lint failed: 3 errors', usage: { tokens: 1_100, toolUses: 3 },
     },
-    // Background tasks the Graph and Office do not draw (the List does).
+    // Background tasks the Graph and Office do not draw (the List does). Background Bash: `local_bash`, `b` + 8 base36 (TF 5.8).
     {
-      id: 'shell-dev-server', kind: 'shell', status: 'running', background: true, source: 'live',
-      title: 'npm run dev', toolUseId: 'toolu_shell_1', startedAt: now0 - 20 * MIN, lastActivity: 'Local: http://localhost:5173',
+      id: DEV_SERVER_ID, kind: 'shell', wireType: 'local_bash', status: 'running', background: true, source: 'live',
+      title: 'npm run dev', toolUseId: 'toolu_shell_1', parentTaskId: 'agent-migration-tests', startedAt: now0 - 20 * MIN,
+      lastActivity: 'Local: http://localhost:5173',
     },
     {
-      id: 'monitor-deploy', kind: 'monitor', status: 'running', background: true, source: 'live',
+      id: 'bdeploy01', kind: 'monitor', wireType: 'local_bash', status: 'running', background: true, source: 'live',
       title: 'Watch the staging deploy', toolUseId: 'toolu_monitor_1', startedAt: now0 - 3 * MIN, lastActivity: 'Waiting for the build',
+    },
+    // Stopped by the CLI at its background time limit (2.1.292's 30-minute default): its row carries the reason line.
+    {
+      id: 'bpreview1', kind: 'shell', wireType: 'local_bash', status: 'stopped', background: true, source: 'live',
+      title: 'Serve the preview build', toolUseId: 'toolu_shell_2', startedAt: now0 - 52 * MIN, endedAt: now0 - 22 * MIN,
+      summary: 'Background command "Serve the preview build" was stopped after reaching its background time limit', stopReason: 'time_limit',
     },
     // A finished workflow from the terminal, older than the activity seed window: it feeds the scope picker.
     {
@@ -161,6 +179,8 @@ export function createBackgroundMock(ctx: MockContext): BackgroundMock {
   for (const t of tasks) for (const a of t.workflow?.agents ?? []) if (a.agentId && !transcriptById.has(a.agentId)) seedTranscript(a.agentId, a.label, 'the workflow step');
 
   const listFor = (id: string): BackgroundTask[] => (id === targetId && present ? tasks : []);
+  /** taskOutput reads per shell, so the dev server's tail grows a line a read. */
+  const outputReads = new Map<string, number>();
 
   const recount = () => {
     if (present) data.backgroundCounts.set(targetId, backgroundCounts(tasks));
@@ -277,6 +297,24 @@ export function createBackgroundMock(ctx: MockContext): BackgroundMock {
       const list = listFor(id);
       if (id === targetId) start(); // begin advancing once the UI asks (the Agents tab / a seed fetch)
       return ctx.reply(list);
+    },
+    taskOutput: (id, taskId) => {
+      ctx.findConversation(id);
+      // Only the main conversation "runs" a chat process here; a shell id is `b` + 8 base36, and only local_bash output is readable.
+      if (id !== targetId || !present) return ctx.reply({ ok: false as const, reason: 'not-live' as const });
+      const t = listFor(id).find((x) => x.id === taskId);
+      if (!t || t.wireType !== 'local_bash') return ctx.reply({ ok: false as const, reason: 'unknown-task' as const });
+      // A placeholder tail: the dev server prints one more request line per read, the others what they printed.
+      const reads = (outputReads.get(taskId) ?? 0) + 1;
+      outputReads.set(taskId, reads);
+      const lines =
+        taskId === DEV_SERVER_ID
+          ? [...DEV_SERVER_LINES, ...Array.from({ length: reads }, (_, i) => `\x1b[36m[vite]\x1b[39m hmr update /src/App.tsx (x${i + 1})`)]
+          : taskId === 'bdeploy01'
+            ? DEPLOY_LINES.slice(0, Math.min(DEPLOY_LINES.length, reads))
+            : PREVIEW_LINES;
+      const output = `${lines.join('\n')}\n`;
+      return ctx.reply({ ok: true as const, output, totalBytes: new TextEncoder().encode(output).length, truncated: false, at: ctx.now() });
     },
     stopBackgroundTask: (id, taskId) => {
       const t = listFor(id).find((x) => x.id === taskId);

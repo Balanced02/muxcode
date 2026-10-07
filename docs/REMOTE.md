@@ -137,12 +137,13 @@ failing a call:
 | `browser:watch`, `browser:unwatch` | The in-app browser (ARCHITECTURE §5.19a) is that same window, as pixels: a live picture of a Chrome signed in to the owner's sites, at up to 60 frames a second. It stays on the Mac. |
 | `browser:setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`, `activities` | The in-app browser's controls: typing, clicking, pasting, navigating and answering dialogs in pages signed in to the owner's sites, and the per-session activity feed. Reason shipped: "The in-app browser is used at your Mac: its pages are signed in to your sites." (`NEVER.browserControl`). The events that go with them — `browser.view`, `browser.frame`, `browser.cursor`, `browser.favicon` and `browser.activity` — are dropped in the coalescer as well, so no half of the feature can reach a device. That includes B9's activity: a session's tab count, the tool running and the page the agent is on stay on the Mac. A browser on the phone would be its own decision here, with its own capability — not a side effect of a desktop panel. |
 | `conversations:saveAttachment` | It writes bytes the caller chose onto the Mac's disk, under a name derived from what the caller sent (ARCHITECTURE §5.12b): a phone that could reach it could plant files on the Mac. The phone's composer attaches project files by `@`-mention only, so it never needs it. The reason shipped to the phone: "Attaching a file writes it onto your Mac, so files are only attached at the Mac." |
+| `conversations:taskOutput` | The raw tail of a background command's output (ARCHITECTURE §5.8): a dev server's log, which can print a secret. The phone draws no shells yet, so it has no use for it; when it does, it is classified then, as `files:read` and `agentTranscript` were. The reason shipped: "A background command's output is read at your Mac: the phone doesn't show it yet." (`NEVER.taskOutput`). |
 | `routines:create`, `routines:update` | A routine is the Mac's own timer (§0). One created from a phone would keep firing after that device was revoked, with whatever permission mode it was given. |
 | the whole `remote:*` group | **A stolen phone must never pair a second device or grant itself a capability.** |
 | `computer:startHelper`, `installHelper`, `removeHelper`, `restartHelper`, `requestPermission`, `apps`, `icons`, `rules`, `setRule`, `auditLog`, `revealAuditLog` | Computer control (ARCHITECTURE §5.21) is set up, widened and audited only at the Mac: the helper — installing it in ~/Applications, removing it (which clears the permissions macOS gave it) — and its permission prompts, the standing per-app rules, the app list and the log. Reason shipped: "Computer control is set up and changed only at your Mac." (`NEVER.computerSetup`). `computer:getState`, `computer:stop` and `computer:revokeApp` are `allow` at no capability (2/s each): taking access away is always safe (a Stop from the phone, like the Mac's, holds what is queued: the interrupted turn never starts a new one, ARCHITECTURE §5.8). |
 | `computer:testCapture` | A picture of the Mac's screen. Reason shipped: "Pictures of your Mac's screen never go to the phone." (`NEVER.computerPixels`). |
 | `storage:scan`, `storage:remove` | The scan reads every profile MuxCode manages, which is materially wider than one session's footprint; the removal then unlinks files no MuxCode record claims, permanently. Both stay at the Mac, where every path can be seen first (§3.3). `storage:archived` is `allow` — see below. |
-| the whole `windows:*` group (`popOut`, `dock`, `focus`, `showMain`, `list`, `stash`, `takeCarry`, `setEdited`, `keepOpen`), `terminal:adopt` | Session windows (ARCHITECTURE §5.10): a session taken out of the main window into a macOS window of its own. Which window holds a session, where it opens, what it carries to the next one and which window takes over the terminals it left are the Mac's own screen, arranged at the Mac. Reason shipped: "Windows are arranged at your Mac: a phone never opens or moves them." (`NEVER.desktopWindows`). A phone reads and prompts a session the same way whichever window shows it, and its own terminals (`remote:` scope) are never parked, moved or taken over by a window, and their output reaches no window (ARCHITECTURE §5.10 **Who hears what**: a terminal's bytes go to the scope that holds it; the phone reads the event stream itself); it may open one for a session whichever window shows it (a window may not: only the session's host). A phone's archive (`allow`) or remove (`write`) of a session that is out in a window of its own closes that window, as the Mac's own archive does, giving nothing back to the main window (ARCHITECTURE §5.10 `closeFor`). The events that go with them — `windows.changed`, `window.navigate`, `window.quitRefused` and `settings.changed` (one Mac window telling the others; a phone reads settings with `app:getInfo`) — are dropped in the coalescer. |
+| the whole `windows:*` group (`popOut`, `dock`, `focus`, `showMain`, `list`, `stash`, `takeCarry`, `setEdited`, `setInterruptible`, `keepOpen`), `terminal:adopt` | Session windows (ARCHITECTURE §5.10): a session taken out of the main window into a macOS window of its own. Which window holds a session, where it opens, what it carries to the next one and which window takes over the terminals it left are the Mac's own screen, arranged at the Mac. Reason shipped: "Windows are arranged at your Mac: a phone never opens or moves them." (`NEVER.desktopWindows`). A phone reads and prompts a session the same way whichever window shows it, and its own terminals (`remote:` scope) are never parked, moved or taken over by a window, and their output reaches no window (ARCHITECTURE §5.10 **Who hears what**: a terminal's bytes go to the scope that holds it; the phone reads the event stream itself); it may open one for a session whichever window shows it (a window may not: only the session's host). A phone's archive (`allow`) or remove (`write`) of a session that is out in a window of its own closes that window, as the Mac's own archive does, giving nothing back to the main window (ARCHITECTURE §5.10 `closeFor`). The events that go with them — `windows.changed`, `window.navigate`, `window.quitRefused` and `settings.changed` (one Mac window telling the others; a phone reads settings with `app:getInfo`) — are dropped in the coalescer. |
 
 ---
 
@@ -419,7 +420,7 @@ All default **off**. A device is paired into read-plus-prompt and nothing more.
 | `write` | `files:write`, `files:create`, `files:rename`, `files:remove`, `git:commit`, `git:removeWorktree`, `conversations:remove` (record only, through the `removeOptions` guard), `projects:add`, `projects:remove`, `projects:clone`, `browser:removeProfile` | Changing files and history from a phone is a normal want; it should not drag a shell along with it. |
 | `shell` | `terminal:open`, and `write`/`resize`/`close` through the `terminalOwned` guard | A remote shell is the single most dangerous thing here, and the one most people will never need. |
 | `bypass` | reached only through the `permissionMode` guard | Bypass skips the question that makes every other control meaningful. |
-| `rules` | reached only through the `permissionAnswer` and `settingsPatch` guards | "Always allow" writes a lasting rule into an account's profile. A privilege, not a UI affordance. |
+| `rules` | reached only through the `permissionAnswer` and `settingsPatch` guards | "Always allow" writes a lasting rule into an account's profile. A privilege, not a UI affordance. It unlocks nothing on a request Claude Code asks about every time (§3.3). |
 
 Splitting a single `elevate` bit into four is the point: one bit forces "I want to commit from my phone" to also mean "I want a
 remote shell", which is exactly the pressure that makes people leave it switched on.
@@ -450,9 +451,13 @@ discriminate by argument:
   `updatedPermissions`, an entry whose canonical JSON is in `EXIT_PLAN_MODE_ANSWERS` is free, because those are a session-scoped
   `setMode` and never a profile write. Any other entry needs `rules`. The handler still runs
   `matchingPermissionSuggestions` / `matchingExitPlanModeSuggestions`, so the phone gains nothing by lying. This is the sharpest
-  control in the design. **Computer control's card** (ARCHITECTURE §5.21) is answered with a `muxcodeComputerGrant` entry: until the
-  phone's `computer` capability exists (the plan's Phase E), every such entry is refused `REMOTE_DENIED` ("Letting Claude use an app on
-  your Mac is only given at your Mac."), at every capability; mixed with any other entry it is `BAD_ARGS`. Denying the card is free.
+  control in the design. The guard cannot see the request, so one rule lives only in the handler: on a request Claude Code marked
+  `suppress_always_allow_rule` (TF 5.5) main keeps no suggestions and refuses every `updatedPermissions` — the session-scoped `setMode`
+  the guard lets through for free included, an ExitPlanMode approval's two answers excepted — with "Claude Code asks about this every
+  time, so it can only be allowed once." (`HANDLER_ERROR`), at every capability, from a window and a phone alike. **Computer control's
+  card** (ARCHITECTURE §5.21) is answered with a `muxcodeComputerGrant` entry: until the phone's `computer` capability exists (the plan's
+  Phase E), every such entry is refused `REMOTE_DENIED` ("Letting Claude use an app on your Mac is only given at your Mac."), at every
+  capability; mixed with any other entry it is `BAD_ARGS`. Denying the card is free.
   Main holds a `remote:` owner to `see` on its own, whatever the guard says.
 - **`computerSwitch`** (`conversations:setComputer`) — turning computer control **off** for a session is free (it also takes the
   session's grants back) and the call is dispatched with the id and `false` only; turning it **on** is refused at every capability
@@ -528,7 +533,9 @@ A sensitive action passes **two** gates, and they are not the same kind of thing
    connection raises a Mac-side `notice` and an `ActivityEntry`.
 2. **The phone's biometric prompt.** `expo-local-authentication` on cold start, after five minutes backgrounded, and before any
    capability-gated action. Plus typing `BYPASS` to enter bypass mode, and hold-to-allow on a dangerous call with the full,
-   never-truncated command visible.
+   never-truncated command visible — and on a request Claude Code marked `default_to_no` (TF 5.5), which its own dialog will not let
+   one key approve. That hold is the phone's alone: main cannot tell a hold from a tap, so a phone built before it allows such a request
+   with one tap. Its "Always allow" is gone all the same, because main strips the suggestions and refuses the answer.
 
 Gate 1 is the security boundary. Gate 2 is convenience and a speed bump against a shoulder-surfer with a found phone. Do not let the
 UI or the docs imply otherwise.
@@ -874,7 +881,8 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           `switching.ts` turns a `SwitchPreview` / `HandoffPreview` into the account-switch sheet's states
   src/approvals/          the answers: `decisions.ts` builds each of the three cards' answers by running the Mac's own
                           validators (`matchingPermissionSuggestions`, `matchingExitPlanModeSuggestions`, `sanitizeAnswers`),
-                          `danger.ts` classifies a call as writing / deleting / running a command, `errors.ts` turns each
+                          `danger.ts` classifies a call as writing / deleting / running a command (and `holdReason` adds
+                          a request Claude Code marked `default_to_no`, held but not ringed red), `errors.ts` turns each
                           `RemoteError` into a sentence that says whether the answer was sent, and `answer.ts` runs the
                           `permissionAnswer` guard locally before the gate, beside the RN cards themselves. Which card a
                           request gets and what it names are `@shared/permissionRequest`'s, re-exported here
@@ -884,16 +892,19 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           requests until the Mac drops them, dismissed errors, cards settling, "cleared today"); `motion.ts`
                           is the slide or, under Reduce motion, the cut. Beside them the RN deck card, the limit, error and
                           review actions, the header and the queue sheet
-  src/agents/             the Agents wall (§7.1): `decode.ts` reads `session.background` and `session.agentActivity` leniently,
+  src/agents/             the Agents wall (§7.1): `decode.ts` reads `session.background` and `session.agentActivity` leniently
+                          (a newer Mac's `stopReason`, `effort`, `parentTaskId`, `runs` kept only when this build can read them),
                           `wall.ts` lays `@shared/agents/viewModel` out as a phase strip and tiles of mini monitors (the lead's
-                          model named as the chip names it, `leadModelName`, on its tile and its page), and
+                          model named as the chip names it, `leadModelName`, on its tile and its page; a stopped agent's reason,
+                          `stopReasonText`, on its screen), and
                           `monitor.ts` is one agent full screen and the pager's caption; the RN tiles and monitor render them
   src/session/agentWatches.ts  following a session's agents: `sub.agents` before `conversations.watchAgents`, reference-counted
                           per session, serialised so no ref is left behind, re-watched on every `welcome`, and a seed never
                           overwrites a newer event
   src/auth/               the phone's own gate: `gate.ts` is the five-minute re-auth window over an injected prompt, and
                           `localAuth.ts` is the `expo-local-authentication` half no test loads
-  src/composer/           the write path's own pure half: `queue.ts` (send, queue, interrupt, take a queued message back),
+  src/composer/           the write path's own pure half: `queue.ts` (send, queue, send now, stop the turn, take a queued
+                          message back; Stop keeps its place beside Send while a call is in flight),
                           `parsing.ts` (the `TextInput` edits over `@shared/mentions` and `@shared/slashCommands`) and
                           `history.ts` (prompt history as a list, because a phone has no ↑), beside the RN components that
                           render them
@@ -973,9 +984,11 @@ workflow, as on the Mac.
 What they cannot do, and say where it matters:
 - **No push.** The deck fills only while the app is open and on the Mac's network (§6, §9); its empty state says so.
 - **Commit and "Always allow" need the Mac's grants** — "Files and Git" (`write`) and "Permission rules" (`rules`), armed at the Mac
-  for eight hours (§3.2). Without them the buttons are drawn disabled with the Mac's own sentence, never hidden. Deny, deny with a note,
-  a plain allow, answers, continuing on another account and resuming at the reset are all free.
-- **Dangerous calls are held, not tapped,** and the phone's gate may ask for Face ID first (§3.4).
+  for eight hours (§3.2). Without them the buttons are drawn disabled with the Mac's own sentence, never hidden — except on a request
+  Claude Code asks about every time, which has no "Always allow" at any grant (§3.3). Deny, deny with a note, a plain allow, answers,
+  continuing on another account and resuming at the reset are all free.
+- **Dangerous calls are held, not tapped,** and so are requests Claude Code asks to have confirmed deliberately; the phone's gate may
+  ask for Face ID first (§3.4).
 - **"Cleared today" is this phone's own record.** Main keeps no decision log, so it lists only what this phone decided, in memory for as
   long as the app runs; a decision made at the Mac simply leaves the deck. Dismissing an error is local too, as it is on the desktop.
 - **A card's full context costs a round trip.** Items stream only for the focused conversation and one previous (§2.4), so each card
@@ -1002,7 +1015,7 @@ Each phase is shippable on its own and each ends with something the owner can tr
 | **2** | **The LAN server, and the headless probe.** `server.ts` (bind, the private-address check, `connId`, the pre-handshake state machine, close codes, the ws ping plus the app-level ping, the idle close) and `RemoteService` / `RemoteSession` end to end: both handshakes, the event pipeline, acks and backpressure, the `msgId` LRU, the 90 s owner grace. Done when the probe pairs against a SAS typed in the harness, watches a fake-CLI turn stream, reconnects after a forced close, cold-syncs, is revoked, and is **refused from a non-private address**; plus the frame cap, the connection caps, and a log with no plaintext in it. **The numbers the mobile experience hangs on are measured here, not assumed**: bytes and round-trip time for a long streaming turn over Wi-Fi, with and without the pipeline, and the phone-side decode cost that is now the binding constraint instead of bandwidth. |
 | **3** | **Pairing, and Settings › Remote.** The `remote` IPC group (all `never` remotely), the `remote.state` event, two new `ActivityKind`s, the master switch, the port setting, the address shown as the phone will use it, the QR with a live address, the two-step pairing dialog with the typed SAS, the devices list with per-capability switches and countdowns, manual-address help, `powerMonitor` suspend/resume, `before-quit`, and re-rendering the QR when an interface changes. `ARCHITECTURE.md` §4/§4c/§5.10/§5.20 and `DESIGN.md` §6.15 land in this same change. |
 | **4** | **The phone, read-only.** `apps/mobile`: camera pairing, manual `host:port` entry, the Local Network permission and the ATS declaration verified on a device, and on Android the cleartext declaration without which a release build cannot connect at all (§5.3), secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache (not built yet), Sessions and the Session transcript. Done on a real phone on the owner's own network, with time-to-first-token, bytes per minute and battery measured, and with "not on this network", "Mac asleep", a connect that failed and "permission denied" each shown correctly rather than as a spinner. Note the phone never claims "the Mac is not listening": React Native hands it one opaque error, so a failed connect names its possibilities instead of asserting a cause (§9). |
-| **5** | **The write path and the Approvals inbox:** composer, send/interrupt/queue, permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher, the full continue-on flow, and the local notifications of §6 (not built yet). Adversarial tests over the wire. |
+| **5** | **The write path and the Approvals inbox:** composer, send/queue/send now/Stop — the phone's send now is `conversations.send` with `interrupt: true`, the desktop's ⌘↵, which takes the message into the running turn (or, on an older CLI, interrupts it first) and never stops background agents, and its Stop stops the turn alone (ARCHITECTURE §5.8, TF 5.8), permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher, the full continue-on flow, and the local notifications of §6 (not built yet). Adversarial tests over the wire. |
 | **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. Built so far: the Inbox deck, which replaced the Approvals list, and the Agents wall (§7.1). |
 | **7** | **Terminal behind `shell`:** the headless-xterm bridge, the network-less xterm WebView, the accessory key bar, snapshot-on-reattach. |
 | **8** | **Hardening and TestFlight:** control-lane padding, the elevated-action counter and audit entries, the `powerSaveBlocker` with its honest closed-lid copy, a **hostile-LAN simulator** (an on-path proxy, an ARP-spoofed address, a wrong static key, a replayed handshake, a peer that holds the socket open and drops frames), the lost-phone drill, the privacy decision about the Expo prebuild artefacts, TestFlight, and **this document revised against what actually shipped**. |

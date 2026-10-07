@@ -8,6 +8,11 @@ export interface ToolResultView {
   text: string; isError: boolean; truncated?: boolean; structured?: unknown; structuredTruncated?: boolean;
   /** Images the tool returned (screenshots), in order; `src` is a URL the renderer can load (main: muxcode-image://, mock: data:). */
   images?: ToolResultImage[];
+  /**
+   * The call moved to the background mid-run so a person's message could reach Claude (2.1.292 send now, TF 5.4): a Bash's
+   * `backgroundedToDeliverMessage`, or an Agent launch after its task moved. Not finished, not interrupted: shown "Moved to background".
+   */
+  movedToBackground?: boolean;
 }
 export interface ToolResultImage { src: string; mediaType: string }
 export type ChatItem =

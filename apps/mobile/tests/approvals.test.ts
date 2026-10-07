@@ -13,7 +13,7 @@ import { CHROME_TOOL_PREFIX } from '@shared/chrome';
 import type { PermissionRequest } from '@shared/models';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
 
-import { DANGER_NOTE, dangerOf, gatePrompt } from '@mobile/approvals/danger';
+import { DANGER_NOTE, HOLD_LABEL, dangerOf, gatePrompt, holdReason } from '@mobile/approvals/danger';
 import {
   allowDecision,
   alwaysAllow,
@@ -75,6 +75,14 @@ describe('the ordinary card', () => {
     const locked = alwaysAllow(req, { enabled: false, reason: 'Turn on "Permission rules" on your Mac.', cap: 'rules' });
     expect(locked).toEqual({ state: 'locked', label: 'Always allow', message: 'Turn on "Permission rules" on your Mac.' });
     expect(alwaysAllow(request({ toolName: 'Bash' }), { enabled: true })).toEqual({ state: 'none' });
+  });
+
+  it('offers no "Always allow" — not even a locked one — on a request Claude Code suppresses it for (TF 5.5)', () => {
+    const req = request({ toolName: 'Bash', suggestions: [BASH_RULE], suppressAlwaysAllowRule: true });
+    expect(alwaysAllowUpdates(req)).toBeUndefined();
+    expect(alwaysAllow(req, { enabled: true })).toEqual({ state: 'none' });
+    expect(alwaysAllow(req, { enabled: false, reason: 'Turn on "Permission rules" on your Mac.', cap: 'rules' })).toEqual({ state: 'none' });
+    expect(() => alwaysAllowDecision(req)).toThrow();
   });
 
   it('names a session-only suggestion as one, using the shared label', () => {
@@ -176,6 +184,15 @@ describe('dangerOf', () => {
   it('leaves the browser tools alone: they act on a site, not on the Mac', () => {
     expect(dangerOf(request({ toolName: `${CHROME_TOOL_PREFIX}click` }))).toBeUndefined();
     expect(dangerOf(request({ toolName: `${BROWSER_TOOL_PREFIX}type` }))).toBeUndefined();
+  });
+
+  it('holds Allow on a default_to_no request without calling it dangerous; the danger wins when there is one (TF 5.5)', () => {
+    expect(holdReason(request({ toolName: 'Read', defaultToNo: true }))).toBe('deliberate');
+    expect(dangerOf(request({ toolName: 'Read', defaultToNo: true }))).toBeUndefined();
+    expect(holdReason(request({ toolName: 'Bash', input: { command: 'rm -rf build' }, defaultToNo: true }))).toBe('command');
+    expect(holdReason(request({ toolName: 'Read' }))).toBeUndefined();
+    expect(DANGER_NOTE.deliberate).toBe('Claude Code asks you to confirm this one deliberately.');
+    expect(HOLD_LABEL.deliberate).toBe('Hold to allow');
   });
 
   it('names the action in the authentication prompt rather than asking to "authenticate"', () => {

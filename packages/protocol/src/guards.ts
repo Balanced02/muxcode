@@ -153,6 +153,8 @@ function permissionAnswer(args: readonly unknown[], device: RemoteCapHolder, env
 
   // The two documented ExitPlanMode answers are a session-scoped setMode and never a profile write (shared/permissions.ts), so
   // leaving plan mode from a phone is free. Anything else is the CLI writing a lasting rule into the account's settings: `rules`.
+  // This guard cannot see the request: on one the CLI marked suppress_always_allow_rule the handler refuses every lasting answer
+  // itself (refuseSuppressedUpdates, TF 5.5), at every capability.
   const sessionScopedOnly = updates.every((u) => EXIT_PLAN_MODE_ANSWERS.has(canonicalJson(u)));
   if (!sessionScopedOnly) requireCap(device, 'rules', env);
   return [...args];

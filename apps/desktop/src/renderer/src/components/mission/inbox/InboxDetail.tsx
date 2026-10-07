@@ -196,7 +196,7 @@ export function InboxDetail(props: InboxDetailProps) {
                   {/* A disabled composer explains itself in its placeholder; the label never promises a send that cannot happen. */}
                   {!composerBlocked && (
                     <span className="text-[11.5px] font-normal text-text-3">
-                      {running ? 'Claude is working: ↵ queues your message, ⌘↵ interrupts and sends it' : 'Sends a message in this session'}
+                      {running ? 'Claude is working: ↵ queues your message, ⌘↵ sends it now' : 'Sends a message in this session'}
                     </span>
                   )}
                 </div>
@@ -207,6 +207,7 @@ export function InboxDetail(props: InboxDetailProps) {
                   repoName={repoName}
                   branch={item.summary.branch ?? c.worktree?.branch}
                   running={running}
+                  canStop={phase === 'running'}
                   disabledReason={composerBlocked}
                   busy={phase === 'switching'}
                   layout="embedded"

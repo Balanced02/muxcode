@@ -229,6 +229,32 @@ describe('CommandPalette (mock backend)', () => {
     for (const c of buildCommands({ ...base, messageCount: 14 })) expect(c.meta ?? '').not.toMatch(/segment/);
   });
 
+  it('Stop / Interrupt stops a running turn, and is disabled when nothing runs (never a stop of the process, TF 5.8)', () => {
+    const summary = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-carer-home')!;
+    const base = {
+      route: { name: 'session' as const, conversationId: 'conv-carer-home', tab: 'chat' as const },
+      projects: useProjectsStore.getState().projects,
+      accounts: useAccountsStore.getState().accounts,
+      usage: useUsageStore.getState().states,
+      theme: 'dark' as const,
+    };
+    const stop = (phase: 'running' | 'requires_action' | 'idle' | 'starting') =>
+      buildCommands({ ...base, summary: { ...summary, live: { ...summary.live!, phase } } }).find((c) => c.id === 'stop-interrupt')!;
+    const interrupt = vi.spyOn(useSessionStore.getState(), 'interrupt').mockResolvedValue(undefined);
+    const stopSession = vi.spyOn(api.conversations, 'stop').mockResolvedValue(undefined);
+    for (const phase of ['running', 'requires_action'] as const) {
+      expect(stop(phase)).toMatchObject({ disabled: false, meta: 'stops this turn' });
+      void stop(phase).run();
+    }
+    expect(interrupt).toHaveBeenCalledTimes(2);
+    for (const phase of ['idle', 'starting'] as const) {
+      expect(stop(phase)).toMatchObject({ disabled: true, meta: 'Claude is not working' });
+      void stop(phase).run();
+    }
+    expect(interrupt).toHaveBeenCalledTimes(2);
+    expect(stopSession).not.toHaveBeenCalled();
+  });
+
   it('permission-mode commands: one per mode, bypass gated by the Settings opt-in, plus Cycle ⇧⇥ (PERMISSION_SPEC §D6)', () => {
     const summary = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-carer-home')!;
     const base = {

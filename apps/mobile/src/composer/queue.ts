@@ -1,8 +1,9 @@
 // What the composer's one button does, and what happens to the queue (ARCHITECTURE §5.8 message queue, DESIGN §4).
 //
-// The desktop encodes this in keystrokes: ↵ queues while a turn runs, ⌘↵ interrupts and sends first, ↑ on an empty composer
-// takes the queue back. A phone has no modifier and no arrow key, so the same three intents have to be visible — which is why
-// they are decided here, as values a component renders, rather than inside a key handler.
+// The desktop encodes this in keystrokes: ↵ queues while a turn runs, ⌘↵ sends now, ↑ on an empty composer takes the queue back. A
+// phone has no modifier and no arrow key, so the same three intents have to be visible — which is why they are decided here, as values
+// a component renders, rather than inside a key handler. Neither Send now nor Stop ever stops background agents (TF 5.8): Send now
+// delivers the message into the running turn, Stop stops the turn alone.
 //
 // Pure TypeScript: no React, no React Native. Every string here is what the owner reads, and the tests assert them.
 
@@ -78,17 +79,36 @@ export function canSend(c: ComposerConditions): boolean {
   return hasContent(c) && sendBlocker(c) === undefined && !c.busy;
 }
 
-/**
- * "Interrupt and send" — the desktop's ⌘↵ — is offered only while a turn is actually running and there is something to send
- * with it. Offering it on an idle session would be a button that stops nothing.
- */
-export function canInterruptAndSend(c: ComposerConditions): boolean {
-  return isRunning(c) && canSend(c);
+/** A slash command: the CLI never sends one now (TF 5.4), so it only ever queues like Send. */
+export function isSlashCommand(text: string): boolean {
+  return text.trimStart().startsWith('/');
 }
 
-/** Stop the turn without sending anything. Independent of the draft: the owner may just want it to stop. */
+/**
+ * "Send now" — the desktop's ⌘↵ — is offered only while a turn is actually running and there is something to send with it, and never
+ * for a slash command. Offering it on an idle session would be a second Send. It never stops background agents (TF 5.8).
+ */
+export function canSendNow(c: ComposerConditions): boolean {
+  return isRunning(c) && canSend(c) && !isSlashCommand(c.draft);
+}
+
+/** Stop the turn without sending anything. Independent of the draft: the owner may just want it to stop. It stops the turn alone. */
 export function canInterrupt(c: ComposerConditions): boolean {
-  return c.connected && isRunning(c) && !c.busy;
+  return showsStop(c) && !c.busy;
+}
+
+/** Stop is on the row whenever a turn runs — kept, and dimmed, while a call is in flight, so nothing slides into its place under a thumb. */
+export function showsStop(c: ComposerConditions): boolean {
+  return c.connected && isRunning(c);
+}
+
+/**
+ * The turn controls left of Send, left to right (Send itself never leaves the row). Stop sits next to Send and stays while a call is
+ * in flight; Send now sits left of Stop and is the one that comes and goes with the draft — so Stop is never where Send now or Send just
+ * was, and a second tap never lands on it.
+ */
+export function turnControls(c: ComposerConditions): ('sendNow' | 'stop')[] {
+  return [...(canSendNow(c) ? (['sendNow'] as const) : []), ...(showsStop(c) ? (['stop'] as const) : [])];
 }
 
 /** The placeholder, which is the only place a blocked composer explains itself (docs/REMOTE.md §9: never a dead control). */
@@ -100,7 +120,7 @@ export function composerPlaceholder(c: ComposerConditions): string {
   return 'Ask Claude to change something…';
 }
 
-/** "Queued", or "Next" for the message an interrupt is already sending ahead of the rest (QueuedMessage.interrupt). */
+/** "Queued", or "Next" for the message an older CLI's send now is already sending ahead of the rest (QueuedMessage.interrupt). */
 export function queuedLabel(m: Pick<QueuedMessage, 'interrupt'>): string {
   return m.interrupt ? 'Next' : 'Queued';
 }
@@ -123,9 +143,9 @@ export function takeBackDraft(current: string, texts: readonly string[]): string
 }
 
 /**
- * Whether a queued message may be pushed out now. It interrupts the running turn, so it is meaningless once the turn has
- * ended — and the message that is already going out ahead of the rest cannot be sent ahead of itself.
+ * Whether a queued message may be sent now. It goes into the running turn, so it is meaningless once the turn has ended — the message
+ * that is already going out ahead of the rest cannot be sent ahead of itself, and a slash command waits for the turn like any queued one.
  */
-export function canSendQueuedNow(c: ComposerConditions, m: Pick<QueuedMessage, 'interrupt'>): boolean {
-  return isRunning(c) && !c.busy && c.connected && !m.interrupt;
+export function canSendQueuedNow(c: ComposerConditions, m: Pick<QueuedMessage, 'interrupt' | 'text'>): boolean {
+  return isRunning(c) && !c.busy && c.connected && !m.interrupt && !isSlashCommand(m.text);
 }

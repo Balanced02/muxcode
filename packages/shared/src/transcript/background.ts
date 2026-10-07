@@ -3,12 +3,27 @@
 // Pure TS: NO node/electron imports. All timestamps are epoch milliseconds (frame `end_time` is already ms).
 // Decode leniently: ignore unknown frame types and fields. Never keep `prompt`/`promptPreview`/script text — cap or drop it.
 // Wire/disk facts behind the rules here are in scratchpad reports/research-agents.md §1 (stream protocol) and §2 (on-disk layout),
-// verified for CLI 2.1.273 / SDK 0.3.273.
+// verified for CLI 2.1.273 / SDK 0.3.273; TF 5.8 keeps them current (its 2.1.292 block: run ids, parent tasks, the completion order).
+//
+// One state per CLI process: the caller creates a fresh one on every spawn. `system/init` arrives at the start of EVERY turn, not once
+// per process (TF 5.8, 5.9), so it is not an epoch and changes no task here. A task's runs: a resumed sub-agent (a SendMessage, or a
+// shell it launched finishing) sends `task_started` again with the same task_id; `run_id` (2.1.292) names the run, and a frame naming an
+// older run is late and dropped.
+
+import type { EffortLevel } from '../models';
 
 export type BgKind = 'agent' | 'workflow' | 'shell' | 'monitor' | 'remote' | 'other';
 export type BgStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'stopped' | 'ended';
-// `ended` = was running/queued/paused but the parent process is gone (a new epoch, dropped from the level signal, or parent dead).
+// `ended` = was running/queued/paused but the parent process is gone (dropped from the level signal, or the parent dead).
 // It is never a live status.
+
+/**
+ * Why a `stopped` task stopped, when the CLI says (TF 5.8): `time_limit` = a background command reached its background time limit
+ * (2.1.292 stops a chat session's background Bash after 30 min by default; known only from the notification's summary text);
+ * `worker_restart` = the notification's `reason` (the worker restarted and found the task orphaned). MuxCode's own stop_task and the
+ * SIGTERM teardown give none.
+ */
+export type BgStopReason = 'time_limit' | 'worker_restart';
 
 export interface BgUsage {
   tokens?: number;
@@ -55,14 +70,34 @@ export interface BackgroundTask {
   name?: string;
   agentType?: string;
   model?: string;
+  /** The launching call's tool_use id: the Agent call for a sub-agent, kept across resumed runs (a resume's own id is a SendMessage's). */
   toolUseId?: string;
   spawnDepth?: number;
+  /** The first start; a resumed run keeps it, so the identity colour and the order stay put. */
   startedAt?: number;
   endedAt?: number;
   lastActivity?: string;
   summary?: string;
   error?: string;
   usage?: BgUsage;
+  /**
+   * The wire `run_id` of the run shown (CLI 2.1.292+, TF 5.8). Not the workflow's `wf_…` run (`workflow.runId`): a resumed task keeps its
+   * task id and gets a new one.
+   */
+  taskRunId?: string;
+  /** Runs this process has seen, from the second on: more than 1 means the task was resumed. */
+  runs?: number;
+  /** When the run shown started (epoch ms), set from the second run on; `startedAt` stays the first start. */
+  runStartedAt?: number;
+  /**
+   * The sub-agent task whose agent launched this one (`parent_task_id`, or the agent meta's `parentAgentId`). Absent for the main thread.
+   * The parent may be gone or never listed: a view treats an id it cannot find as no parent (TF 5.8).
+   */
+  parentTaskId?: string;
+  /** The effort the Agent call asked for (its `effort` input, or the agent's meta, 2.1.292). Absent when none was asked. */
+  effort?: EffortLevel;
+  /** Why a `stopped` task stopped, when the CLI said (TF 5.8). */
+  stopReason?: BgStopReason;
   worktree?: { path: string; branch?: string };
   workflow?: {
     runId?: string;
@@ -107,11 +142,16 @@ interface TaskInternal {
   summary?: string;
   error?: string;
   usage?: BgUsage;
+  runId?: string; // the wire run_id of the run shown (public `taskRunId`)
+  runs?: number;
+  runStartedAt?: number;
+  parentTaskId?: string;
+  effort?: EffortLevel;
+  stopReason?: BgStopReason;
   worktree?: { path: string; branch?: string };
   workflow?: WorkflowInternal;
   ambient?: boolean;
   source: 'live' | 'transcript' | 'disk';
-  epoch: number; // the process epoch this task was (re)started in; a lower value than state.epoch means a prior process
   wasPresent: boolean; // seen at least once in a background_tasks_changed level signal
 }
 
@@ -126,13 +166,19 @@ interface LaunchFacts {
 export interface BackgroundState {
   /* opaque internal maps; not part of the wire */
   tasks: Map<string, TaskInternal>;
-  epoch: number; // bumped on every system/init (a new CLI process epoch)
   present: Set<string> | null; // last background_tasks_changed membership (ids); null until the first one arrives
   launches: Map<string, LaunchFacts>; // launch results that arrived before their task_started, by task id (bounded)
+  efforts: Map<string, EffortLevel>; // an Agent call's `effort` input held for its task_started, by tool_use id (bounded)
+  initSeen: boolean; // a system/init has arrived: this state's process has had its first turn
 }
 
 /** Launch results held for a task_started that has not arrived yet. A result whose task never starts is dropped oldest-first. */
 const MAX_HELD_LAUNCHES = 32;
+/** Agent-call efforts held the same way. */
+const MAX_HELD_EFFORTS = 32;
+
+/** The end of a background command's summary when the CLI stopped it at its background time limit (CLI 2.1.292, TF 5.8). */
+export const TIME_LIMIT_SUMMARY_SUFFIX = ' was stopped after reaching its background time limit';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Small local helpers (do not import from reducer.ts — this module is self-contained).
@@ -150,6 +196,34 @@ function str(v: unknown): string | undefined {
 
 function num(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+/** Epoch ms from a number, or from an ISO string (transcript records carry `timestamp` as ISO). */
+function toMs(v: unknown): number | undefined {
+  const n = num(v);
+  if (n !== undefined) return n;
+  const s = str(v);
+  if (!s) return undefined;
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? t : undefined;
+}
+
+const EFFORTS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+function effortOf(v: unknown): EffortLevel | undefined {
+  return typeof v === 'string' && EFFORTS.has(v) ? (v as EffortLevel) : undefined;
+}
+
+/**
+ * Why a task stopped (TF 5.8): `worker_restart` from the notification's `reason`, `time_limit` from the summary the CLI writes when a
+ * background command reaches its time limit. Nothing for any other stop: MuxCode's own stop_task ("… was stopped") and the SIGTERM
+ * teardown (the bare description) name no cause.
+ */
+function stopReasonOf(status: BgStatus, reason: unknown, summary: string | undefined): BgStopReason | undefined {
+  if (status !== 'stopped') return undefined;
+  if (reason === 'worker_restart') return 'worker_restart';
+  if (summary && summary.trimEnd().endsWith(TIME_LIMIT_SUMMARY_SUFFIX)) return 'time_limit';
+  return undefined;
 }
 
 /** Collapse whitespace and clip to n chars (ellipsis on overflow). Returns the input untouched when falsy/empty. */
@@ -281,7 +355,7 @@ function ensureWorkflow(t: TaskInternal): WorkflowInternal {
 function upsert(state: BackgroundState, id: string, source: TaskInternal['source']): TaskInternal {
   let t = state.tasks.get(id);
   if (!t) {
-    t = { id, kind: 'other', status: 'running', background: true, title: '', source, epoch: state.epoch, wasPresent: false };
+    t = { id, kind: 'other', status: 'running', background: true, title: '', source, wasPresent: false };
     state.tasks.set(id, t);
   }
   return t;
@@ -292,24 +366,26 @@ function upsert(state: BackgroundState, id: string, source: TaskInternal['source
 // ---------------------------------------------------------------------------------------------------------------
 
 export function createBackgroundState(): BackgroundState {
-  return { tasks: new Map(), epoch: 0, present: null, launches: new Map() };
+  return { tasks: new Map(), present: null, launches: new Map(), efforts: new Map(), initSeen: false };
 }
 
 /**
- * Apply one live stream frame: system task_started / task_updated / task_progress / task_notification,
- * system background_tasks_changed, system/init (a new process epoch), and a `user` frame whose `tool_use_result` is an
- * Agent or Workflow launch. Returns true when the visible task set or fields changed. Ignores unrelated or unknown frames.
+ * Apply one live stream frame: system task_started / task_updated / task_progress / task_notification and
+ * background_tasks_changed, a `user` frame whose `tool_use_result` is an Agent or Workflow launch, and an `assistant` frame whose Agent
+ * call asks for an effort. Returns true when the visible task set or fields changed. Ignores unrelated or unknown frames. `system/init`
+ * changes no task: it starts every turn, not a process (TF 5.8), and the caller already starts a fresh state on every spawn.
  */
 export function applyBackgroundFrame(state: BackgroundState, frame: unknown, now: number): boolean {
   if (!isObj(frame)) return false;
   if (frame.type === 'user') return onLaunchResult(state, frame.tool_use_result);
+  if (frame.type === 'assistant') return onAgentCalls(state, frame.message);
   if (frame.type !== 'system') return false;
   switch (frame.subtype) {
     case 'init':
-      // A new CLI process epoch: prior-epoch live tasks materialise as `ended`, and the level signal is unknown again.
-      state.epoch++;
-      state.present = null;
-      state.launches.clear(); // a held result belongs to the process that is gone; its task_started will never come
+      // The first one a fresh state sees is a new process's first turn: it reports a change once, so the caller replaces the list it
+      // last published — after a respawn, the previous process's tasks — with this state's. Every later one is just the next turn.
+      if (state.initSeen) return false;
+      state.initSeen = true;
       return true;
     case 'task_started':
       return onTaskStarted(state, frame, now);
@@ -326,10 +402,42 @@ export function applyBackgroundFrame(state: BackgroundState, frame: unknown, now
   }
 }
 
+/**
+ * A run starts: a new task, or a known one again (TF 5.8). A `run_id` sorting after the stored one is a new run, one sorting before it a
+ * late frame (dropped); without run ids (2.1.284) a `task_started` for a task that has already ended is a new run, since the CLI sends
+ * one only for a new task or a re-registration after its notification. A new run is live again and starts from nothing — its status,
+ * end, summary, error, usage and activity are the run's own — but keeps `startedAt` and the FIRST `tool_use_id`: the launching Agent
+ * call, which the agent's frames and its meta name (a resume's own id is the SendMessage's).
+ */
 function onTaskStarted(state: BackgroundState, frame: Obj, now: number): boolean {
   const id = str(frame.task_id);
   if (!id) return false;
-  const t = upsert(state, id, 'live');
+  const existing = state.tasks.get(id);
+  const runId = str(frame.run_id);
+  let newRun = false;
+  if (existing) {
+    if (runId !== undefined && existing.runId !== undefined) {
+      if (runId < existing.runId) return false;
+      newRun = runId > existing.runId;
+    } else {
+      newRun = isTerminal(existing.status);
+    }
+  }
+  const t = existing ?? upsert(state, id, 'live');
+  if (runId !== undefined) t.runId = runId;
+  if (newRun) {
+    t.status = 'running';
+    delete t.endedAt;
+    delete t.summary;
+    delete t.error;
+    delete t.usage;
+    delete t.lastActivity;
+    delete t.stopReason;
+    t.runs = (t.runs ?? 1) + 1;
+    t.runStartedAt = now;
+  }
+  const parent = str(frame.parent_task_id);
+  if (parent !== undefined && t.parentTaskId === undefined) t.parentTaskId = parent;
   const wireType = str(frame.task_type);
   if (wireType !== undefined) t.wireType = wireType;
   t.kind = mapKind(wireType, frame);
@@ -342,25 +450,37 @@ function onTaskStarted(state: BackgroundState, frame: Obj, now: number): boolean
   const agentType = str(frame.subagent_type);
   if (agentType !== undefined) t.agentType = agentType;
   const toolUseId = str(frame.tool_use_id);
-  if (toolUseId !== undefined) t.toolUseId = toolUseId;
+  if (toolUseId !== undefined && t.toolUseId === undefined) t.toolUseId = toolUseId;
   const spawnDepth = num(frame.spawn_depth);
   if (spawnDepth !== undefined) t.spawnDepth = spawnDepth;
   if (t.startedAt === undefined) t.startedAt = now;
-  t.epoch = state.epoch;
   if (t.kind === 'workflow') ensureWorkflow(t);
   const held = state.launches.get(id);
   if (held) {
     attachLaunch(t, held);
     state.launches.delete(id);
   }
+  if (toolUseId !== undefined) {
+    const effort = state.efforts.get(toolUseId);
+    if (effort !== undefined) {
+      if (t.kind === 'agent' && t.effort === undefined) t.effort = effort;
+      state.efforts.delete(toolUseId);
+    }
+  }
   if (!isTerminal(t.status)) t.status = 'running';
   return true;
+}
+
+/** A frame naming a run that sorts before the one shown is late (the SDK's rule: run ids sort by plain string comparison; TF 5.8). */
+function isStale(t: TaskInternal, frame: Obj): boolean {
+  const runId = str(frame.run_id);
+  return runId !== undefined && t.runId !== undefined && runId < t.runId;
 }
 
 function onTaskUpdated(state: BackgroundState, frame: Obj): boolean {
   const id = str(frame.task_id);
   const t = id ? state.tasks.get(id) : undefined;
-  if (!t) return false;
+  if (!t || isStale(t, frame)) return false;
   const patch = frame.patch;
   if (!isObj(patch)) return false;
   const st = mapStatus(str(patch.status));
@@ -381,7 +501,13 @@ function onTaskUpdated(state: BackgroundState, frame: Obj): boolean {
 function onTaskProgress(state: BackgroundState, frame: Obj): boolean {
   const id = str(frame.task_id);
   if (!id) return false;
+  const known = state.tasks.get(id);
+  if (known && isStale(known, frame)) return false;
   const t = upsert(state, id, 'live');
+  if (t.runId === undefined) {
+    const runId = str(frame.run_id);
+    if (runId !== undefined) t.runId = runId;
+  }
   const desc = str(frame.description);
   if (desc) {
     t.lastActivity = cap(desc, 200);
@@ -400,21 +526,35 @@ function onTaskNotification(state: BackgroundState, frame: Obj, now: number): bo
   if (!status) return false; // a Monitor *event* notification (no <status>) is not a completion — ignore.
   const id = str(frame.task_id);
   if (!id) return false;
+  const known = state.tasks.get(id);
+  if (known && isStale(known, frame)) return false;
   const t = upsert(state, id, 'live');
+  if (t.runId === undefined) {
+    const runId = str(frame.run_id);
+    if (runId !== undefined) t.runId = runId;
+  }
   t.status = mapNotifStatus(status);
   t.endedAt = now;
   const summary = str(frame.summary);
   if (summary) t.summary = cap(summary, 200);
+  const stopReason = stopReasonOf(t.status, frame.reason, summary);
+  if (stopReason) t.stopReason = stopReason;
+  else delete t.stopReason;
   if (isObj(frame.usage)) t.usage = { ...(t.usage ?? {}), ...readUsage(frame.usage) };
   return true;
 }
 
+/** The level signal: membership, and (2.1.292) each entry's `parent_task_id` for a task that started without one. */
 function onTasksChanged(state: BackgroundState, frame: Obj): boolean {
   const arr = Array.isArray(frame.tasks) ? frame.tasks : [];
   const ids: string[] = [];
   for (const entry of arr) {
     const id = isObj(entry) ? str(entry.task_id) : undefined;
-    if (id) ids.push(id);
+    if (!id) continue;
+    ids.push(id);
+    const t = state.tasks.get(id);
+    const parent = str((entry as Obj).parent_task_id);
+    if (t && parent !== undefined && t.parentTaskId === undefined) t.parentTaskId = parent;
   }
   state.present = new Set(ids);
   for (const id of ids) {
@@ -422,6 +562,36 @@ function onTasksChanged(state: BackgroundState, frame: Obj): boolean {
     if (t) t.wasPresent = true;
   }
   return true;
+}
+
+/**
+ * An assistant message's Agent calls: the `effort` one asks for (2.1.292; the CLI ignores it for a fork, and writes the effort it used
+ * into the agent's meta, which applyDiskAgentMeta reads). It goes onto the task the call launched (`tool_use_id`), or is held for that
+ * task_started. A call that asks for no effort leaves nothing, so a view never shows an effort nobody asked for.
+ */
+function onAgentCalls(state: BackgroundState, message: unknown): boolean {
+  if (!isObj(message) || !Array.isArray(message.content)) return false;
+  let changed = false;
+  for (const block of message.content) {
+    if (!isObj(block) || block.type !== 'tool_use' || (block.name !== 'Agent' && block.name !== 'Task')) continue;
+    const toolUseId = str(block.id);
+    const effort = isObj(block.input) ? effortOf(block.input.effort) : undefined;
+    if (!toolUseId || !effort) continue;
+    const t = [...state.tasks.values()].find((x) => x.toolUseId === toolUseId);
+    if (t) {
+      if (t.kind === 'agent' && t.effort === undefined) {
+        t.effort = effort;
+        changed = true;
+      }
+      continue;
+    }
+    if (state.efforts.size >= MAX_HELD_EFFORTS) {
+      const oldest = state.efforts.keys().next().value;
+      if (oldest !== undefined) state.efforts.delete(oldest);
+    }
+    state.efforts.set(toolUseId, effort);
+  }
+  return changed;
 }
 
 function mergeWorkflowProgress(t: TaskInternal, entries: unknown[]): void {
@@ -591,8 +761,9 @@ function attachLaunch(t: TaskInternal, f: LaunchFacts): boolean {
 }
 
 /**
- * Keep what the disk reader learned about a live agent from its `agent-<id>.meta.json` (TF 5.8): agentType, model, toolUseId, spawnDepth
- * and worktree. No task_* frame carries a model (unless the launch result had `resolvedModel`) or a worktree, and the disk reader only
+ * Keep what the disk reader learned about a live agent from its `agent-<id>.meta.json` (TF 5.8): agentType, model, effort, toolUseId,
+ * spawnDepth, the parent agent and worktree. No task_* frame carries a model (unless the launch result had `resolvedModel`), an effort
+ * or a worktree, and the disk reader only
  * surfaces an agent while it can tell it is running (a fresh transcript under a live parent), so a merge alone would drop them again once
  * the agent finishes, goes quiet for 180 s, falls out of the newest-N cap or its parent exits. Stored on the reducer's task, they stay.
  * Only these static facts cross over, and only where the live task lacks them; status, title, times and activity stay the frames'.
@@ -604,11 +775,13 @@ export function applyDiskAgentMeta(state: BackgroundState, disk: readonly Backgr
     if (d.kind !== 'agent') continue;
     const t = state.tasks.get(d.id);
     if (!t || t.kind !== 'agent') continue;
-    const fill: Partial<Pick<TaskInternal, 'agentType' | 'model' | 'toolUseId' | 'spawnDepth' | 'worktree'>> = {};
+    const fill: Partial<Pick<TaskInternal, 'agentType' | 'model' | 'effort' | 'toolUseId' | 'spawnDepth' | 'parentTaskId' | 'worktree'>> = {};
     if (t.agentType === undefined && d.agentType !== undefined) fill.agentType = d.agentType;
     if (t.model === undefined && d.model !== undefined) fill.model = d.model;
+    if (t.effort === undefined && d.effort !== undefined) fill.effort = d.effort;
     if (t.toolUseId === undefined && d.toolUseId !== undefined) fill.toolUseId = d.toolUseId;
     if (t.spawnDepth === undefined && d.spawnDepth !== undefined) fill.spawnDepth = d.spawnDepth;
+    if (t.parentTaskId === undefined && d.parentTaskId !== undefined) fill.parentTaskId = d.parentTaskId;
     if (t.worktree === undefined && d.worktree !== undefined) fill.worktree = { ...d.worktree };
     if (Object.keys(fill).length === 0) continue;
     Object.assign(t, fill);
@@ -620,7 +793,8 @@ export function applyDiskAgentMeta(state: BackgroundState, disk: readonly Backgr
 /**
  * Apply one transcript record (terminal/external replay; best-effort). Two shapes matter:
  *  - a tool_result with status `async_launched` (an Agent or Workflow launch);
- *  - a `user` record with origin.kind 'task-notification' (or `<task-notification>` in its content) — a settle.
+ *  - a `user` record with origin.kind 'task-notification' (or `<task-notification>` in its content) — a settle: its `<status>` (`killed`
+ *    reads `stopped`), its `<summary>` (and from it a time-limit stop, TF 5.8) and the record's ISO `timestamp` as the end.
  * Returns true when a task was created or updated.
  */
 export function applyBackgroundRecord(state: BackgroundState, record: unknown): boolean {
@@ -635,7 +809,6 @@ export function applyBackgroundRecord(state: BackgroundState, record: unknown): 
       t.title = cap(str(r.description), 120) || 'Agent';
       t.source = 'transcript';
       t.background = true;
-      t.epoch = state.epoch;
       if (!isTerminal(t.status)) t.status = 'running';
       return true;
     }
@@ -651,7 +824,6 @@ export function applyBackgroundRecord(state: BackgroundState, record: unknown): 
       if (facts) attachLaunch(t, facts);
       t.source = 'transcript';
       t.background = true;
-      t.epoch = state.epoch;
       if (!isTerminal(t.status)) t.status = 'running';
       return true;
     }
@@ -667,8 +839,13 @@ export function applyBackgroundRecord(state: BackgroundState, record: unknown): 
       if (taskId && status) {
         const t = upsert(state, taskId, 'transcript');
         t.status = mapNotifStatus(status);
-        const ts = num(record.timestamp);
+        const ts = toMs(record.timestamp);
         if (ts !== undefined) t.endedAt = ts;
+        const summary = matchTag(content, 'summary');
+        if (summary) t.summary = cap(summary, 200);
+        const stopReason = stopReasonOf(t.status, undefined, summary);
+        if (stopReason) t.stopReason = stopReason;
+        else delete t.stopReason;
         return true;
       }
     }
@@ -709,8 +886,8 @@ function matchTag(content: string, tag: string): string | undefined {
 }
 
 /**
- * Materialise the task list. When `parentAlive` is false, tasks still running/queued/paused become `ended`. Tasks from a prior
- * epoch, and backgrounded non-ambient tasks that have dropped out of the level signal (a paused one excepted), also become `ended`. A
+ * Materialise the task list. When `parentAlive` is false, tasks still running/queued/paused become `ended`. Backgrounded non-ambient
+ * tasks that have dropped out of the level signal (a paused one excepted) also become `ended`. A
  * real terminal status from a notification already sits in task.status and wins (it is not live). A workflow shown with a terminal
  * status has its leftover running/queued agents settled to `error`. Newest activity first; ambient tasks are included.
  */
@@ -740,7 +917,7 @@ function displayStatus(state: BackgroundState, t: TaskInternal, parentAlive: boo
   // end the run and settle its agents while it waits to resume.
   const droppedFromLevel =
     t.status !== 'paused' && t.wasPresent && state.present !== null && !state.present.has(t.id) && t.background !== false && !t.ambient;
-  if (!parentAlive || t.epoch < state.epoch || droppedFromLevel) return 'ended';
+  if (!parentAlive || droppedFromLevel) return 'ended';
   return t.status;
 }
 
@@ -758,6 +935,13 @@ function toPublic(t: TaskInternal, status: BgStatus): BackgroundTask {
   if (t.summary !== undefined) task.summary = t.summary;
   if (t.error !== undefined) task.error = t.error;
   if (t.usage && Object.keys(t.usage).length > 0) task.usage = { ...t.usage };
+  if (t.runId !== undefined) task.taskRunId = t.runId;
+  if (t.runs !== undefined) task.runs = t.runs;
+  if (t.runStartedAt !== undefined) task.runStartedAt = t.runStartedAt;
+  if (t.parentTaskId !== undefined) task.parentTaskId = t.parentTaskId;
+  if (t.effort !== undefined) task.effort = t.effort;
+  // A reason belongs to the stop it explains: an `ended` (the process went) or a resumed task shows none.
+  if (t.stopReason !== undefined && status === 'stopped') task.stopReason = t.stopReason;
   if (t.worktree !== undefined) task.worktree = { ...t.worktree };
   if (t.ambient !== undefined) task.ambient = t.ambient;
   if (t.workflow !== undefined) task.workflow = toPublicWorkflow(t.workflow, isTerminal(status));

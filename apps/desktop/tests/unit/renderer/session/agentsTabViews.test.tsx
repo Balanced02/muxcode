@@ -273,6 +273,18 @@ describe('Agents tab views', () => {
     await waitFor(() => expect(api.conversations.stopBackgroundTask).toHaveBeenCalledWith(CONV, 'w1'));
   });
 
+  it('a confirmation whose workflow ended goes with its Stop, and never comes back by itself', async () => {
+    await renderTab();
+    fireEvent.click(await screen.findByTestId('agents-stop-workflow'));
+    await screen.findByRole('dialog', { name: /Stop workflow/ });
+    act(() => useBackgroundStore.getState().apply(CONV, [wf('w1', { status: 'completed', endedAt: Date.now() }), shell, monitor]));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: /Stop workflow/ })).toBeNull());
+    act(() => useBackgroundStore.getState().apply(CONV, [wf('w1'), shell, monitor]));   // resumed: stoppable again
+    await screen.findByTestId('agents-stop-workflow');
+    expect(screen.queryByRole('dialog', { name: /Stop workflow/ })).toBeNull();
+    expect(api.conversations.stopBackgroundTask).not.toHaveBeenCalled();
+  });
+
   it('re-reads the task list every 5 s only while a terminal / external task is live', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     await renderTab();

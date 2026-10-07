@@ -17,11 +17,11 @@
 
 import { accountMonogram } from '../accounts';
 import { formatElapsed, plural, timeAgo } from '../format';
-import type { AgentsViewKind } from '../models';
+import type { AgentsViewKind, EffortLevel } from '../models';
 import type {
   AgentActivity, AgentCurrentTool, AgentToolPreview, AgentToolStatus, GrepMode, PageSnapshotRef, ReadContent, WebSearchHit,
 } from '../transcript/agentActivity';
-import type { BackgroundTask, BgStatus, WorkflowAgentView } from '../transcript/background';
+import type { BackgroundTask, BgStatus, BgStopReason, WorkflowAgentView } from '../transcript/background';
 import type { TestSummary } from '../transcript/testSummary';
 import type { Hunk } from '../transcript/tools';
 import { agentColor, slotColorIndex, standaloneColorIndexes } from './identity';
@@ -214,7 +214,8 @@ export type ScreenModel =
   | { kind: 'paused' }
   | { kind: 'done'; cached: boolean; durationMs?: number; toolCalls?: number; tokens?: number; summary?: string; last?: string; test?: TestSummary }
   | { kind: 'failed'; error?: string; last?: string }
-  | { kind: 'halted'; state: 'unfinished' | 'stopped' | 'ended'; last?: string };
+  /** `stopReason`: why a stopped task stopped, when the CLI said (TF 5.8; `stopReasonText` words it). */
+  | { kind: 'halted'; state: 'unfinished' | 'stopped' | 'ended'; last?: string; stopReason?: BgStopReason };
 
 export type LineIcon = ToolKind | 'think' | 'queued' | 'done' | 'fail' | 'halt' | 'quiet';
 
@@ -283,6 +284,13 @@ export interface AgentNode {
   /** As reported; views hide the generic `workflow-subagent`. */
   agentType?: string;
   model?: string;
+  /** The effort the Agent call asked for (standalone agents, 2.1.292); absent when none was, so a view never guesses one. */
+  effort?: EffortLevel;
+  /** The node of the agent that started this one (`parentTaskId`), only when that agent is in the view; `parentName` is its name. */
+  parentKey?: string;
+  parentName?: string;
+  /** Runs of a resumed standalone agent (more than 1 = resumed; `timing.startedAt` stays the first start). */
+  runs?: number;
   isolation?: 'worktree' | 'remote';
   attempt?: number;
   cached?: boolean;
@@ -420,6 +428,7 @@ interface NodeFacts {
   error?: string;
   summary?: string;
   cached: boolean;
+  stopReason?: BgStopReason;
 }
 
 /**
@@ -469,7 +478,10 @@ function buildScreen(f: NodeFacts): ScreenModel {
     case 'failed':
       return { kind: 'failed', error: f.error, last };
     default:
-      return { kind: 'halted', state: f.state as 'unfinished' | 'stopped' | 'ended', last };
+      return {
+        kind: 'halted', state: f.state as 'unfinished' | 'stopped' | 'ended', last,
+        ...(f.state === 'stopped' && f.stopReason ? { stopReason: f.stopReason } : {}),
+      };
   }
 }
 
@@ -571,6 +583,7 @@ function finishNode(
     f.counters.toolCalls ?? '', f.counters.tokens ?? '', base.lastProgressAt ?? '', f.error ?? '', f.summary ?? '', f.prose ?? '',
     base.name, base.agentType ?? '', base.model ?? '', base.attempt ?? '', base.isolation ?? '', base.branch ?? '', base.colorIndex,
     f.timing.queuedAt ?? '', f.timing.startedAt ?? '', f.timing.endedAt ?? '', previewRev(act?.current?.preview),
+    base.effort ?? '', base.parentName ?? '', base.runs ?? '', f.stopReason ?? '',
   ].join('|');
   const { lastProgressAt, ...rest } = base;
   return {
@@ -618,6 +631,7 @@ function workflowNodes(task: BackgroundTask, find: ActivityIndex, now: number): 
       error: a.error,
       summary: undefined,
       cached: !!a.cached,
+      ...(task.stopReason ? { stopReason: task.stopReason } : {}),
     };
     return finishNode(
       {
@@ -650,9 +664,14 @@ function workflowNodes(task: BackgroundTask, find: ActivityIndex, now: number): 
   });
 }
 
-function standaloneNode(task: BackgroundTask, find: ActivityIndex, colorIndex: number, now: number): AgentNode {
+/**
+ * A standalone agent. Its parent is linked only when that agent is one of the view's own (`parents`): the CLI may name a parent that
+ * is gone, foreground or never listed, and an id the view cannot find is no parent (TF 5.8).
+ */
+function standaloneNode(task: BackgroundTask, find: ActivityIndex, colorIndex: number, now: number, parents: ReadonlyMap<string, BackgroundTask>): AgentNode {
   const act = find(task.id, undefined);
   const r = standaloneState(task, act);
+  const parent = task.parentTaskId && task.parentTaskId !== task.id ? parents.get(task.parentTaskId) : undefined;
   const facts: NodeFacts = {
     ...r,
     act,
@@ -661,6 +680,7 @@ function standaloneNode(task: BackgroundTask, find: ActivityIndex, colorIndex: n
     error: task.error,
     summary: task.summary,
     cached: false,
+    ...(task.stopReason ? { stopReason: task.stopReason } : {}),
   };
   return finishNode(
     {
@@ -672,6 +692,9 @@ function standaloneNode(task: BackgroundTask, find: ActivityIndex, colorIndex: n
       name: task.title || 'Agent',
       ...(task.agentType ? { agentType: task.agentType } : {}),
       ...(task.model ? { model: task.model } : {}),
+      ...(task.effort ? { effort: task.effort } : {}),
+      ...(parent ? { parentKey: parent.id, parentName: parent.title || 'Agent' } : {}),
+      ...(task.runs != null && task.runs > 1 ? { runs: task.runs } : {}),
       ...(task.worktree ? { isolation: 'worktree' as const } : {}),
       ...(task.error ? { error: task.error } : {}),
       ...(task.worktree?.branch ? { branch: task.worktree.branch } : {}),
@@ -1106,7 +1129,8 @@ export function buildAgentsView({ tasks, activity, now, scopeKey, shownKey }: Bu
   const wfNodes = new Map<string, AgentNode[]>();
   for (const w of workflows) wfNodes.set(w.id, workflowNodes(w, find, now));
   const colorIdx = standaloneColorIndexes(agents);
-  const agentNodes = agents.map((t) => standaloneNode(t, find, colorIdx.get(t.id) ?? 0, now));
+  const agentsById = new Map(agents.map((t) => [t.id, t] as const));
+  const agentNodes = agents.map((t) => standaloneNode(t, find, colorIdx.get(t.id) ?? 0, now, agentsById));
 
   const scopes: ScopeOption[] = workflows.map((w) => {
     const nodes = wfNodes.get(w.id)!;

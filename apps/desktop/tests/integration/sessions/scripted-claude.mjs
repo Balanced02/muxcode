@@ -10,7 +10,8 @@
 //     { "stderr": "text" }  write to stderr
 //     { "waitMs": n }       sleep
 //     { "exit": code }      exit now
-//   Placeholders in frames: "$SID" (session id), "$UUID" (a fresh uuid per occurrence), "$CFG" (profile dir), "$ROOT_SLUG_MEMORY"
+//   Placeholders in frames: "$SID" (session id), "$UUID" (a fresh uuid per occurrence), "$USER_UUID" (the uuid of the host user frame
+//   the turn plays for, as result.user_message_uuids names it, TF 5.4), "$CFG" (profile dir), "$ROOT_SLUG_MEMORY"
 //   (<profile>/projects/<slug(SCRIPT_MEMORY_ROOT)>/memory/).
 // - The host user frame is appended as a compact JSONL record to <profile>/projects/<slug(realpath cwd)>/<sid>.jsonl.
 // - FAKE_CLAUDE_LOG gets one line per invocation ({ argv, cwd, CLAUDE_CONFIG_DIR, leakedKeys, pid }).
@@ -44,14 +45,15 @@ if (env.FAKE_CLAUDE_LOG) {
 const out = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function fill(v) {
+function fill(v, userUuid = '') {
   if (typeof v === 'string') {
     if (v === '$UUID') return crypto.randomUUID();
+    if (v === '$USER_UUID') return userUuid;
     return v.replaceAll('$SID', sid).replaceAll('$CFG', cfg)
       .replaceAll('$ROOT_SLUG_MEMORY', `${path.join(cfg, 'projects', slug(env.SCRIPT_MEMORY_ROOT ?? cwd), 'memory')}/`);
   }
-  if (Array.isArray(v)) return v.map(fill);
-  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x)]));
+  if (Array.isArray(v)) return v.map((x) => fill(x, userUuid));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fill(x, userUuid)]));
   return v;
 }
 
@@ -66,7 +68,7 @@ async function playTurn(userFrame) {
   const turns = JSON.parse(fs.readFileSync(env.SCRIPT_TURNS, 'utf8'));
   const steps = turns[Math.min(turn++, turns.length - 1)] ?? [];
   for (const step of steps) {
-    if (step.frame) out(fill(step.frame));
+    if (step.frame) out(fill(step.frame, typeof userFrame.uuid === 'string' ? userFrame.uuid : ''));
     else if (typeof step.stderr === 'string') process.stderr.write(step.stderr);
     else if (typeof step.waitMs === 'number') await sleep(step.waitMs);
     else if (typeof step.exit === 'number') process.exit(step.exit);

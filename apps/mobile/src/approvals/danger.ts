@@ -1,5 +1,5 @@
 // Which answers need more than a tap (docs/REMOTE.md §3.4: "hold-to-allow on a dangerous call with the full, never-truncated
-// command visible").
+// command visible", and on a request Claude Code asks to have confirmed deliberately).
 //
 // A phone is answered one-handed, often on a lock screen glance, and the same thumb that scrolls a transcript is the one that
 // would allow `rm -rf`. So a call that writes, deletes or runs a command is held rather than tapped. Deny is never held: the safe
@@ -15,6 +15,7 @@
 import { isAgentBrowserTool } from '@shared/browser';
 import { isChromeTool } from '@shared/chrome';
 import type { PermissionRequest } from '@shared/models';
+import { oneKeyApprove } from '@shared/permissionRequest';
 import { FILE_EDITING_TOOLS } from '@shared/transcript/mission';
 import { TASK_TOOLS, parseMcpName } from '@shared/transcript/tools';
 
@@ -28,7 +29,9 @@ export type DangerKind =
   /** Approving a plan with "auto-accept edits": the session stops asking before it edits. */
   | 'auto-accept'
   /** Entering bypass mode: the session stops asking, full stop. */
-  | 'bypass';
+  | 'bypass'
+  /** Claude Code marked the request default_to_no (TF 5.5): its own dialog puts No first and takes the shortcut keys away. */
+  | 'deliberate';
 
 /** Tools whose call is a command. Anything carrying a `command` string counts too, whatever it is called. */
 const COMMAND_TOOLS: ReadonlySet<string> = new Set(['Bash']);
@@ -66,6 +69,15 @@ export function dangerOf(request: PermissionRequest): DangerKind | undefined {
   return FILE_EDITING_TOOLS.has(name) ? 'write' : undefined;
 }
 
+/**
+ * Whether Allow is held rather than tapped, and why: the call's own danger, else `deliberate` for a request Claude Code marked
+ * default_to_no (`oneKeyApprove`, TF 5.5) — the phone's form of the desktop taking ↵ and `a` away from Allow. Not a reason to ring the
+ * card red: that stays `dangerOf`'s.
+ */
+export function holdReason(request: PermissionRequest): DangerKind | undefined {
+  return dangerOf(request) ?? (oneKeyApprove(request) ? undefined : 'deliberate');
+}
+
 /** The line under the buttons: what holding is for. One sentence, in the second person, never a warning triangle. */
 export const DANGER_NOTE: Readonly<Record<DangerKind, string>> = Object.freeze({
   command: 'This runs a command on your Mac.',
@@ -73,6 +85,7 @@ export const DANGER_NOTE: Readonly<Record<DangerKind, string>> = Object.freeze({
   write: 'This changes files on your Mac.',
   'auto-accept': 'After this, the session edits files without asking again.',
   bypass: 'Bypass mode lets the session skip every permission prompt.',
+  deliberate: 'Claude Code asks you to confirm this one deliberately.',
 });
 
 /** The button's own label while it is waiting to be held. */
@@ -82,6 +95,7 @@ export const HOLD_LABEL: Readonly<Record<DangerKind, string>> = Object.freeze({
   write: 'Hold to allow',
   'auto-accept': 'Hold to approve',
   bypass: 'Hold to turn on',
+  deliberate: 'Hold to allow',
 });
 
 /**

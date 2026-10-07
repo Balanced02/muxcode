@@ -87,4 +87,30 @@ describe("computer control's Stop and the message queue", () => {
     expect((await userTexts(conversationId)).at(-1)).toBe('Walk the quay again');
     expect(lastState(conversationId)?.queuedMessages?.map((m) => m.text)).toEqual(['And the crane schedule']);
   });
+
+  it("a Stop also stops the session's background agents and workflows, and interrupts only a turn that runs (TF 5.8)", async () => {
+    await h.services.updateSettings({ computerControl: true, computerSetupDone: true });
+    const { conversationId } = await seedProject(h);
+    await h.api.conversations.setComputer(conversationId, true);
+    const profile = `${h.home.home}/.claude`;
+    setScenario(profile, 'computer');
+    await h.api.conversations.send(conversationId, 'Look at the report');
+    const card = await waitFor(() => lastState(conversationId)?.pendingPermissions.find((p) => p.computer), 'the card');
+    await h.api.conversations.respondPermission(conversationId, card.requestId, { behavior: 'deny', message: 'Not now' });
+    await waitFor(() => lastState(conversationId)?.phase === 'idle', 'the first turn to end');
+
+    // The session launches a background agent and a workflow; its turn ends, they run on. An interrupt would no longer end them
+    // (perTaskStopAffordance), and either could ask for the Mac again.
+    setScenario(profile, 'agents');
+    await h.api.conversations.send(conversationId, 'Run the checks');
+    const count = async (status: string) => (await h.api.conversations.backgroundTasks(conversationId)).filter((t) => t.status === status).length;
+    await expect.poll(() => turnResults(conversationId), { timeout: 15_000 }).toBe(2);
+    await expect.poll(() => count('running'), { timeout: 15_000 }).toBe(2);
+    await waitFor(() => lastState(conversationId)?.phase === 'idle', 'the turn over');
+
+    await h.api.computer.stop(conversationId);
+    await expect.poll(() => count('stopped'), { timeout: 15_000 }).toBe(2);
+    expect(await turnResults(conversationId)).toBe(2);   // no turn ran, so none was interrupted
+    expect(lastState(conversationId)?.phase).toBe('idle');
+  });
 });

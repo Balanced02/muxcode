@@ -136,7 +136,7 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
           <button
             type="button"
             aria-label={`Permission mode: ${modeLabel(mode)}`}
-            title={pending ? 'Starts when the current task finishes.' : 'Permission mode (⇧⇥ to cycle)'}
+            title={pending ? 'Starts when the current task or background work finishes.' : 'Permission mode (⇧⇥ to cycle)'}
             data-testid="mode-chip"
             data-mode={mode}
             data-pending={pending || undefined}

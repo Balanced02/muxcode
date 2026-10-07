@@ -1,9 +1,12 @@
-// McpServerSession (ARCHITECTURE §5.19, TF 5.14): the JSON-RPC side of an in-process MCP server. The handshake (a known protocol version
-// echoed, anything else answered with the fallback; every initialize starts over), ping, tools/list, tools/call (a thrown error is an isError
-// result the model reads, an unknown tool is -32602; the CLI's tool_use id from _meta reaches the call), unknown methods (-32601), and messages
-// that need no answer (notifications, responses, anything that is not a request object) answered with {}.
+// McpServerSession (ARCHITECTURE §5.19, TF 5.14): the JSON-RPC side of an in-process MCP server. The manifest initialize carries (the very
+// answers the handshake and tools/list give, at the version the CLI asks), the handshake (a known protocol version echoed, anything else
+// answered with the fallback; every initialize starts over), ping, tools/list, tools/call (a thrown error is an isError result the model
+// reads, an unknown tool is -32602; the CLI's tool_use id from _meta reaches the call), unknown methods (-32601, the 2026-07-28 revision's
+// server/discover too), and messages that need no answer (notifications, responses, anything that is not a request object) answered with {}.
 import { describe, expect, it } from 'vitest';
-import { MCP_PROTOCOL_VERSIONS, McpServerSession, type McpCallMeta, type McpTool, type McpToolResult } from '../../../../src/main/browser/mcpServer';
+import {
+  MCP_MANIFEST_PROTOCOL_VERSION, MCP_PROTOCOL_VERSIONS, McpServerSession, type McpCallMeta, type McpTool, type McpToolResult,
+} from '../../../../src/main/browser/mcpServer';
 
 const TOOLS: McpTool[] = [
   { name: 'navigate', description: 'Open a URL in the current tab.', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
@@ -94,6 +97,33 @@ describe('McpServerSession: initialize', () => {
       jsonrpc: '2.0', id: 7, error: { code: -32601, message: 'Method not found: notifications/initialized' },
     });
     expect(session.isInitialized).toBe(false);
+  });
+});
+
+describe('McpServerSession: the manifest (TF 5.14)', () => {
+  it("is captured at 2025-11-25, the version the pinned CLI's client asks: any other makes 2.1.292 handshake live", () => {
+    expect(MCP_MANIFEST_PROTOCOL_VERSION).toBe('2025-11-25');
+    expect(MCP_PROTOCOL_VERSIONS).toContain(MCP_MANIFEST_PROTOCOL_VERSION);
+  });
+
+  it('carries the very answers the handshake and tools/list give, and marks the session as having sent it', async () => {
+    for (const instructions of ['Use these tools to drive the Harbor tools Chrome profile.', undefined]) {
+      const { session } = server({ instructions });
+      expect(session.manifestSent).toBe(false);
+      const manifest = session.manifest();
+      expect(session.manifestSent).toBe(true);
+      const init = await session.handle(request(0, 'initialize', { protocolVersion: MCP_MANIFEST_PROTOCOL_VERSION, capabilities: {} }));
+      const list = await session.handle(request(1, 'tools/list'));
+      expect(manifest).toStrictEqual({ initializeResult: init.result, toolsListResult: list.result });
+      expect(manifest.toolsListResult.tools).toStrictEqual(TOOLS);
+    }
+  });
+
+  it('lists the tools as they are when it is taken', () => {
+    let tools = TOOLS;
+    const { session } = server({ tools: () => tools });
+    tools = [TOOLS[0]!];
+    expect(session.manifest().toolsListResult).toStrictEqual({ tools: [TOOLS[0]] });
   });
 });
 
@@ -231,7 +261,8 @@ describe('McpServerSession: requests', () => {
 
   it('an unknown method is -32601', async () => {
     const { session } = server();
-    for (const method of ['resources/list', 'prompts/get', '', 'tools/List', '__proto__', 'constructor']) {
+    // server/discover is the 2026-07-28 revision's probe (TF 5.14): -32601 says this server speaks only the 2025-era handshake.
+    for (const method of ['resources/list', 'prompts/get', 'server/discover', '', 'tools/List', '__proto__', 'constructor']) {
       expect(await session.handle(request(11, method))).toStrictEqual({
         jsonrpc: '2.0', id: 11, error: { code: -32601, message: `Method not found: ${method}` },
       });

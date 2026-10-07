@@ -209,6 +209,20 @@ describe('applyFrame: subagents', () => {
     expect(byId(s, 'msg_sub_1:1')).toMatchObject({ status: 'done', result: { text: 'src/components/ShiftCard.tsx' } });
     expect(byId(s, 'msg_40:0')).toMatchObject({ status: 'done', result: { text: 'Found 1 usage.', structured: { status: 'completed' } } });
   });
+
+  it('2.1.292 sub-agent frames (agent_id, subagent_type, task_description) still nest by parent_tool_use_id, a nested agent\'s under the inner call (TF 5.8)', () => {
+    const tag = (agentId: string, description: string) => ({ agent_id: agentId, subagent_type: 'general-purpose', task_description: description });
+    const { s } = run([
+      assistant('msg_50', toolUse('toolu_agent_a', 'Agent', { description: 'Agent A', prompt: 'p', run_in_background: true, effort: 'high' })),
+      assistant('msg_sub_a', toolUse('toolu_agent_b', 'Agent', { description: 'Agent B', prompt: 'p', run_in_background: true }), { parent: 'toolu_agent_a', extra: tag('a00000000000000a1', 'Agent A') }),
+      assistant('msg_sub_b', toolUse('toolu_b_bash', 'Bash', { command: 'echo nested-B' }), { parent: 'toolu_agent_b', extra: tag('a00000000000000b2', 'Agent B') }),
+      { ...toolResultFrame('toolu_b_bash', 'nested-B', { parent: 'toolu_agent_b' }), ...tag('a00000000000000b2', 'Agent B') },
+    ]);
+    expect(s.items.map((i) => [i.id, 'parentToolUseId' in i ? i.parentToolUseId : '-'])).toEqual([
+      ['msg_50:0', null], ['msg_sub_a:0', 'toolu_agent_a'], ['msg_sub_b:0', 'toolu_agent_b'],
+    ]);
+    expect(byId(s, 'msg_sub_b:0')).toMatchObject({ status: 'done', result: { text: 'nested-B' } });
+  });
 });
 
 describe('applyFrame: limits, errors, compaction, retries', () => {

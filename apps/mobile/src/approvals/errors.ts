@@ -7,7 +7,7 @@
 //
 // Pure TypeScript: no React and no React Native. The strings are what the tests assert.
 
-import { PERMISSION_UPDATE_MISMATCH } from '@shared/permissions';
+import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE, PERMISSION_UPDATE_MISMATCH } from '@shared/permissions';
 import { isRemoteError, type RemoteErrorCode } from '@protocol/frames';
 
 import type { GateVerdict } from '../auth/gate';
@@ -114,6 +114,14 @@ function handlerProblem(message: string): AnswerProblem {
     return {
       title: 'Your Mac would not take that answer',
       detail: 'It only accepts the choices Claude itself offered for this request. Allow and Deny still work.',
+      retry: false,
+    };
+  }
+  // A request Claude Code marked suppress_always_allow_rule (TF 5.5): the Mac's own sentence already says what is left.
+  if (message.startsWith(ALWAYS_ALLOW_SUPPRESSED_MESSAGE)) {
+    return {
+      title: 'Your Mac would not take that answer',
+      detail: `${ALWAYS_ALLOW_SUPPRESSED_MESSAGE} Allow and Deny still work.`,
       retry: false,
     };
   }

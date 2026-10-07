@@ -61,6 +61,8 @@ describe('index.ts wires the session windows (§5.10)', () => {
     expect(menu).toMatch(/window: menuKind,/);
     // A gone session's window greys Move Back (the manager knows which session is gone).
     expect(menu).toMatch(/sessionGone: menuGone,/);
+    // Session › Interrupt is greyed while the focused window's session runs no turn (§5.8, TF 5.8).
+    expect(menu).toMatch(/interruptible: menuInterruptible,/);
     // Session › Open in New Window is on (the page pops its session out), except in the preview mock, which has no windows to open.
     expect(menu).toMatch(/sessionWindows: !previewMock,/);
     expect(menu).toMatch(/send: \(action: MenuAction\) => windows\.runMenuAction\(action, focusedOwner\(\)\),/);
@@ -70,8 +72,8 @@ describe('index.ts wires the session windows (§5.10)', () => {
     expect(menu).toMatch(/greyZoomItems\(/);
     // Rebuilt when the focused window's kind changes, and checked again a turn after a window loses the focus.
     const sync = block('function syncMenuKind(): void {');
-    expect(sync).toMatch(/const owner = focusedOwner\(\);\s*const kind = windows\.menuKind\(owner\);\s*const gone = windows\.menuSessionGone\(owner\);/);
-    expect(sync).toMatch(/if \(kind === menuKind && gone === menuGone\) return;[\s\S]*installMenu\(\)/);
+    expect(sync).toMatch(/const owner = focusedOwner\(\);\s*const kind = windows\.menuKind\(owner\);\s*const gone = windows\.menuSessionGone\(owner\);\s*const interruptible = windows\.menuInterruptible\(owner\);/);
+    expect(sync).toMatch(/if \(kind === menuKind && gone === menuGone && interruptible === menuInterruptible\) return;[\s\S]*installMenu\(\)/);
     // …and when the focused session window's session goes or comes back with no change of focus (closeFor, restored).
     expect(block('const windows = createWindowManager({')).toMatch(/menuChanged: \(\) => syncMenuKind\(\),/);
     expect(source).toMatch(/app\.on\('browser-window-focus', \(\) => syncMenuKind\(\)\);/);

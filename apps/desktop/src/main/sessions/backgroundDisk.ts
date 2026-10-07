@@ -17,6 +17,7 @@ import path from 'node:path';
 import {
   mergeWorkflowProgressEntries, settleWorkflowAgents, type BackgroundTask, type BgStatus, type WorkflowAgentView, type WorkflowPhaseView,
 } from '@shared/transcript/background';
+import { isEffortLevel } from '@shared/effort';
 import { readJsonlRecords } from './jsonl';
 
 /** Newest-N caps: a long-lived session accumulates thousands of agent/workflow dirs on disk; only the freshest are worth surfacing. */
@@ -467,7 +468,8 @@ async function collectAgents(
 }
 
 /**
- * A standalone Agent-tool subagent from disk. A meta has no status or end time (§2.3), and the authoritative completion is the
+ * A standalone Agent-tool subagent from disk (its effort and parent agent too, from the meta). A meta has no status or end time (§2.3),
+ * and the authoritative completion is the
  * PARENT transcript's `task-notification` (not read here — one whole transcript per summary would be too expensive). So this only
  * surfaces states it can determine on disk: `stopped` (meta `stoppedByUser`), or `running` when a live parent is writing to it now
  * (fresh mtime, research-agents §4.5). A finished agent — whose completion lives in the parent transcript — is omitted, rather than
@@ -498,6 +500,11 @@ async function buildAgent(c: AgentCandidate, parentAlive: boolean, now: number):
     if (agentType) task.agentType = agentType;
     const model = str(meta.model);
     if (model) task.model = model;
+    // 2.1.292 writes the effort the Agent call asked for (absent when none was, and for a fork, which ignores it; TF 5.8).
+    if (isEffortLevel(meta.effort)) task.effort = meta.effort;
+    // The agent that launched this one (TF 5.8 meta fields); the live frames say the same as `parent_task_id`.
+    const parentAgentId = str(meta.parentAgentId);
+    if (parentAgentId) task.parentTaskId = parentAgentId;
     const toolUseId = str(meta.toolUseId);
     if (toolUseId) task.toolUseId = toolUseId;
     const spawnDepth = num(meta.spawnDepth);

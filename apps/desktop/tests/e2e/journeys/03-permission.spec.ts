@@ -1,8 +1,9 @@
 // Journey 3: permission requests. The fake CLI's `permission` scenario asks to Write fake-output.txt over the stdio permission tool;
 // the inline prompt appears above the composer (the sidebar row says "Awaiting you"), "Allow" lets the tool run, "Deny" sends the
-// denial back and Claude stops.
+// denial back and Claude stops. A request the CLI marks default_to_no (TF 5.5; the fake's .fake-permission-flags) draws Deny first with
+// no lasting answer, and ↵ never allows it.
 import { expect, test } from '@playwright/test';
-import { realpathSync } from 'node:fs';
+import { realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   accountsByAlias, addProjectViaApi, assistantReply, conversation, createSessionViaApi, createWorld, disposeWorld, launch, sendMessage,
@@ -107,4 +108,45 @@ test('keyboard: esc denies a pending request from the composer', async () => {
   await expect(prompt).toHaveCount(0);
   await expect(page.locator('[data-tool="Write"][data-status="denied"]')).toHaveCount(2, { timeout: 20_000 });
   await waitIdle(page);
+});
+
+test('a request Claude Code asks to have confirmed deliberately (default_to_no): Deny first, ↵ leaves it waiting, esc denies, a click allows', async () => {
+  const { page } = s;
+  const flags = path.join(w.defaultProfile, '.fake-permission-flags');
+  writeFileSync(flags, 'default_to_no');
+  try {
+    await sendMessage(page, 'Write the deliberate report');
+    const prompt = page.getByTestId('permission-prompt');
+    await expect(prompt).toBeVisible({ timeout: 20_000 });
+    // Only Allow and Deny, Deny first; the CLI's setMode suggestion arrived too, but main keeps none on a suppressed request.
+    await expect(prompt.getByRole('button', { name: /^(Allow|Deny)/ })).toHaveText([/^Deny/, /^Allow$/]);
+    await expect(prompt.getByRole('button', { name: /Always allow|for this session/ })).toHaveCount(0);
+    await expect(prompt.getByRole('button', { name: 'Allow', exact: true })).not.toHaveAttribute('aria-keyshortcuts', /.+/);
+    await expect(prompt).toContainText('Claude Code asks you to confirm this one deliberately.');
+    await shoot(page, w, '04-deliberate');
+
+    // ↵ in the empty composer approves nothing: the card is still waiting.
+    const box = page.getByRole('textbox', { name: 'Message Claude' });
+    await box.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(400);
+    await expect(prompt).toBeVisible();
+    await expect(box).toHaveValue('');
+    await expect(page.locator('[data-tool="Write"][data-status="done"]')).toHaveCount(1);
+    // esc still denies.
+    await page.keyboard.press('Escape');
+    await expect(prompt).toHaveCount(0);
+    await expect(page.locator('[data-tool="Write"][data-status="denied"]')).toHaveCount(3, { timeout: 20_000 });
+    await waitIdle(page);
+
+    // A click on Allow runs it.
+    await sendMessage(page, 'Write the deliberate report again');
+    await expect(prompt).toBeVisible({ timeout: 20_000 });
+    await prompt.getByRole('button', { name: 'Allow', exact: true }).click();
+    await expect(prompt).toHaveCount(0);
+    await expect(page.locator('[data-tool="Write"][data-status="done"]')).toHaveCount(2, { timeout: 20_000 });
+    await waitIdle(page);
+  } finally {
+    rmSync(flags, { force: true });
+  }
 });

@@ -330,6 +330,13 @@ const LIMIT_TEXTS: [string, LimitBlock['kind'], LimitBlock['scope']][] = [
   ['Your usage allocation has been disabled by your admin', 'unknown', 'billing'],
   ["Your group's usage limit is set to $0", 'unknown', 'billing'],
   ['Fable 5 requires usage credits. Turn on extra usage to continue.', 'seven_day_overage_included', 'billing'],
+  // CLI 2.1.292's https:// links (TF 4.2): only the tail changed, so each classifies as its bare form does.
+  ["You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage?from=cc_cli_limit_message · your session limit resets 2pm (UTC)", 'five_hour', 'account'],
+  ["You've hit your monthly spend limit · raise it at https://claude.ai/settings/usage?from=cc_cli_limit_message", 'unknown', 'billing'],
+  ["You've reached your Fable limit. Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.", 'seven_day_overage_included', 'model'],
+  ["You've reached your Fable limit. Switch to another model, or manage usage credits at https://claude.ai/admin-settings/usage, to continue.", 'seven_day_overage_included', 'model'],
+  ["You're out of usage credits. Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.", 'unknown', 'billing'],
+  ["You've hit your team's shared budget. Switch to another model, or manage usage credits at https://claude.ai/admin-settings/usage, to continue.", 'unknown', 'billing'],
 ];
 
 describe('isUsageLimitText / limitKindFromText', () => {
@@ -341,6 +348,10 @@ describe('isUsageLimitText / limitKindFromText', () => {
 
   it.each(FALSE_POSITIVES)('false positive: %j', (text) => {
     expect(isUsageLimitText(text)).toBe(false);
+  });
+
+  it("2.1.292's credits-only wording for a model other than Fable matches no SDK prefix, so it is no limit text (TF 4.2)", () => {
+    expect(isUsageLimitText('Opus 5.5 requires usage credits. Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.')).toBe(false);
   });
 
   it('rejects non-strings and warnings/transitions', () => {

@@ -545,6 +545,8 @@ function sendEvent(win: BrowserWindow, e: MuxEvent): void {
 let menuKind: MenuWindowKind = 'main';
 /** The menu was built for a session window whose session is gone (Move Back greyed, windows.menuSessionGone). */
 let menuGone = false;
+/** The menu was built with Session › Interrupt enabled: the focused window's session has a turn running (windows.menuInterruptible). */
+let menuInterruptible = false;
 
 /**
  * The application menu, for the focused window's kind. Each action is routed by the window manager (menuRoute): to the focused window,
@@ -557,6 +559,7 @@ function installMenu(): void {
     dev: DEV,
     window: menuKind,
     sessionGone: menuGone,
+    interruptible: menuInterruptible,
     // Session › Open in New Window: the main window's page pops its session out (DESIGN §6.20). The preview mock has no windows to open.
     sessionWindows: !previewMock,
     send: (action: MenuAction) => windows.runMenuAction(action, focusedOwner()),
@@ -571,15 +574,18 @@ function installMenu(): void {
 /**
  * Rebuilds the application menu when the focused window's kind changes: a menu item's label cannot change once it is built, and the
  * Session item reads Open in New Window in the main window and Move Back to Main Window in a session window — greyed in the window of a
- * session that is gone (the manager says when that changes without a change of focus: menuChanged).
+ * session that is gone — and Interrupt is greyed while the focused window's session runs no turn (the manager says when either changes
+ * without a change of focus: menuChanged).
  */
 function syncMenuKind(): void {
   const owner = focusedOwner();
   const kind = windows.menuKind(owner);
   const gone = windows.menuSessionGone(owner);
-  if (kind === menuKind && gone === menuGone) return;
+  const interruptible = windows.menuInterruptible(owner);
+  if (kind === menuKind && gone === menuGone && interruptible === menuInterruptible) return;
   menuKind = kind;
   menuGone = gone;
+  menuInterruptible = interruptible;
   installMenu();
 }
 

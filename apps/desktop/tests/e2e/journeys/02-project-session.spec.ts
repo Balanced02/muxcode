@@ -95,7 +95,7 @@ test('sending "Remember the codeword PAPAYA-42" streams the reply in', async () 
     g.__obs.observe(g.document.body, { subtree: true, childList: true, characterData: true });
   });
   await sendMessage(page, prompt);
-  // The user turn shows at once, the session runs (Stop replaces Send), then the reply completes.
+  // The user turn shows at once, the session runs (Stop shows beside the send button), then the reply completes.
   await expect(page.getByLabel('You').filter({ hasText: prompt })).toBeVisible();
   await expect(page.getByTestId('composer').getByRole('button', { name: 'Stop' })).toBeVisible();
   await expect(assistantReply(page, reply)).toBeVisible({ timeout: 20_000 });

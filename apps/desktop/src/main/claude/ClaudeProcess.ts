@@ -6,8 +6,12 @@
 // - `control_response` frames answering our own `mux-<n>` requests settle request(); everything else (including CLI -> host
 //   `control_request` and `control_cancel_request`) goes to onFrame. `keep_alive` is dropped.
 // - Writes after the process exited, or after closeInput(), are no-ops (trySend() reports false).
-// - The CLI leads its own process group (spawned `detached`): a SIGKILL goes to the group, so MCP servers and tool commands it started
-//   die with it, and when a CLI we signalled exits, whatever is left of its group is killed too (src/main/processGroup.ts).
+// - The CLI leads its own process group (spawned `detached`): a SIGKILL goes to the group, so the MCP servers it started die with it, and
+//   when a CLI we signalled exits, whatever is left of its group is killed too (src/main/processGroup.ts). Its Bash tool commands are NOT
+//   in that group: every one, foreground and background, leads a process group of its own (TF 5.4 Exit). Only the CLI's own SIGTERM
+//   handling stops them, so a stop always sends SIGTERM to the CLI's pid first (waitForExit); a SIGKILL, to the CLI or its group, leaves
+//   them running as orphans of launchd. That is the residual risk of the escalation, 2 s after a SIGTERM the CLI did not act on.
+// - A chat CLI is recorded in the crash registry while it runs (`registry`, claude/cliRegistry.ts): a later run stops one a crash left.
 
 import { spawn as spawnChild, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -29,6 +33,17 @@ export interface ClaudeProcessOptions {
   onFrame: (frame: any) => void;                    // every stdout JSON object except control_response to our own requests
   onStderr?: (text: string) => void;
   onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+  /**
+   * The crash registry (claude/cliRegistry.ts CliRegistry; chat sessions only, §5.4): the CLI is recorded once it runs (pid and binary)
+   * and forgotten when it exits.
+   */
+  registry?: CliRegistrar;
+}
+
+/** What ClaudeProcess needs of the crash registry. Neither call may reject. */
+export interface CliRegistrar {
+  record(pid: number, binary: string): Promise<void>;
+  forget(pid: number): Promise<void>;
 }
 
 export type ControlRequestFailure = 'error' | 'timeout' | 'exit' | 'not_sent';
@@ -155,6 +170,10 @@ export class ClaudeProcess {
     }
     const proc = new ClaudeProcess(child, o);
     proc.ownGroup = child.pid !== undefined;
+    if (child.pid !== undefined && o.registry) {
+      proc.registry = o.registry;
+      void o.registry.record(child.pid, o.binary);
+    }
     return proc;
   }
 
@@ -176,6 +195,8 @@ export class ClaudeProcess {
   private ownGroup = false;
   /** kill() sent a signal: once the CLI is gone, the rest of its group is killed as well. */
   private signalled = false;
+  /** The crash registry this CLI is recorded in until it exits (spawn() with `registry`). */
+  private registry?: CliRegistrar;
 
   /** Prefer ClaudeProcess.spawn(). Public so tests can wrap a child-like object with piped stdio. */
   constructor(private readonly child: ChildProcess,
@@ -207,8 +228,9 @@ export class ClaudeProcess {
     child.on('exit', (code, signal) => {
       this.sawExit = { code, signal };
       this.inputClosed = true;
-      // A CLI stopped with a signal may leave MCP servers or tool commands behind in its group.
+      // A CLI stopped with a signal may leave MCP servers behind in its group (its tool commands lead groups of their own, see above).
       if (this.signalled && this.ownGroup) killProcessGroup(this.pid, 'SIGKILL');
+      if (this.registry) void this.registry.forget(this.pid!);
       const t = setTimeout(() => this.finalize(code, signal), CLOSE_GRACE_MS);
       t.unref?.();
       this.timers.add(t);
@@ -308,8 +330,10 @@ export class ClaudeProcess {
   }
 
   /**
-   * Signals the CLI (default SIGTERM). SIGKILL goes to its whole process group (MCP servers, tool commands), also when the CLI itself
-   * already exited but its pipes are still held open. After exit and close this is a no-op.
+   * Signals the CLI (default SIGTERM, to its pid: its handler stops its tool commands and exits 143). SIGKILL goes to its whole process
+   * group (MCP servers), also when the CLI itself already exited but its pipes are still held open; it never reaches the tool commands,
+   * which lead groups of their own (TF 5.4), so use it only after a SIGTERM had its chance (waitForExit). After exit and close this is a
+   * no-op.
    */
   kill(signal?: NodeJS.Signals): void {
     if (this.result) return;
@@ -328,8 +352,9 @@ export class ClaudeProcess {
   }
 
   /**
-   * Resolves once the process exited. With `timeoutMs`, sends SIGTERM when it is still running after that long, then SIGKILL
-   * KILL_ESCALATION_MS later. Without it, waits indefinitely.
+   * Resolves once the process exited. With `timeoutMs`, sends SIGTERM to the CLI when it is still running after that long, then SIGKILL
+   * to its group KILL_ESCALATION_MS later (a tool command the CLI had not stopped by then is left behind, TF 5.4). Without it, waits
+   * indefinitely.
    */
   waitForExit(timeoutMs?: number): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
     if (this.result) return Promise.resolve(this.result);

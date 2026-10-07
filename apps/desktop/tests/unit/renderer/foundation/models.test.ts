@@ -70,6 +70,23 @@ describe('lib/models', () => {
     expect(modelAvailableOn({ models: rows }, 'claude-fable-5-1[1m]')).toBe(true);
   });
 
+  it("2.1.292 lists Fable as `fable` (resolvedModel claude-fable-5-1, signed out): conversations stored on 2.1.284's and 2.1.280's rows find it", () => {
+    const rows = [
+      { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)' },
+      { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus' },
+      { value: 'fable', resolvedModel: 'claude-fable-5-1', displayName: 'Fable' },
+      { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet' },
+      { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku' },
+    ];
+    // By the id the row runs (2.1.284's value, and a system/init id), by family for 2.1.280's [1m] value, and the alias itself.
+    for (const stored of ['claude-fable-5-1', 'claude-fable-5-1[1m]', 'fable']) {
+      expect(findModelOption(rows, stored)?.value, stored).toBe('fable');
+      expect(modelAvailableOn({ models: rows }, stored), stored).toBe(true);
+    }
+    expect(modelLabel('fable', 'claude-fable-5-1', rows)).toBe('Fable');
+    expect(selectedModelValue('fable', rows)).toBe('fable');
+  });
+
   it('labels: the chosen model name, "Default" for the plan default, else the raw id', () => {
     expect(modelOptionName(lineup[0]!)).toBe('Default');
     expect(modelOptionName({ value: 'x-model' })).toBe('x-model');

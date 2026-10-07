@@ -20,11 +20,12 @@ import type {
   AccountModel, ChromeBrowser, ChromeSessionState, EditableFile, EffortLevel, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage,
   SlashCommandInfo, SwitchEffort, SwitchWarningKind, TerminalKind,
 } from '@shared/models';
-import type { EffortLevel as SdkEffortLevel } from '@anthropic-ai/claude-agent-sdk';
+import type { EffortLevel as SdkEffortLevel, SDKControlInitializeResponse } from '@anthropic-ai/claude-agent-sdk';
 import type * as Effort from '@shared/effort';
 import type { ChatItem, ToolResultImage, ToolResultView } from '@shared/chat';
 import type { BackgroundTask } from '@shared/transcript/background';
 import type * as Background from '@shared/transcript/background';
+import type { TaskOutputResult } from '@shared/agents/taskOutput';
 import type {
   AgentActivity, AgentActivityState, AgentCurrentTool, AgentToolCall, AgentToolPreview, AgentToolStatus, GrepMode, PageSnapshotReason,
   PageSnapshotRef, PageSnapshotState, ReadContent, WebSearchHit,
@@ -43,7 +44,7 @@ import type {
 } from '@shared/ipc';
 import { IPC_CHANNELS, splitChannel } from '@shared/ipc';
 import type { AttachmentUpload } from '@shared/ipc';
-import type { GetSettingsResponse, GetUsageResponse, HostControlRequest, InitializeResponse, SystemInitFrame } from '@shared/protocol';
+import type { CanUseToolRequest, GetSettingsResponse, GetUsageResponse, HostControlRequest, InitializeResponse, SystemInitFrame } from '@shared/protocol';
 
 import type * as SharedAccounts from '@shared/accounts';
 import type * as SharedRoutines from '@shared/routines';
@@ -68,6 +69,7 @@ import type * as Binary from '../../src/main/claude/binary';
 import type * as Keychain from '../../src/main/claude/keychain';
 import type * as Args from '../../src/main/claude/args';
 import type * as Proc from '../../src/main/claude/ClaudeProcess';
+import type * as CliReg from '../../src/main/claude/cliRegistry';
 import type * as Probe from '../../src/main/claude/probe';
 import type * as Routines from '../../src/main/routines/RoutineService';
 import type * as Prompts from '../../src/main/prompts/PromptHistory';
@@ -164,6 +166,13 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<LiveSessionState['mcpServers']>().toEqualTypeOf<McpServerInfo[] | undefined>();
     // when main received the can_use_tool request (epoch ms; Mission Control's "waiting" and oldest-first order)
     expectTypeOf<PermissionRequest['createdAt']>().toEqualTypeOf<number | undefined>();
+    // can_use_tool suppress_always_allow_rule / default_to_no (TF 5.5): no lasting answer; never approved by one key or tap
+    expectTypeOf<PermissionRequest['suppressAlwaysAllowRule']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<PermissionRequest['defaultToNo']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<CanUseToolRequest['suppress_always_allow_rule']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<CanUseToolRequest['default_to_no']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<CanUseToolRequest['requires_user_interaction']>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<CanUseToolRequest['classifier_approvable']>().toEqualTypeOf<boolean | undefined>();
     // reasoning effort (§2 EffortLevel; the SDK's EffortLevel, `--effort` / apply_flag_settings effortLevel)
     expectTypeOf<EffortLevel>().toEqualTypeOf<SdkEffortLevel>();
     expectTypeOf<EffortLevel>().toEqualTypeOf<'low' | 'medium' | 'high' | 'xhigh' | 'max'>();
@@ -271,8 +280,8 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 40, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 5, storage: 3, remote: 7, computer: 15, windows: 9 });
-    expect(IPC_CHANNELS).toHaveLength(160);
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 41, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 5, storage: 3, remote: 7, computer: 15, windows: 10 });
+    expect(IPC_CHANNELS).toHaveLength(162);
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -325,6 +334,11 @@ describe('ARCHITECTURE §4 IPC', () => {
     // background work (contract A3/§B): three conversations methods + the replace-semantics session.background event
     expectTypeOf<C['backgroundTasks']>().toEqualTypeOf<(id: string) => Promise<BackgroundTask[]>>();
     expectTypeOf<C['stopBackgroundTask']>().toEqualTypeOf<(id: string, taskId: string) => Promise<void>>();
+    // a background shell's output tail (get_task_output, CLI 2.1.292+; TF 5.8): an answer, not a throw, for what a poll stops on
+    expectTypeOf<C['taskOutput']>().toEqualTypeOf<(id: string, taskId: string) => Promise<TaskOutputResult>>();
+    expectTypeOf<TaskOutputResult>().toEqualTypeOf<
+      | { ok: true; output: string; totalBytes: number; truncated: boolean; at: number }
+      | { ok: false; reason: 'not-live' | 'unsupported' | 'unknown-task' | 'unavailable' }>();
     expectTypeOf<C['agentTranscript']>().toEqualTypeOf<(id: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }) => Promise<ChatItem[]>>();
     expectTypeOf<Extract<MuxEvent, { type: 'session.background' }>>().toEqualTypeOf<
       { type: 'session.background'; conversationId: string; tasks: BackgroundTask[] }>();
@@ -496,6 +510,7 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<W['stash']>().toEqualTypeOf<(conversationId: string, carry: SessionWindows.SessionCarry) => Promise<void>>();
     expectTypeOf<W['takeCarry']>().toEqualTypeOf<(conversationId: string) => Promise<SessionWindows.SessionCarry | null>>();
     expectTypeOf<W['setEdited']>().toEqualTypeOf<(edited: boolean) => Promise<void>>();
+    expectTypeOf<W['setInterruptible']>().toEqualTypeOf<(on: boolean) => Promise<void>>();
     expectTypeOf<W['keepOpen']>().toEqualTypeOf<() => Promise<void>>();
     expectTypeOf<MuxApi['terminal']['adopt']>().toEqualTypeOf<(conversationId: string) => Promise<SessionWindows.AdoptedTerminal[]>>();
     expectTypeOf<SessionWindows.AdoptedTerminal>().toEqualTypeOf<{
@@ -605,7 +620,9 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
       binary: string; cwd: string; env: Record<string, string>; args: string[];
       onFrame: (frame: any) => void;
       onStderr?: (text: string) => void;
-      onExit?: (code: number | null, signal: NodeJS.Signals | null) => void }>();
+      onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+      registry?: Proc.CliRegistrar }>();
+    expectTypeOf<Proc.CliRegistrar>().toEqualTypeOf<{ record(pid: number, binary: string): Promise<void>; forget(pid: number): Promise<void> }>();
     type P = Proc.ClaudeProcess;
     expectTypeOf<typeof Proc.ClaudeProcess.spawn>().toEqualTypeOf<(o: Proc.ClaudeProcessOptions) => P>();
     expectTypeOf<P['pid']>().toEqualTypeOf<number | undefined>();
@@ -618,6 +635,29 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
     expectTypeOf<P['closeInput']>().toEqualTypeOf<() => void>();
     expectTypeOf<P['kill']>().toEqualTypeOf<(signal?: NodeJS.Signals) => void>();
     expectTypeOf<P['waitForExit']>().toEqualTypeOf<(timeoutMs?: number) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>>();
+
+    // §5.4 Crash registry
+    expectTypeOf<CliReg.CliRecord>().toEqualTypeOf<{ pid: number; startedAt: number; binary: string; recordedAt: number }>();
+    expectTypeOf<CliReg.CliRegistryFile>().toEqualTypeOf<{ version: 1; processes: CliReg.CliRecord[] }>();
+    expectTypeOf<CliReg.ProcessInfo>().toEqualTypeOf<{ startedAt: number; comm: string }>();
+    expectTypeOf<CliReg.ReapReport>().toEqualTypeOf<{ stopped: number[]; spared: number[] }>();
+    expectTypeOf<CliReg.ProcessReader>().toEqualTypeOf<{
+      process(pid: number): Promise<CliReg.ProcessInfo | null | undefined>; args(pid: number): Promise<string | null | undefined> }>();
+    expectTypeOf<CliReg.CliRegistryOptions>().toEqualTypeOf<{
+      file: string; now?: () => number; log?: (line: string) => void; reader?: CliReg.ProcessReader }>();
+    expectTypeOf<ConstructorParameters<typeof CliReg.CliRegistry>>().toEqualTypeOf<[o: CliReg.CliRegistryOptions]>();
+    expectTypeOf<CliReg.CliRegistry['file']>().toEqualTypeOf<string>();
+    expectTypeOf<CliReg.CliRegistry['record']>().toEqualTypeOf<(pid: number, binary: string) => Promise<void>>();
+    expectTypeOf<CliReg.CliRegistry['forget']>().toEqualTypeOf<(pid: number | undefined) => Promise<void>>();
+    expectTypeOf<CliReg.CliRegistry['reapPrevious']>().toEqualTypeOf<() => Promise<CliReg.ReapReport>>();
+    expectTypeOf<CliReg.CliRegistry['reapLeftover']>().toEqualTypeOf<(pid: number, waitMs?: number) => Promise<boolean>>();
+    expectTypeOf<CliReg.CliRegistry['flush']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<typeof CliReg.parseLstart>().toEqualTypeOf<(text: string) => number | undefined>();
+    expectTypeOf<typeof CliReg.parsePsLine>().toEqualTypeOf<(line: string) => CliReg.ProcessInfo | undefined>();
+    expectTypeOf<typeof CliReg.isRecordedProcess>().toEqualTypeOf<
+      (record: Pick<CliReg.CliRecord, 'startedAt' | 'binary'>, info: CliReg.ProcessInfo, args?: string | null) => boolean>();
+    expectTypeOf<typeof CliReg.readProcess>().toEqualTypeOf<(pid: number) => Promise<CliReg.ProcessInfo | null | undefined>>();
+    expectTypeOf<typeof CliReg.readArgs>().toEqualTypeOf<(pid: number) => Promise<string | null | undefined>>();
 
     expectTypeOf<Probe.ProbeResult>().toEqualTypeOf<{
       ok: boolean; durationMs: number; error?: string;
@@ -729,7 +769,7 @@ describe('ARCHITECTURE §5.6 accounts', () => {
   });
 });
 
-// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.284). `satisfies` fails the typecheck if they differ
+// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.292). `satisfies` fails the typecheck if they differ
 // from sdk.d.ts.
 const SDK_PREFIXES = [
   "You've hit your", "You've reached your", "You're out of usage credits", 'Your org is out of usage · add funds to continue',
@@ -858,7 +898,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined>;
       toolImages?: Reducer.ToolImageSink;
       browser?: Sessions.SessionBrowserHost;
-      computer?: Sessions.SessionComputerHost }>();
+      computer?: Sessions.SessionComputerHost;
+      cliRegistry?: Pick<CliReg.CliRegistry, 'record' | 'forget' | 'reapLeftover'> }>();
     expectTypeOf<Sessions.SessionBrowserHost>().toEqualTypeOf<{
       hasProfile(profileId: string): boolean;
       tools(): McpServer.McpTool[];
@@ -876,7 +917,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['assertWorktreeRemovable']>().toEqualTypeOf<(conversationId: string, opts?: RemoveWorktreeOptions) => Promise<void>>();
     expectTypeOf<M['assertCanContinueOn']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o: ContinueOnOptions) =>
       { mode: HandoffMode; to: Account; fromId: string | undefined }>();
-    expectTypeOf<M['send']>().toEqualTypeOf<(conversationId: string, text: string, opts?: SendOptions) => Promise<void>>();
+    expectTypeOf<M['send']>().toEqualTypeOf<(conversationId: string, text: string, opts?: SendOptions, internal?: { generated?: boolean }) => Promise<void>>();
     expectTypeOf<M['dequeue']>().toEqualTypeOf<(conversationId: string, messageId?: string) => Promise<string[]>>();
     expectTypeOf<M['interrupt']>().toEqualTypeOf<(conversationId: string, o?: InterruptOptions) => Promise<void>>();
     expectTypeOf<M['stop']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
@@ -902,6 +943,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['tasks']>().toEqualTypeOf<(conversationId: string) => Promise<TaskItem[]>>();
     expectTypeOf<M['backgroundTasks']>().toEqualTypeOf<(conversationId: string) => Promise<BackgroundTask[]>>();
     expectTypeOf<M['stopBackgroundTask']>().toEqualTypeOf<(conversationId: string, taskId: string) => Promise<void>>();
+    expectTypeOf<M['taskOutput']>().toEqualTypeOf<(conversationId: string, taskId: string) => Promise<TaskOutputResult>>();
+    expectTypeOf<M['stopBackgroundAgents']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
     expectTypeOf<M['agentTranscript']>().toEqualTypeOf<(conversationId: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }) => Promise<ChatItem[]>>();
     expectTypeOf<M['summaries']>().toEqualTypeOf<() => Promise<SessionSummary[]>>();
     expectTypeOf<M['removeWorktree']>().toEqualTypeOf<(conversationId: string, opts?: RemoveWorktreeOptions) => Promise<void>>();
@@ -1082,6 +1125,10 @@ describe('ARCHITECTURE §5.8 background work (TF 5.8)', () => {
     expectTypeOf<typeof Background.mergeWorkflowProgressEntries>().toEqualTypeOf<(
       phases: Map<number, Background.WorkflowPhaseView>, agents: Map<string, Background.WorkflowAgentView>, entries: readonly unknown[]) => void>();
     expectTypeOf<typeof Background.settleWorkflowAgents>().toEqualTypeOf<(agents: Background.WorkflowAgentView[]) => void>();
+    // 2.1.292: runs, the parent task, the asked effort and why a stop happened (all optional: older CLIs and disk rows lack them)
+    expectTypeOf<Background.BgStopReason>().toEqualTypeOf<'time_limit' | 'worker_restart'>();
+    expectTypeOf<Pick<BackgroundTask, 'taskRunId' | 'runs' | 'runStartedAt' | 'parentTaskId' | 'effort' | 'stopReason'>>().toEqualTypeOf<{
+      taskRunId?: string; runs?: number; runStartedAt?: number; parentTaskId?: string; effort?: EffortLevel; stopReason?: Background.BgStopReason }>();
     expectTypeOf<typeof BackgroundDisk.backgroundDisk>().toEqualTypeOf<(o: BackgroundDisk.BackgroundDiskOptions) => Promise<BackgroundTask[]>>();
     expectTypeOf<typeof BackgroundDisk.mergeBackgroundTasks>().toEqualTypeOf<
       (live: readonly BackgroundTask[], disk: readonly BackgroundTask[]) => BackgroundTask[]>();
@@ -1297,6 +1344,10 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
       annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean } }>();
     expectTypeOf<McpServer.McpToolResult>().toEqualTypeOf<{
       content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; isError?: boolean }>();
+    expectTypeOf<typeof McpServer.MCP_MANIFEST_PROTOCOL_VERSION>().toEqualTypeOf<'2025-11-25'>();
+    expectTypeOf<McpServer.McpServerManifest>().toEqualTypeOf<{ initializeResult: Record<string, unknown>; toolsListResult: { tools: McpServer.McpTool[] } }>();
+    expectTypeOf<McpServer.McpServerSession['manifest']>().toEqualTypeOf<() => McpServer.McpServerManifest>();
+    expectTypeOf<McpServer.McpServerSession['manifestSent']>().toEqualTypeOf<boolean>();
   });
 });
 
@@ -1442,6 +1493,8 @@ describe('ARCHITECTURE §4b protocol (v2 additions)', () => {
     expectTypeOf<SystemInitFrame>().toExtend<{ type: 'system'; subtype: 'init'; session_id: string; cwd: string; model?: string;
       permissionMode?: string; mcp_servers?: { name: string; status: string }[]; claude_code_version?: string; apiKeySource?: string }>();
     expectTypeOf<SystemInitFrame['view_mode']>().toEqualTypeOf<string | undefined>();   // 2.1.284 (TF 5.3)
+    // initialize's sdk_mcp_manifests_parked (2.1.292, TF 5.14): the SDK's own outcomes, no more and no fewer
+    expectTypeOf<InitializeResponse['sdk_mcp_manifests_parked']>().toEqualTypeOf<SDKControlInitializeResponse['sdk_mcp_manifests_parked']>();
     // get_settings `applied` (TF 5.10): 2.1.284 reports whether ultracode is requested and whether it can run, beside whether it does
     type Applied = NonNullable<GetSettingsResponse['applied']>;
     expectTypeOf<Applied['ultracode']>().toEqualTypeOf<boolean | undefined>();
@@ -1528,7 +1581,8 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/sessions/ConversationStore'), ['ConversationStore'])).toEqual([]);
     expect(fnNames(await import('../../src/main/sessions/SessionManager'), ['SessionManager', 'stderrForUi'])).toEqual([]);
     expect(fnNames(await import('../../src/main/claude/stderrForUi'), ['stderrForUi', 'redactForUi'])).toEqual([]);
-    expect(fnNames(await import('@shared/permissions'), ['matchingPermissionSuggestions', 'canonicalJson'])).toEqual([]);
+    expect(fnNames(await import('@shared/permissions'), ['matchingPermissionSuggestions', 'canonicalJson', 'offersLastingRule', 'refuseSuppressedUpdates'])).toEqual([]);
+    expect(fnNames(await import('@shared/permissionRequest'), ['oneKeyApprove'])).toEqual([]);
     expect(fnNames(await import('../../src/main/pageLifecycle'), ['trackPageLifecycle'])).toEqual([]);
     expect(fnNames(await import('../../src/main/sessions/history'), ['loadConversationItems', 'crossesOrgBoundary'])).toEqual([]);
     // §5.8c: the sid-keyed footprint (what the CLI's own sweep leaves when the transcript is gone), the one deleter both removal paths
@@ -1631,7 +1685,7 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/menu'), ['buildAppMenuTemplate', 'buildDockMenuTemplate'])).toEqual([]);
     expectTypeOf<MenuMod.AppMenuOptions>().toEqualTypeOf<{
       appName: string; dev: boolean; send(action: MenuAction): void; openExternal(url: string): void; sessionWindows?: boolean;
-      window?: MenuMod.MenuWindowKind; sessionGone?: boolean; showMainWindow(): void; moveBack(): void }>();
+      window?: MenuMod.MenuWindowKind; sessionGone?: boolean; interruptible?: boolean; showMainWindow(): void; moveBack(): void }>();
     expectTypeOf<MenuMod.MenuWindowKind>().toEqualTypeOf<'main' | 'session'>();
     expectTypeOf<typeof MenuMod.buildDockMenuTemplate>().toEqualTypeOf<(o: Pick<MenuMod.AppMenuOptions, 'showMainWindow'>) => MenuItemConstructorOptions[]>();
     expect(fnNames(await import('../../src/main/git/gitBinary'), ['resolveGitBinary', 'xcodeSelectOk', 'gitSearchDirs'])).toEqual([]);

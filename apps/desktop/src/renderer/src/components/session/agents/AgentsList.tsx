@@ -1,6 +1,7 @@
 // The Agents tab's List view (DESIGN §6.1 Agents tab): the session's background work — sub-agents, workflows and background tasks —
-// in Running and Finished (collapsed) groups. Rows open a read-only transcript. Kept alongside the Graph and Office views because it
-// is the accessible, narrow-width view and the only one that draws shells, monitors and remote tasks. It never watches live
+// in Running and Finished (collapsed) groups. Rows open a read-only transcript; a chat session's background shell expands in place to
+// its Output (AgentRow, useTaskOutput: read once a second only while open, visible and live). Kept alongside the Graph and Office views
+// because it is the accessible, narrow-width view and the only one that draws shells, monitors and remote tasks. It never watches live
 // activity (ARCHITECTURE §5.8e): its rows show what `session.background` carries.
 
 import { ChevronRight } from 'lucide-react';
@@ -10,7 +11,7 @@ import { cn } from '../../../lib/cn';
 import { AgentRow } from './AgentRow';
 import { WorkflowRow } from './WorkflowRow';
 import { AgentTranscriptDrawer, type TranscriptTarget } from './AgentTranscriptDrawer';
-import { groupBackgroundTasks } from './agentsModel';
+import { groupBackgroundTasks, kindLabel } from './agentsModel';
 
 export interface AgentsListProps {
   conversationId: string;
@@ -25,12 +26,23 @@ export function AgentsList({ conversationId, tasks, now, onStop }: AgentsListPro
   const close = useCallback(() => setTarget(null), []);
 
   const { running, finished } = groupBackgroundTasks(tasks);
+  // "from <agent>": a task's parent only when that agent is in the list (an id it cannot find is no parent, TF 5.8).
+  const titles = new Map(tasks.map((t) => [t.id, t.title || kindLabel(t.kind)] as const));
+  const parentTitle = (t: BackgroundTask) => (t.parentTaskId && t.parentTaskId !== t.id ? titles.get(t.parentTaskId) : undefined);
 
   const renderRow = (task: BackgroundTask) =>
     task.kind === 'workflow' ? (
       <WorkflowRow key={task.id} task={task} now={now} onOpenTranscript={setTarget} onStop={onStop} />
     ) : (
-      <AgentRow key={task.id} task={task} now={now} onOpenTranscript={setTarget} onStop={onStop} />
+      <AgentRow
+        key={task.id}
+        conversationId={conversationId}
+        task={task}
+        now={now}
+        parentTitle={parentTitle(task)}
+        onOpenTranscript={setTarget}
+        onStop={onStop}
+      />
     );
 
   return (

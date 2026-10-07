@@ -50,6 +50,19 @@ describe('keyMapFor', () => {
     expect(legend('rate')).toContain('r queues a reply');
   });
 
+  it('default_to_no (TF 5.5): no a and no ⇧A, for a plan too; the row shows d alone', () => {
+    // A rule offered with it (the CLI suppresses one on every default_to_no ask it sends) still gets no key.
+    const deliberate = keyMapFor(item('berth'), ctx({ alwaysLabel: 'Always allow', oneKeyApprove: false }));
+    expect(legendFor(deliberate).map((e) => `${e.glyph} ${e.label}`)).toEqual(['j k move', 'd deny', 'r reply', 'o open', '? all keys']);
+    expect(rowKeysFor(deliberate)).toEqual(['d']);
+    expect(deliberate.some((b) => b.action === 'allow' || b.action === 'alwaysAllow')).toBe(false);
+    const plan = buildInbox({ ...{ liveOverrides: {}, usage: USAGE, accounts: ACCOUNTS, dismissedErrors: new Set<string>(), now: NOW },
+      summaries: [summary('plan', 'p', 'awaiting', { live: { phase: 'requires_action', pendingPermissions: [request('plan', { toolName: 'ExitPlanMode', input: {} })] } })] }).flat[0]!;
+    expect(legendFor(keyMapFor(plan, ctx({ oneKeyApprove: false }))).map((e) => `${e.glyph} ${e.label}`)).toEqual([
+      'j k move', 'd keep planning', 'r feedback', 'o open', '? all keys',
+    ]);
+  });
+
   it('one pane showing the queue: no decision key at all', () => {
     const queue = keyMapFor(item('berth'), ctx({ pane: 'queue' }));
     expect(queue.some((b) => b.decision)).toBe(false);

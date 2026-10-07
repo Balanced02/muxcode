@@ -30,9 +30,9 @@ afterEach(() => {
   useUiStore.getState().closeAllOverlays();
 });
 
-function setup(items: ChatItem[] = [text('a-plan', PLAN_TEXT)]) {
+function setup(items: ChatItem[] = [text('a-plan', PLAN_TEXT)], request: PermissionRequest = exitPlan) {
   resetSessionStore();
-  const live: LiveSessionState = { conversationId: 'conv-1', phase: 'requires_action', mode: 'chat', accountId: 'acc-claude', permissionMode: 'plan', pendingPermissions: [exitPlan] };
+  const live: LiveSessionState = { conversationId: 'conv-1', phase: 'requires_action', mode: 'chat', accountId: 'acc-claude', permissionMode: 'plan', pendingPermissions: [request] };
   useSessionStore.setState({ sessions: { 'conv-1': { status: 'ready', items, index: {}, live } } });
   const respond = vi.spyOn(api.conversations, 'respondPermission').mockResolvedValue(undefined);
   function Harness() {
@@ -104,6 +104,27 @@ describe('plan card', () => {
       fireEvent.keyDown(document.body, { key: 'Escape' });
     });
     expect(respond).toHaveBeenCalledWith('conv-1', 'perm-plan', { behavior: 'deny', message: expect.any(String) });
+  });
+
+  it('default_to_no (TF 5.5): Keep planning first and the default, the approvals on no key — ↵ and ⌘↵ approve nothing', async () => {
+    // Main keeps no suggestions on a suppressed request; the two session-scoped answers still approve the plan.
+    const { respond } = setup(undefined, { ...exitPlan, defaultToNo: true, suppressAlwaysAllowRule: true, suggestions: undefined });
+    const buttons = screen.getAllByRole('button');
+    expect(buttons.indexOf(screen.getByTestId('plan-keep-planning'))).toBeLessThan(buttons.indexOf(screen.getByTestId('plan-approve-auto')));
+    expect(screen.getByTestId('plan-approve-auto').className).not.toContain('bg-primary');
+    expect(screen.getByTestId('plan-approve-auto').getAttribute('aria-keyshortcuts')).toBeNull();
+    expect(screen.getByTestId('plan-approve-ask').getAttribute('aria-keyshortcuts')).toBeNull();
+    expect(screen.getByTestId('plan-keep-planning').getAttribute('aria-keyshortcuts')).toBe('Escape');
+    let notSwallowed: boolean[] = [];
+    await act(async () => {
+      notSwallowed = [fireEvent.keyDown(window, { key: 'Enter' }), fireEvent.keyDown(window, { key: 'Enter', metaKey: true })];
+    });
+    expect(notSwallowed).toEqual([false, false]);   // both swallowed, so an empty composer takes no new line from either
+    expect(respond).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('plan-approve-ask'));
+    });
+    expect(respond).toHaveBeenCalledWith('conv-1', 'perm-plan', ASK);
   });
 
   it('falls back to a prompt when no assistant plan text is in the transcript', () => {

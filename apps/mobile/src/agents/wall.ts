@@ -12,6 +12,7 @@ import {
   formatAgentTokens, formatMSS, shownAgentType, stateCountItems, testText,
   type AgentNode, type AgentsScope, type AgentsViewModel, type NodeTone, type ScreenModel, type StateCountItem,
 } from '@shared/agents/viewModel';
+import { stopReasonText } from '@shared/agents/tasks';
 import { formatElapsed, plural } from '@shared/format';
 import type { Account, PermissionRequest, Project, SessionSummary } from '@shared/models';
 import { modelLabel } from '@shared/modelNames';
@@ -169,7 +170,11 @@ export function miniScreen(screen: ScreenModel, now: number, o: { stateLabel: st
     case 'failed':
       return { kind: 'text', tone: 'error', title: 'Failed', ...(screen.error ? { detail: screen.error.split('\n')[0] } : {}) };
     case 'halted':
-      return { kind: 'text', tone: 'muted', title: o.stateLabel || 'Stopped', ...(screen.last ? { detail: `last: ${screen.last}` } : {}) };
+      // Why it stopped, when the CLI said ("Stopped at its background time limit", TF 5.8), else the state.
+      return {
+        kind: 'text', tone: 'muted', title: stopReasonText(screen.stopReason) ?? (o.stateLabel || 'Stopped'),
+        ...(screen.last ? { detail: `last: ${screen.last}` } : {}),
+      };
   }
 }
 

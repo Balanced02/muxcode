@@ -17,6 +17,12 @@ const out = (f) => process.stdout.write(JSON.stringify(f) + '\n');
 const ok = (id, response) => out({ type: 'control_response', response: { subtype: 'success', request_id: id, ...(response === undefined ? {} : { response }) } });
 const fail = (id, error) => out({ type: 'control_response', response: { subtype: 'error', request_id: id, error } });
 if (process.env.IGNORE_TERM === '1') process.on('SIGTERM', () => {});
+// Like the real CLI (TF 5.4): a Bash tool command leads a process group of its own, and the CLI's SIGTERM handler stops it, then exits 143.
+const tools = [];
+if (process.env.REAP_TOOLS_ON_TERM === '1') process.on('SIGTERM', () => {
+  for (const pid of tools) try { process.kill(-pid, 'SIGTERM'); } catch {}
+  process.exit(143);
+});
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let initializeCount = 0;
 rl.on('line', (line) => {
@@ -47,6 +53,8 @@ rl.on('line', (line) => {
     case 'exit': return process.exit(req.code);
     // a tool / MCP-server-like child that ignores SIGTERM and does not hold our pipes
     case 'spawn_child': { const c = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);"], { stdio: 'ignore' }); return ok(id, { pid: c.pid }); }
+    // a Bash tool command: the leader of its own process group, as every one is on 2.1.292 (foreground and background)
+    case 'spawn_tool': { const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { stdio: 'ignore', detached: true }); tools.push(c.pid); return ok(id, { pid: c.pid }); }
   }
 });
 rl.on('close', () => { if (process.env.IGNORE_EOF === '1') setInterval(() => {}, 1000); else process.exit(0); });
@@ -306,6 +314,59 @@ describe('ClaudeProcess process group (MCP servers and tool children die with th
     expect(await p.waitForExit()).toEqual({ code: 0, signal: null });
     await new Promise((r) => setTimeout(r, 200));
     expect(alive(child)).toBe(true);
+  });
+
+  it("a tool command leads its own group: the CLI's SIGTERM (sent first) stops it, a SIGKILL escalation leaves it orphaned (TF 5.4)", async () => {
+    const { execFileSync } = await import('node:child_process');
+    const pgid = (pid: number) => Number(execFileSync('/bin/ps', ['-o', 'pgid=', '-p', String(pid)], { encoding: 'utf8' }).trim());
+
+    // A CLI that acts on SIGTERM, as the real one does: waitForExit's SIGTERM goes to its pid, and the tool goes with it.
+    const reaping = start({ env: { PATH: '/usr/bin:/bin', HOME: tmp, REAP_TOOLS_ON_TERM: '1' } }).p;
+    const { pid: tool } = await reaping.request('spawn_tool');
+    leftovers.push(tool);
+    expect(pgid(tool)).toBe(tool);
+    expect(pgid(tool)).not.toBe(reaping.pid);
+    expect(await reaping.waitForExit(0)).toEqual({ code: 143, signal: null });
+    await until(() => !alive(tool), 2000);
+
+    // The residual risk: a CLI that does not act on SIGTERM is SIGKILLed with its group 2 s later, and its tool command is not in that group.
+    const stuck = start({ env: { PATH: '/usr/bin:/bin', HOME: tmp, IGNORE_TERM: '1' } }).p;
+    const { pid: orphan } = await stuck.request('spawn_tool');
+    leftovers.push(orphan);
+    expect((await stuck.waitForExit(0)).signal).toBe('SIGKILL');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(alive(orphan)).toBe(true);
+  });
+});
+
+describe('ClaudeProcess crash registry (§5.4)', () => {
+  const registrar = () => {
+    const calls: string[] = [];
+    return { calls, record: async (pid: number, binary: string) => void calls.push(`record ${pid} ${binary}`), forget: async (pid: number) => void calls.push(`forget ${pid}`) };
+  };
+
+  it('records the CLI as it starts (pid and binary) and forgets it when it exits', async () => {
+    const r = registrar();
+    const p = ClaudeProcess.spawn({ binary: process.execPath, args: [SCRIPT], cwd: tmp, env: { PATH: '/usr/bin:/bin', HOME: tmp }, onFrame: () => {}, registry: r });
+    procs.push(p);
+    expect(r.calls).toEqual([`record ${p.pid} ${process.execPath}`]);
+    await p.request('empty');
+    p.closeInput();
+    await p.waitForExit();
+    expect(r.calls).toEqual([`record ${p.pid} ${process.execPath}`, `forget ${p.pid}`]);
+  });
+
+  it('a CLI that never started is not recorded; one killed is forgotten all the same', async () => {
+    const r = registrar();
+    const missing = ClaudeProcess.spawn({ binary: path.join(tmp, 'no-such-claude'), args: [], cwd: tmp, env: { PATH: '/usr/bin:/bin' }, onFrame: () => {}, registry: r });
+    expect(await missing.waitForExit(1000)).toEqual({ code: null, signal: null });
+    expect(r.calls).toEqual([]);
+    const p = ClaudeProcess.spawn({ binary: process.execPath, args: [SCRIPT], cwd: tmp, env: { PATH: '/usr/bin:/bin', HOME: tmp, IGNORE_TERM: '1' }, onFrame: () => {}, registry: r });
+    procs.push(p);
+    await p.request('empty');
+    p.kill('SIGKILL');
+    await p.waitForExit();
+    expect(r.calls).toEqual([`record ${p.pid} ${process.execPath}`, `forget ${p.pid}`]);
   });
 });
 

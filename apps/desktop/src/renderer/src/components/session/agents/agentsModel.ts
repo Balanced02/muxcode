@@ -48,11 +48,17 @@ export function finishedStatusText(task: BackgroundTask): string {
   }
 }
 
-/** Mono meta pieces for an agent row: agentType · model · elapsed · tokens · tool uses (only the ones present). */
-export function agentMetaParts(task: BackgroundTask, now: number): string[] {
+/**
+ * Mono meta pieces for an agent row: agentType · model · effort · from <parent> · elapsed · tokens · tool uses (only the ones present).
+ * The effort shows only when the Agent call asked for one; `parentTitle` is the title of the agent that started this task, given only
+ * when that agent is in the list (an id the list cannot find is no parent, TF 5.8).
+ */
+export function agentMetaParts(task: BackgroundTask, now: number, parentTitle?: string): string[] {
   const parts: string[] = [];
   if (task.agentType) parts.push(task.agentType);
   if (task.model) parts.push(task.model);
+  if (task.effort) parts.push(`${task.effort} effort`);
+  if (parentTitle) parts.push(`from ${parentTitle}`);
   const ms = elapsedMs(task, now);
   if (ms != null) parts.push(formatDuration(ms));
   if (task.usage?.tokens != null) parts.push(`${formatTokens(task.usage.tokens)} tok`);

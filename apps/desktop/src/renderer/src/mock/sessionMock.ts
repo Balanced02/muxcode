@@ -16,7 +16,8 @@ import type {
 import { MAX_ATTACHMENT_BYTES, attachmentFileName, attachmentTooLargeMessage } from '@shared/attachments';
 import { FILE_CHANGED_MESSAGE, newPathError } from '@shared/files';
 import type { MuxApi } from '@shared/ipc';
-import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
+import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions, refuseSuppressedUpdates } from '@shared/permissions';
+import { CLEAR_BACKGROUND_MESSAGE, CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE } from '@shared/slashCommands';
 import { effortForModel, findModelInfo, isEffortLevel, supportsUltracode } from '@shared/effort';
 import { historyWindow } from '@shared/transcript/window';
 import type { MockContext } from './context';
@@ -255,6 +256,24 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     startTurn(c, batch);
   };
 
+  /**
+   * Send now on CLI 2.1.292 (SessionManager.send, TF 5.4): the running turn steps aside for the person's message — what streams stops, a
+   * running tool moves to the background ("Moved to background", not an error), its cards go with its script — and nothing is interrupted.
+   */
+  const preemptTurn = (c: Conversation) => {
+    const id = c.id;
+    cancelTimers(id);
+    const s = ctx.liveState(c);
+    const touched: ChatItem[] = [];
+    for (const it of itemsOf(id)) {
+      if ((it.kind === 'assistant_text' || it.kind === 'thinking') && it.streaming) touched.push({ ...it, streaming: false });
+      else if (it.kind === 'tool_use' && it.status === 'running') touched.push({ ...it, status: 'done', result: { text: '', isError: false, movedToBackground: true } });
+    }
+    for (const p of s.pendingPermissions) waiting.delete(p.requestId);
+    if (touched.length) ctx.pushItems(id, touched);
+    if (s.pendingPermissions.length) ctx.setLive({ ...s, pendingPermissions: [] });
+  };
+
   /** Interrupts the running scripted turn (SessionManager.interrupt): open items finish, a note marks it, the session idles. */
   const interruptTurn = (c: Conversation) => {
     const id = c.id;
@@ -291,7 +310,10 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     const id = c.id;
     const file = fileTree(c.cwd).find((f) => f.startsWith('src/') && /\.tsx?$/.test(f)) ?? 'src/index.ts';
     const abs = `${c.cwd}/${file}`;
-    const wantsCommand = /\b(test|tests|run|npm|build|lint|install|check)\b/i.test(prompt);
+    // "clean …" asks to remove the build output: a request the CLI marks to confirm deliberately and never remember (TF 5.5), so the
+    // mock shows that card — Deny first, no Always allow, no ↵ / `a` approve.
+    const wantsClean = /\bclean\b/i.test(prompt);
+    const wantsCommand = wantsClean || /\b(test|tests|run|npm|build|lint|install|check)\b/i.test(prompt);
     const seq = sequence(id);
     seq.step(220, () => ctx.pushItems(id, [{ kind: 'thinking', id: `msg_${turn}:0`, text: 'Reading the request', streaming: true, ts: ctx.now(), segmentIndex }]));
     seq.step(480, () => ctx.pushItems(id, [{
@@ -307,17 +329,20 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     }]));
 
     if (wantsCommand) {
-      const command = /\btest/i.test(prompt) ? 'npm test -- CarerHome' : 'npm run lint';
+      const command = wantsClean ? 'rm -rf dist' : /\btest/i.test(prompt) ? 'npm test -- CarerHome' : 'npm run lint';
       const bash: ToolItem = {
         kind: 'tool_use', id: `msg_${turn}:3`, toolUseId: `toolu_bash_${turn}`, name: 'Bash', status: 'running', ts: 0, segmentIndex,
-        input: { command, description: command.includes('test') ? 'Run the CarerHome tests' : 'Lint the project' },
+        input: { command, description: wantsClean ? 'Remove the build output' : command.includes('test') ? 'Run the CarerHome tests' : 'Lint the project' },
       };
       seq.step(300, () => {
         ctx.pushItems(id, [{ ...bash, ts: ctx.now() }]);
         const request: PermissionRequest = {
           requestId: `perm-${turn}`, toolName: 'Bash', displayName: 'Bash', toolUseId: bash.toolUseId, input: bash.input,
           title: `Run ${command}?`, description: (bash.input as { description: string }).description,
-          suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: `${command.split(' -- ')[0]}:*` }], behavior: 'allow', destination: 'localSettings' }],
+          // A suppressed request reaches the renderer without suggestions: main drops them (ARCHITECTURE §5.8).
+          ...(wantsClean
+            ? { suppressAlwaysAllowRule: true, defaultToNo: true }
+            : { suggestions: [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: `${command.split(' -- ')[0]}:*` }], behavior: 'allow', destination: 'localSettings' }] }),
           createdAt: ctx.now(),   // stamped on arrival, as SessionManager does
         };
         waiting.set(request.requestId, { turn, segmentIndex });
@@ -432,8 +457,13 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
       return ctx.reply(undefined);
     },
     clearContext: (id, opts) => {
-      // The mock's version of a fresh context: the seam item, and everything above it left exactly where it is.
+      // The mock's version of a fresh context: the seam item, and everything above it left exactly where it is. Refused as main refuses
+      // it (SessionManager.assertCanClearContext): a turn, the mock's background work, or messages queued.
       const c = ctx.findConversation(id);
+      const live = ctx.data.live.get(id);
+      if (live?.phase === 'running' || live?.phase === 'requires_action') return ctx.fail(CLEAR_BUSY_MESSAGE);
+      if ((ctx.data.backgroundCounts.get(id)?.running ?? 0) > 0) return ctx.fail(CLEAR_BACKGROUND_MESSAGE);
+      if (live?.queuedMessages?.length) return ctx.fail(CLEAR_QUEUED_MESSAGE);
       const items = ctx.data.items.get(id) ?? [];
       const segmentIndex = (items.at(-1)?.segmentIndex ?? 0) + 1;
       const accountId = ctx.data.live.get(id)?.accountId ?? c.initialAccountId ?? '';
@@ -508,16 +538,16 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
       const account = ctx.accountById(state.accountId);
       const busy = state.phase === 'running' || state.phase === 'starting' || state.phase === 'requires_action';
       if (busy) {
-        // §5.8 message queue: held until the running turn ends; "interrupt and send" leads and stops the turn.
-        const message = { id: ctx.uuid(), text, ts: ctx.now(), ...(opts?.interrupt ? { interrupt: true } : {}) };
-        const queued = [...(state.queuedMessages ?? [])];
-        const at = opts?.interrupt ? queued.findIndex((m) => !m.interrupt) : -1;
-        queued.splice(at < 0 ? queued.length : at, 0, message);
-        ctx.setLive({ ...state, queuedMessages: queued });
-        if (opts?.interrupt) {
-          interruptTurn(c);
-          flushQueue(c);
+        // §5.8 message queue: held until the running turn ends. Send now plays 2.1.292's, the mock's CLI: the message reaches Claude at
+        // once, nothing is interrupted (a running tool moves to the background) and what was queued waits for its turn; a slash command
+        // never goes now and queues like ↵.
+        const now = opts?.interrupt === true && !text.trimStart().startsWith('/');
+        if (now && state.phase !== 'starting') {
+          preemptTurn(c);
+          startTurn(c, [{ text }]);
+          return ctx.reply(undefined);
         }
+        ctx.setLive({ ...state, queuedMessages: [...(state.queuedMessages ?? []), { id: ctx.uuid(), text, ts: ctx.now() }] });
         return ctx.reply(undefined);
       }
       if (state.phase === 'limited') return ctx.fail(`${account?.alias ?? 'This account'} isn't available for new requests`);
@@ -537,9 +567,12 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
       }
       return ctx.reply(taken.map((m) => m.text));
     },
-    // As SessionManager: the interrupted turn's end sends what is queued, unless `holdQueue` keeps it for the owner's next send.
+    // As SessionManager: nothing to stop with no turn running; the interrupted turn's end sends what is queued, unless `holdQueue` keeps
+    // it for the owner's next send.
     interrupt: (id, opts) => {
       const c = ctx.findConversation(id);
+      const phase = ctx.liveState(c).phase;
+      if (phase !== 'running' && phase !== 'requires_action') return ctx.reply(undefined);
       interruptTurn(c);
       if (opts?.holdQueue !== true) flushQueue(c);
       return ctx.reply(undefined);
@@ -644,8 +677,10 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
       if (!request) return ctx.fail(`No pending permission request ${requestId}`);
       // Like main: "Always allow" only accepts the request's own CLI suggestions — except an ExitPlanMode approval, which also accepts
       // the two documented session-scoped setMode answers (matchingExitPlanModeSuggestions), so the mock rejects exactly what main rejects.
+      // A suppressed request (TF 5.5) takes none at all, with main's own sentence.
       if (decision.behavior === 'allow' && Array.isArray(decision.updatedPermissions) && decision.updatedPermissions.length) {
         try {
+          refuseSuppressedUpdates(request, decision.updatedPermissions);
           if (request.toolName === 'ExitPlanMode') matchingExitPlanModeSuggestions(decision.updatedPermissions, request.suggestions);
           else matchingPermissionSuggestions(decision.updatedPermissions, request.suggestions);
         } catch (e) {
@@ -677,7 +712,7 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
           const output = tool.name === 'Bash'
             ? command.includes('test')
               ? '> harbor-app@1.4.0 test\n> jest CarerHome\n\nPASS __tests__/CarerHome.test.tsx\n  CarerHome\n    ✓ renders greeting and avatar (24 ms)\n    ✓ truncates long carer names (9 ms)\n    ✓ matches compact snapshot (31 ms)\n\nTests:       3 passed, 3 total\nTime:        1.84 s'
-              : 'Done in 2.1s.'
+              : command.startsWith('rm ') ? '' : 'Done in 2.1s.'
             : 'The file has been updated.';
           ctx.pushItems(id, [allow
             ? { ...tool, status: 'done', result: { text: output, isError: false, ...(tool.name === 'Bash' ? { structured: { stdout: output, stderr: '', interrupted: false } } : {}) } }
@@ -685,8 +720,9 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
         });
       }
       if (rest.length === 0) {
+        const cleaned = tool?.name === 'Bash' && String((tool.input as { command?: unknown }).command ?? '').startsWith('rm ');
         const reply = allow
-          ? script ? 'All three CarerHome tests pass, including the compact snapshot.' : 'Done. Tell me if you want me to keep going.'
+          ? cleaned ? 'Removed the build output.' : script ? 'All three CarerHome tests pass, including the compact snapshot.' : 'Done. Tell me if you want me to keep going.'
           : "Okay, I won't run that. Let me know how you'd like to continue.";
         finishTurn(c, turn, segmentIndex, reply, allow ? 1_000 : 300);
       }

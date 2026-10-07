@@ -68,6 +68,7 @@ export function createWindowsMock(ctx: MockContext): WindowsMock {
       return ctx.reply(held?.carry ?? null);
     },
     setEdited: () => ctx.reply(undefined),
+    setInterruptible: () => ctx.reply(undefined),
     keepOpen: () => ctx.reply(undefined),
   };
 
