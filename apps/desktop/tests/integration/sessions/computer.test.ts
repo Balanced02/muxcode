@@ -9,16 +9,18 @@
 // End to end: the default `computer` scenario (list_apps → request_access → screenshot) with the card, the image, the live state and the
 // audit; a never-listed app refused with no card; bypass mode granting without one; two sessions on different accounts looking at once
 // (viewing holds no lock); Stop taking the grants back.
-// The manifests (TF 5.14): the CLI replays both from the one initialize, with no handshake; a CLI whose client asks another protocol
+// The manifests (TF 5.14): the CLI replays both from the one initialize, with no handshake, the real tool list's flags as each tool's
+// `_meta` (list_apps, request_access and screenshot up front, a searchHint on the rest); a CLI whose client asks another protocol
 // version reports them mismatched, and both servers connect through the live handshake all the same, with the log saying so.
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { computerPolicyDocument, type ComputerAccessRequest, type ComputerLevel } from '@shared/computer';
-import type { McpToolResult } from '../../../src/main/browser/mcpServer';
+import { listedTool, type McpListedTool, type McpToolResult } from '../../../src/main/browser/mcpServer';
 import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService } from '../../../src/main/computer/ComputerService';
+import { computerToolList } from '../../../src/main/computer/computerTools';
 import { COMPUTER_DISCONNECTED_MESSAGE, COMPUTER_UNKNOWN_TOOL_MESSAGE, NOTHING_ALLOWED } from '../../../src/main/computer/messages';
 import { ComputerRules } from '../../../src/main/computer/rules';
 import {
@@ -400,11 +402,20 @@ describe('computer control end to end (ComputerService over the fake helper)', (
       images.push(image.mediaType);
       return { src: `muxcode-image://tool/${'b'.repeat(64)}.png`, mediaType: image.mediaType };
     };
+    const mcpLog = path.join(H.userData, 'mcp.log');
+    H.extraEnv.FAKE_CLAUDE_MCP_LOG = mcpLog;
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
     await H.sm.setComputer(conv.id, true);
     setScenario(H.defaultProfile.dir, 'computer');
     await H.sm.send(conv.id, 'Look at the report');
     const card = await H.waitFor(() => H.state(conv.id)?.pendingPermissions.find((p) => p.computer), 'the card');
+    // The manifest was parked and replayed (no handshake over mcp_message), its tools exactly as tools/list gives them: the three entry
+    // points with anthropic/alwaysLoad, a searchHint on every other tool (TF 5.14).
+    const connects = fs.readFileSync(mcpLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { server: string; handshake: string; tools: McpListedTool[] });
+    expect(connects.map((c) => [c.server, c.handshake])).toEqual([['muxcode-computer', 'none']]);
+    expect(connects[0]!.tools).toStrictEqual(computerToolList().map(listedTool));
+    expect(connects[0]!.tools.filter((t) => t._meta?.['anthropic/alwaysLoad'] === true).map((t) => t.name)).toEqual(['list_apps', 'request_access', 'screenshot']);
+    expect(connects[0]!.tools.filter((t) => typeof t._meta?.['anthropic/searchHint'] === 'string')).toHaveLength(7);
     expect(card.computer).toMatchObject({ app: { bundleId: 'com.apple.Preview', name: 'Preview' }, asked: 'see', options: ['see', 'click'], reason: 'To read the chart in the report you have open.' });
     await H.sm.respondPermission(conv.id, card.requestId, { behavior: 'allow', updatedPermissions: [(card.suggestions as unknown[])[0]] });
     await turnDone(conv.id);

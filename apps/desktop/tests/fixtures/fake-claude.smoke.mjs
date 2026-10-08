@@ -1227,7 +1227,8 @@ await test('SDK MCP manifests as 2.1.292 takes them (TF 5.14): parked, mismatche
   const home = tempHome();
   writeDefaultProfile(home);
   const cwd = project(home);
-  const tools = [{ name: 'tabs', description: 'tabs', inputSchema: { type: 'object', properties: {} } }];
+  // A tool's _meta (MuxCode's alwaysLoad / searchHint) is kept as listed; one that is not an object fails the connect-time check.
+  const tools = [{ name: 'tabs', description: 'tabs', inputSchema: { type: 'object', properties: {} }, _meta: { 'anthropic/alwaysLoad': true } }];
   const manifest = (protocolVersion, list = { tools }) => ({
     initializeResult: { protocolVersion, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'srv', version: '1.0.0' } }, toolsListResult: list,
   });
@@ -1237,18 +1238,20 @@ await test('SDK MCP manifests as 2.1.292 takes them (TF 5.14): parked, mismatche
     bare: { toolsListResult: { tools } },
     badtools: manifest('2025-11-25', { tools: 'not-a-list' }),
     listless: manifest('2025-11-25', null),
+    badmeta: manifest('2025-11-25', { tools: [{ ...tools[0], _meta: 'not-an-object' }] }),
   };
-  const sdkMcpServers = ['parked', 'newer', 'bare', 'badtools', 'listless', 'nomanifest'];
-  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd });
+  const sdkMcpServers = ['parked', 'newer', 'bare', 'badtools', 'listless', 'badmeta', 'nomanifest'];
+  const mcpLog = path.join(home, 'mcp.log');
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_MCP_LOG: mcpLog } }), cwd });
   const seen = serveMcp(p);
   const init = await p.request('initialize', { sdkMcpServers, sdkMcpServerManifests: manifests });
   assert.equal(init.subtype, 'success');
   // Only names with a manifest entry are reported; a bad tools list is still `parked` here (the connect-time check drops it later), and a
   // null toolsListResult counts as none.
   assert.deepEqual(init.response.sdk_mcp_manifests_parked, {
-    parked: 'parked', newer: 'protocol_version_mismatch', bare: 'malformed', badtools: 'parked', listless: 'parked',
+    parked: 'parked', newer: 'protocol_version_mismatch', bare: 'malformed', badtools: 'parked', listless: 'parked', badmeta: 'parked',
   });
-  const live = ['newer', 'bare', 'badtools', 'nomanifest'];
+  const live = ['newer', 'bare', 'badtools', 'badmeta', 'nomanifest'];
   await p.until(() => [...live, 'listless'].every((n) => seen.some(([s, m]) => s === n && m === 'tools/list')), 'the live handshakes');
   // A server counts as connected once its tools/list answer is read, a moment after the request went out.
   const statusOf = async () => (await p.request('mcp_status')).response.mcpServers;
@@ -1268,6 +1271,12 @@ await test('SDK MCP manifests as 2.1.292 takes them (TF 5.14): parked, mismatche
     assert.equal(asked.protocolVersion, '2025-11-25');
     assert.deepEqual(asked.capabilities, {});
   }
+  // FAKE_CLAUDE_MCP_LOG: one line per connect, saying what went over mcp_message; the replayed tools keep their _meta.
+  const connects = Object.fromEntries(fs.readFileSync(mcpLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).map((c) => [c.server, c]));
+  assert.deepEqual(Object.fromEntries(Object.entries(connects).map(([s, c]) => [s, c.handshake])), {
+    parked: 'none', listless: 'tools/list', newer: 'full', bare: 'full', badtools: 'full', badmeta: 'full', nomanifest: 'full',
+  });
+  assert.deepEqual(connects.parked.tools, tools);
 
   // A second initialize answers success and connects nothing again: each well-formed manifest reads already_connected, a malformed one
   // still malformed (the CLI sorts those out first).
@@ -1276,6 +1285,7 @@ await test('SDK MCP manifests as 2.1.292 takes them (TF 5.14): parked, mismatche
   assert.equal(again.subtype, 'success');
   assert.deepEqual(again.response.sdk_mcp_manifests_parked, {
     parked: 'already_connected', newer: 'already_connected', bare: 'malformed', badtools: 'already_connected', listless: 'already_connected',
+    badmeta: 'already_connected',
   });
   await p.request('mcp_status');
   assert.equal(seen.length, traffic);

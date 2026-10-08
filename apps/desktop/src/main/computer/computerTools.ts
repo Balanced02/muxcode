@@ -78,16 +78,26 @@ const APP_ARG = { type: 'string', description: "The app's bundle id (com.apple.P
 
 const COORD = (what: string) => ({ type: 'integer', minimum: 0, description: `${what}, in pixels of your latest screenshot.` });
 
+/**
+ * With tool search on, the CLI defers every MCP tool behind ToolSearch (TF 5.14). Only list_apps, request_access and screenshot load up
+ * front (`alwaysLoad`): every use starts with them, in the order the instructions give, and together they cost the model about 400 tokens
+ * a turn (1,599 characters as the CLI sends them). The rest wait behind ToolSearch with a `searchHint`, fetched once an app was allowed.
+ * Up front only in a conversation that had computer control from its first request: on --resume 2.1.292 defers every tool its transcript's
+ * recorded tool set lacks, alwaysLoad or not, so Computer control switched on mid-conversation (its process comes back with --resume)
+ * leaves all 10 behind ToolSearch (TF 5.14).
+ */
 const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
   list_apps: {
     description: 'List the apps running on the Mac, and for each whether this session may see it, needs to ask, or can never use it.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { title: 'List apps', readOnlyHint: true },
+    alwaysLoad: true,
   },
   list_windows: {
     description: 'List the on-screen windows of an app this session may see (or of every such app): title when available, size, position and display.',
     inputSchema: { type: 'object', properties: { app: APP_ARG }, additionalProperties: false },
     annotations: { title: 'List windows', readOnlyHint: true },
+    searchHint: "list a Mac app's windows: their titles, sizes and displays",
   },
   request_access: {
     description: 'Ask the user to let Claude use one app in this session. level "see" allows screenshots of it; "click" also clicking, '
@@ -103,6 +113,7 @@ const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
       additionalProperties: false,
     },
     annotations: { title: 'Request access', readOnlyHint: false },
+    alwaysLoad: true,
   },
   screenshot: {
     description: 'A screenshot of the apps this session may see, cropped to their windows (with app: only that app). Other apps and MuxCode '
@@ -113,6 +124,7 @@ const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
       additionalProperties: false,
     },
     annotations: { title: 'Screenshot', readOnlyHint: true },
+    alwaysLoad: true,
   },
   wait: {
     description: 'Wait a moment (0.1 to 10 seconds), for example for an app to finish loading before the next screenshot.',
@@ -123,6 +135,7 @@ const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
       additionalProperties: false,
     },
     annotations: { title: 'Wait', readOnlyHint: true },
+    searchHint: 'pause a moment while a Mac app loads',
   },
   click: {
     description: 'Click at a point of your latest screenshot, in an app this session may click. The app is whatever is on top there. button: '
@@ -139,6 +152,7 @@ const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
       additionalProperties: false,
     },
     annotations: { title: 'Click', readOnlyHint: false },
+    searchHint: 'mouse click on a button or a spot on screen in a Mac app',
   },
   double_click: {
     description: `Double-click at a point of your latest screenshot, in an app this session may click (like click). ${FILE_MANAGER_NOTE}`,
@@ -149,6 +163,7 @@ const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
       additionalProperties: false,
     },
     annotations: { title: 'Double-click', readOnlyHint: false },
+    searchHint: 'double-click to open a folder or a document in a Mac app',
   },
   drag: {
     description: 'Press the left button at (from_x, from_y), move, and release at (to_x, to_y), in pixels of your latest screenshot. Both '
@@ -165,6 +180,7 @@ const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
       additionalProperties: false,
     },
     annotations: { title: 'Drag', readOnlyHint: false },
+    searchHint: 'drag and drop, move or resize something in a Mac app',
   },
   scroll: {
     description: `Scroll at a point of your latest screenshot, in an app this session may click: direction up, down, left or right, amount in lines (${SCROLL_MIN} to ${SCROLL_MAX}, default ${SCROLL_DEFAULT}).`,
@@ -179,6 +195,7 @@ const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
       additionalProperties: false,
     },
     annotations: { title: 'Scroll', readOnlyHint: false },
+    searchHint: "scroll a Mac app's window",
   },
   menu: {
     description: 'Use the app\'s own menu bar by name, in an app this session may click. action "list": the items of the menu at path ([] '
@@ -198,6 +215,7 @@ const DEFS: Record<OfferedTool, Omit<McpTool, 'name'>> = {
       additionalProperties: false,
     },
     annotations: { title: 'Menu', readOnlyHint: false },
+    searchHint: "use a Mac app's menu bar: File, Edit, View and their items",
   },
 };
 

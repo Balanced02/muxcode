@@ -1340,12 +1340,18 @@ describe('ARCHITECTURE §5.19 agent browser', () => {
     expectTypeOf<typeof Keys.cdpKeyParams>().parameters.toEqualTypeOf<[Extract<SharedBrowser.BrowserInputEvent, { kind: 'key' }>, ({ mac?: boolean } | undefined)?]>();
     expectTypeOf<typeof Keys.macCommandsFor>().toEqualTypeOf<(commandCode: string, modifiers: number) => string[]>();
     // the in-process MCP server a session's process talks to over mcp_message (TF 5.14)
+    // alwaysLoad / searchHint: which tools reach the model up front, and what ToolSearch matches the rest on (TF 5.14)
     expectTypeOf<McpServer.McpTool>().toEqualTypeOf<{ name: string; description: string; inputSchema: Record<string, unknown>;
-      annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean } }>();
+      annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean };
+      alwaysLoad?: boolean; searchHint?: string }>();
+    expectTypeOf<McpServer.McpListedTool>().toEqualTypeOf<{ name: string; description: string; inputSchema: Record<string, unknown>;
+      annotations?: McpServer.McpTool['annotations']; _meta?: { 'anthropic/alwaysLoad'?: true; 'anthropic/searchHint'?: string } }>();
+    expectTypeOf<typeof McpServer.MCP_TOOL_META>().toEqualTypeOf<{ readonly alwaysLoad: 'anthropic/alwaysLoad'; readonly searchHint: 'anthropic/searchHint' }>();
+    expectTypeOf<typeof McpServer.listedTool>().toEqualTypeOf<(tool: McpServer.McpTool) => McpServer.McpListedTool>();
     expectTypeOf<McpServer.McpToolResult>().toEqualTypeOf<{
       content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; isError?: boolean }>();
     expectTypeOf<typeof McpServer.MCP_MANIFEST_PROTOCOL_VERSION>().toEqualTypeOf<'2025-11-25'>();
-    expectTypeOf<McpServer.McpServerManifest>().toEqualTypeOf<{ initializeResult: Record<string, unknown>; toolsListResult: { tools: McpServer.McpTool[] } }>();
+    expectTypeOf<McpServer.McpServerManifest>().toEqualTypeOf<{ initializeResult: Record<string, unknown>; toolsListResult: { tools: McpServer.McpListedTool[] } }>();
     expectTypeOf<McpServer.McpServerSession['manifest']>().toEqualTypeOf<() => McpServer.McpServerManifest>();
     expectTypeOf<McpServer.McpServerSession['manifestSent']>().toEqualTypeOf<boolean>();
   });
@@ -1667,7 +1673,7 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     const agentBrowser = await import('../../src/main/browser/AgentBrowser');
     const session = await import('../../src/main/browser/BrowserSession');
     expect(agentBrowser.BrowserSession).toBe(session.BrowserSession);   // re-exported, one class
-    expect(fnNames(await import('../../src/main/browser/mcpServer'), ['McpServerSession'])).toEqual([]);
+    expect(fnNames(await import('../../src/main/browser/mcpServer'), ['McpServerSession', 'listedTool'])).toEqual([]);
     // integration (§5.10): the service graph, the handlers and the menu load without electron
     expect(fnNames(await import('../../src/main/services'), ['createServices', 'backfillRoutineRuns'])).toEqual([]);
     const handlers = await import('../../src/main/ipc/handlers');

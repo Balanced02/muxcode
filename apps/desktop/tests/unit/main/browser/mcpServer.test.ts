@@ -3,10 +3,15 @@
 // answered with the fallback; every initialize starts over), ping, tools/list, tools/call (a thrown error is an isError result the model
 // reads, an unknown tool is -32602; the CLI's tool_use id from _meta reaches the call), unknown methods (-32601, the 2026-07-28 revision's
 // server/discover too), and messages that need no answer (notifications, responses, anything that is not a request object) answered with {}.
+// The tools' flags (alwaysLoad, searchHint) go out as `_meta` in tools/list and the manifest alike, and MuxCode's own two servers send only
+// their entry points up front: the browser's navigate and snapshot, computer control's list_apps, request_access and screenshot.
 import { describe, expect, it } from 'vitest';
+import { browserToolList } from '../../../../src/main/browser/browserTools';
 import {
-  MCP_MANIFEST_PROTOCOL_VERSION, MCP_PROTOCOL_VERSIONS, McpServerSession, type McpCallMeta, type McpTool, type McpToolResult,
+  MCP_MANIFEST_PROTOCOL_VERSION, MCP_PROTOCOL_VERSIONS, MCP_TOOL_META, McpServerSession, listedTool, type McpCallMeta, type McpListedTool, type McpTool,
+  type McpToolResult,
 } from '../../../../src/main/browser/mcpServer';
+import { computerToolList } from '../../../../src/main/computer/computerTools';
 
 const TOOLS: McpTool[] = [
   { name: 'navigate', description: 'Open a URL in the current tab.', inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'] } },
@@ -124,6 +129,101 @@ describe('McpServerSession: the manifest (TF 5.14)', () => {
     const { session } = server({ tools: () => tools });
     tools = [TOOLS[0]!];
     expect(session.manifest().toolsListResult).toStrictEqual({ tools: [TOOLS[0]] });
+  });
+});
+
+describe("McpServerSession: the tools' flags as _meta (TF 5.14)", () => {
+  const FLAGGED: McpTool[] = [
+    { ...TOOLS[0]!, alwaysLoad: true },
+    { ...TOOLS[1]!, searchHint: 'read the text of a web page' },
+    { name: 'tabs', description: 'List the tabs.', inputSchema: { type: 'object' }, alwaysLoad: false, searchHint: '' },
+  ];
+
+  it('listedTool sends alwaysLoad and searchHint as _meta, never as fields, and no _meta without either', () => {
+    expect(MCP_TOOL_META).toEqual({ alwaysLoad: 'anthropic/alwaysLoad', searchHint: 'anthropic/searchHint' });
+    expect(FLAGGED.map(listedTool)).toStrictEqual([
+      { name: 'navigate', description: 'Open a URL in the current tab.', inputSchema: TOOLS[0]!.inputSchema, _meta: { 'anthropic/alwaysLoad': true } },
+      { name: 'snapshot', description: 'Read the page.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true },
+        _meta: { 'anthropic/searchHint': 'read the text of a web page' } },
+      // alwaysLoad: false is never sent (on a server-wide alwaysLoad it would defer the tool), nor an empty hint.
+      { name: 'tabs', description: 'List the tabs.', inputSchema: { type: 'object' } },
+    ]);
+    expect(listedTool({ ...TOOLS[0]!, alwaysLoad: true, searchHint: 'open a web page' })._meta)
+      .toStrictEqual({ 'anthropic/alwaysLoad': true, 'anthropic/searchHint': 'open a web page' });
+    expect(TOOLS.map(listedTool)).toStrictEqual(TOOLS);
+  });
+
+  it('tools/list and the manifest carry the same _meta: the manifest is still exactly the handshake', async () => {
+    const { session } = server({ tools: () => FLAGGED });
+    const manifest = session.manifest();
+    const init = await session.handle(request(0, 'initialize', { protocolVersion: MCP_MANIFEST_PROTOCOL_VERSION, capabilities: {} }));
+    const list = await session.handle(request(1, 'tools/list'));
+    expect(manifest).toStrictEqual({ initializeResult: init.result, toolsListResult: list.result });
+    expect((list.result as { tools: McpListedTool[] }).tools.map((t) => t._meta)).toStrictEqual([
+      { 'anthropic/alwaysLoad': true }, { 'anthropic/searchHint': 'read the text of a web page' }, undefined,
+    ]);
+    for (const tool of manifest.toolsListResult.tools) {
+      expect(tool).not.toHaveProperty('alwaysLoad');
+      expect(tool).not.toHaveProperty('searchHint');
+    }
+  });
+});
+
+describe("MuxCode's own servers: which tools the model gets up front (TF 5.14)", () => {
+  const SERVERS = [
+    { name: 'muxcode-browser', tools: browserToolList, upFront: ['navigate', 'snapshot'] },
+    { name: 'muxcode-computer', tools: computerToolList, upFront: ['list_apps', 'request_access', 'screenshot'] },
+  ];
+  const listOf = async (tools: () => McpTool[]) => {
+    const session = new McpServerSession({ name: 'muxcode-test', version: '1', tools, call: async () => ({ content: [] }) });
+    const manifest = session.manifest();
+    const init = await session.handle(request(0, 'initialize', { protocolVersion: MCP_MANIFEST_PROTOCOL_VERSION, capabilities: {} }));
+    const list = await session.handle(request(1, 'tools/list'));
+    expect(manifest).toStrictEqual({ initializeResult: init.result, toolsListResult: list.result });
+    return (list.result as { tools: McpListedTool[] }).tools;
+  };
+
+  it('sends only the entry points with anthropic/alwaysLoad, every other tool with a searchHint, in the manifest and tools/list alike', async () => {
+    for (const { name, tools, upFront } of SERVERS) {
+      const listed = await listOf(tools);
+      expect(listed.filter((t) => t._meta?.['anthropic/alwaysLoad']).map((t) => t.name), name).toEqual(upFront);
+      for (const t of listed) {
+        if (upFront.includes(t.name)) expect(t._meta, `${name} ${t.name}`).toStrictEqual({ 'anthropic/alwaysLoad': true });
+        else expect(Object.keys(t._meta ?? {}), `${name} ${t.name}`).toEqual(['anthropic/searchHint']);
+      }
+    }
+  });
+
+  it('every searchHint is a short phrase of its own: one line, words the full name and description lack', async () => {
+    for (const { name, tools } of SERVERS) {
+      const hints = (await listOf(tools)).flatMap((t) => (t._meta?.['anthropic/searchHint'] ? [[t, t._meta['anthropic/searchHint']] as const] : []));
+      expect(new Set(hints.map(([, h]) => h)).size, name).toBe(hints.length);
+      const addsNothing: string[] = [];
+      for (const [t, hint] of hints) {
+        expect(hint, `${name} ${t.name}`).toMatch(/^[^\s].{8,78}[^\s.]$/);
+        expect(hint).not.toMatch(/\n/);
+        // It adds a word to search on, matched as 2.1.292's ToolSearch matches (TF 5.14): a word inside the server's or the tool's name
+        // (any substring of "muxcode-browser" or "open_tab" for mcp__muxcode-browser__open_tab) or a whole word of the description
+        // already finds the tool, so the hint must hold another.
+        const names = [name, t.name].map((n) => n.toLowerCase());
+        const description = t.description.toLowerCase();
+        const added = hint.toLowerCase().split(/[^a-z]+/)
+          .filter((w) => w.length > 3 && !names.some((n) => n.includes(w)) && !new RegExp(`\\b${w}\\b`).test(description));
+        if (!added.length) addsNothing.push(t.name);
+      }
+      expect(addsNothing, name).toEqual([]);
+    }
+  });
+
+  /**
+   * Each tool sent up front costs every turn of every session that declares its server. The five come to 1,852 characters of description
+   * and schema (about 460 tokens; 2,240 characters as the CLI sends them, names included), out of about 12,000 for all 28 tools.
+   */
+  it('keeps what goes up front small', () => {
+    const cost = (t: McpTool) => t.description.length + JSON.stringify(t.inputSchema).length;
+    const upFront = [...browserToolList(), ...computerToolList()].filter((t) => t.alwaysLoad);
+    expect(upFront.map((t) => t.name)).toEqual(['navigate', 'snapshot', 'list_apps', 'request_access', 'screenshot']);
+    expect(upFront.reduce((sum, t) => sum + cost(t), 0)).toBeLessThanOrEqual(2_400);
   });
 });
 

@@ -6,14 +6,17 @@
 // refused without a card (never the CLI's lasting "Always allow"); no site approval is offered on, or answers, an ask the CLI marks
 // suppress_always_allow_rule (TF 5.5); upload_file always asks, naming its files; the site is checked again when
 // the call runs; undoing one queued change keeps the restart another still needs; a profile picked during an account switch or another
-// restart gets connected. And the manifest (TF 5.14): a manifest 2.1.292 drops when it connects (it still reported it 'parked') leaves the
-// server to the live handshake, which connects it all the same, and the log says the manifest was not replayed.
+// restart gets connected. And the manifest (TF 5.14): the real tool list's flags reach the CLI as each tool's `_meta` (navigate and snapshot
+// up front, a searchHint on the rest) in a manifest it parks and replays with no handshake; a manifest 2.1.292 drops when it connects (it
+// still reported it 'parked') leaves the server to the live handshake, which connects it all the same, and the log says so.
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { siteOf } from '@shared/browser';
 import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE } from '@shared/permissions';
+import { browserToolList } from '../../../src/main/browser/browserTools';
+import { listedTool, type McpListedTool } from '../../../src/main/browser/mcpServer';
 import { BROWSER_DISCONNECTED_MESSAGE, BROWSER_OFF_NOTE, BROWSER_ON_NOTE, BROWSER_UNKNOWN_TOOL_MESSAGE, CHROME_ON_NOTE, type SessionBrowserHost } from '../../../src/main/sessions/SessionManager';
 import { setScenario } from '../../fixtures/home.mjs';
 import { makeHarness, type Harness } from './harness';
@@ -126,6 +129,29 @@ describe('agent browser sessions', () => {
     expect(browser.calls).toHaveLength(4);
     expect(answers()).toHaveLength(4);
     expect(shown()).toEqual(['mcp__muxcode-browser__navigate']);
+  });
+
+  it("sends each tool's flags as _meta in the manifest, which the CLI parks and replays with no handshake (TF 5.14)", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      H.browser = { ...scriptedBrowser().host, tools: () => browserToolList() };
+      const mcpLog = path.join(H.userData, 'mcp.log');
+      H.extraEnv.FAKE_CLAUDE_MCP_LOG = mcpLog;
+      H.settings.defaultBrowserProfileId = HARBOR_PROFILE;
+      const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+      await H.sendAndWait(conv.id, 'Hello');
+      expect(H.state(conv.id)!.mcpServers?.find((s) => s.name === 'muxcode-browser')).toMatchObject({ status: 'connected' });
+      // Connected from the manifest, nothing over mcp_message, and with the tools exactly as tools/list gives them, _meta and all.
+      const connects = fs.readFileSync(mcpLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { server: string; handshake: string; tools: McpListedTool[] });
+      expect(connects.map((c) => [c.server, c.handshake])).toEqual([['muxcode-browser', 'none']]);
+      expect(connects[0]!.tools).toStrictEqual(browserToolList().map(listedTool));
+      expect(connects[0]!.tools.filter((t) => t._meta?.['anthropic/alwaysLoad'] === true).map((t) => t.name)).toEqual(['navigate', 'snapshot']);
+      expect(connects[0]!.tools.filter((t) => typeof t._meta?.['anthropic/searchHint'] === 'string')).toHaveLength(16);
+      // initialize said 'parked' (anything else is warned about), and no live handshake followed.
+      expect(warn.mock.calls.filter(([m]) => typeof m === 'string' && m.startsWith('[SessionManager] sdk MCP manifest'))).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("a manifest the CLI drops when it connects (still reported 'parked') leaves the live handshake to connect the server, and the log says so", async () => {

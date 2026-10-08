@@ -184,6 +184,8 @@
 //     wire shape, e.g. { ultracode: true } vs { ultracode: null }),
 //   FAKE_CLAUDE_PERMISSION_FLAGS (see .fake-permission-flags), FAKE_CLAUDE_PERMISSIONS_LOG (append one JSON line { toolName, decision,
 //     pid } per permission answer of the permission scenario's Write ask and of an SDK server tool ask, as the host sent it),
+//   FAKE_CLAUDE_MCP_LOG (append one JSON line { server, handshake: 'none' | 'tools/list' | 'full', tools, failed?, pid } per SDK MCP
+//     server connected: what went over mcp_message, and its tools verbatim, `_meta` included — e.g. a manifest replayed with no handshake),
 //   FAKE_USAGE_JSON, FAKE_MODELS_JSON, FAKE_CLAUDE_MAX_EFFORT, FAKE_CLAUDE_HOOKS (see .fake-hooks.json),
 //   FAKE_LOGIN_AUTO_COMPLETE_MS (alias FAKE_LOGIN_DELAY_MS), FAKE_LOGIN_EMAIL, FAKE_LOGIN_ORG, FAKE_LOGIN_ORG_TYPE,
 //   FAKE_LOGIN_ACCOUNT_UUID, FAKE_LOGIN_ORG_UUID, FAKE_LOGIN_DISPLAY_NAME, FAKE_LOGIN_RESULT (success|fail)
@@ -428,6 +430,22 @@ function recordPermissionAnswer(toolName, decision) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.appendFileSync(file, `${JSON.stringify({ toolName, decision, pid: process.pid })}\n`);
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * FAKE_CLAUDE_MCP_LOG: one JSON line { server, handshake, tools, failed?, pid } per SDK MCP server the fake connects, so tests see what a
+ * manifest gave it. `handshake` is what went over mcp_message: 'none' (the manifest replayed), 'tools/list' (only its initialize
+ * replayed) or 'full'; `tools` are the tools it connected with, verbatim (each tool's `_meta` included).
+ */
+function recordSdkConnect(server, handshake, tools, failed) {
+  const file = env.FAKE_CLAUDE_MCP_LOG;
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${JSON.stringify({ server, handshake, tools, ...(failed ? { failed: true } : {}), pid: process.pid })}\n`);
   } catch {
     /* ignore */
   }
@@ -2282,26 +2300,29 @@ class Engine {
    * replayed when it lists no tools — unless the connect-time check drops it (mcpManifestReplay), which 2.1.292 does with only a debug
    * line, so `parked` is not proof of a replay. Every other server runs the handshake over mcp_message: initialize asking
    * MCP_CLIENT_PROTOCOL with capabilities {}, notifications/initialized, tools/list. A server that answers a version outside
-   * MCP_LEGACY_VERSIONS fails ("Server's protocol version is not supported").
+   * MCP_LEGACY_VERSIONS fails ("Server's protocol version is not supported"). The tools are kept as listed, `_meta` and all (2.1.292 reads
+   * `anthropic/alwaysLoad` and `anthropic/searchHint` there for its tool search, which the fake does not emulate); every connect is
+   * logged to FAKE_CLAUDE_MCP_LOG.
    */
   async connectSdkServer(name, manifest) {
     this.sdkServers ??= new Map();
     const replay = manifest === undefined ? 'drop' : mcpManifestReplay(manifest);
-    if (replay === 'both') {
-      this.sdkServers.set(name, { tools: manifest.toolsListResult.tools });
-      return;
-    }
+    const handshake = replay === 'both' ? 'none' : replay === 'initialize' ? 'tools/list' : 'full';
+    const connected = (tools, failed) => {
+      this.sdkServers.set(name, failed ? { tools, failed: true } : { tools });
+      recordSdkConnect(name, handshake, tools, failed);
+    };
+    if (replay === 'both') return connected(manifest.toolsListResult.tools);
     const mcp = (message) => this.host.request({ subtype: 'mcp_message', server_name: name, message });
     if (replay === 'drop') {
       const init = await mcp({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: MCP_CLIENT_PROTOCOL, capabilities: {}, clientInfo: { name: 'claude-code', version: VERSION } } });
       if (init.error || !init.mcp_response?.result || !MCP_LEGACY_VERSIONS.includes(init.mcp_response.result.protocolVersion)) {
-        this.sdkServers.set(name, { tools: [], failed: true });
-        return;
+        return connected([], true);
       }
       await mcp({ jsonrpc: '2.0', method: 'notifications/initialized' });
     }
     const list = await mcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
-    this.sdkServers.set(name, { tools: Array.isArray(list.mcp_response?.result?.tools) ? list.mcp_response.result.tools : [] });
+    return connected(Array.isArray(list.mcp_response?.result?.tools) ? list.mcp_response.result.tools : []);
   }
 
   /**
@@ -3608,9 +3629,10 @@ function mcpManifestOutcomes(manifests, names, connected) {
  * The connect-time check a parked manifest still has to pass before it is replayed (2.1.292 runs the MCP SDK's InitializeResult and
  * ListToolsResult schemas and the version list; approximated here). `drop` — the whole handshake goes over mcp_message — unless
  * initializeResult has the version the client asks (one it knows), capabilities, serverInfo {name, version} and, if any, string
- * instructions, and a toolsListResult that is there is a tools array whose every tool has a name and an object inputSchema. Then
- * `initialize` when there is no toolsListResult (null counts as none) or it is paginated (nextCursor): only initialize is replayed and
- * tools/list goes over mcp_message; else `both`.
+ * instructions, and a toolsListResult that is there is a tools array whose every tool has a name, an object inputSchema and, if any, an
+ * object `_meta` (2.1.292 drops a manifest whose tool's `_meta` is a string, TF 5.14 [E]). Then `initialize` when there is no
+ * toolsListResult (null counts as none) or it is paginated (nextCursor): only initialize is replayed and tools/list goes over
+ * mcp_message; else `both`.
  */
 function mcpManifestReplay(m) {
   const init = m?.initializeResult;
@@ -3621,7 +3643,8 @@ function mcpManifestReplay(m) {
   if (!initOk) return 'drop';
   if (list === undefined) return 'initialize';
   const listOk = isRecord(list) && Array.isArray(list.tools)
-    && list.tools.every((t) => isRecord(t) && typeof t.name === 'string' && isRecord(t.inputSchema) && t.inputSchema.type === 'object');
+    && list.tools.every((t) => isRecord(t) && typeof t.name === 'string' && isRecord(t.inputSchema) && t.inputSchema.type === 'object'
+      && (t._meta === undefined || isRecord(t._meta)));
   if (!listOk) return 'drop';
   return list.nextCursor !== undefined ? 'initialize' : 'both';
 }

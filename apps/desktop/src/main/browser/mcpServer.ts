@@ -8,11 +8,57 @@
 // Only the 2025-era handshake: the CLI's sdk-control client negotiates the legacy way (TF 5.14), so the 2026-07-28 revision (server/discover,
 // per-request `_meta` envelopes, input_required results) is deliberately not spoken; server/discover is an unknown method (-32601).
 
+/**
+ * A tool as a server defines it. `alwaysLoad` and `searchHint` are MuxCode's own flags, which tools/list (and the manifest) send as the
+ * tool's `_meta` (listedTool): with tool search on — a first-party session's default — the pinned CLI defers every MCP tool behind
+ * ToolSearch, and the model only sees its name until it searches (TF 5.14).
+ */
 export interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
   annotations?: { title?: string; readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean };
+  /**
+   * Sent to the model in full, not deferred (`_meta["anthropic/alwaysLoad"]: true`), from the first turn of a conversation that declares
+   * the server from its start. On `--resume` (and `--fork-session`) only if the transcript's recorded tool set already held the tool: 2.1.292
+   * defers every tool outside it whatever its alwaysLoad, so a server switched on mid-conversation stays behind ToolSearch (TF 5.14). Only
+   * the entry points nearly every use of the server starts with carry it: each one sent up front costs every turn of every session that
+   * declares the server.
+   */
+  alwaysLoad?: boolean;
+  /**
+   * A short phrase ToolSearch's keyword search matches a deferred tool on, besides its name and description (`_meta["anthropic/searchHint"]`):
+   * the words a model would search with that the full name and description lack. It is never sent to the API unless `CLAUDE_CODE_SIMPLE` is
+   * set (`--bare`, or an account's settings `env`), where 2.1.292 sends it in place of the tool's description (TF 5.14), so it must still
+   * read as a correct one-line description of the tool.
+   */
+  searchHint?: string;
+}
+
+/** The `_meta` keys the pinned CLI reads on an MCP tool for McpTool's flags (2.1.292's `anthropic/*` names, TF 5.14). */
+export const MCP_TOOL_META = { alwaysLoad: 'anthropic/alwaysLoad', searchHint: 'anthropic/searchHint' } as const;
+
+/** A tool as tools/list and a manifest's toolsListResult carry it: McpTool with its flags turned into `_meta` (listedTool). */
+export interface McpListedTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  annotations?: McpTool['annotations'];
+  _meta?: { 'anthropic/alwaysLoad'?: true; 'anthropic/searchHint'?: string };
+}
+
+/**
+ * The tool as MCP lists it: `alwaysLoad: true` becomes `_meta["anthropic/alwaysLoad"]: true` and a non-empty `searchHint` becomes
+ * `_meta["anthropic/searchHint"]`; no `_meta` at all without either. `alwaysLoad: false` is never sent (on a server-wide alwaysLoad it would
+ * defer the tool, TF 5.14; MuxCode's servers have none).
+ */
+export function listedTool(tool: McpTool): McpListedTool {
+  const { alwaysLoad, searchHint, ...listed } = tool;
+  const meta: NonNullable<McpListedTool['_meta']> = {
+    ...(alwaysLoad === true ? { [MCP_TOOL_META.alwaysLoad]: true as const } : {}),
+    ...(searchHint ? { [MCP_TOOL_META.searchHint]: searchHint } : {}),
+  };
+  return Object.keys(meta).length ? { ...listed, _meta: meta } : listed;
 }
 
 export type McpContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
@@ -56,11 +102,11 @@ export const MCP_MANIFEST_PROTOCOL_VERSION = '2025-11-25' as const;
 /**
  * What `initialize.sdkMcpServerManifests` carries for one server (TF 5.14): the answers to the client's initialize and tools/list, as the
  * SDK's own captureSdkMcpServerManifests takes them — verbatim results for an initialize at MCP_MANIFEST_PROTOCOL_VERSION with
- * capabilities {}.
+ * capabilities {}. The tools' `_meta` must keep it a valid ListToolsResult (an object), or 2.1.292 drops the manifest at connect time.
  */
 export interface McpServerManifest {
   initializeResult: Record<string, unknown>;
-  toolsListResult: { tools: McpTool[] };
+  toolsListResult: { tools: McpListedTool[] };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -79,7 +125,7 @@ export class McpServerSession {
    */
   manifest(): McpServerManifest {
     this.manifestOut = true;
-    return { initializeResult: this.initializeResult(MCP_MANIFEST_PROTOCOL_VERSION), toolsListResult: { tools: this.o.tools() } };
+    return { initializeResult: this.initializeResult(MCP_MANIFEST_PROTOCOL_VERSION), toolsListResult: this.toolsListResult() };
   }
 
   /** Whether manifest() was taken: an `initialize` over mcp_message after it means the CLI did not replay it (TF 5.14). */
@@ -94,6 +140,11 @@ export class McpServerSession {
       serverInfo: { name: this.o.name, version: this.o.version },
       ...(this.o.instructions ? { instructions: this.o.instructions } : {}),
     };
+  }
+
+  /** The tools as tools/list gives them, each with its flags as `_meta` (listedTool): the manifest carries the very same. */
+  private toolsListResult(): { tools: McpListedTool[] } {
+    return { tools: this.o.tools().map(listedTool) };
   }
 
   /** The answer to one JSON-RPC message: a response for a request (id present), `{}` for a notification or a response. */
@@ -121,7 +172,7 @@ export class McpServerSession {
       case 'ping':
         return ok({});
       case 'tools/list':
-        return ok({ tools: this.o.tools() });
+        return ok(this.toolsListResult());
       case 'tools/call': {
         const name = typeof params.name === 'string' ? params.name : '';
         if (!this.o.tools().some((t) => t.name === name)) return fail(-32602, `Unknown tool: ${name}`);

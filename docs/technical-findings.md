@@ -795,7 +795,7 @@ compaction had just restored, or did not save a turn's last response (2.1.288).
 | Prompt cache | **Corrected**: a per-org prefix cache, `ephemeral_1h`. First turn on Team read 13,607 (shared system/tools prefix) and wrote 9,485. Switching back to Max within the TTL read 22,239 (its earlier conversation prefix) and wrote 4,405. `diagnostics.cache_miss_reason:{type:"previous_message_not_found"}` appears even with 60–96% cache reads, so it is **not** a full-miss indicator. Estimate switch cost from `usage.cache_creation_input_tokens`. | [R] |
 | Environment re-read | On resume the CLI appends delta attachments: `session_context {context:{userEmail}, changed:true, reason:"session_start"}`, `instructions` (CLAUDE.md added or removed), `mcp_instructions_delta`, `deferred_tools_delta`, and `environment` when cwd differs. The same account with the same config writes **no** `session_context` delta. The result JSON has no account field. | [R] |
 | API-error tail | If the last assistant record is an API error, the CLI appends synthetic `user: "Continue from where you left off."` and `assistant: "No response requested."` before the new prompt (2.1.280: resume and fork [E]). **2.1.284 no longer does** [E][S]: the pair is only added when `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` is set (`if(w\|\|!D)…`), which MuxCode never passes; its own "Continue from where you left off." (§3.5 step 4) is unaffected, and the reducer still reads the pair in older transcripts. New in 2.1.284 [S]: a `tool_use` with no recorded result gets the placeholder `[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown…]`, in a fork `[Tool call result not in this copy: …]`. | [E] |
-| System prompt | The `prompt_snapshot` attachment records `systemPrompt`/`tools`/`cliPrefix`, and **it is reused on resume**. A session started with the SDK's empty default prompt keeps it, including on another account. | [S][E] |
+| System prompt | The `prompt_snapshot` attachment records `systemPrompt`/`tools`/`cliPrefix`, and **it is reused on resume**. A session started with the SDK's empty default prompt keeps it, including on another account. On 2.1.292 its `tools` also decide which tools a resume or a fork defers: one the record lacks stays behind `ToolSearch` whatever its `alwaysLoad` (§5.14). | [S][E] |
 | Account-bound records | `bridge-session{ownerAccountUuid, ownerOrganizationUuid}`, `artifact-autoreact-ledger{accountUuid}`, `history-suppression{cause:"migration"\|"restored_owner_mismatch", vetoedAgainstAccountUuid}`, `session_context.userEmail`, `atis-latch{atis}` (sent as `x-cc-atis`), and on 2.1.284 the attachment `credential_org{organizationUuid}` [S] — written on a subscriber's (OAuth) turn when no `credential_org` is in the transcript yet, and again whenever the credential's organisation differs from the last one (the Sonnet 5.5 warning above reads it). "The last one" is the last `credential_org` of the loaded chain (`e.findLast(…credential_org)`, then `if(s===void 0\|\|s===b)return[]`; re-read 2026-09-30 on the pinned 2.1.284), so a `--fork-session` copy, which carries the source's record with its uuid, writes a new one only when the target's organisation differs. The copy was seen [E] on 2026-09-30: an offline `--resume <abs> --fork-session --session-id` of a made-up transcript holding a `credential_org` (scratch `HOME` and `CLAUDE_CONFIG_DIR`, a fake `security`, `open` and `osascript` first on `PATH`, no credentials, `/cost` as the prompt, no model call) wrote the record into the fork under the same uuid, `sessionId` rewritten. None of them block a local resume. An owner mismatch only vetoes Remote Control bridge reattach and cloud history backfill. Resumes of real transcripts with these records succeeded under API-key auth [E]; the OAuth mismatch branch is source-only. | [R][E][S] |
 | Request metadata | `metadata.user_id` = JSON `{device_id, account_uuid, session_id}`, built from the current profile per request. | [E] |
 | Config switch | The target profile's hooks, permissions, CLAUDE.md, MCP servers, plugins, claude.ai connectors (a Team org can connect its own) and model default apply. Launch flags `--mcp-config`, `--settings`, `--add-dir`, `--plugin-dir` are **not** restored on resume. | [R][D] |
@@ -2524,15 +2524,60 @@ Both binaries connect both servers from the manifests with no `mcp_message` at a
   as on 2.1.284 [E]. A tool name over 128 characters is now left out with an MCP error (2.1.292 [D]); MuxCode's longest is 37.
 - **Tool search defers sdk tools** [E][B] (2.1.284 and 2.1.292, not new): a first-party session with no `ENABLE_TOOL_SEARCH` runs tool search
   in mode `tst` (debug: "[ToolSearch:optimistic] mode=tst, ENABLE_TOOL_SEARCH=undefined, result=true"; off for a non-first-party
-  `ANTHROPIC_BASE_URL`), so all 28 of MuxCode's tools go to the API as names in a system-reminder behind `ToolSearch` and
-  `DeferredToolPlaceholder`, not as tool definitions, and the model searches before its first browser or computer call. A tool listed with
-  `_meta: {"anthropic/alwaysLoad": true}` in the manifest's `tools/list` is sent in full and called normally (probed on both); the SDK's
-  own `createSdkMcpServer({alwaysLoad})` works the same way, by stamping that `_meta` on each tool. `sdkMcpServerConfigs` reads only
-  `timeout` on 2.1.284, and `timeout` plus the @internal `disableAutoBackground` on 2.1.292 — never `alwaysLoad`, so a host cannot set it per
-  server through `initialize` or `mcp_set_servers`. `_meta["anthropic/searchHint"]` and `["anthropic/maxResultSizeChars"]` are read from MCP
-  tools too [B]. The 2.1.285 rule (a tool's own `alwaysLoad: false` stays deferred under a server-wide `alwaysLoad`) and the 2.1.287 one
-  (`alwaysLoad: false` on a server defers all its tools) do not touch MuxCode, which sets neither. **MuxCode sets no `_meta` on its tools**;
-  keeping some loaded up front is the owner's decision.
+  `ANTHROPIC_BASE_URL`, where `ENABLE_TOOL_SEARCH=true` gives the same mode), so an MCP tool goes to the API as a name in a system-reminder
+  behind `ToolSearch` and `DeferredToolPlaceholder`, not as a tool definition, and the model searches before its first call of it (2.1.292:
+  `if(e.alwaysLoad===!0)return!1;…` then `if(e.isMcp===!0)return!0`) [B]; until 2026-10-08 that was all 28 of MuxCode's tools. A tool
+  listed with `_meta: {"anthropic/alwaysLoad": true}` in the manifest's `tools/list` is sent in full and called normally (probed on both);
+  the SDK's own `createSdkMcpServer({alwaysLoad})` works the same way, by stamping that `_meta` on each tool. `sdkMcpServerConfigs` reads
+  only `timeout` on 2.1.284, and `timeout` plus the @internal `disableAutoBackground` on 2.1.292 — never `alwaysLoad`, so a host cannot set
+  it per server through `initialize` or `mcp_set_servers`. `_meta["anthropic/searchHint"]` and `["anthropic/maxResultSizeChars"]` are read
+  from MCP tools too [B]. Unless `CLAUDE_CODE_SIMPLE` is set (below), the hint (whitespace collapsed) serves only ToolSearch's keyword
+  search (`Vrr`), which scores each query word against an MCP tool's server and tool names as substrings — 12 for one of their parts
+  (split on `[\s_.]+`) and 12 for a whole name, 6 and 4 for a word inside one, so `browser` already finds every `mcp__muxcode-browser__*`
+  tool (`YP`) — and as a whole word (`\bword\b`): 4 in its hint, 2 in its description; a `+word` the query requires may be met by the
+  hint [B]. The 2.1.285 rule (a tool's own `alwaysLoad: false` stays deferred under a server-wide `alwaysLoad`) and the 2.1.287
+  one (`alwaysLoad: false` on a server defers all its tools) do not touch MuxCode, which sets neither and never sends `alwaysLoad: false`.
+  **MuxCode's tools** (2026-10-08): `McpTool.alwaysLoad` and `searchHint` (`mcpServer.ts`) go out as `_meta` through `listedTool`, in
+  `tools/list` and the manifest alike. The browser's `navigate` and `snapshot` and computer control's `list_apps`, `request_access` and
+  `screenshot` load up front — the entry points the instructions name first —, and the other 23 carry a `searchHint` (ARCHITECTURE
+  §5.19, §5.21). **Probed on 2.1.292** [E] (2026-10-08, lab: MuxCode's two `McpServerSession`s with the real tool lists and their
+  `manifest()`, `env -i`, a scratch HOME and `CLAUDE_CONFIG_DIR`, a fake `security` that exits 44, a dummy key, a 127.0.0.1 mock Messages
+  API and `ENABLE_TOOL_SEARCH=true`): both manifests `parked` and replayed (no `mcp_message` before the first `tools/call`; `mcp_status`
+  18 and 10 tools). The first request's `tools` held the 13 built-in entries and those five as `{name, description, input_schema}`
+  exactly as listed (no `defer_loading`, nothing added to the schema): 2,240 characters, about 560 tokens, 1,852 of them description and
+  schema, where all 28 tools' come to 11,942. The deferred-tools system-reminder named the other 23 `mcp__muxcode-*` tools (all 28
+  without the `_meta`). A `ToolSearch {query: "dropdown attach pause"}` — words only three hints hold — returned `tool_reference`s to
+  `select_option`, `upload_file` and `wait` (debug: `keyword search for "dropdown attach pause", found 3 matches`), which then joined
+  `tools` with `defer_loading: true`; without the hints the same query answered "No matching deferred tools found". No request body held
+  a hint or the words `_meta`, `alwaysLoad` or `searchHint`: without `CLAUDE_CODE_SIMPLE` the hint never leaves the CLI. The CLI ran a
+  call the mock made of a still-deferred tool all the same, so only the API keeps a model from calling a tool it was never shown. A
+  manifest whose tool has `_meta: "not-an-object"` still read `parked`, then was dropped at connect time ("Host manifest toolsListResult
+  is not a valid ListToolsResult — handshaking over the control channel instead") and the server handshook live: the `_meta` must stay
+  an object.
+  **Under `CLAUDE_CODE_SIMPLE`** (`--bare` sets it, and so does an `env` entry in the account's own settings.json, which `buildChildEnv`
+  cannot drop; such an account signs in only with an API key or `apiKeyHelper`, §1.5) 2.1.292 has no `ToolSearch`, defers nothing, and
+  sends a tool's searchHint as its whole description (`rro`: `if(!rMe())return e.prompt(n);if(e.searchHint)return e.searchHint`, where
+  `rMe()` reads `CLAUDE_CODE_SIMPLE`) [B]. Probed [E] (2026-10-08, the same lab with `--bare`, and again with `{"env":
+  {"CLAUDE_CODE_SIMPLE":"1"}}` in the scratch settings.json): the first request held 31 tools, `Bash`, `Edit` and `Read` and all 28
+  `mcp__muxcode-*`; the five `alwaysLoad` tools kept their own descriptions and every hinted one went with its hint alone (`upload_file`:
+  "attach a file to a web form"). MuxCode never passes `--bare`, and every hint is written to read as a correct one-line description of
+  its tool (ARCHITECTURE §5.19).
+  **A resume keeps the recorded tool set** [B][E] (2.1.292): on `--resume`, and on `--resume --fork-session`, the CLI rebuilds the
+  conversation's declared tool set from the transcript's `prompt_snapshot` `tools` record (§3.4) — the tools its recorded request sent
+  inline — and defers every tool outside it, whatever its `alwaysLoad` (`dsr`, under the gate `tengu_foamy_spring`, default on, telemetry
+  `tengu_declared_tool_set_from_record`; then `Yee`, which with a declared set ends `return!t.has(e.name)` and never reaches
+  `if(e.alwaysLoad===!0)return!1`). So `alwaysLoad` takes effect only for a tool the conversation's recorded request already sent
+  inline. Probed (2026-10-08, the same lab): a fresh session with only `muxcode-browser` sent `ToolSearch`, `navigate` and `snapshot`, and
+  its `prompt_snapshot` recorded exactly those two MCP tools. Resumed with both servers (both manifests `parked`, `mcp_status` 28 tools),
+  the request still held only `navigate` and `snapshot`; all 10 `mcp__muxcode-computer__*` tools came in a new deferred-tools
+  system-reminder ("calling them directly will fail with InputValidationError"), and debug read "Dynamic tool loading: 0/45 deferred tools
+  included". A further resume gave the same, and so did a resume with `--fork-session`, whose copy carries the record under its uuid. A
+  session recorded with the pre-change tools (no `_meta`) and resumed with the flags sent no MCP tool inline (0/47); one recorded with the
+  flags kept the five inline on resume, and the three a `ToolSearch` had loaded came back with `defer_loading: true` (3/42). With no
+  `tools` record `dsr` returns nothing and `alwaysLoad` holds [B]; transcripts written by older CLIs, and whether a compaction resets the
+  record, were not probed. MuxCode switches Computer control or an agent-browser profile on mid-conversation by bringing the process
+  back with `--resume` (ARCHITECTURE §5.8), so there their tools stay behind `ToolSearch` for the rest of the conversation, a
+  `continueOn` fork included; the host has no way to change the record.
 - **Moving a call to the background** [B] (2.1.286+): a stream-json session may move a running MCP call into a background task when a
   priority `now` message or a send-now arrives. An sdk server registered with the @internal `disableAutoBackground: true` is never moved
   ("meant for a server whose calls wait on a person"; a `now` message then interrupts the turn, ending the call). Non-interactive

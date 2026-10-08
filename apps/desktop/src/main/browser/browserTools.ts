@@ -293,12 +293,22 @@ const pageSite = (_args: Args, session: BrowserSession) => session.currentSite()
 const onPage = () => true;
 const navAction = (args: Args): string => (['back', 'forward', 'reload'].includes(str(args.action)) ? str(args.action) : '');
 
+/**
+ * The tools, in the order the model sees them. With tool search on, the CLI defers every MCP tool behind ToolSearch (TF 5.14); only
+ * navigate and snapshot load up front (`alwaysLoad`): nearly every use opens a page and reads it, the instructions name them first, and
+ * together they cost the model about 160 tokens a turn (641 characters as the CLI sends them). Every other tool waits behind ToolSearch
+ * with a `searchHint`, and the model fetches click, type and the rest by name once a snapshot gave it refs. Up front only in a
+ * conversation that had the browser from its first request: on --resume 2.1.292 defers every tool its transcript's recorded tool set
+ * lacks, alwaysLoad or not, so a profile picked mid-conversation (its process comes back with --resume) leaves all 18 behind ToolSearch
+ * (TF 5.14).
+ */
 export const BROWSER_TOOLS: ToolDef[] = [
   {
     name: 'tabs',
     description: "Lists this session's browser tabs: index, title, URL and which one is current.",
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { title: 'List tabs', readOnlyHint: true },
+    searchHint: "list the open browser tabs, the user's own and the one they are viewing",
     siteFor: () => undefined,
     async run(session) {
       const tabs = await session.tabs();
@@ -317,6 +327,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
       additionalProperties: false,
     },
     annotations: { title: 'Navigate', openWorldHint: true },
+    alwaysLoad: true,
     siteFor: (args, session) => (!navAction(args) && str(args.url) ? siteOf(webUrl(str(args.url))) : pageSite(args, session)),
     onPage: (args) => !!navAction(args),
     async run(session, args) {
@@ -353,6 +364,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Opens a new tab (optionally at a URL) and makes it the current tab.',
     inputSchema: { type: 'object', properties: { url: { type: 'string', description: 'The http(s) URL to open.' } }, additionalProperties: false },
     annotations: { title: 'Open a tab', openWorldHint: true },
+    searchHint: 'start a fresh browser tab, blank or at a web page',
     siteFor: (args) => (str(args.url) ? siteOf(webUrl(str(args.url))) : undefined),
     async run(session, args) {
       const url = str(args.url) ? webUrl(str(args.url)) : undefined;
@@ -367,6 +379,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     inputSchema: { type: 'object', properties: { index: { type: 'number' } }, required: ['index'], additionalProperties: false },
     // Not read-only: the CLI runs read-only tools side by side (TF 5.14), and a read next to this one could land on either tab.
     annotations: { title: 'Switch tab' },
+    searchHint: 'switch to another browser tab',
     siteFor: () => undefined,
     async run(session, args) {
       // Tab numbers the owner changed since the agent last listed them could point at another tab: refused until it lists them again.
@@ -382,6 +395,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: "Closes one of this session's tabs (the current one by default).",
     inputSchema: { type: 'object', properties: { index: { type: 'number' } }, additionalProperties: false },
     annotations: { title: 'Close a tab', destructiveHint: false },
+    searchHint: 'shut a browser tab you are done with',
     siteFor: () => undefined,
     async run(session, args) {
       if (num(args.index) !== undefined && session.tabsChangedByUser()) throw new Error(TABS_CHANGED);
@@ -395,6 +409,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Reads the current page as an accessibility snapshot with element refs (ref=e12) to use with click, type, select_option and hover.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { title: 'Read the page', readOnlyHint: true },
+    alwaysLoad: true,
     siteFor: pageSite,
     onPage,
     async run(session) {
@@ -417,6 +432,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
       required: ['ref'], additionalProperties: false,
     },
     annotations: { title: 'Click' },
+    searchHint: 'click a link or button on a web page',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -442,6 +458,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
       required: ['ref', 'text'], additionalProperties: false,
     },
     annotations: { title: 'Type' },
+    searchHint: 'fill in a text field or form input on a web page',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -470,6 +487,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Presses a key or a combination in the current tab, e.g. "Enter", "Escape", "ArrowDown", "Meta+A".',
     inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'], additionalProperties: false },
     annotations: { title: 'Press a key' },
+    searchHint: 'press Enter, Escape, Tab or a keyboard shortcut on a web page',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -488,6 +506,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
       required: ['ref', 'values'], additionalProperties: false,
     },
     annotations: { title: 'Select an option' },
+    searchHint: 'choose from a dropdown menu on a web page',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -506,6 +525,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Moves the mouse over an element by its ref.',
     inputSchema: { type: 'object', properties: { ref: REF_SCHEMA, element: ELEMENT_SCHEMA }, required: ['ref'], additionalProperties: false },
     annotations: { title: 'Hover' },
+    searchHint: 'mouse over an element on a web page to show a tooltip or menu',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -524,6 +544,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     },
     // Not read-only: it changes what a screenshot next to it would show.
     annotations: { title: 'Scroll' },
+    searchHint: 'scroll a web page down or up',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -542,6 +563,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Takes a screenshot of the current tab (the visible part, the full page, or one element by its ref).',
     inputSchema: { type: 'object', properties: { fullPage: { type: 'boolean' }, ref: REF_SCHEMA }, additionalProperties: false },
     annotations: { title: 'Screenshot', readOnlyHint: true },
+    searchHint: 'capture an image of a web page',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -565,6 +587,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     },
     // Not read-only: a wait is meant to hold up the call after it, which the CLI would otherwise run alongside.
     annotations: { title: 'Wait' },
+    searchHint: 'wait for a web page to load, or for text to appear or disappear',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -588,6 +611,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: 'Runs JavaScript in the current tab (an expression, or a function such as () => … which is called) and returns its JSON value (a promise is awaited).',
     inputSchema: { type: 'object', properties: { expression: { type: 'string' } }, required: ['expression'], additionalProperties: false },
     annotations: { title: 'Run JavaScript' },
+    searchHint: 'run JavaScript in a web page, read the DOM',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -618,6 +642,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
     description: "Lists the current tab's console messages and page errors since its page loaded (the newest 200), optionally errors only.",
     inputSchema: { type: 'object', properties: { onlyErrors: { type: 'boolean' } }, additionalProperties: false },
     annotations: { title: 'Console messages', readOnlyHint: true },
+    searchHint: 'browser console log, JavaScript errors and warnings',
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -636,6 +661,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
       required: ['ref', 'paths'], additionalProperties: false,
     },
     annotations: { title: 'Upload files' },
+    searchHint: 'attach a file to a web form',
     siteFor: pageSite,
     onPage,
     async run(session, args, ctx) {
@@ -658,6 +684,7 @@ export const BROWSER_TOOLS: ToolDef[] = [
       required: ['accept'], additionalProperties: false,
     },
     annotations: { title: 'Answer a dialog' },
+    searchHint: "accept or dismiss a web page's alert, confirm or prompt popup",
     siteFor: pageSite,
     onPage,
     async run(session, args) {
@@ -683,9 +710,12 @@ export const BROWSER_TOOLS: ToolDef[] = [
 
 const byName = new Map(BROWSER_TOOLS.map((t) => [t.name, t]));
 
-/** The tools as MCP lists them (no handlers). */
+/** The tools as McpServerSession lists them (no handlers; their flags become `_meta` there). */
 export function browserToolList(): McpTool[] {
-  return BROWSER_TOOLS.map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, ...(annotations ? { annotations } : {}) }));
+  return BROWSER_TOOLS.map(({ name, description, inputSchema, annotations, alwaysLoad, searchHint }) => ({
+    name, description, inputSchema,
+    ...(annotations ? { annotations } : {}), ...(alwaysLoad ? { alwaysLoad } : {}), ...(searchHint ? { searchHint } : {}),
+  }));
 }
 
 /**

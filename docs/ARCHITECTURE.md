@@ -2804,7 +2804,8 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     `sdkMcpServers: ['muxcode-browser']`, `sdkMcpServerConfigs: { 'muxcode-browser': { timeout: 120000 } }` and a manifest so the first turn
     has the tools: `live.browserMcp.manifest()` (§5.19), the very `initialize` result its handshake gives at `MCP_MANIFEST_PROTOCOL_VERSION`
     (`'2025-11-25'`, the version the pinned CLI's client asks; any other is `protocol_version_mismatch` and a live handshake, TF 5.14) and
-    `toolsListResult` with every tool; a fresh `McpServerSession` (`browser/mcpServer.ts`) becomes `live.browserMcp`, the call records (below) start empty and
+    `toolsListResult` with every tool as `tools/list` gives it (each one's `alwaysLoad` / `searchHint` as `_meta`, §5.19); a fresh
+    `McpServerSession` (`browser/mcpServer.ts`) becomes `live.browserMcp`, the call records (below) start empty and
     `live.state.browser = { profileId, connected: true, sites }`. Without a profile `state.browser` is undefined; with a removed one
     `connected: false`. The server's `call` re-reads the stored profile (an error result without one), so moving between profiles needs no
     restart, and passes `uploadRoots`: the conversation's cwd and its project's path (absolute, deduped).
@@ -2916,8 +2917,8 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   - **One `initialize` for both servers.** `spawnProcess` calls `sdkServersInit(live)`, which merges `browserInit` and `computerInit` into
     one params object (`sdkMcpServers`, `sdkMcpServerConfigs`, `sdkMcpServerManifests`). The computer entry: `timeout: 600000` (a card may
     wait for the owner; the tool answers NO_ANSWER at 590 s), a manifest from `live.computerMcp.manifest()` (`serverInfo {name:
-    'muxcode-computer'}`, the instructions and every tool, at `MCP_MANIFEST_PROTOCOL_VERSION`); a fresh `McpServerSession` becomes
-    `live.computerMcp`. Its `call` re-reads `conversation.computer` (off:
+    'muxcode-computer'}`, the instructions and every tool with its flags as `_meta`, at `MCP_MANIFEST_PROTOCOL_VERSION`); a fresh
+    `McpServerSession` becomes `live.computerMcp`. Its `call` re-reads `conversation.computer` (off:
     `COMPUTER_DISCONNECTED_MESSAGE`) and builds the context: the account and its alias, the title, the permission mode now, the tool_use id,
     the call's abort signal (MCP `notifications/cancelled`), and `ask`. The manifest diagnostics (the browser's bullets) cover both servers.
   - **`mcp_message`** with `server_name: 'muxcode-computer'` from the current process goes to `live.computerMcp.handle`.
@@ -5229,13 +5230,16 @@ export function reattachPage(page: Page): Promise<Page>;   // a live Playwright 
 export function openBackgroundPage(context: BrowserContext): Promise<{ page: Page; targetId?: string }>;   // Tabs below
 
 // browser/mcpServer.ts
-export interface McpTool { name; description; inputSchema; annotations? }
+export interface McpTool { name; description; inputSchema; annotations?; alwaysLoad?: boolean; searchHint?: string }   // flags sent as _meta (TF 5.14)
+export const MCP_TOOL_META = { alwaysLoad: 'anthropic/alwaysLoad', searchHint: 'anthropic/searchHint' } as const;
+export interface McpListedTool { name; description; inputSchema; annotations?; _meta?: { 'anthropic/alwaysLoad'?: true; 'anthropic/searchHint'?: string } }
+export function listedTool(tool: McpTool): McpListedTool;            // the tool as tools/list and the manifest carry it
 export type McpContent = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 export interface McpToolResult { content: McpContent[]; isError?: boolean }
 export interface McpCallMeta { toolUseId?: string }                   // tools/call params._meta["claudecode/toolUseId"]
 export const MCP_PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];   // spoken; never 2026-07-28 (TF 5.14)
 export const MCP_MANIFEST_PROTOCOL_VERSION = '2025-11-25';           // a literal: the version the pinned CLI's client asks (TF 5.14)
-export interface McpServerManifest { initializeResult: Record<string, unknown>; toolsListResult: { tools: McpTool[] } }
+export interface McpServerManifest { initializeResult: Record<string, unknown>; toolsListResult: { tools: McpListedTool[] } }
 export class McpServerSession { constructor(o: { name; version; instructions?; tools(): McpTool[]; call(name, args, meta: McpCallMeta): Promise<McpToolResult> }); handle(message: unknown): Promise<Record<string, unknown>>;
   manifest(): McpServerManifest; readonly manifestSent: boolean }   // initialize.sdkMcpServerManifests[name]; taking it sets manifestSent
 
@@ -5411,10 +5415,26 @@ export function navigatedMidCall(url: string): string;
   revision is deliberately not in `MCP_PROTOCOL_VERSIONS`, and its `server/discover` probe is an unknown method (-32601). `manifest()` is
   what `initialize.sdkMcpServerManifests` carries for the server: `initializeResult` is exactly what `handle` answers an `initialize` at
   `MCP_MANIFEST_PROTOCOL_VERSION` (the same builder, so the two cannot drift; instructions left out when there are none) and
-  `toolsListResult` is `{ tools: tools() }` as listed then — what the SDK's own `captureSdkMcpServerManifests` takes for an `initialize`
-  with capabilities `{}`. `MCP_MANIFEST_PROTOCOL_VERSION` is the literal `'2025-11-25'`, tied to the CLI's own constant by a comment and a
-  test rather than to the order of `MCP_PROTOCOL_VERSIONS`. Taking the manifest sets `manifestSent`, which SessionManager's diagnostics
-  read (§5.8). No tool carries `_meta`: with tool search on, the CLI defers all of them behind `ToolSearch` (TF 5.14).
+  `toolsListResult` is `{ tools: tools().map(listedTool) }` as listed then, exactly what `tools/list` answers — what the SDK's own
+  `captureSdkMcpServerManifests` takes for an `initialize` with capabilities `{}`. `MCP_MANIFEST_PROTOCOL_VERSION` is the literal
+  `'2025-11-25'`, tied to the CLI's own constant by a comment and a test rather than to the order of `MCP_PROTOCOL_VERSIONS`. Taking the
+  manifest sets `manifestSent`, which SessionManager's diagnostics read (§5.8). **Which tools load up front** is a per-tool flag: with
+  tool search on (a first-party session's default), the CLI defers every MCP tool behind `ToolSearch`, and the model sees only its name
+  until it searches (TF 5.14). `McpTool.alwaysLoad: true` sends a tool in full from the first turn of a conversation that declares the
+  server from its start, and `McpTool.searchHint` gives ToolSearch's keyword search a short phrase to match a deferred one on;
+  `tools/list` and the manifest both send them through `listedTool` as `_meta {"anthropic/alwaysLoad": true, "anthropic/searchHint":
+  "…"}` (`MCP_TOOL_META`), the flags themselves never: `_meta` only when a flag is set, never `alwaysLoad: false`, and always an object
+  (anything else makes 2.1.292 drop the manifest at connect time, TF 5.14). On `--resume` (and `--resume --fork-session`, so
+  `continueOn` too) 2.1.292 rebuilds the conversation's tool set from its transcript's record of the tools and defers every tool outside
+  it, `alwaysLoad` or not (TF 5.14). So a server added later — Computer control or an agent-browser profile switched on mid-conversation,
+  whose process comes back with `--resume` (§5.8) — keeps all its tools behind `ToolSearch` for the rest of the conversation, and so does
+  every conversation recorded without the flags; the host cannot change that record.
+  Only a server's entry points carry `alwaysLoad` (each one costs every turn of every session declaring the server), every other tool a
+  `searchHint`: words a model would search with that its full name (`mcp__<server>__<tool>`, matched as substrings) and its description
+  lack, one line, unique per server (`mcpServer.test.ts`). The hint never reaches the API, except under `CLAUDE_CODE_SIMPLE` (`--bare`,
+  which MuxCode never passes, or an account's own settings `env`, which `buildChildEnv` cannot drop): there 2.1.292 has no `ToolSearch`,
+  defers nothing and sends a tool's hint as its whole description (TF 5.14), so every hint must also read as a correct one-line
+  description of its tool.
 - **Tools** (`mcp__muxcode-browser__*`; every result ends with "Page: <title> — <url>" and an open dialog, the title left out while one
   shows): `tabs`, `navigate {url | action: back|forward|reload}`, `open_tab {url?}`, `select_tab {index}`, `close_tab {index?}`, `snapshot`
   (Playwright's AI aria snapshot with `[ref=eN]`, iframes included, cut at 60 000 characters), `click {ref, element?, double?, button?,
@@ -5423,6 +5443,10 @@ export function navigatedMidCall(url: string): string;
   {expression}` (an expression or statements through an indirect eval; a function such as `() => …` is called; a promise is awaited; JSON,
   cut at 20 000), `console {onlyErrors?}`, `upload_file {ref, paths}`, `handle_dialog {accept, promptText?}`.
   - Only `tabs`, `snapshot`, `screenshot` and `console` carry `readOnlyHint` (the CLI runs those in parallel, TF 5.14).
+  - Only `navigate` and `snapshot` carry `alwaysLoad` (nearly every use opens a page and reads it; the instructions name them first;
+    641 characters, about 160 tokens, as the CLI sends them), up front only in a conversation that had a profile from its first request
+    (above); the other 16 carry a `searchHint` ("click a link or button on a web page", "choose from a dropdown menu on a web page", …),
+    and the model fetches them by name through `ToolSearch` (TF 5.14).
   - **Page tools** (every tool but `tabs`, `select_tab`, `close_tab`, `open_tab`, and `navigate` with a url) run only on the current tab and
     only when it is an http(s) page; otherwise "Open a web page first with navigate or open_tab (with a url)." (a blank page has no site to
     approve, and a script there could still reach signed-in sites). While the tab shows a dialog they answer "Not done: answer the page's
@@ -6834,7 +6858,14 @@ signed each), and `list_apps` lists such an app once per signer, saying so. `@sh
 (`appSignerLabel`: "Apple", "team ABCDE12345", "not signed") under the app's name. Phase C adds `click {x, y, button?, modifiers?}`,
 `double_click {x, y}`, `drag {from_x, from_y, to_x, to_y}` and `scroll {x, y, direction, amount? 1–15, default 3}` ("Clicking: main's
 side", below), and `menu {app, action: 'list' | 'choose', path: string[] ≤ 8 titles}` ("Menus", below). `open_app` (the helper has no
-activation method yet) and typing (Phase D) are not offered. **The pinned CLI cuts a server's instructions, and each tool's
+activation method yet) and typing (Phase D) are not offered. **Up front** (`McpTool.alwaysLoad`, §5.19; TF 5.14): with tool search on,
+the CLI defers every MCP tool behind `ToolSearch`, so only `list_apps`, `request_access` and `screenshot` — every use starts with them,
+in the instructions' order — carry `alwaysLoad` (1,599 characters, about 400 tokens, as the CLI sends them); the other seven carry a
+`searchHint` ("mouse click on a button or a spot on screen in a Mac app", "use a Mac app's menu bar: File, Edit, View and their items",
+…) and are fetched once an app was allowed. The three are up front only in a conversation that had Computer control from its first
+request: switched on later, the process comes back with `--resume`, and 2.1.292 defers every tool its transcript's record of the tools
+lacks, `alwaysLoad` or not, so all ten wait behind `ToolSearch` for the rest of the conversation, a `continueOn` fork included (§5.19;
+TF 5.14). **The pinned CLI cuts a server's instructions, and each tool's
 description, at 2,048 characters** (`MCP_TEXT_MAX` in `mcpServer.ts`; TF 5.14; the re-check's review: the instructions had grown
 to 2,639, and the model read them only up to "…drop anything onto one", never the rules that followed), so every one of both servers'
 texts is held to it (`messages.test.ts`), and the instructions (`COMPUTER_INSTRUCTIONS`) say first what keeps the owner safe — screen
@@ -8512,13 +8543,16 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
   (`initializeResult.protocolVersion` is not exactly the version the fake's client asks), else `parked`; no key without manifests (absent
   or null). Only a `parked` entry is replayed — its tools at once, or, with no `toolsListResult` (or a paginated one), only its `initialize`,
   `tools/list` then going over `mcp_message` — and only if it passes the connect-time check (the version the client asks, `capabilities`,
-  `serverInfo {name, version}` and string `instructions` if any, a `tools` array whose every tool has a name and an object `inputSchema`,
-  as 2.1.292's schema check, approximated); any other server runs the `mcp_message` handshake
+  `serverInfo {name, version}` and string `instructions` if any, a `tools` array whose every tool has a name, an object `inputSchema` and,
+  if any, an object `_meta`, as 2.1.292's schema check, approximated); any other server runs the `mcp_message` handshake
   (`initialize` asking the client's version with capabilities `{}`, `notifications/initialized`, `tools/list`) and is `failed` in init
   `mcp_servers` when it answers a version outside `2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05, 2024-10-07` or fails.
   `FAKE_CLAUDE_MCP_CLIENT_PROTOCOL` sets the version the client asks (default `2025-11-25`, as 2.1.292 asks it), so a test can make
   MuxCode's manifests mismatch. A second `initialize` answers success like the real CLI's and connects no server again. The servers' tools
-  join init `tools` as `mcp__<server>__<tool>`. Scenario `browser`: `mcp__muxcode-browser__navigate {url: FAKE_CLAUDE_BROWSER_URL or
+  join init `tools` as `mcp__<server>__<tool>`, kept as listed with their `_meta` (the fake does not emulate tool search, so
+  `anthropic/alwaysLoad` and `anthropic/searchHint` change nothing in it). `FAKE_CLAUDE_MCP_LOG=<file>`: one JSON line `{server, handshake:
+  'none' | 'tools/list' | 'full', tools, failed?, pid}` per server connected — what went over `mcp_message` (`none`: the manifest
+  replayed) and the tools it connected with, verbatim. Scenario `browser`: `mcp__muxcode-browser__navigate {url: FAKE_CLAUDE_BROWSER_URL or
   https://example.com/berths}` then `screenshot {}`, each asking `can_use_tool` (unless bypass) and calling the host with `tools/call`
   (image content becomes an API image block; `tools/call` carries `_meta {"claudecode/toolUseId", progressToken}` like the CLI; a host deny
   message becomes the tool result text); without the server it replies "The agent browser isn't connected in this session."
@@ -11653,3 +11687,30 @@ ready while the account's sign-in was dead, and a limit could hand a session to 
 - Verification: typecheck clean; desktop 5,327 of 5,328 in the full run (integration/computer/click.test.ts's "gone away from the point
   while it waited", a load-timing case that also failed before this item, then 124 of 124 three times alone), mobile 463 of 463, protocol
   284 of 284; smoke 35 of 35; journey 04 7 of 7; `check:privacy` clean.
+
+### 9.71 MuxCode's entry-point tools load up front (2026-10-08)
+
+A first-party session runs tool search (mode `tst`, TF 5.14), so all 28 of MuxCode's in-app tools reached the API only as names behind
+ToolSearch, and Claude had to search before it could even navigate or take a screenshot.
+
+- **Five tools load up front** (§5.19, §5.21): the browser's `navigate` and `snapshot` and computer control's `list_apps`,
+  `request_access` and `screenshot` carry `_meta: { "anthropic/alwaysLoad": true }` — the entry points both servers' instructions name
+  first. About 560 tokens a turn as the CLI sends them (2,240 characters), out of about 3,000 for all 28.
+- **The other 23 carry a `searchHint`** (`_meta["anthropic/searchHint"]`): a short phrase with words the server name, the tool name and
+  the description lack, since ToolSearch already matches those (its scoring read in the binary; the test enforces it).
+- **One source** (§5.19): `McpTool.alwaysLoad?` / `searchHint?`, and `listedTool(tool)` (with `MCP_TOOL_META`, `McpListedTool`) builds
+  both `tools/list` and the manifest, so the two stay identical and the manifests still park.
+- **Probed on 2.1.292** (TF 5.14 [E], a 127.0.0.1 mock Messages API, tool search on): both manifests parked and replayed; the five
+  arrive in `tools` in full and only 23 MCP names stay deferred (28 before); a ToolSearch query made only of hint words finds exactly the
+  hinted tools (nothing without hints); a non-object `_meta` makes 2.1.292 drop a manifest at connect time after reporting it parked. A
+  hint stays inside the CLI unless `CLAUDE_CODE_SIMPLE` (`--bare`, or an account's own settings env) is on: then there is no ToolSearch and
+  the hint is sent as the tool's whole description (`rro`) — MuxCode never passes `--bare`.
+- **Not every conversation** (TF 5.14): on `--resume` (and `--fork-session`, so an account switch too) 2.1.292 rebuilds the tool set from
+  the transcript's recorded `tools` and defers anything outside it, whatever its `alwaysLoad` (gate `tengu_foamy_spring`). Computer control
+  or an agent-browser profile switched on mid-conversation therefore stays behind ToolSearch for that conversation; the CLI owns it.
+- **Fake CLI** (§7): its connect-time check requires an object `_meta` when present, as 2.1.292 does, and the opt-in
+  `FAKE_CLAUDE_MCP_LOG` writes one line per SDK server connect (how it connected and its tools, verbatim).
+- Tests: mcpServer.test (`listedTool`, the manifest equal to the handshake with `_meta`, the exact up-front set per server, the hint
+  rule, an up-front size cap), contracts, and the agentBrowser and computer session tests (manifests replayed with `_meta`).
+- Verification: typecheck clean; desktop 5,334 of 5,334, mobile 463 of 463, protocol 284 of 284; smoke 35 of 35; journeys 13 and 26 9 of
+  9; `check:privacy` clean.
