@@ -90,6 +90,7 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
       return !low && (sub.terminals?.includes(e.terminalId) ?? false) ? e : undefined;
     case 'terminal.exit':
     case 'terminal.limit':
+    case 'terminal.typedIn':
       return (sub.terminals?.includes(e.terminalId) ?? false) ? e : undefined;
 
     case 'git.changed':
@@ -150,6 +151,7 @@ export function coalesceKey(e: MuxEvent, seq: number): string {
     case 'terminal.data':
     case 'terminal.exit':
     case 'terminal.limit':
+    case 'terminal.typedIn':
       return `${e.type}:${e.terminalId}`;
     case 'git.changed':
       return `git.changed:${e.cwd}`;

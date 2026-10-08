@@ -368,6 +368,26 @@ describe('TerminalView', () => {
     expect(xterm.FakeTerminal.instances).toHaveLength(1);   // same xterm, scrollback kept
   });
 
+  it("a command typed in: the line waits for the shell, then says what ↵ does; a shell that never got ready offers the command to copy", async () => {
+    const copy = vi.spyOn(api.app, 'copyText').mockResolvedValue(undefined);
+    const typed = { input: 'npm run dev', note: 'Typed in for “Start the dev server”. Press ↵ to run it; this terminal has no time limit.',
+      waitNote: 'Typing in “Start the dev server” once the shell is ready…', failNote: "This shell never said it was ready, so “Start the dev server” wasn't typed in. Copy the command to run it here." };
+    await act(() => useTerminalStore.getState().open(CONV, 'shell', { label: 'npm run dev', typed }));
+    await act(() => useTerminalStore.getState().open(CONV, 'shell', { label: 'npm run dev', typed }));
+    wrap(<TerminalView conversationId={CONV} kind="shell" variant="tab" />);
+    const view = await screen.findByTestId('terminal-tab');
+    expect(within(view).getByTestId('terminal-note').textContent).toBe(typed.waitNote);
+    act(() => emitLocalMuxEvent({ type: 'terminal.typedIn', terminalId: 'pty-2', typed: false }));   // the active tab: the second
+    const note = within(view).getByTestId('terminal-note');
+    expect(note.textContent).toContain(typed.failNote);
+    fireEvent.click(within(note).getByRole('button', { name: 'Copy the command' }));
+    expect(copy).toHaveBeenCalledWith('npm run dev');
+    act(() => useTerminalStore.getState().setActive(CONV, useTerminalStore.getState().groups[CONV]!.tabs[0]!));
+    act(() => emitLocalMuxEvent({ type: 'terminal.typedIn', terminalId: 'pty-1', typed: true }));
+    expect(within(view).getByTestId('terminal-note').textContent).toBe(typed.note);
+    expect(within(view).queryByRole('button', { name: 'Copy the command' })).toBeNull();
+  });
+
   it('claude kind: opens the TUI and shows the limit banner with Switch account', async () => {
     wrap(<TerminalView conversationId={CONV} kind="claude" variant="dock" />);
     await waitFor(() => expect(api.terminal.open).toHaveBeenCalledWith(CONV, expect.objectContaining({ kind: 'claude' })));

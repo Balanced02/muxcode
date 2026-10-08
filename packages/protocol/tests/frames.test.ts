@@ -147,7 +147,7 @@ describe('lanes and limits', () => {
 
   it("lists the session windows' events (the coalescer drops them all before the socket)", () => {
     for (const t of ['windows.changed', 'window.navigate', 'window.quitRefused', 'settings.changed'] as const) expect(MUX_EVENT_TYPES, t).toContain(t);
-    expect(MUX_EVENT_TYPES).toHaveLength(33);
+    expect(MUX_EVENT_TYPES).toHaveLength(34);
   });
 
   it("lists the in-app browser's events (the coalescer drops them all before the socket)", () => {

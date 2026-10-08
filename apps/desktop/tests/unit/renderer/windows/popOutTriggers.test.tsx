@@ -26,6 +26,15 @@ import { resetWindowsStoreForTests, useWindowsStore } from '../../../../src/rend
 import { seedStores, stubDom, tick } from '../home/fixtures';
 import { resetSessionStore } from '../session/fixtures';
 
+// App can mount a terminal dock: xterm measures the display through window.matchMedia, which jsdom lacks, and an open that lands after a
+// test has ended rejects unhandled and fails the run. Stubbed for this file's lifetime (each jsdom file has its own window).
+if (typeof window.matchMedia !== 'function') {
+  window.matchMedia = ((query: string) => ({
+    matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia;
+}
+
 const HERE = 'conv-routine-editor';   // idle, in the main window
 const OUT = 'conv-availability';      // awaiting a permission, out in its own window
 

@@ -97,6 +97,9 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     agents/viewModel.ts       the Agents views' one view model: buildAgentsView, scopes, nodes, lines, screens (pure) (§6)
     agents/identity.ts        AGENT_COLORS, agentColor, slotColorIndex, standaloneColorIndexes, glowColor (pure) (§6)
     agents/tasks.ts           isTaskLive, elapsedMs, canStopTask, stopAllTasks (pure) (§6)
+    agents/backgroundLimit.ts the background time limit as MuxCode shows it: the Bash calls behind tasks, the estimate, the one status
+                              the List bar and the notice share, the naming rule, the restart message, typeInRefusal, the notice's
+                              state machine pickLimitNotice (pure) (§5.2 · §6 · TF 5.8)
 apps/mobile/                  the Expo phone app (docs/REMOTE.md §7): src/session (the store over the connection, agentWatches.ts),
                               src/approvals, src/inbox (the Inbox deck over @shared/inbox/model), src/agents (the Agents wall over
                               @shared/agents/viewModel, and its Stops: stop.ts), src/composer, src/auth, src/remote, src/state, src/theme
@@ -1160,7 +1163,12 @@ export interface RemoveWorktreeOptions {
   expected?: { changedFiles: string[]; ignoredFiles: string[]; ignoredTruncated?: boolean };
 }
 
-export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */ }
+/**
+ * terminal.open options. `initialInput` (kind 'shell' only): a command typed into the new shell once its line editor asks for a line, and
+ * never run: no newline is ever written, and one holding a line break or any other control character is refused (§5.9; DESIGN §6.1).
+ * `terminal.typedIn` says when it was typed in, or that the shell never got ready and nothing was.
+ */
+export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */; initialInput?: string }
 
 /** conversations.saveAttachment's upload (defined in shared/attachments.ts, re-exported here). `type` is the File's MIME type ('' when unknown). */
 export interface AttachmentUpload { name: string; type: string; data: Uint8Array }
@@ -1320,7 +1328,7 @@ export interface MuxApi {
     activities(): Promise<BrowserActivity[]>;                                                                  // B9: every session with tabs, a running browser tool or a page waiting for the owner (idle ones are absent); never rejects
   };
   terminal: {                                                          // terminal 5
-    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string; moved?: true }>;   // moved (additive): the session went to another window while the pty started; that window takes the terminal over and this one drops the tab (§5.9)
+    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string; moved?: true }>;   // moved (additive): the session went to another window while the pty started; that window takes the terminal over and this one drops the tab (§5.9). opts.initialInput (additive): a command typed in, never run (§5.9)
     write(terminalId: string, data: string): Promise<void>;
     resize(terminalId: string, cols: number, rows: number): Promise<void>;
     close(terminalId: string): Promise<void>;
@@ -1389,6 +1397,7 @@ export type MuxEvent =
   | { type: 'terminal.data'; terminalId: string; data: string; offset?: number }   // offset (additive): UTF-16 units of the pty's output up to the end of this chunk (§2d AdoptedTerminal.offset); any merge of two chunks keeps the LATER one's
   | { type: 'terminal.exit'; terminalId: string; exitCode: number | null }
   | { type: 'terminal.limit'; terminalId: string; conversationId: string; block: LimitBlock }
+  | { type: 'terminal.typedIn'; terminalId: string; typed: boolean }   // a shell opened with initialInput: typed in, after the output that showed it ready (§5.9), or given up (false: nothing was typed)
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; conversationId?: string }   // conversationId (additive): a notice about one session, for the window that holds it
   | { type: 'activity.added'; entry: ActivityEntry }
   | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
@@ -1455,7 +1464,9 @@ gained `installHelper`/`removeHelper` when the helper moved out of MuxCode.app i
 and then the in-app browser's `setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`
 and `activities`, §5.19a.) The agents' monitor enrichments (§5.8f) added no channel and no event type: `session.agentActivity` and
 `conversations.watchAgents` carry the new preview kinds (`web`, `websearch`, `read` with `content`, `search` with `mode`) in the shapes
-they already had.
+they already had. The background time limit (§5.2, §6) added no channel: one optional field, `TerminalOpenOptions.initialInput`
+(§5.9), the event that answers it, `terminal.typedIn` (34 event types; a phone gets it for the terminals it opened, like `terminal.exit`),
+and `BackgroundTask.backgroundedAt` on `session.background` (§5.8).
 
 Path conventions: `GitFileChange.path`, `git.diff` and `git.commit` paths are **repo-root relative**; `FileEntry.path`,
 `files.list(dir)` and `files.read(path)` are **cwd-relative**; all use `/`. Every cwd passed over IPC is an absolute path the
@@ -1651,8 +1662,13 @@ Implemented behaviour (additive exports: `assertValidConfigDir(configDir, home)`
   a `timeout` still stops at 30 minutes; `BASH_DEFAULT_TIMEOUT_MS` raises the default but is also the 2-minute foreground default, so a
   foreground command without a timeout would hold the turn that long. A value in the profile's own settings `env` still applies (it beats
   the process env). Changing `CLAUDE_CODE_ENTRYPOINT` to a desktop or VS Code value would lift the limit but takes on another product's
-  identity and behaviour, so it stays `sdk-ts`. MuxCode makes the stop visible instead: the task's `stopReason: 'time_limit'` (§5.8) and the
-  List row's reason line (§6, DESIGN §6.1).
+  identity and behaviour, so it stays `sdk-ts`. MuxCode makes the limit visible instead, and the way back one click away (§6, DESIGN §6.1
+  "Background time limit"): the task's `stopReason: 'time_limit'` (§5.8) and the List row's reason line; before the stop an ESTIMATE
+  (`@shared/agents/backgroundLimit`: the task's start, or `backgroundedAt` for a command moved there, plus the call's own `timeout`
+  clamped to 2 h, else 30 min — early rather than late, since the two knobs and a profile's `env` can only raise it) on the List row's
+  time bar and in a notice above the composer from 5 minutes before; after it, Restart: the command typed into a MuxCode terminal (no
+  limit there, never run until the owner presses ↵: `terminal.open` `initialInput`, §5.9), or one message asking Claude to start it again
+  with the 2-hour maximum.
 
 ### 5.3 `claude/binary.ts`, `claude/keychain.ts`, `claude/args.ts`
 ```ts
@@ -3162,14 +3178,16 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   **Runs (TF 5.8):** a resumed sub-agent (a SendMessage, or a shell it launched finishing) sends `task_started` again with the same id. A
   `run_id` sorting after the stored one (2.1.292), or — without run ids (2.1.284) — a `task_started` for a task that has already ended, is
   a new run: `running` again with its `endedAt`, `summary`, `error`, `usage`, `lastActivity` and `stopReason` cleared, `runs` + 1 and
-  `runStartedAt` = now, keeping `startedAt` (the first start: colour and order stay) and the **first** `toolUseId` (the launching Agent
+  `runStartedAt` = now (and no `backgroundedAt`), keeping `startedAt` (the first start: colour and order stay) and the **first** `toolUseId` (the launching Agent
   call, which the agent's frames and meta name; a resume's own id is the SendMessage's). Any frame naming a run that sorts before the stored
   one is late and dropped. The public `taskRunId` is the wire run id (not the workflow's `wf_…` `workflow.runId`). `parentTaskId` comes from
   `task_started.parent_task_id`, else a level entry's, else the disk meta's `parentAgentId`; `effort` from the Agent call or the meta; both
   are only ever filled, never changed. **Stop reasons:** a `stopped` notification whose summary ends in `TIME_LIMIT_SUMMARY_SUFFIX` (" was
   stopped after reaching its background time limit") gives `stopReason: 'time_limit'`, one with `reason:'worker_restart'` gives
   `'worker_restart'`; MuxCode's own `stop_task` and the SIGTERM teardown give none, and a task shows its reason only while its displayed
-  status is `stopped`. `applyBackgroundRecord` reads a settle record's `<summary>` (and from it the reason; `<status>killed</status>` is
+  status is `stopped`. **The move to the background:** a task that started in the foreground (`is_backgrounded:false`: a long Bash, or an
+  Agent) gets `backgroundedAt` = now from the first `task_updated` whose patch says `is_backgrounded: true` (a person's send now, Ctrl+B);
+  a Bash moved there gets its background time limit's default from that moment (TF 5.8), which the estimate starts from (§5.2). `applyBackgroundRecord` reads a settle record's `<summary>` (and from it the reason; `<status>killed</status>` is
   `stopped`) and its ISO `timestamp` as `endedAt`. Both completion orders (2.1.292's `task_updated` → `task_notification` → level, 2.1.284's
   level first) settle the same. When `applyBackgroundFrame` returns changed, the manager recomputes the list: it reads the disk, fills live
   agents' missing `agentType`/`model`/`effort`/`toolUseId`/`spawnDepth`/`parentTaskId`/`worktree` from their disk meta with
@@ -3703,9 +3721,9 @@ export interface TerminalManagerOptions { sessions: SessionManager; store: Conve
 export interface TerminalTombstone { terminalId: string; conversationId: string; kind: TerminalKind; exitCode: number | null;
   snapshot: TerminalSnapshot; limit?: LimitBlock; exitedAt: number }   // a terminal that ended by itself (below)
 export const TERMINAL_TOMBSTONES_PER_SESSION = 8; export const TERMINAL_TOMBSTONES_MAX = 32; export const TERMINAL_TOMBSTONE_MS = 30 * 60_000;
-export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent: terminal.data / terminal.exit / terminal.limit) and 'dropped' (terminalId: a tombstone let go)
+export class TerminalManager extends EventEmitter {  // emits 'event' (MuxEvent: terminal.data / terminal.exit / terminal.limit / terminal.typedIn) and 'dropped' (terminalId: a tombstone let go)
   constructor(o: TerminalManagerOptions);
-  open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;   // default 80×24, kind 'shell'
+  open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string }>;   // default 80×24, kind 'shell'; initialInput: typed in, never run (below)
   write(id: string, data: string): void; close(id: string): Promise<void>;
   resize(id: string, cols: number, rows: number, o?: { repaint?: boolean }): void;   // repaint: an unchanged size goes one row shorter and back REPAINT_NUDGE_MS (80) later
   snapshot(id: string): Promise<TerminalSnapshot | undefined>;                      // the screen up to the latest terminal.data offset (a tombstone's last one); undefined for an id it does not hold
@@ -3765,6 +3783,17 @@ export function createTerminalParking(o: { terminals: Pick<TerminalManager, 'isC
   `--session-id <its sid>` instead of `--resume`. The segment stays open when the TUI exits (the session goes on). `--permission-mode` is
   always passed (conversation, else `settings().defaultPermissionMode`, else `default`). A `dispose` during any await makes the open
   reject without spawning.
+- **open (shell) with `initialInput`** (DESIGN §6.1 "Run it in a terminal"): a command typed into the new shell for the owner, never run.
+  `open` refuses it before anything starts when it is not text, holds a line break or any other control character (C0, DEL, C1, U+2028/
+  U+2029 or a bidi control: `typeInRefusal`, `@shared/agents/backgroundLimit`) or is longer than `TYPE_IN_MAX_CHARS` (1000), and for a
+  claude terminal; `''` is none. It is written, as the text alone and never with a newline, once the shell's line editor asks for a line:
+  the first output holding `ESC[?2004h` (zsh, bash 5.1+ and fish turn bracketed paste on each time they read a line; the sequence is seen
+  across two chunks too). Until then something else may be reading the tty — an rc file's single-key prompt (oh-my-zsh's "Would you like
+  to update? [Y/n]" is `read -k 1`) would take the command's first letter as its answer — so zsh and fish (by the executable's name), which
+  always say so, are never typed into on a timer; any other shell, which may never say so (bash 3.2, sh), gets it once its output has been
+  quiet for `INITIAL_INPUT_QUIET_MS` (1 s) after its latest chunk. After `INITIAL_INPUT_WAIT_MS` (30 s) without either, main gives up and
+  types nothing. `terminal.typedIn { typed }` follows — after the output that showed the shell ready, and after the text went to the pty —
+  `typed: false` for the give-up; a terminal that closes first gets nothing and sends none. Nothing runs until the owner presses ↵ in it.
 - **Events:** output produced before `open` resolves is delivered right after it (so the renderer knows the id first), merged into one
   `terminal.data` that carries the later chunk's `offset`. `terminal.exit` is emitted once per terminal; its `exitCode` is `null` when the
   process died from a signal. `write`/`resize` after the exit or during a switch are ignored; sizes are clamped to 1–2000.
@@ -7439,7 +7468,7 @@ Views and routes (hash router):
 | `#/onboarding` | First launch discovery → import detected accounts (aliases) → connect more accounts (OAuth sign-in + Name this account + optional shell alias) | A `AmE5L`, B `eXacd`, B `ry65w`, B `GFAXV` |
 | `#/home` | Workspace home (greeting, workspaces, recent projects, drop zone, accounts, recent activity) | A `J0H63` |
 | `#/w/<projectId>` | Workspace overview (its sessions, git summary, default account) | A `J0H63` pattern |
-| `#/s/<conversationId>[/<tab>]` | Active session: tabs `chat` · `files` · `git` · `tasks` · `agents` · `terminal` · `browser` (⌘1 chat … ⌘4 tasks; Terminal keeps ⌘5, Agents is ⌘6, Browser is ⌘7), right panel Changes + commit + terminal dock | A `SrMh4`, B `smqda` |
+| `#/s/<conversationId>[/<tab>]` | Active session: tabs `chat` · `files` · `git` · `tasks` · `agents` · `terminal` · `browser` (⌘1 chat … ⌘4 tasks; Terminal keeps ⌘5, Agents is ⌘6, Browser is ⌘7), right panel Changes + commit + terminal dock. `uiStore.showAgentsTask(id, taskId, { openRestart? })` opens `agents` on List with one task's row brought into view (`agentsFocusRequest`; below, Background time limit) | A `SrMh4`, B `smqda` |
 | `#/s/<conversationId>/handoff/<toAccountId>` | Continue with another account (full history · summary · clean) | A `LRtDc` |
 | `#/mission` | Mission Control: **Inbox** (default) \| Board. `?view=inbox\|board` overrides the remembered view for one visit; `?select=<conversationId>` picks the inbox's first selection | C `HnVxs`, DESIGN §6.8 |
 | `#/accounts` | Accounts management | C `GGacX`, B `SPkXQ` |
@@ -7584,8 +7613,21 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     - `ui/DiffView` shows `ParsedDiff.headerNotes` for a patch without content lines instead of "No changes": "Made executable (100644 → 100755)" / "No longer executable (…)" / "File mode changed (…)", "New empty file", "Deleted an empty file", "Renamed with no content changes". The Git tab's diff says "Renamed from <old path>" above a renamed file's diff and tildifies the folder of "Not a git repository".
   - The Changes list renders only the rows in view once it has more than 150 files (`visibleChangeRange`); ↑/↓/PageUp/PageDown/Home/End and the drawer's previous / next scroll unrendered rows in.
   - `state/terminalStore.ts`: terminal sessions per conversation outlive their views, so hiding the dock or switching tabs keeps the shell running.
-    - Actions: `open(conversationId, kind?, { cols, rows, activate })` allows one `claude` terminal per conversation; `reopen`, `close`, `closeAll(conversationId)`, `write`, `resize`, `setActive`, `toggleSplit`, `dismissLimit`.
-    - State per session: `status` (`opening`/`running`/`exited`/`error`), `exitCode`, and `limit` (from `terminal.limit`).
+    - Actions: `open(conversationId, kind?, { cols, rows, activate, label?, typed? })` allows one `claude` terminal per conversation; `reopen`, `close`, `closeAll(conversationId)`, `write`, `resize`, `setActive`, `toggleSplit`, `dismissLimit`.
+    - State per session: `status` (`opening`/`running`/`exited`/`error`), `exitCode`, `limit` (from `terminal.limit`), and for a typed-in command `note`, `typing`, `awaitingRun`, `holding` and `copy`.
+    - **A command typed in, not run** (`typed: TypedCommand { input, note, waitNote?, failNote?, beforeRun?, holdNote? }`, kind `shell`;
+      DESIGN §6.1 background time limit): the tab is labelled with `label` (the command's first line), main types `input` in
+      (`terminal.open` `initialInput`, sent at the first start only: a Reopen starts a plain shell, a failed open keeps it for Try again),
+      and the info line over the pane is `waitNote` (with a spinner) while the tab is `typing`, until `terminal.typedIn`: then `note` with
+      `awaitingRun`, or — `typed: false`, nothing was typed in — `failNote` with `copy` = the command (a Copy the command button) and no
+      hook. The tab's **first ↵ (or ⌃J)** typed through `write` — never one inside a bracketed paste (`ESC[200~ … ESC[201~`, `runKeyAt`),
+      which the shell inserts as text — runs `beforeRun` before the keystroke reaches the shell: what came before it in the chunk goes at
+      once, the keystroke and everything typed after it wait in order — with `holdNote` as the line and a spinner — until `beforeRun`
+      settles, at most `FIRST_RUN_HOLD_MS` (8 s), and then go. A ↵ while the tab is still `typing` would reach the shell ahead of the command
+      (an empty line, and the command left unrun on the next prompt), so it waits too: for `terminal.typedIn`, then it is the first run, or
+      at most `TYPING_HOLD_MS` (1 s), then it goes to the shell as it is (an rc file may be reading that line) and the hook stays for the
+      next ↵. Only that tab, only its first run; an exit before it clears the line. A tab another window takes over keeps neither the line
+      nor the hook (the carry names tabs, not intentions).
     - Only one mounted `TerminalView` renders a conversation's terminals. The Terminal tab wins over the dock, and "Show here" claims them.
     - The xterm instances live in `components/terminal/xtermScreens.ts`, and their DOM moves between views. `close` disposes one; an unmounted view only detaches it.
     - The dock's automatic shell never takes keyboard focus (typing meant for the composer must not reach a shell); the Terminal tab and explicit actions do.
@@ -7700,12 +7742,59 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   `@shared/agents/tasks` for `isTaskLive` / `elapsedMs` / `canStopTask` / `stopAllTasks`), because the phone's Agents wall draws the
   same nodes and stops the same tasks (docs/REMOTE.md §7). The renderer imports them from there; the table keeps their old short names.
 
+  **Background time limit (DESIGN §6.1; §5.2; TF 5.8).** CLI 2.1.288+ stops a chat session's background Bash at its timeout and no frame
+  carries the deadline, so every surface reads one ESTIMATE from `@shared/agents/backgroundLimit` (pure, for the phone too):
+  - **The calls:** `indexBashCalls(items)` → `{ byToolUseId, byTaskId }` of `BashCall { toolUseId, command, description?, timeoutMs?,
+    taskId?, moved }` (the input's `timeout` when a positive number; `taskId` the result's `backgroundTaskId`; `moved` its
+    `movedToBackground` / `backgroundedToDeliverMessage`); `bashCallOf(task, index)` finds a task's call by that id, else by
+    `task.toolUseId`. A call outside the loaded history is unknown: the estimate uses the default, the name the task's title, and "Run it
+    in a terminal" is unavailable ("MuxCode doesn't have this command…").
+  - **Applies to** `hasBackgroundLimit(task, call?)`: kind `shell` — or any kind with a known Bash call (`call`: the reducer calls a Bash
+    whose description says "monitor" a monitor) —, `wireType: 'local_bash'`, `source: 'live'`, backgrounded — never a Monitor tool's task
+    (it has no Bash call), a terminal session's task (disk) or the turn's own foreground command.
+  - **The estimate,** `limitEstimate(task, call?)` → `{ startAt, timeoutMs, stopAt, fromCall, moved }`: start = `startedAt`, or
+    `backgroundedAt` for a command moved to the background (its start when the move time is unknown: earlier, never late); timeout = the
+    call's own `timeout` clamped to `BACKGROUND_MAX_TIMEOUT_MS` (7,200,000), else `BACKGROUND_DEFAULT_TIMEOUT_MS` (1,800,000), and always
+    the default for a moved command. **The one reading** both surfaces take, `limitStatus(task, call, now)` → `{ phase: 'counting' |
+    'soon' | 'due' | 'stopped', estimate?, leftMs (never negative), fraction (0–1) }`: `soon` within `LIMIT_SOON_MS` (5 min), `due` past
+    the estimate while it runs, `stopped` for `stopReason: 'time_limit'` only (a live `local_bash` of any kind, call or no call: a Monitor
+    task has no deadline, TF 5.8). Words: `limitSpanText` ("5 min", "1 h 15 min", "2 h"),
+    `limitLeftText` ("≈ 5 min left" / "may stop any moment"), `limitTimeoutText`, `limitBarTip`, `limitNoticeTip`.
+  - **The name,** `limitName(task, call?)` → `{ title, phrase, mono }`: the call's description (else the title) without a leading
+    Start/Run/Launch/Serve and a trailing "in the background" ("Start the dev server" → "The dev server"), else the command's first line
+    in mono, else the description in quotes. **The restart message,** `restartMessage(name, command)`: "Start the dev server again: run
+    `npm run dev` in the background with a 2-hour timeout (7200000 ms), the most Claude Code allows." (a longer fence for backticks, a
+    fenced block for several lines). **What may be typed,** `typeInRefusal(command)` → `'control' | 'too-long' | 'empty' | undefined`
+    with `typeInRefusalText` (main applies the same rule to `initialInput`, §5.9).
+  - **The notice's state machine,** `pickLimitNotice({ tasks, calls, now, dismissed?, inTerminal? })` → `soon` | `stopped` |
+    `in-terminal` | `several` (`{ tasks, tone, title }`: "2 background commands stop in about 5 min", "… stopped at their time limit",
+    "… are at or near their time limit") | undefined, with `limitNoticeVerb`: soon from 5 min before the estimate until
+    `LIMIT_OVERDUE_MS` (5 min) past it; stopped until Claude starts the same command again (a newer shell with that command, or that
+    title when no command is known); in-terminal last, only when no other command is soon or stopped, and not once Claude started the
+    same command again; dismissed ids never.
+  - **Renderer:** `session/backgroundLimitActions.ts` — `useBashCalls(conv)`, `terminalPath(call)` (`type` | `copy` with why | `none`),
+    `openInTerminal({ conversationId, task, call, mode: 'run' | 'move' })` (shows the session's terminals — the dock when the right panel is
+    on screen, else the Terminal tab — and opens a shell tab with `label` = the command's first line and `typed` = the command, the note
+    "Typed in for “<title>”. Press ↵ to run it; this terminal has no time limit." (until then "Typing in “<title>” once the shell is
+    ready…"; "This shell never said it was ready, so “<title>” wasn't typed in. Copy the command to run it here." when main gave up) and a
+    `beforeRun`: `move` stops the background copy
+    with `backgroundStore.stop` and waits for its task to leave the live statuses, at most `STOP_LAND_MS` (6 s), under the note
+    "Stopping the background copy so its port is free…"; `run` only records the run), `copyCommand`, `askClaudeToRestart` (one
+    `sessionStore.send(conv, restartMessage)` with no options: ↵ semantics, queued while a turn runs, never send-now).
+    `state/backgroundLimitStore.ts` (in memory): `dismissed[conv]` (✕, Let it stop, asked) and `handoffs[conv]: LimitHandoff { taskId,
+    terminalKey, mode, ran? }`; `useLimitNoticeSets(conv)` → `{ dismissed (+ handoffs that ran), inTerminal (handoffs whose tab is still
+    `typing` or `awaitingRun`) }` — a tab closed before its ↵, or one main typed nothing into, is neither, so the notice comes back. `session/BackgroundLimitNotice.tsx` renders the
+    state as a compact `Banner` (re-reading the clock every 15 s), in the Composer's `notice` slot, or above a waiting permission card.
+    `chat/ToolBlocks.tsx` `BashOutputCard`: "In background ›" / "Stopped ›" / "Finished ›" while a task is linked to the call (its result's
+    `backgroundTaskId`, or a backgrounded task with its `toolUseId`), opening `showAgentsTask` (`openRestart` for a time-limit stop). The
+    shared `bashOutput` shows a background launch's CLI line ("Command running in background with ID: …") when stdout and stderr are empty.
+
   | Module (`components/session/agents/…`, or `@shared/agents/…` where marked) | Role · props |
   |---|---|
   | `agentsViewModel.ts` → `@shared/agents/viewModel` | Pure: no React, no api, no three. `buildAgentsView({ tasks, activity?, now, scopeKey?, shownKey? }) → { empty, scopes: ScopeOption[], scope: AgentsScope \| null, other: { total, running } }` (`other`: shells, monitors, remote — List only). `AgentsScope { key ('wf:<taskId>' \| 'agents'), kind, title, subtitle?, task?, status, live, lead: LeadModel, columns: PhaseColumn[], nodes: AgentNode[] (display order), byKey, connectors: Connector[], timeline: TimelineModel, counts: StateCounts, stopTaskId? (one Stop per workflow), readOnlyHint? ('/tasks') }`. `AgentNode`: key `<workflowId>#<slot>` (the CLI's slot rule, TF 5.8: a retry keeps its card, colour and desk) or the task id; a standalone agent's `effort?` (only when its Agent call asked for one), `parentKey?`/`parentName?` (the agent that started it, only when that agent is in the view — an id the view cannot find is no parent, TF 5.8) and `runs?` (> 1: resumed; `timing.startedAt` stays the first start and `counters.elapsedMs` is the run's, `@shared/agents/tasks` `elapsedMs`); `state` (13 `NodeState`s), `tone`, `stateLabel`, `toolKind?`, `live`, `activity?`, `counters` (tool calls from the task, never `recent.length`), `timing`, `test?` (only `activity.testSummary`), `line: ActivityLine`, `screen: ScreenModel` (17 kinds: `web` { url, domain, secure, prompt?, result?, status?, redirect?, snapshot?, callStatus, at } and `websearch` { query, allowedDomains?, blockedDomains?, results, count?, callStatus, at } besides the others; `read` also carries `content?` and `running?`, `search` `mode?` and `running?`, `halted` `stopReason?` for a stopped node whose task said why — the phone's wall words it, `stopReasonText`), `stoppable` (standalone live chat agents only), `rev` (changes whenever anything a card or desk shows changes, bar the ticking clock — including a web call's snapshot state and src, a read's content, a search's lines; views memoise on it). **Linger:** while an agent is thinking right after a web, websearch, read or search call that ended (ok or error, not denied), its screen stays that call — so "What Claude found", the results and the file's lines are seen at all — while its activity line reads Thinking; after an edit, a command or a denial it is the thinking screen as before. The task side decides failure and endings; the §5.8e fold only colours a node the task still calls live. No field exists for steps, slots, handoffs, reviewer notes, context use or a cursor. Also `countStates`, `stateCountItems(counts)` (the header bar's and the Office strip's counts, one function), `announce`, `resolveAgentsView`, `hasDrawableAgents`, `stateLabel` / `stateTone`, `toolKindOf`, `lineText`, `testText`, `formatAgentTokens`, `formatMSS`, `agoText`, `shownAgentType`, `NOTHING_TO_DRAW` |
   | `agentIdentity.ts` → `@shared/agents/identity` | Pure. `AGENT_COLORS` (`BROWSER_PROFILE_COLORS` without #D97757: six), `agentColor(i)`, `slotColorIndex(slot)`, `standaloneColorIndexes(tasks)` (start-time rank, then id), `glowColor(hex)` (35% toward white) |
   | `AgentsHeaderBar.tsx` | `{ model: AgentsViewModel; tasks; resolved: ResolvedAgentsView; onViewChange(view); onScopeChange(key); onStopWorkflow(taskId): Promise<void> }` (`onStopWorkflow` stops one task: the workflow's Stop, and **Stop all** once per task); measures itself for DESIGN §6.1's breakpoints. **Stop all** (`data-testid="agents-stop-all"`, danger sm, rightmost) shows while two or more tasks can be stopped (`stopAllTasks`: `canStopTask`, not ambient, backgrounded — a `background: false` task is the running turn's own foreground Bash or sub-agent, TF 5.8, the rule `backgroundCounts` and `stopBackgroundAgents` use; the phone's wall runs the same filter), in every view, and behind "Stop all background work?" (`ConfirmDialog`, the workflow Stop's pattern) calls `onStopWorkflow` for each; the dialog stays mounted while open, so a task ending under it neither pulls it away nor leaves it to reopen by itself, and the workflow Stop's dialog closes with its Stop; with it the stats give way 70 px sooner. The composer's Stop stops the turn only (TF 5.8), so this is the owner's one-click way to end the background work too |
-  | `AgentsList.tsx` | `{ conversationId; tasks; now; onStop(taskId) }`: `AgentRow` (`{ conversationId; task; now; parentTitle?; onOpenTranscript; onStop }`: the meta adds `<level> effort` and "from <parent title>" — `agentMetaParts(task, now, parentTitle?)`, the parent only when it is in the list — and a stopped task's reason line, `stopReasonText(task.stopReason)`; a chat session's `local_bash` row, `hasTaskOutput(task)`, is a toggle that expands in place to its Output block), `WorkflowRow` and its own `AgentTranscriptDrawer`, as before (running rows now `primary`). A workflow's agent rows draw DESIGN §6.1's marks in one 11 px slot (`data-mark` = the state, or `cached`): running the `primary` spinner, else `agentsModel.agentDotClass(a)` — queued a hollow `border-[1.5px] border-text-3` ring, done `bg-success`, error `bg-error`, and `undefined` for a cached agent (`isCachedAgent(a)`: done and `cached`), which shows no dot but a `text-3` "cached" tag after its name (`data-testid="workflow-agent-cached"`) |
+  | `AgentsList.tsx` | `{ conversationId; tasks; now; sendBlock?; onStop(taskId) }`: `AgentRow` (`{ conversationId; task; now; parentTitle?; call?; ringed?; restartOpen?; onRestartOpenChange?; sendBlock?; onOpenTranscript; onStop }`: the meta adds `<level> effort` and "from <parent title>" — `agentMetaParts(task, now, parentTitle?, call?)`, the parent only when it is in the list, and a shell's command and "timeout 2h" from its Bash call — and a stopped task's reason line, `stopReasonText(task.stopReason)`; a chat session's `local_bash` row, `hasTaskOutput(task)`, is a toggle that expands in place to its Output block; a chat session's background shell gets the time bar while it runs and Restart ▾ once the CLI stopped it at its limit, `limitStatus`; the list indexes the session's Bash calls once, `useBashCalls`, and serves `uiStore.agentsFocusRequest`: Finished opened, the row scrolled to and ringed for `AGENTS_FOCUS_RING_MS` (1.6 s), its Restart menu opened with `openRestart`, each request once and a request for a task not listed yet kept until it is), `WorkflowRow` and its own `AgentTranscriptDrawer`, as before (running rows now `primary`). A workflow's agent rows draw DESIGN §6.1's marks in one 11 px slot (`data-mark` = the state, or `cached`): running the `primary` spinner, else `agentsModel.agentDotClass(a)` — queued a hollow `border-[1.5px] border-text-3` ring, done `bg-success`, error `bg-error`, and `undefined` for a cached agent (`isCachedAgent(a)`: done and `cached`), which shows no dot but a `text-3` "cached" tag after its name (`data-testid="workflow-agent-cached"`) |
   | `AgentTranscriptDrawer.tsx`, `monitor/AgentTranscriptBody.tsx` | The body `{ conversationId; target: { taskId?, agentId?, runId? }; reloadToken?; onStatus? }` (fetch, skeleton, error, `TRANSCRIPT_LIMIT` 200 and its note) was extracted from the drawer, which renders it; the Graph panel's Transcript tab renders it too |
   | `useTaskOutput.ts` | `useTaskOutput(conversationId, task, enabled) → TaskOutputView \| undefined` (`loading`, `ready { lines, dropped, truncated, totalBytes, at }` from `taskOutputLines`, `unavailable { reason }`, `failed`): `conversations.taskOutput` now and every `TASK_OUTPUT_POLL_MS` (1 000) while `enabled` (the row is expanded), the document is visible and the task is live; one read when the task turns terminal (or when a finished row is opened), then none; an `ok: false` answer settles that task for good, keeping any output already shown (`not-live` when the process exits under that last read); a read that rejects (a control timeout, the conversation gone) is followed by the next poll while the task is live, and for an ended task is tried again `TASK_OUTPUT_RETRIES` (2) times `TASK_OUTPUT_POLL_MS` apart, then reads `failed` (output already shown stays; closing and opening the row tries afresh); collapse, unmount and a conversation change stop it and drop a late answer. One read in flight |
   | `useAgentActivity.ts` · `useMotionBudget.ts` · `useElementSize.ts` · `useEscapeToClose.ts` | The one watch (above) · `'hidden' \| 'still' \| 'animate'` from `visibilityState`, then `prefers-reduced-motion` (both listened to; DESIGN §7) · a callback ref + ResizeObserver, measured in a layout effect so the first paint has the size · Esc for the monitors (below) |
@@ -7802,7 +7891,9 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   - Mission Control card + sidebar `SessionRow`: a small running-agents indicator (icon + count) from `SessionSummary.backgroundTasks`.
   - **Mock.** `mockMux.ts` implements the background methods and `watchAgents` / `unwatchAgents` (`mock/backgroundMock.ts`,
     `mock/agentActivityMock.ts`): running, completed, stopped, ended (disk), failed and quiet (disk; the `stalled` script, one Read four
-    minutes ago) standalone agents, a shell and a monitor (List only), "Verify the release" (11 slots, a retry, a prose-only agent, a failed
+    minutes ago) standalone agents, a monitor and two shells (List only) whose Bash calls are in the main transcript (`mock/mockChat.ts`):
+    a dev server about 4 minutes from its estimated background time limit and a preview server stopped at it (the time bar, Restart ▾, the
+    Bash cards' links and the "several" notice; the mock terminal types `initialInput` on its prompt line and says so with `terminal.typedIn`), "Verify the release" (11 slots, a retry, a prose-only agent, a failed
     one; at most three running, each finishing after three ticks) and a finished disk workflow for the scope picker. `?agents=crowd`
     (`MockMuxOptions.agents`, read in `lib/api.ts`) adds `wf-crowd`, "Sweep the berth fixtures", 3 phases × 10 agents. `tools/agents-shots.mjs`
     screenshots the views against it (BUILD-NOTES §11).
@@ -8205,7 +8296,11 @@ Component ownership and final props. `App.tsx` routes to them and mounts the ove
 | `routines/RoutineDialog` | `{ open: boolean; routine?: RoutineView; onClose(): void }` | renderer-home |
 | `settings/SettingsView` | none | renderer-home |
 | `session/SessionView` | `{ conversationId: string; tab: 'chat' \| 'files' \| 'git' \| 'tasks' \| 'agents' \| 'terminal' }` | renderer-session |
-| `session/agents/AgentsTab` | `{ conversationId: string; account?: (AccountLike & Partial<Pick<Account, 'models'>>) \| null; chosenModel?: string; runningModel?: string }` (the Agents tab's shell: Graph · Office · List; the Office view is the lazy `office/OfficeView` with `OfficeViewProps`, see Background work above) | renderer-session |
+| `session/agents/AgentsTab` | `{ conversationId: string; account?: (AccountLike & Partial<Pick<Account, 'models'>>) \| null; chosenModel?: string; runningModel?: string; sendBlock?: string }` (the Agents tab's shell: Graph · Office · List; the Office view is the lazy `office/OfficeView` with `OfficeViewProps`, see Background work above; `sendBlock`: SessionView's composer reason, which disables a Restart menu's "Ask Claude…") | renderer-session |
+| `session/BackgroundLimitNotice` | `{ conversationId: string; sendBlock?: string; className?: string }` (the background time-limit notice; Background time limit below) | renderer-session |
+| `session/Composer` (additive) | `notice?: ReactNode`: rendered above the card inside the composer's column (SessionView passes the BackgroundLimitNotice on the Chat tab; Mission Control's reply box passes none) | renderer-session |
+| `ui/SplitButton` | `{ children; icon?; onClick(); menu: ReactNode; menuLabel: string; size?: 'xs' \| 'sm'; open?; onOpenChange?(o); disabled?; onCloseAutoFocus?(e) (`e.preventDefault()`: a choice that moved focus keeps it there, not on the chevron); menuClassName? }` + `MenuNote` (a menu's footer note) | renderer-foundation |
+| `ui/Surfaces` `Banner` (additive) | `size?: 'regular' \| 'compact'`, `detailAside?: ReactNode`, `wrapBelow?: 'default' \| 'wide'` (compact: the 40 px one-line notice, DESIGN §6.1; its actions wrap under the text below about 720 px of column, 900 px when `wide`) | renderer-foundation |
 | `panels/RightPanel` | `{ conversationId: string }` | renderer-panels |
 | `terminal/TerminalView` | `{ conversationId: string; kind: 'shell' \| 'claude'; variant: 'dock' \| 'tab' }` | renderer-panels |
 | `switcher/AccountSwitcher` | `{ open; onOpenChange(o); conversationId?: string }` | renderer-switching |
@@ -8523,12 +8618,16 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
   (§5.8 taskOutput): the main thread's Agent call "Survey the berths" (researcher, `effort: 'high'`, written to its meta too) whose forwarded
   frames (`agent_id`, `subagent_type`, `task_description`) start a nested agent "Check the fees" (`spawn_depth` 2, `parent_task_id`, meta
   `parentAgentId`) and a shell "Watch the build" (`parent_task_id`, `owned_by_subagent`), then a main-thread background Bash "Start the dev
-  server" (`tool_use_result.backgroundTaskId`). Every `FAKE_CLAUDE_SHELL_STEP_MS` (1000): step 1 the dev server prints its banner (ANSI
+  server" (`tool_use_result.backgroundTaskId`; `FAKE_CLAUDE_SHELL_TIMEOUT_MS` gives its call a `timeout`, none by default). Every
+  `FAKE_CLAUDE_SHELL_STEP_MS` (1000): step 1 the dev server prints its banner (ANSI
   colours, plus `FAKE_CLAUDE_SHELL_FLOOD` bytes of log lines, for a cut tail) and the nested agent and the researcher's first run end;
   step 2 the build prints and ends ("[exited with code 0]") and wakes the researcher (a new run); step 3 that run ends; then a dev-server
   line per step. Later prompts start nothing: `/resume/i` sends `SendMessage` (2.1.292's backfilled `type`, `recipient`,
-  `recipient_kind:'agent'`, `content`) for a new run whose `tool_use_id` is the SendMessage's, ending a step later; anything else is a short
-  reply (a second turn, its own `system/init`). `FAKE_CLAUDE_BG_LIMIT_MS` stops the dev server that long after it started as 2.1.292's
+  `recipient_kind:'agent'`, `content`) for a new run whose `tool_use_id` is the SendMessage's, ending a step later; one with `/\bagain\b/i`
+  that names `npm run dev` (MuxCode's "Ask Claude to start it again", DESIGN §6.1) starts the dev server again — a new main-thread Bash,
+  `run_in_background`, its `timeout` the first "<n> ms" the prompt names (else 7,200,000), a new task in the level, and "Started the dev
+  server again."; anything else is a short reply (a second turn, its own `system/init`). `FAKE_CLAUDE_BG_LIMIT_MS` stops the dev server
+  that long after it started as 2.1.292's
   time limit does: "[killed]" on its output, `killed` → `stopped` with "Background command \"Start the dev server\" was stopped after
   reaching its background time limit", the level, then a turn the CLI starts itself (a `task-notification` user record with
   `<status>killed</status>` and its `<note>`, a reply, a result whose `origin` names the run).
@@ -11714,3 +11813,47 @@ ToolSearch, and Claude had to search before it could even navigate or take a scr
   rule, an up-front size cap), contracts, and the agentBrowser and computer session tests (manifests replayed with `_meta`).
 - Verification: typecheck clean; desktop 5,334 of 5,334, mobile 463 of 463, protocol 284 of 284; smoke 35 of 35; journeys 13 and 26 9 of
   9; `check:privacy` clean.
+
+### 9.72 A background command's time limit, shown before and after it hits (2026-10-08)
+
+CLI 2.1.288+ stops a chat session's background Bash at its timeout (30 min by default, 2 h at most; TF 5.8), and §9.68 only said so
+after the fact, on the List row. The owner picked two of three rendered directions, combined: the Agents List row (B) and a notice
+above the composer (C); B's one-line transcript note was dropped because the notice covers that moment.
+
+- **One estimate** (`@shared/agents/backgroundLimit`, pure, so the phone can reuse it). No frame carries the deadline, so every time
+  shown says it is an estimate: the start (or the moment the command was moved to the background, `BackgroundTask.backgroundedAt`) plus
+  the call's `timeout` clamped to 2 h, else 30 min; whole minutes, never negative, "may stop any moment" once past. `limitStatus` feeds
+  both the List bar and the notice, so they cannot disagree. Only a chat session's background shells; never a terminal session's tasks
+  or a Monitor task (a Bash the reducer calls a monitor still gets the stopped state after a time-limit stop).
+- **The notice** (DESIGN §4, §6.1; `BackgroundLimitNotice`, the Composer's new notice slot, a compact `Banner`): soon (warning, about
+  5 min before; Move it to a terminal, Let it stop; an ⓘ with the estimated clock time), stopped (neutral; Run it in a terminal, Ask
+  Claude to start it again, Show in Agents, ✕), in-terminal (only while nothing is soon or stopped, gone once Claude restarts the same
+  command), and one notice for several commands. It names a command by its description ("Start the dev server" → "The dev server"), else
+  by the mono command, and sits above a waiting permission card.
+- **The List row and the Bash card** (DESIGN §6.1). A shell row shows its command, a 4 px time bar with "≈ N min left" and the estimate
+  tooltip, and after a time-limit stop a **Restart ▾** split button (new `ui/SplitButton`): Run it in a terminal (default) or Ask Claude to
+  start it again. The Bash card of a background command shows the CLI's launch line and an "In background ›" / "Stopped ›" link that
+  opens Agents › List on the row (`uiStore.showAgentsTask`: Finished opens, the row is ringed for 1.6 s and focused, and after a
+  time-limit stop its Restart menu opens).
+- **Run it in a terminal** (§4, §6). `terminal.open` takes an optional `initialInput` (no new channel): main types the command only once
+  zsh's or fish's line editor asks for a line (ESC[?2004h) — never on a timer, so an rc file's prompt never gets it; other shells after
+  1 s of quiet — never with a newline, refusing any control character, and gives up after 30 s; the new MuxEvent `terminal.typedIn`
+  (34 event types) says which. A command with a control character, a bidi control or over 1,000 characters is offered as Copy instead.
+  The tab's info line says it is typed in and not run, and that terminals have no time limit. **Move it to a terminal** keeps the
+  background copy running until the owner's first ↵ in that tab, then stops it (`stopBackgroundTask`) and waits up to 6 s for the stop
+  before the command runs, so the port is free; a ↵ inside a bracketed paste never counts.
+- **Ask Claude to start it again** sends one ordinary message ("Start the dev server again: run `npm run dev` in the background with a
+  2-hour timeout (7200000 ms), the most Claude Code allows."): it queues while a turn runs, is never sent now, and is disabled with the
+  composer's own reason when the account cannot send.
+- **Fake CLI** (§7): the shells scenario's `FAKE_CLAUDE_SHELL_TIMEOUT_MS` and a restart turn for that message. The browser mock and the
+  gallery show each state.
+- Tests: the shared module (25), the notice, row, split button and route focus (28), terminal typing (10, never a control character,
+  never a run without ↵), TerminalManager's `initialInput`, an integration test on the fake's time-limit stop, and a new E2E journey 29
+  (4 cases: the notice and the row at the limit, Run it in a terminal typing without running, Ask Claude sending the message). Undoing any
+  one review fix fails its cases. popOutTriggers and tearOff now stub jsdom's missing `matchMedia` for their whole file: an xterm dock
+  opened after a test ended could reject unhandled and fail a full run.
+- Verification: typecheck clean; desktop 5,408 of 5,408, mobile 463 of 463, protocol 284 of 284; smoke 35 of 35; E2E 172 of 172;
+  `check:privacy` clean.
+- Left open: the phone (the tile's bar, a Restart sheet, the notice); a "Sent from Restart" marker; reading a profile's
+  `BASH_*_TIMEOUT_MS` to sharpen the estimate; a warning when the Chat tab is not showing; carrying the typed-in line across a session
+  window move; shells do not survive a respawn or an app restart.

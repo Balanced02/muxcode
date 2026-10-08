@@ -113,6 +113,25 @@ describe('SessionView', () => {
     expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
   });
 
+  it("puts the background time-limit notice in the composer's slot, above the card; above a waiting permission card instead (DESIGN §6.1)", async () => {
+    await renderSession();
+    // The mock's dev server is about 4 minutes from its estimate and its preview server stopped at its limit: one notice for both.
+    const composer = screen.getByTestId('composer');
+    const notice = await within(composer).findByTestId('limit-notice');
+    expect(notice.dataset.state).toBe('several');
+    expect(notice.textContent).toContain('2 background commands are at or near their time limit');
+    // A permission waits: the notice moves above the card, so the card that needs a decision stays next to the input.
+    act(() => {
+      const sessions = useSessionStore.getState().sessions;
+      const entry = sessions[CONV]!;
+      const pendingPermissions = [{ requestId: 'perm-limit', toolName: 'Bash', displayName: 'Bash', toolUseId: 'toolu_limit', input: { command: 'npm test' }, createdAt: Date.now() }];
+      useSessionStore.setState({ sessions: { ...sessions, [CONV]: { ...entry, live: { ...entry.live!, phase: 'requires_action', pendingPermissions } } } });
+    });
+    const moved = screen.getByTestId('limit-notice');
+    expect(within(screen.getByTestId('composer')).queryByTestId('limit-notice')).toBeNull();
+    expect(moved.compareDocumentPosition(screen.getByTestId('permission-prompt')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it('renames the session by double-click: Enter saves, Esc cancels', async () => {
     const rename = vi.spyOn(api.conversations, 'rename');
     await renderSession();

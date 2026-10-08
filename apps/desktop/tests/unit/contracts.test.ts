@@ -485,7 +485,7 @@ describe('ARCHITECTURE §4 IPC', () => {
       (routine: Pick<Routine, 'schedule' | 'enabled' | 'createdAt' | 'lastSlotAt'>, now: number) => SharedRoutines.DueDecision>();
     expectTypeOf<SharedRoutines.DueDecision>().toEqualTypeOf<
       { kind: 'wait' } | { kind: 'run'; slot: number; trigger: 'schedule' | 'catchup' } | { kind: 'drop'; slot: number }>();
-    expectTypeOf<TerminalOpenOptions>().toEqualTypeOf<{ cols: number; rows: number; kind?: 'shell' | 'claude' }>();
+    expectTypeOf<TerminalOpenOptions>().toEqualTypeOf<{ cols: number; rows: number; kind?: 'shell' | 'claude'; initialInput?: string }>();
     expectTypeOf<MuxApi['terminal']['open']>().toEqualTypeOf<(conversationId: string, opts?: TerminalOpenOptions) => Promise<{ terminalId: string; moved?: true }>>();
     expectTypeOf<Extract<MuxEvent, { type: 'activity.added' }>>().toEqualTypeOf<{ type: 'activity.added'; entry: ActivityEntry }>();
     expectTypeOf<Extract<MuxEvent, { type: 'git.changed' }>>().toEqualTypeOf<{ type: 'git.changed'; cwd: string }>();

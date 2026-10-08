@@ -9,7 +9,7 @@ import { ConversationStore } from '../../../../src/main/sessions/ConversationSto
 import { LiveLock } from '../../../../src/main/sessions/liveLock';
 import type { SessionManager } from '../../../../src/main/sessions/SessionManager';
 import {
-  TERMINAL_TOMBSTONE_MS, TerminalManager, crossesOrgBoundary, endReasonForBlock, type PtySpawn, type TerminalManagerOptions,
+  INITIAL_INPUT_QUIET_MS, INITIAL_INPUT_WAIT_MS, TERMINAL_TOMBSTONE_MS, TerminalManager, crossesOrgBoundary, endReasonForBlock, type PtySpawn, type TerminalManagerOptions,
 } from '../../../../src/main/terminal/TerminalManager';
 import {
   FAKE_CLAUDE_BIN, addProfile, fakeClaudeEnv, makeTempHome, projectSlug, readInvocationLog, readJsonl, setScenario, setUsage,
@@ -1351,5 +1351,155 @@ describe('TerminalManager adversarial: switchAccount and shutdown', () => {
     const { terminalId } = await x.tm.open(x.conv.id);
     await x.tm.close(terminalId);
     expect(loaded()).toEqual([]);
+  });
+});
+
+// A command typed in for the owner (terminal.open initialInput; DESIGN §6.1 "Run it in a terminal"): typed once the shell's line editor
+// asks for a line — for zsh and fish only then, never on a timer into whatever else reads the tty —, never with a newline, and never at all
+// when it holds a control character; terminal.typedIn says which happened.
+describe('TerminalManager initialInput: a command typed in, never run', () => {
+  const ZSH = { SHELL: '/bin/zsh' };
+  const typedInOf = (x: Harness, terminalId: string) =>
+    x.events.filter((e): e is Extract<MuxEvent, { type: 'terminal.typedIn' }> => e.type === 'terminal.typedIn' && e.terminalId === terminalId);
+  const flushed = () => new Promise<void>((r) => setImmediate(r));   // events before open() resolved go out right after it
+  /** A pty whose output the test plays, recording every write and spawn. */
+  function scriptedPty() {
+    const writes: string[] = [];
+    let spawned = 0;
+    let emit: ((data: string) => void) | undefined;
+    const spawn: PtySpawn = () => {
+      spawned++;
+      return {
+        pid: 2 ** 22 + 11, onData: (cb) => ((emit = cb), { dispose() {} }), onExit: () => ({ dispose() {} }),
+        write: (d) => void writes.push(d), resize() {}, kill() {},
+      };
+    };
+    return { spawn, writes, spawned: () => spawned, output: (d: string) => emit?.(d) };
+  }
+
+  it("types it once zsh's line editor turns bracketed paste on, says so after that output, and never writes a newline", async () => {
+    const pty = scriptedPty();
+    const x = await setup({ tm: { spawn: pty.spawn, killGraceMs: 30 }, env: ZSH });
+    const { terminalId } = await x.tm.open(x.conv.id, { cols: 80, rows: 24, initialInput: 'npm run dev -- --port 5173' });
+    pty.output('Last login: Thu Oct  8 09:00:00 on ttys001\r\n');
+    pty.output('harbor % ');
+    expect(pty.writes).toEqual([]);   // not before the line editor reads a line
+    pty.output('\x1b[?2004h');
+    expect(pty.writes).toEqual(['npm run dev -- --port 5173']);
+    await flushed();
+    expect(typedInOf(x, terminalId)).toEqual([{ type: 'terminal.typedIn', terminalId, typed: true }]);
+    const order = x.events.filter((e) => 'terminalId' in e && e.terminalId === terminalId).map((e) => e.type);
+    expect(order.at(-1)).toBe('terminal.typedIn');   // after the output that showed the prompt
+    expect(dataOf(x, terminalId)).toContain('\x1b[?2004h');
+    pty.output('\x1b[?2004l\r\n\x1b[?2004h');   // a later line: nothing typed again
+    expect(pty.writes).toEqual(['npm run dev -- --port 5173']);
+    expect(pty.writes.join('')).not.toMatch(/[\r\n]/);
+    // What the owner types afterwards goes through as usual: ↵ is theirs to press.
+    x.tm.write(terminalId, '\r');
+    expect(pty.writes).toEqual(['npm run dev -- --port 5173', '\r']);
+  });
+
+  it('sees the readiness sequence split across two chunks', async () => {
+    const pty = scriptedPty();
+    const x = await setup({ tm: { spawn: pty.spawn, killGraceMs: 30 }, env: ZSH });
+    await x.tm.open(x.conv.id, { cols: 80, rows: 24, initialInput: 'npm run dev' });
+    pty.output('harbor % \x1b[?20');
+    expect(pty.writes).toEqual([]);
+    pty.output('04h');
+    expect(pty.writes).toEqual(['npm run dev']);
+  });
+
+  it("never types into zsh on a timer: an rc file's single-key prompt gets nothing, and after INITIAL_INPUT_WAIT_MS main gives up", async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pty = scriptedPty();
+      const x = await setup({ tm: { spawn: pty.spawn, killGraceMs: 30 }, env: ZSH });
+      const { terminalId } = await x.tm.open(x.conv.id, { cols: 80, rows: 24, initialInput: 'yarn dev' });
+      // oh-my-zsh's update check reads one key (`read -r -k 1`) during .zshrc: zle has not started, so no ESC[?2004h.
+      pty.output('[oh-my-zsh] Would you like to update? [Y/n] ');
+      await vi.advanceTimersByTimeAsync(INITIAL_INPUT_WAIT_MS - 1);
+      expect(pty.writes).toEqual([]);   // its 'y' would have answered yes
+      expect(typedInOf(x, terminalId)).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(typedInOf(x, terminalId)).toEqual([{ type: 'terminal.typedIn', terminalId, typed: false }]);
+      pty.output('\r\nharbor % \x1b[?2004h');   // answered at last: too late, nothing is typed
+      expect(pty.writes).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('types it into zsh once the owner answered an rc prompt and its line editor started, within INITIAL_INPUT_WAIT_MS', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pty = scriptedPty();
+      const x = await setup({ tm: { spawn: pty.spawn, killGraceMs: 30 }, env: ZSH });
+      const { terminalId } = await x.tm.open(x.conv.id, { cols: 80, rows: 24, initialInput: 'yarn dev' });
+      pty.output('[oh-my-zsh] Would you like to update? [Y/n] ');
+      await vi.advanceTimersByTimeAsync(10_000);
+      x.tm.write(terminalId, 'n');   // the owner's own answer
+      pty.output('n\r\nharbor % \x1b[?2004h');
+      expect(pty.writes).toEqual(['n', 'yarn dev']);
+      await vi.advanceTimersByTimeAsync(INITIAL_INPUT_WAIT_MS);
+      expect(pty.writes).toEqual(['n', 'yarn dev']);
+      expect(typedInOf(x, terminalId).map((e) => e.typed)).toEqual([true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('types it into a shell that may never say it is ready (bash 3.2) once its output has been quiet, and not into one that closed', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pty = scriptedPty();
+      const x = await setup({ tm: { spawn: pty.spawn, killGraceMs: 30 }, env: { SHELL: '/bin/bash' } });
+      const { terminalId } = await x.tm.open(x.conv.id, { cols: 80, rows: 24, initialInput: 'npm run dev' });
+      await vi.advanceTimersByTimeAsync(INITIAL_INPUT_QUIET_MS * 3);
+      expect(pty.writes).toEqual([]);   // no output yet: not a prompt
+      pty.output('The default interactive shell is now zsh.\r\n');
+      await vi.advanceTimersByTimeAsync(INITIAL_INPUT_QUIET_MS - 1);
+      pty.output('bash-3.2$ ');   // more output: the quiet starts again
+      await vi.advanceTimersByTimeAsync(INITIAL_INPUT_QUIET_MS - 1);
+      expect(pty.writes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pty.writes).toEqual(['npm run dev']);
+      expect(typedInOf(x, terminalId).map((e) => e.typed)).toEqual([true]);
+      // bash 5.1+ says it is ready: at once.
+      const modern = scriptedPty();
+      const m = await setup({ tm: { spawn: modern.spawn, killGraceMs: 30 }, env: { SHELL: '/opt/homebrew/bin/bash' } });
+      await m.tm.open(m.conv.id, { cols: 80, rows: 24, initialInput: 'npm run dev' });
+      modern.output('bash-5.2$ \x1b[?2004h');
+      expect(modern.writes).toEqual(['npm run dev']);
+
+      const closed = scriptedPty();
+      const y = await setup({ tm: { spawn: closed.spawn, killGraceMs: 30 }, env: { SHELL: '/bin/bash' } });
+      const { terminalId: closedId } = await y.tm.open(y.conv.id, { cols: 80, rows: 24, initialInput: 'npm run dev' });
+      closed.output('bash-3.2$ ');
+      const closing = y.tm.close(closedId);
+      await vi.advanceTimersByTimeAsync(INITIAL_INPUT_WAIT_MS * 2);
+      await closing;
+      expect(closed.writes).toEqual([]);
+      expect(typedInOf(y, closedId)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a command holding a line break or any other control character before anything starts or is written', async () => {
+    const pty = scriptedPty();
+    const x = await setup({ tm: { spawn: pty.spawn, killGraceMs: 30 } });
+    for (const bad of ['npm run dev\n', 'npm run dev\r', 'rm -rf build\nnpm run dev', 'npm\trun', '\x1b[200~npm run dev\x1b[201~', 'npm run dev\x03', 'npm\u2028run', 'npm\u202erun']) {
+      await expect(x.tm.open(x.conv.id, { cols: 80, rows: 24, initialInput: bad }), JSON.stringify(bad)).rejects.toThrow("won't type it into a terminal");
+    }
+    await expect(x.tm.open(x.conv.id, { cols: 80, rows: 24, initialInput: 'x'.repeat(1_001) })).rejects.toThrow('too long');
+    await expect(x.tm.open(x.conv.id, { cols: 80, rows: 24, initialInput: 42 as unknown as string })).rejects.toThrow('must be text');
+    await expect(x.tm.open(x.conv.id, { cols: 80, rows: 24, kind: 'claude', initialInput: 'npm run dev' })).rejects.toThrow('Only a shell');
+    expect(pty.spawned()).toBe(0);
+    expect(pty.writes).toEqual([]);
+    // '' is no input: a plain shell.
+    await x.tm.open(x.conv.id, { cols: 80, rows: 24, initialInput: '' });
+    pty.output('\x1b[?2004h');
+    expect(pty.spawned()).toBe(1);
+    expect(pty.writes).toEqual([]);
   });
 });

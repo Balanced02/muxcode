@@ -66,7 +66,12 @@ export interface RemoveWorktreeOptions {
   expected?: ReviewedWorktreeLists;
 }
 
-export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */ }
+/**
+ * terminal.open options. `initialInput` (kind 'shell' only): a command typed into the new shell once its line editor asks for a line, and
+ * never run: no newline is ever written, and one holding a line break or any other control character is refused (§5.9; DESIGN §6.1).
+ * `terminal.typedIn` says when it was typed in, or that the shell never got ready and nothing was.
+ */
+export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */; initialInput?: string }
 
 export type ProjectPatch = Partial<Pick<Project, 'name' | 'defaultAccountId' | 'allowedAccountIds' | 'lastOpenedAt'>>;
 
@@ -317,6 +322,7 @@ export type MuxEvent =
   | { type: 'terminal.data'; terminalId: string; data: string; offset?: number }   // offset: UTF-16 units of the pty's output up to the end of this chunk (AdoptedTerminal.offset); a merge of two chunks keeps the later one's
   | { type: 'terminal.exit'; terminalId: string; exitCode: number | null }
   | { type: 'terminal.limit'; terminalId: string; conversationId: string; block: LimitBlock }
+  | { type: 'terminal.typedIn'; terminalId: string; typed: boolean }   // a shell opened with initialInput: typed in (after the output that showed it ready), or given up (false: nothing was typed)
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; conversationId?: string }   // conversationId: a notice about one session goes to the window that holds it
   | { type: 'activity.added'; entry: ActivityEntry }
   | { type: 'routines.changed'; routines: RoutineView[] }

@@ -3,10 +3,11 @@
 // Geist Mono 11.5 body. Sessions live in terminalStore and survive this view (⌘J, tab switches); see ARCHITECTURE §5.9.
 
 import {
-  Asterisk, ChevronDown, CircleAlert, Hourglass, Minimize2, PanelBottom, PanelRight, Plus, RotateCcw, SquareTerminal, X,
+  Asterisk, ChevronDown, CircleAlert, Copy, Hourglass, Info, Minimize2, PanelBottom, PanelRight, Plus, RotateCcw, SquareTerminal, X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { TerminalKind } from '@shared/models';
+import { api } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { formatDuration, formatResetTime, tildify } from '../../lib/format';
 import { useAccountsStore } from '../../state/accountsStore';
@@ -327,6 +328,7 @@ function TerminalPane({ session, variant }: { session: TerminalSession; variant:
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       {session.limit && <LimitBanner session={session} />}
+      {session.note && <TerminalNote note={session.note} busy={!!session.holding || !!session.typing} copy={session.copy} />}
       <div className={cn('relative min-h-0 flex-1', variant === 'tab' ? 'mx-3.5 my-2.5' : 'mx-2.5 my-2')}>
         <XtermHost sessionKey={session.key} />
         {session.status === 'opening' && <OpeningHint kind={session.kind} />}
@@ -363,6 +365,30 @@ function TerminalPane({ session, variant }: { session: TerminalSession; variant:
             Reopen
           </Button>
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The info line over a tab with a command typed in (DESIGN §6.1): "Typed in for “Start the dev server”. Press ↵ to run it; this terminal
+ * has no time limit." Until its first ↵; while the command waits for the shell to be ready, or that ↵ for the background copy to stop,
+ * it says so with a spinner. A shell that never got ready had nothing typed in: the line offers the command to copy.
+ */
+function TerminalNote({ note, busy, copy }: { note: string; busy: boolean; copy?: string }) {
+  const copyCommand = () => {
+    if (!copy) return;
+    void api.app.copyText(copy);
+    useAppStore.getState().pushNotice({ level: 'success', message: 'Command copied' });
+  };
+  return (
+    <div role="note" className="flex shrink-0 items-center gap-2 border-b border-border-soft bg-inset px-3 py-[7px] text-[11.5px] leading-4 text-text-2" data-testid="terminal-note">
+      {busy ? <Spinner size={12} className="shrink-0 text-text-3" /> : <Info size={13} strokeWidth={2} aria-hidden className="shrink-0 text-text-3" />}
+      <span className="min-w-0 flex-1">{note}</span>
+      {copy && (
+        <Button size="sm" variant="ghost" icon={Copy} onClick={copyCommand} className="-my-1 shrink-0" data-testid="terminal-note-copy">
+          Copy the command
+        </Button>
       )}
     </div>
   );

@@ -1,5 +1,5 @@
 import { ArrowUp, AtSign, Clock3, CornerDownLeft, FileCode, GitBranch, ImageIcon, Paperclip, Pencil, Square, X } from 'lucide-react';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { attachmentLabel } from '@shared/attachments';
 import type { SendOptions } from '@shared/ipc';
 import type { Account, FileEntry, PromptAttachment, PromptHistoryEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
@@ -48,6 +48,11 @@ export interface ComposerProps {
   /** `session` (default): the centred column under the transcript. `embedded`: fills its container (Mission Control's reply box). */
   layout?: 'session' | 'embedded';
   /**
+   * A notice above the card, inside the composer's column so it shares its width and centring (DESIGN §4 Composer): the session's
+   * background time-limit notice on the Chat tab (BackgroundLimitNotice; it brings its own 8 px gap). Mission Control's box passes none.
+   */
+  notice?: ReactNode;
+  /**
    * Esc (after closing an open mention / command list) calls this instead of interrupting. Mission Control passes "back to the queue":
    * there Esc means back (DESIGN R3), and leaving the reply box must never stop Claude.
    */
@@ -69,7 +74,7 @@ const MAX_TEXTAREA_PX = 220;
  * @ opens a files.search popover; picking a file adds a chip, and chips are sent as a trailing line of @-mentions. ↑ / ↓ on the first / last
  * row walk the messages sent before (prompts.history), like the Claude Code CLI.
  */
-export function Composer({ conversationId, cwd, account, repoName, branch, running, canStop = running, awaitingPermission, disabledReason, busy, layout = 'session', onEscape }: ComposerProps) {
+export function Composer({ conversationId, cwd, account, repoName, branch, running, canStop = running, awaitingPermission, disabledReason, busy, layout = 'session', notice, onEscape }: ComposerProps) {
   const draft = useSessionStore((s) => s.drafts[conversationId] ?? '');
   const setDraft = useSessionStore((s) => s.setDraft);
   const send = useSessionStore((s) => s.send);
@@ -560,6 +565,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
 
   return (
     <div className={layout === 'embedded' ? 'w-full shrink-0' : 'mx-auto w-full max-w-[832px] shrink-0 px-4 pt-2 pb-3.5'} data-testid="composer">
+      {notice}
       <Popover
         open={popoverOpen}
         onOpenChange={(o) => {

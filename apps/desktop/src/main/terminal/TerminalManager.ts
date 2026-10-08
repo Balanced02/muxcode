@@ -31,6 +31,7 @@ import { TranscriptTail } from './transcriptTail';
 import { nodePtySpawn } from './ptyFactory';
 import { createTerminalMirror, type TerminalMirror, type TerminalSnapshot } from './mirror';
 import { crossesOrgBoundary, signInLossLine } from '@shared/accounts';
+import { typeInRefusal, typeInRefusalText } from '@shared/agents/backgroundLimit';
 
 /** The subset of a node-pty IPty the manager uses. */
 export interface PtyLike {
@@ -97,6 +98,18 @@ export const TERMINAL_NAME = 'xterm-256color';
 export const DEFAULT_SHELL = '/bin/zsh';
 /** A repaint nudge (resize `{ repaint }` at an unchanged size): one row fewer, then the real size this much later. */
 export const REPAINT_NUDGE_MS = 80;
+/**
+ * A shell opened with `initialInput` types it in once its line editor asks for a line: zsh (and bash 5.1+, fish) turn bracketed paste on
+ * (`ESC[?2004h`) every time they start reading one. Until then something else may be reading the tty — an rc file's `read -k 1` prompt
+ * (oh-my-zsh's "Would you like to update? [Y/n]") acts on a single key — so nothing is typed on a timer into zsh or fish, which always
+ * say so. A shell that may never say so (bash 3.2, sh) gets it once its output has been quiet for INITIAL_INPUT_QUIET_MS. Either way,
+ * main gives up after INITIAL_INPUT_WAIT_MS and types nothing; `terminal.typedIn` tells the window which happened.
+ */
+export const INITIAL_INPUT_WAIT_MS = 30_000;
+export const INITIAL_INPUT_QUIET_MS = 1_000;
+const LINE_EDITOR_READY = '\x1b[?2004h';
+/** Shells whose line editor always turns bracketed paste on as it reads a line (by the executable's name). */
+const SIGNALLING_SHELLS: ReadonlySet<string> = new Set(['zsh', 'fish']);
 /** Tombstones kept per session (the oldest goes first), in all, and for how long after the exit. */
 export const TERMINAL_TOMBSTONES_PER_SESSION = 8;
 export const TERMINAL_TOMBSTONES_MAX = 32;
@@ -178,6 +191,19 @@ function isSuccessfulReply(record: Record<string, any>): boolean {
 /** C0/C1 control characters (an alias written into the terminal stream must not carry escape sequences). */
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 
+/**
+ * A terminal.open's `initialInput`: undefined for none (absent or ''), the text for a shell, and an error for a claude terminal, a value
+ * that is not text, or text MuxCode must not type: a line break or any other control character could run something by itself.
+ */
+function initialInputOf(v: unknown, kind: TerminalKind): string | undefined {
+  if (v === undefined || v === '') return undefined;
+  if (kind !== 'shell') throw new Error('Only a shell can be opened with a command typed in');
+  if (typeof v !== 'string') throw new Error('The command to type in must be text');
+  const refusal = typeInRefusal(v);
+  if (refusal) throw new Error(typeInRefusalText(refusal));
+  return v;
+}
+
 function dimension(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isInteger(v) && v > 0 ? Math.min(v, MAX_DIMENSION) : fallback;
 }
@@ -251,6 +277,20 @@ interface Terminal {
   seenLimits: Map<string, number>;     // reported block key -> record time; cleared by a later successful reply or a new segment
   lastLimit?: LimitBlock;              // the last terminal.limit, until a switch succeeds (a tombstone and an adopted tab keep it)
   lastActivityAt: number;              // the last output or input (TerminalInfo.lastActivityAt)
+  typeIn?: PendingTypeIn;              // kind 'shell' opened with initialInput, until it is typed in or given up
+}
+
+/** A command waiting to be typed into a new shell (TerminalOpenOptions.initialInput): never with a newline. */
+interface PendingTypeIn {
+  text: string;
+  /** The end of the output so far, so a readiness sequence split across two chunks is still seen. */
+  tail: string;
+  /** zsh or fish: typed only once the line editor says it is ready (no quiet-output fallback). */
+  signals: boolean;
+  /** INITIAL_INPUT_WAIT_MS after the open: nothing is typed. */
+  giveUp: ReturnType<typeof setTimeout>;
+  /** Another shell: INITIAL_INPUT_QUIET_MS after its latest output. */
+  quiet?: ReturnType<typeof setTimeout>;
 }
 
 const PENDING = Symbol('pending');
@@ -303,7 +343,8 @@ export class TerminalManager extends EventEmitter {
     if (kind !== 'shell' && kind !== 'claude') throw new Error(`Unknown terminal kind: ${String(kind)}`);
     const cols = dimension(opts?.cols, DEFAULT_COLS);
     const rows = dimension(opts?.rows, DEFAULT_ROWS);
-    const t = kind === 'shell' ? this.openShell(conversationId, cols, rows) : await this.openClaude(conversationId, cols, rows);
+    const input = initialInputOf(opts?.initialInput, kind);
+    const t = kind === 'shell' ? this.openShell(conversationId, cols, rows, input) : await this.openClaude(conversationId, cols, rows);
     setImmediate(() => this.flushQueue(t));
     return { terminalId: t.id };
   }
@@ -556,7 +597,7 @@ export class TerminalManager extends EventEmitter {
 
   // ---- open ----
 
-  private openShell(conversationId: string, cols: number, rows: number): Terminal {
+  private openShell(conversationId: string, cols: number, rows: number, initialInput?: string): Terminal {
     const conversation = this.conversation(conversationId);
     const cwd = this.checkCwd(conversation.cwd);
     const account = this.accountFor(conversationId);
@@ -574,7 +615,43 @@ export class TerminalManager extends EventEmitter {
       throw err;
     }
     this.terms.set(t.id, t);
+    if (initialInput !== undefined) {
+      const giveUp = setTimeout(() => this.typeIn(t, false), INITIAL_INPUT_WAIT_MS);
+      giveUp.unref?.();
+      t.typeIn = { text: initialInput, tail: '', signals: SIGNALLING_SHELLS.has(path.basename(shell)), giveUp };
+    }
     return t;
+  }
+
+  /** A shell with initial input to type saw output: its line editor is ready on `ESC[?2004h`, else (not zsh or fish) once it goes quiet. */
+  private typeInOnOutput(t: Terminal, data: string): void {
+    const pending = t.typeIn;
+    if (!pending) return;
+    const seen = pending.tail + data;
+    if (seen.includes(LINE_EDITOR_READY)) {
+      this.typeIn(t, true);
+      return;
+    }
+    pending.tail = seen.slice(-(LINE_EDITOR_READY.length - 1));
+    if (pending.signals) return;
+    clearTimeout(pending.quiet);
+    pending.quiet = setTimeout(() => this.typeIn(t, true), INITIAL_INPUT_QUIET_MS);
+    pending.quiet.unref?.();
+  }
+
+  /**
+   * Types a shell's initial input once its line editor is ready (`typeIt`), or gives it up: the text alone, never a newline, so nothing
+   * runs until the owner presses ↵ in that terminal (DESIGN §6.1; open() refused any control character in it). Then `terminal.typedIn`
+   * says which, after the output that made it so, and after the text has gone to the pty.
+   */
+  private typeIn(t: Terminal, typeIt: boolean): void {
+    const pending = t.typeIn;
+    if (!pending) return;
+    clearTimeout(pending.giveUp);
+    clearTimeout(pending.quiet);
+    t.typeIn = undefined;
+    if (typeIt) this.write(t.id, pending.text);
+    this.send(t, { type: 'terminal.typedIn', terminalId: t.id, typed: typeIt });
   }
 
   private async openClaude(conversationId: string, cols: number, rows: number): Promise<Terminal> {
@@ -716,7 +793,9 @@ export class TerminalManager extends EventEmitter {
     };
     try {
       run.subscriptions.push(pty.onData((data) => {
-        if (!run.replaced) this.send(t, { type: 'terminal.data', terminalId: t.id, data });
+        if (run.replaced) return;
+        this.send(t, { type: 'terminal.data', terminalId: t.id, data });
+        this.typeInOnOutput(t, data);
       }));
       run.subscriptions.push(pty.onExit((e) => onExit(e.signal ? null : e.exitCode)));
     } catch (err) {
@@ -752,6 +831,11 @@ export class TerminalManager extends EventEmitter {
   private async finalize(t: Terminal, exitCode: number | null): Promise<void> {
     if (t.finalizing || t.state === 'closed') return;
     t.finalizing = true;
+    if (t.typeIn) {
+      clearTimeout(t.typeIn.giveUp);
+      clearTimeout(t.typeIn.quiet);
+      t.typeIn = undefined;
+    }
     await this.stopTail(t);
     this.releaseLock(t);
     this.disposeRun(t.run);

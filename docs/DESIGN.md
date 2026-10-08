@@ -253,6 +253,12 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Button/Primary:** `primary` fill, dark `#1C0E07` text 13/600 (every Variant A screen in the .pen file; it also keeps contrast ≥ 4.5:1 on the light-theme primary, where white reaches 3.9:1), padding 9×16, radius 8, optional 14 px icon and trailing mono shortcut glyph (e.g. `⏎`, `⌘N`).
 - **Button/Secondary (Outline):** `surface-2` fill, `border` stroke, text 13/500–600.
 - **Button/Ghost:** transparent fill, text-2 13/600.
+- **Split button** (MuxCode addition; `ui/SplitButton`): Button/Secondary with the default action on the left and a 12 px chevron on the
+  right, one bordered `surface-2` pill (radius 6) with a `border` hairline between the two; `xs` is 24 px (a list row, beside Stop: 11/500
+  label, 11 px icon), `sm` 28 px. The chevron reads pressed (`surface-3`) while its menu is open. The menu is the app's dropdown with item
+  descriptions (376 px wide), its default first and focused on open, so ↵ picks it; a footer note (11 text-4, after a separator) may say
+  what the main segment does on its own. Closing the menu gives focus back to the chevron, except after a choice that moved it on (Run it
+  in a terminal focuses the new tab, where the ↵ it asks for must land).
 - **Badge/Status:** `surface-2`, padding 3×8, radius 6, 11/600 in the status colour ("Connected" success, "Disconnected" warning, "Available" text-3, "Current" primary).
 - **Badge (soft):** `primary-soft` fill, 11/500 `primary` text, pill radius ("Recommended").
 - **AccountChip:** `surface-2`, `border`, padding 6×10, radius 8, 8 px dot in the account colour, alias 13/500, chevron.
@@ -297,6 +303,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   already words "Context compacted" against the Mac's "Conversation compacted".
 - **Composer:**
   - `surface` card with `border`, radius 12.
+  - **Notice slot (MuxCode addition):** one notice may sit 8 px above the card, inside the composer's column, so it shares the card's width
+    and centring: on a session's Chat tab the background time-limit notice (§6.1). When a permission card is up the notice moves above that
+    card instead, so the card that needs a decision stays next to the input. Mission Control's reply box has no notice.
   - Placeholder "Ask Claude to change something…" (13.5 text-3).
   - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a 26 px `primary` send button (radius `control`, 8) with an up-arrow. **The send button never leaves its place:** while a turn runs it is **Queue** (announced unavailable until something is typed, drawn at full strength), it shows a spinner while a send is in flight, and the **stop square** (26 px `surface-3`) sits to its **left**. So a second click on Send or Queue — a double click, or a turn that has just started — lands on the same button and never on Stop. Stop's tooltip reads "Stop this turn — background agents keep running" (esc): it stops the turn, never the agents and workflows running in the background, which have their own Stop in the Agents tab (§6.1). While the process is still starting the button already reads Queue, but there is no Stop (and esc stops nothing): no turn runs yet.
   - **"/" command menu (MuxCode addition; ARCHITECTURE §6, TF 5.6):** typing "/" at the start of the input opens a popover above the card, like
@@ -453,6 +462,14 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - Header: terminal icon, `zsh` label and mono workspace name in text-3; `+`, split, maximise and collapse icons.
   - Body: Geist Mono 11.5 with ANSI colours tuned to the tokens.
   - The dock starts its shell only once it stays on screen (a moment after the session opens), so clicking through sessions starts no shells; a shell of a session nobody shows or uses for 15 minutes is closed and a fresh one starts when the dock shows that session again.
+  - **A command typed in** (MuxCode addition; §6.1 background time limit): a tab labelled with the command's first line, the command on
+    its prompt line and not run, and a one-line info bar over the screen (`inset`, a `border-soft` rule under it, 11.5 text-2, a 13 px
+    `info` glyph in text-3): "Typed in for “Start the dev server”. Press ↵ to run it; this terminal has no time limit." The bar goes once ↵
+    runs it. Until the shell's line editor is ready it reads "Typing in “Start the dev server” once the shell is ready…" with a spinner
+    (a ↵ pressed then waits for the command, a second at most); a shell that never says it is ready (within 30 s) gets nothing typed, and
+    the bar says so — "This shell never said it was ready, so “Start the dev server” wasn't typed in. Copy the command to run it here." —
+    with a ghost **Copy the command** button. A command with a line break or any other control character is never typed in (it could run
+    by itself): it is copied instead.
 - **Modal** (switcher, palette):
   - 620 px wide, `#24262B` (`elevated`) with a `#64676D` (`border-strong`) stroke, radius 12, a large soft shadow, over a `rgb(8 9 11 / .72)` scrim. The two fills are the .pen structure at the re-tuned dark values (§0 **R4**); the scrim is unchanged.
   - Search header row: icon, 15 px input, and a context chip on the right.
@@ -491,7 +508,12 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - No chat bubbles; turns are left-aligned blocks with gap 22.
   - Assistant text uses markdown: headings stay small (14/600), code spans are mono with a `surface-2` pill, and code blocks get the diff-card styling without +/−.
   - Tool calls in a turn group into one tool summary card. Edit/Write/MultiEdit also show a diff card, collapsed after 12 lines with "Show all".
-  - Bash output shows in a mono block, max 12 lines with expand.
+  - Bash output shows in a mono block, max 12 lines with expand. A command that went to the background shows the CLI's own launch line
+    ("Command running in background with ID: …"), and its header gets a link to its task, left of Copy, while one is linked to the call:
+    **"In background ›"** — a 6 px `primary` dot with a 3 px halo, 10.5/500 `text-2`, a `surface-2` fill on hover — then **"Stopped ›"**
+    (or "Finished ›") with a muted square dot in text-3. Its tooltip reads "Running in the background · show it in Agents ⌘6" ("Stopped at
+    its background time limit · restart it in Agents"). It opens Agents › List on the row (below), with its Restart menu open after a
+    time-limit stop.
   - Subagent (Task/Agent) calls appear as a tool row that expands to nested rows.
   - Thinking appears as a collapsed "Thinking…" row in text-3.
   - TodoWrite/Task tool updates render as the task checklist, showing the latest state only.
@@ -534,6 +556,50 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - When the account is disconnected, the button is "Reconnect", and the title is "claude-work needs to be connected again". When a turn
     found its sign-in dead (MuxCode addition; ARCHITECTURE §5.6), the detail starts with the reason: "Sign-in was revoked. Sign in again to
     keep working here, or continue this session with another connected account." ("Sign-in expired.", "Sign-in failed.").
+- **Background time limit** (MuxCode addition; ARCHITECTURE §5.2 · §6, TF 5.8): since CLI 2.1.288 an Agent SDK session's background
+  `Bash` command is stopped at its timeout — 30 minutes by default, the call's own `timeout` up to 2 hours, and a command moved to the
+  background mid-run 30 minutes after the move — and no frame carries the deadline. So every time shown is an **estimate** and says so
+  ("about", "≈"), and an early one (the CLI's two env knobs can only raise the limit). It applies to a chat session's background shells
+  only: not Monitor tasks (no deadline), not a terminal session (the TUI's pty has no limit). A background `Bash` whose description says
+  "monitor" is listed as a monitor but still counts once its Bash call is loaded, and its time-limit stop always does (a Monitor task is
+  never stopped there). Three places read the one estimate, so they
+  cannot disagree: the Bash card's link (above), the List row's time bar and Restart (Agents tab, below), and **the notice above the
+  composer**:
+  - **Compact Banner** (`Banner size="compact"`): one 40 px line in the composer's notice slot (§4) — a 24 px icon tile (radius 6), the
+    title 12.5/600 with its detail inline in 12 text-3 (mono parts 11 text-2, "·" separators in text-4), `sm` buttons and, where there is
+    one, the ✕ `IconButton sm`. Below about 720 px of column it wraps to two lines with the actions underneath (900 px for the stopped
+    notice's three actions, which leave an 800 px column no room for its title and command); the detail truncates and then drops first,
+    and the title truncates only once no detail is left. Its tooltips are the app's own (no arrow, at most 280 px). It is a polite
+    status, whatever its tone.
+  - **Soon** (`warning` tone: `warning-soft`, `warning-border`, `timer` glyph), from about 5 minutes before the estimated stop: "The dev
+    server stops in about 5 min" · `npm run dev` · started 2:02 PM · ≈ 30 min limit ⓘ. The countdown follows the minute; past the estimate
+    it reads "The dev server may stop any moment", and 5 minutes after that it steps aside until the stop comes. The ⓘ tooltip: "Stops at
+    about 2:32 PM. That's an estimate, not a deadline from Claude Code." over "Claude Code stops a background command 30 min after it
+    starts, or at the timeout Claude asked for (2 h at most), and doesn't say when. Terminals in MuxCode have no limit." Actions: **Move it
+    to a terminal** (secondary, terminal glyph) and **Let it stop** (ghost, a `warning` wash on hover); no ✕ — Let it stop is the
+    dismissal, for this command's notices and its stopped notice too. Move opens the terminal tab of "Run it in a terminal" while the
+    background copy keeps running: the tab's info line says "Press ↵ to stop the background copy and run it here; …", and that first ↵
+    stops it (Stop's `stop_task`) and waits for the stop to land, at most 6 s, under "Stopping the background copy so its port is free…",
+    before the command runs.
+  - **Stopped** (neutral `info` tone: `surface`, `border`, `circle-stop` glyph): "The dev server stopped at its time limit" · `npm run dev`.
+    Actions: **Run it in a terminal** (secondary), **Ask Claude to start it again** (ghost; its tooltip, end-aligned, shows "Sends Claude
+    this message:" over the exact message in quotes and "It waits in the queue if a turn is running."; disabled with the reason as its
+    tooltip when the account can't send), **Show in Agents** (ghost: the List row) and ✕.
+  - **In a terminal** (neutral, terminal glyph) after Run / Move: "The dev server is ready in a terminal" · press ↵ there to start it · no
+    time limit in a terminal ("press ↵ there: the background copy stops first" after Move), and ✕. It goes once ↵ runs it there; a tab
+    closed before that brings the notice back. It is the lowest state: while another command is soon or stopped that one's notice shows
+    instead (the tab's own line still says ↵ runs it), and it goes for good once Claude starts the same command again.
+  - **Cleared** when Claude starts the same command again; the new command gets its own notice before its own estimate. **Several**
+    commands at once: one notice, "2 background commands stop in about 5 min" ("… stopped at their time limit", "… are at or near their
+    time limit"), with **Show in Agents** (the first) and ✕.
+  - **The name** comes from the Bash call's description without a leading Start / Run / Launch / Serve ("Start the dev server" → "The
+    dev server"); when that does not fit, the command in mono ("`npm run dev` stops in about 5 min"). **The restart message** is one
+    ordinary message sent with ↵ (queued while a turn runs, never sent now): "Start the dev server again: run `npm run dev` in the
+    background with a 2-hour timeout (7200000 ms), the most Claude Code allows." **Run it in a terminal** opens a new tab in the session's
+    terminals (the dock when the right panel is on screen, else the Terminal tab) in the session's folder, labelled with the command,
+    the command typed in and **not run** (§4 Terminal dock); a command with a line break or any other control character is never typed:
+    **Copy the command** stands in, its tooltip saying why ("It has a line break or another control character, so MuxCode won't type it
+    into a terminal, where it could run by itself.").
 - **Agents tab (background work — MuxCode addition, not in the .pen file; ARCHITECTURE §5.8 · §5.8e · §6, TF 5.8):** the ⌘6 tab for this
   session's sub-agents, workflows and background tasks (live frames merged with the on-disk journals). Three views over one view model
   (ARCHITECTURE §6 `agentsViewModel`, now `@shared/agents/viewModel`): **Graph** (the default — the Live graph style, below), **Office** (the Night shift style) and
@@ -772,7 +838,28 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     time limit" (a command Claude ran in the background, stopped after 30 minutes by default, TF 5.8) or "Stopped when its process
     restarted" — and a branch **Chip** when the agent runs in a worktree (opens Git/Files at that path). A running row shows the `primary`
     spinner (running is `primary` in every Agents view, as in the Graph); a finished row a success check, a failed row an `error` mark, a
-    stopped/`ended` row a muted dot.
+    stopped/`ended` row a muted dot. A shell's meta leads with its command ("npm run dev · 25m"; "npm run dev · timeout 2h · <1m" when
+    Claude gave the call a timeout of its own).
+  - **Time bar** (a chat session's background command, while it runs; not a Monitor task, not a terminal session's: background time limit
+    below): under the meta, aligned with the title, a 260 × 4 track (`surface-3`, pill) filled with the time since the start over the
+    timeout — `primary`, `warning` in the last 5 minutes — then mono 10.5/500 "≈ 5 min left" (text-3; `warning-text` in the last 5
+    minutes; "may stop any moment" once the estimate has passed) and a 12 px `info` glyph in text-4. Hovering or focusing it explains
+    the estimate in a two-line tooltip: "An estimate: it started at 2:02 PM, and Claude Code stops a background command after 30 minutes
+    unless Claude set a longer timeout." over "Claude Code doesn't report the deadline. MuxCode's terminals have no limit." (with a
+    timeout of its own: "…with a timeout of 2 hours, and Claude Code stops a background command at its timeout."; moved to the background
+    mid-run: "…it moved to the background at 2:02 PM, and Claude Code stops a command moved there 30 minutes later.").
+  - **Restart ▾** (a shell the CLI stopped at its background time limit): where a live row has Stop, an `xs` Split button with a
+    `rotate-ccw` icon. Its menu: **Run it in a terminal** (↵, the default) — "Opens a terminal tab in ~/harbor with npm run dev typed in.
+    Terminals have no time limit." — and **Ask Claude to start it again** — "Sends Claude a message to run it again in the background with
+    a longer timeout. It stops again after 2 hours at most."; footer "Restart on its own runs it in a terminal. Claude Code stops a
+    background command after 30 minutes unless Claude sets a timeout, 2 hours at most." A command MuxCode won't type in has **Copy the
+    command** instead, saying why; with no command known (it is in messages not loaded) Run it in a terminal is disabled with that reason
+    and Restart on its own asks Claude; Ask Claude is disabled, naming the reason ("claude-work isn't available — switch account to
+    continue"), when the session's account can't send.
+  - **Reached by a link** (the Bash card's, the notice's Show in Agents): the tab opens on List, Finished opens for an ended task, the
+    row scrolls into view, takes the keyboard focus (its Output toggle: the link that had it went with the Chat tab) and is ringed (2 px
+    `primary` at 70%) for about 1.6 s, and after a time-limit stop the card's link opens its Restart menu with the first item focused
+    instead.
   - **Output** (a chat session's background command: a shell, or a Monitor-tool monitor): the row is a toggle with a chevron, like a
     workflow row, and expands **in place** to an Output block in the transcript's Bash output style — `bg-terminal`, a 32 px `inset` header
     (terminal glyph, "Output" 11/500, "Last 8 KB" in mono text-4 when Claude Code sent only the end of a longer output, Copy), mono 11.5 on

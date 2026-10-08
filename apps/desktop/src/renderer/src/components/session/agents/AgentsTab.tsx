@@ -42,6 +42,8 @@ export interface AgentsTabProps {
    */
   chosenModel?: string;
   runningModel?: string;
+  /** Why the session's account can't send now (SessionView's composer reason): a Restart menu's "Ask Claude…" is disabled with it. */
+  sendBlock?: string;
 }
 
 /** Terminal / external sessions: how often the task list is re-read while one of their tasks is live. */
@@ -49,7 +51,7 @@ export const DISK_REFRESH_MS = 5_000;
 /** At most one announcement this often. */
 const ANNOUNCE_MS = 2_000;
 
-export function AgentsTab({ conversationId, account, chosenModel, runningModel }: AgentsTabProps) {
+export function AgentsTab({ conversationId, account, chosenModel, runningModel, sendBlock }: AgentsTabProps) {
   const model = chosenModel || runningModel || account?.models?.length ? modelLabel(chosenModel, runningModel, account?.models) : undefined;
   const ensure = useBackgroundStore((s) => s.ensure);
   const stop = useBackgroundStore((s) => s.stop);
@@ -165,7 +167,7 @@ export function AgentsTab({ conversationId, account, chosenModel, runningModel }
         </div>
       )}
       {effective === 'list' || !scope ? (
-        <AgentsList conversationId={conversationId} tasks={tasks} now={now} onStop={onStop} />
+        <AgentsList conversationId={conversationId} tasks={tasks} now={now} sendBlock={sendBlock} onStop={onStop} />
       ) : effective === 'office' ? (
         <OfficeSlot
           conversationId={conversationId}

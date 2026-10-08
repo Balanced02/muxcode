@@ -18,6 +18,7 @@ export * from './Popover';
 export * from './ResizeHandle';
 export * from './SectionLabel';
 export * from './Select';
+export * from './SplitButton';
 export * from './Spinner';
 export * from './Surfaces';
 export * from './Toaster';

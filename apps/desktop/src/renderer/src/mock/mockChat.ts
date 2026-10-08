@@ -30,6 +30,10 @@ export function mockCarerHomeItems(now: number): ChatItem[] {
       },
       result: { text: 'Todos updated', isError: false },
     },
+    // Two commands Claude ran in the background (backgroundMock's shells, TF 5.8): a preview server Claude Code has since stopped at its
+    // background time limit, and the dev server, about 4 minutes from its own.
+    bgBash(t(52), 'msg_01:1', 'toolu_shell_2', 'bpreview1', 'npm run preview', 'Serve the preview build'),
+    bgBash(t(26), 'msg_01:2', 'toolu_shell_1', 'bdevsrv01', 'npm run dev', 'Start the dev server'),
     {
       kind: 'account_switch', id: 'switch-1', fromAccountId: MOCK_ACCOUNT_IDS.claude, toAccountId: MOCK_ACCOUNT_IDS.work,
       cacheCreationTokens: 38_120, handoffMode: 'full_history', ts: t(18), segmentIndex: 1,
@@ -71,6 +75,17 @@ export function mockCarerHomeItems(now: number): ChatItem[] {
       block: { accountId: MOCK_ACCOUNT_IDS.work, kind: 'five_hour', scope: 'account', resetsAt: now + 72 * MIN, observedAt: t(2), message: "You've hit your session limit" },
     },
   ];
+}
+
+/** A `run_in_background` Bash call and its result: the CLI's launch line, with the task it started (`backgroundTaskId`). */
+function bgBash(ts: number, id: string, toolUseId: string, taskId: string, command: string, description: string): ChatItem {
+  const text = `Command running in background with ID: ${taskId}. Output is being written to: /private/tmp/claude-501/-Users-alex-Projects-harbor/`
+    + `00000000-0000-4000-9000-000000000001/tasks/${taskId}.output. You will be notified when it completes. To check interim output, use Read on that file path.`;
+  return {
+    kind: 'tool_use', id, toolUseId, name: 'Bash', status: 'done', ts, segmentIndex: 0,
+    input: { command, description, run_in_background: true },
+    result: { text, isError: false, structured: { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: taskId } },
+  };
 }
 
 /** A one-exchange transcript for the other sample sessions. */

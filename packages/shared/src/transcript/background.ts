@@ -90,6 +90,11 @@ export interface BackgroundTask {
   /** When the run shown started (epoch ms), set from the second run on; `startedAt` stays the first start. */
   runStartedAt?: number;
   /**
+   * When a task that started in the foreground (`is_backgrounded:false`) moved to the background (the `task_updated` that says so, epoch
+   * ms): a person's send now, or Ctrl+B. A Bash moved there gets its background time limit's default from this moment (TF 5.8).
+   */
+  backgroundedAt?: number;
+  /**
    * The sub-agent task whose agent launched this one (`parent_task_id`, or the agent meta's `parentAgentId`). Absent for the main thread.
    * The parent may be gone or never listed: a view treats an id it cannot find as no parent (TF 5.8).
    */
@@ -145,6 +150,7 @@ interface TaskInternal {
   runId?: string; // the wire run_id of the run shown (public `taskRunId`)
   runs?: number;
   runStartedAt?: number;
+  backgroundedAt?: number;
   parentTaskId?: string;
   effort?: EffortLevel;
   stopReason?: BgStopReason;
@@ -390,7 +396,7 @@ export function applyBackgroundFrame(state: BackgroundState, frame: unknown, now
     case 'task_started':
       return onTaskStarted(state, frame, now);
     case 'task_updated':
-      return onTaskUpdated(state, frame);
+      return onTaskUpdated(state, frame, now);
     case 'task_progress':
       return onTaskProgress(state, frame);
     case 'task_notification':
@@ -433,6 +439,7 @@ function onTaskStarted(state: BackgroundState, frame: Obj, now: number): boolean
     delete t.usage;
     delete t.lastActivity;
     delete t.stopReason;
+    delete t.backgroundedAt;
     t.runs = (t.runs ?? 1) + 1;
     t.runStartedAt = now;
   }
@@ -477,7 +484,7 @@ function isStale(t: TaskInternal, frame: Obj): boolean {
   return runId !== undefined && t.runId !== undefined && runId < t.runId;
 }
 
-function onTaskUpdated(state: BackgroundState, frame: Obj): boolean {
+function onTaskUpdated(state: BackgroundState, frame: Obj, now: number): boolean {
   const id = str(frame.task_id);
   const t = id ? state.tasks.get(id) : undefined;
   if (!t || isStale(t, frame)) return false;
@@ -494,7 +501,12 @@ function onTaskUpdated(state: BackgroundState, frame: Obj): boolean {
   if (end !== undefined) t.endedAt = end;
   const err = str(patch.error);
   if (err !== undefined) t.error = err;
-  if ('is_backgrounded' in patch) t.background = patch.is_backgrounded !== false;
+  if ('is_backgrounded' in patch) {
+    const background = patch.is_backgrounded !== false;
+    // The move itself: a foreground task going to the background. Its first move counts; the CLI never moves one back.
+    if (background && !t.background && t.backgroundedAt === undefined) t.backgroundedAt = now;
+    t.background = background;
+  }
   return true;
 }
 
@@ -938,6 +950,7 @@ function toPublic(t: TaskInternal, status: BgStatus): BackgroundTask {
   if (t.runId !== undefined) task.taskRunId = t.runId;
   if (t.runs !== undefined) task.runs = t.runs;
   if (t.runStartedAt !== undefined) task.runStartedAt = t.runStartedAt;
+  if (t.backgroundedAt !== undefined) task.backgroundedAt = t.backgroundedAt;
   if (t.parentTaskId !== undefined) task.parentTaskId = t.parentTaskId;
   if (t.effort !== undefined) task.effort = t.effort;
   // A reason belongs to the stop it explains: an `ended` (the process went) or a resumed task shows none.

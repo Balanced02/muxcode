@@ -1,11 +1,16 @@
-import { Check, Copy, SquareTerminal } from 'lucide-react';
+import { Check, ChevronRight, Copy, SquareTerminal } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { isTaskLive, stopReasonText } from '@shared/agents/tasks';
+import type { BackgroundTask } from '@shared/transcript/background';
 import { api } from '../../../lib/api';
 import { cn } from '../../../lib/cn';
+import { useBackgroundTasks } from '../../../state/backgroundStore';
+import { useUiStore } from '../../../state/uiStore';
 import { DiffView } from '../../ui/DiffView';
 import { IconButton } from '../../ui/IconButton';
+import { Tooltip } from '../../ui/Tooltip';
 import { useSessionChat } from './SessionContext';
-import { bashOutput, editHunks, hunksToPatch, inputOf, relativePath, type ToolItem } from './toolInfo';
+import { bashOutput, editHunks, hunksToPatch, inputOf, relativePath, structuredOf, type ToolItem } from './toolInfo';
 
 /** Diff card for an Edit / MultiEdit / Write call (DESIGN §4, §6.1): collapsed after 12 lines with "Show all". */
 export function ToolDiffCard({ tool, collapseAfter = 12, className }: { tool: ToolItem; collapseAfter?: number; className?: string }) {
@@ -55,6 +60,7 @@ export function BashOutputCard({ tool, className }: { tool: ToolItem; className?
           {command.split('\n', 1)[0]}
         </span>
         {failed && <span className="shrink-0 font-mono text-[10.5px] text-error">failed</span>}
+        <BackgroundLink tool={tool} />
         <IconButton icon={copied ? Check : Copy} label={copied ? 'Copied' : 'Copy output'} size="xs" onClick={copy} />
       </div>
       <pre
@@ -82,6 +88,57 @@ export function BashOutputCard({ tool, className }: { tool: ToolItem; className?
         </button>
       )}
     </div>
+  );
+}
+
+/**
+ * The background task a Bash call started, matched as ToolCard's moved-task check does: the one its result names (`backgroundTaskId`),
+ * else a backgrounded task launched by this call (a foreground command's own task is the turn's, not background work).
+ */
+function linkedTask(tool: ToolItem, tasks: readonly BackgroundTask[]): BackgroundTask | undefined {
+  const s = structuredOf(tool);
+  const id = typeof s?.backgroundTaskId === 'string' && s.backgroundTaskId ? s.backgroundTaskId : undefined;
+  return tasks.find((t) => (id !== undefined && t.id === id) || (t.background !== false && !!t.toolUseId && t.toolUseId === tool.toolUseId));
+}
+
+/**
+ * "In background ›" / "Stopped ›" on a Bash card whose command went to the background (DESIGN §6.1): opens Agents › List on its row —
+ * with the Restart menu open when the CLI stopped it at its background time limit. Shown only while a task is linked to the call.
+ */
+function BackgroundLink({ tool }: { tool: ToolItem }) {
+  const { conversationId } = useSessionChat();
+  const tasks = useBackgroundTasks(conversationId || undefined);
+  const task = useMemo(() => linkedTask(tool, tasks), [tool, tasks]);
+  if (!task || task.ambient || !conversationId) return null;
+  const live = isTaskLive(task.status);
+  const atLimit = task.status === 'stopped' && task.stopReason === 'time_limit';
+  const label = live ? 'In background' : task.status === 'stopped' ? 'Stopped' : 'Finished';
+  const tip = live
+    ? 'Running in the background · show it in Agents'
+    : atLimit
+      ? `${stopReasonText(task.stopReason)} · restart it in Agents`
+      : `${label} · show it in Agents`;
+  return (
+    <Tooltip content={tip} shortcut="⌘6">
+      <button
+        type="button"
+        onClick={() => useUiStore.getState().showAgentsTask(conversationId, task.id, { openRestart: atLimit })}
+        className={cn(
+          'inline-flex h-5 shrink-0 items-center gap-[5px] rounded-chip pr-1 pl-[7px] text-[10.5px] font-medium whitespace-nowrap transition-colors duration-150',
+          'hover:bg-surface-2 hover:text-text',
+          live ? 'text-text-2' : 'text-text-3',
+        )}
+        data-testid="bash-bg-link"
+        data-state={live ? 'live' : task.status}
+      >
+        <span
+          aria-hidden
+          className={cn('size-1.5 shrink-0', live ? 'rounded-full bg-primary shadow-[0_0_0_3px_color-mix(in_srgb,var(--mux-primary)_20%,transparent)]' : 'rounded-[1.5px] bg-text-4')}
+        />
+        {label}
+        <ChevronRight size={11} strokeWidth={2} aria-hidden />
+      </button>
+    </Tooltip>
   );
 }
 

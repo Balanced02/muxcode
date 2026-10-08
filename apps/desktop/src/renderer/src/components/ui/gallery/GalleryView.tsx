@@ -2,7 +2,7 @@
 
 import {
   Bell, FolderOpen, FolderPlus, GitBranch, Plus, RefreshCw, Search, Settings, SquareTerminal, Star, Terminal, Trash2, UserPlus, UserRound, Users, Pencil,
-  CircleAlert, Plug, ListFilter, FileSearch, GitCommitHorizontal, LogOut,
+  CircleAlert, Plug, ListFilter, FileSearch, GitCommitHorizontal, LogOut, CircleStop, Info, MessageSquareText, RotateCcw, Timer,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { Account, AccountUsageState } from '@shared/models';
@@ -32,6 +32,7 @@ import { Popover, PopoverBody, PopoverContent, PopoverFooter, PopoverHeader, Pop
 import { SectionLabel } from '../SectionLabel';
 import { Select } from '../Select';
 import { Spinner } from '../Spinner';
+import { MenuNote, SplitButton } from '../SplitButton';
 import { Banner, Card, CardHeader, ClaudeMark, Divider, EmptyState, ScrollArea, Skeleton } from '../Surfaces';
 import { Tooltip } from '../Tooltip';
 import { UsageMini } from '../UsageMini';
@@ -201,6 +202,29 @@ export function GalleryView() {
             <IconButton icon={Search} label="Search" variant="outline" shortcut="⌘F" />
             <IconButton icon={RefreshCw} label="Refreshing" loading />
             <IconButton icon={Bell} label="Disabled" disabled />
+          </Row>
+          <Row label="split">
+            <SplitButton
+              icon={RotateCcw}
+              onClick={() => pushNotice({ level: 'info', message: 'Restart: run it in a terminal' })}
+              menuLabel="More ways to restart"
+              menu={
+                <>
+                  <DropdownMenuItem icon={SquareTerminal} shortcut="↵" description="Opens a terminal tab in ~/Projects/harbor with npm run dev typed in. Terminals have no time limit.">
+                    Run it in a terminal
+                  </DropdownMenuItem>
+                  <DropdownMenuItem icon={MessageSquareText} description="Sends Claude a message to run it again in the background with a longer timeout. It stops again after 2 hours at most.">
+                    Ask Claude to start it again
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <MenuNote>Restart on its own runs it in a terminal. Claude Code stops a background command after 30 minutes unless Claude sets a timeout, 2 hours at most.</MenuNote>
+                </>
+              }
+            >
+              Restart
+            </SplitButton>
+            <SplitButton size="sm" onClick={() => undefined} menuLabel="More" menu={<DropdownMenuItem>Other choice</DropdownMenuItem>}>Default action</SplitButton>
+            <SplitButton disabled onClick={() => undefined} menuLabel="More" menu={null}>Disabled</SplitButton>
           </Row>
         </Section>
 
@@ -474,6 +498,33 @@ export function GalleryView() {
             </Banner>
             <Banner tone="info" title="Handoff summaries use the target account's allowance" />
             <Banner tone="success" title="Committed 4 files on feat/routines" onDismiss={() => undefined} />
+          </div>
+          {/* Compact: the background time-limit notice above the composer (DESIGN §6.1), state by state. */}
+          <div className="flex max-w-[800px] flex-col gap-3">
+            <Banner
+              size="compact"
+              icon={Timer}
+              title="The dev server stops in about 5 min"
+              detailAside={<Info size={12} aria-hidden className="shrink-0 text-text-4" />}
+              actions={<><Button size="sm" variant="secondary" icon={SquareTerminal}>Move it to a terminal</Button><Button size="sm" variant="ghost">Let it stop</Button></>}
+            >
+              <span className="font-mono text-[11px] text-text-2">npm run dev</span> · started 2:02 PM · ≈ 30 min limit
+            </Banner>
+            <Banner
+              size="compact"
+              tone="info"
+              icon={CircleStop}
+              title="The dev server stopped at its time limit"
+              wrapBelow="wide"
+              actions={<><Button size="sm" variant="secondary" icon={SquareTerminal}>Run it in a terminal</Button><Button size="sm" variant="ghost">Ask Claude to start it again</Button><Button size="sm" variant="ghost">Show in Agents</Button></>}
+              onDismiss={() => undefined}
+            >
+              <span className="font-mono text-[11px] text-text-2">npm run dev</span>
+            </Banner>
+            <Banner size="compact" tone="info" icon={SquareTerminal} title="The dev server is ready in a terminal" onDismiss={() => undefined}>
+              press ↵ there to start it · no time limit in a terminal
+            </Banner>
+            <Banner size="compact" icon={Timer} title="2 background commands stop in about 5 min" actions={<Button size="sm" variant="secondary">Show in Agents</Button>} onDismiss={() => undefined} />
           </div>
         </Section>
 

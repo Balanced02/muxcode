@@ -431,8 +431,10 @@ export function stripAnsi(text: string): string {
 const outputCache = new WeakMap<ToolItem, { text: string; stderr: boolean }>();
 
 /**
- * Output of a Bash call: stdout + stderr from the structured result, else the result text (ANSI stripped). Cached per item: the
- * transcript model asks for it on every rebuild.
+ * Output of a Bash call: stdout + stderr from the structured result, else the result text (ANSI stripped). A call that went to the
+ * background (its result names a `backgroundTaskId`, with nothing on stdout or stderr) shows the CLI's own launch line instead: "Command
+ * running in background with ID: …" (TF 5.8), so its output card is there to say where the command went (DESIGN §6.1). Cached per item:
+ * the transcript model asks for it on every rebuild.
  */
 export function bashOutput(item: ToolItem): { text: string; stderr: boolean } {
   let out = outputCache.get(item);
@@ -448,6 +450,9 @@ function computeBashOutput(item: ToolItem): { text: string; stderr: boolean } {
   if (s && (typeof s.stdout === 'string' || typeof s.stderr === 'string')) {
     const out = stripAnsi(str(s.stdout)).replace(/\n+$/, '');
     const err = stripAnsi(str(s.stderr)).replace(/\n+$/, '');
+    if (!out && !err && typeof s.backgroundTaskId === 'string' && s.backgroundTaskId) {
+      return { text: stripAnsi(item.result?.text ?? '').replace(/\n+$/, ''), stderr: false };
+    }
     return { text: [out, err].filter(Boolean).join('\n'), stderr: !!err && !out };
   }
   return { text: stripAnsi(item.result?.text ?? '').replace(/\n+$/, ''), stderr: false };

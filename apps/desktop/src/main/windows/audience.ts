@@ -45,7 +45,8 @@ export function eventAudience(e: MuxEvent, ctx: AudienceContext): Audience {
   switch (e.type) {
     case 'terminal.data':
     case 'terminal.exit':
-    case 'terminal.limit': {
+    case 'terminal.limit':
+    case 'terminal.typedIn': {
       const owner = ctx.terminalOwner(e.terminalId);
       if (owner === undefined) return 'all';
       return owner === null ? NOBODY : only(owner);

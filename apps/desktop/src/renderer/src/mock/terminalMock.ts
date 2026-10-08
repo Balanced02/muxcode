@@ -102,10 +102,18 @@ export function createTerminalMock(ctx: MockContext): MuxApi['terminal'] {
       const terminalId = `term-${ctx.uuid().slice(0, 8)}`;
       const t: MockTerminal = { conversationId, kind, line: '', cwd: c.cwd };
       terminals.set(terminalId, t);
+      // A command typed in for the owner (terminal.open `initialInput`): on the prompt line, not run (main refuses control characters),
+      // then terminal.typedIn, as main says once the shell's line editor took it.
+      const typed = kind === 'shell' && typeof opts?.initialInput === 'string' && !/[\u0000-\u001f\u007f]/.test(opts.initialInput) ? opts.initialInput : '';
       setTimeout(() => {
         if (!terminals.has(terminalId)) return;
         if (kind === 'shell') {
-          out(terminalId, shellBanner(t));
+          out(terminalId, typed ? PROMPT : shellBanner(t));
+          if (typed) {
+            t.line = typed;
+            out(terminalId, typed);
+            ctx.emit({ type: 'terminal.typedIn', terminalId, typed: true });
+          }
           return;
         }
         out(terminalId, [

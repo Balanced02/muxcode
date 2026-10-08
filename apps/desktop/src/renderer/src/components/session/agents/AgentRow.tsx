@@ -1,18 +1,31 @@
 // One background task row (agent / shell / monitor / cloud session): kind icon, title, mono meta, last-activity line, why a stopped task
 // stopped, worktree branch chip, and Stop (live in-process only, with a confirm). Disk/transcript tasks are read-only with a /tasks hint.
 // A chat session's background shell (`local_bash`: a shell, or a Monitor-tool monitor) expands in place to its Output: the tail of what
-// it printed (useTaskOutput, CLI 2.1.292+).
+// it printed (useTaskOutput, CLI 2.1.292+). A chat session's background shell also shows Claude Code's background time limit (DESIGN
+// §6.1, TF 5.8): its command in the meta, a time bar toward the ESTIMATED stop while it runs (@shared/agents/backgroundLimit, the
+// reading the notice above the composer takes too), and once the CLI stopped it there, a Restart split button where Stop was.
 
-import { Check, ChevronRight, Copy, SquareTerminal } from 'lucide-react';
+import { Check, ChevronRight, Copy, Info, MessageSquareText, RotateCcw, SquareTerminal } from 'lucide-react';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  BACKGROUND_DEFAULT_TIMEOUT_MS, BACKGROUND_MAX_TIMEOUT_MS, commandHead, limitBarTip, limitLeftText, limitName, limitStatus,
+  type BashCall, type LimitStatus,
+} from '@shared/agents/backgroundLimit';
 import type { TaskOutputUnavailable } from '@shared/agents/taskOutput';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { api } from '../../../lib/api';
 import { cn } from '../../../lib/cn';
+import { tildify } from '../../../lib/format';
+import { useAppStore } from '../../../state/appStore';
 import { Chip } from '../../ui/Chip';
+import { DropdownMenuItem, DropdownMenuSeparator } from '../../ui/DropdownMenu';
 import { IconButton } from '../../ui/IconButton';
 import { ConfirmDialog } from '../../home/ConfirmDialog';
 import { Spinner } from '../../ui/Spinner';
+import { MenuNote, SplitButton } from '../../ui/SplitButton';
+import { Tooltip } from '../../ui/Tooltip';
+import { askClaudeToRestart, copyCommand, openInTerminal, terminalPath } from '../backgroundLimitActions';
+import { useSessionChat } from '../chat/SessionContext';
 import { agentMetaParts, finishedStatusText, kindIcon, kindLabel } from './agentsModel';
 import { canStopTask, isTaskLive, stopReasonText } from '@shared/agents/tasks';
 import type { TranscriptTarget } from './AgentTranscriptDrawer';
@@ -25,6 +38,15 @@ export interface AgentRowProps {
   now: number;
   /** The title of the agent that started this task, when that agent is in the list ("from <title>" in the meta). */
   parentTitle?: string;
+  /** A shell's Bash call (its command, description and timeout), when the session's loaded messages have it. */
+  call?: BashCall;
+  /** Reached from a link (uiStore.showAgentsTask): a `primary` ring for AGENTS_FOCUS_RING_MS. */
+  ringed?: boolean;
+  /** The Restart menu, controlled: the List opens it on arrival with `openRestart`. */
+  restartOpen?: boolean;
+  onRestartOpenChange?(open: boolean): void;
+  /** Why the session's account can't send now: "Ask Claude to start it again" is disabled with it. */
+  sendBlock?: string;
   onOpenTranscript(target: TranscriptTarget): void;
   onStop(taskId: string): Promise<void>;
 }
@@ -34,7 +56,9 @@ export function hasTaskOutput(task: BackgroundTask): boolean {
   return task.wireType === 'local_bash' && task.source === 'live';
 }
 
-export function AgentRow({ conversationId, task, now, parentTitle, onOpenTranscript, onStop }: AgentRowProps) {
+export function AgentRow({
+  conversationId, task, now, parentTitle, call, ringed, restartOpen, onRestartOpenChange, sendBlock, onOpenTranscript, onStop,
+}: AgentRowProps) {
   const [confirming, setConfirming] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const Icon = kindIcon(task.kind);
@@ -42,10 +66,12 @@ export function AgentRow({ conversationId, task, now, parentTitle, onOpenTranscr
   const openable = task.kind === 'agent' || task.kind === 'remote';
   const outputable = !openable && hasTaskOutput(task);
   const output = useTaskOutput(conversationId, task, outputable && expanded);
-  const meta = agentMetaParts(task, now, parentTitle).join(' · ');
+  const meta = agentMetaParts(task, now, parentTitle, call).join(' · ');
   const stoppable = canStopTask(task);
   const finished = finishedStatusText(task);
   const reason = task.status === 'stopped' ? stopReasonText(task.stopReason) : undefined;
+  const limit = limitStatus(task, call, now);
+  const restartable = limit?.phase === 'stopped';
 
   const open = () =>
     onOpenTranscript({
@@ -96,7 +122,17 @@ export function AgentRow({ conversationId, task, now, parentTitle, onOpenTranscr
   );
 
   return (
-    <div className="rounded-card border border-border-soft bg-surface light:border-border" data-testid="agent-row" data-kind={task.kind} data-status={task.status}>
+    <div
+      className={cn(
+        'rounded-card border border-border-soft bg-surface transition-shadow duration-300 light:border-border',
+        ringed && 'border-transparent shadow-[0_0_0_2px_color-mix(in_srgb,var(--mux-primary)_70%,transparent)] light:border-transparent',
+      )}
+      data-testid="agent-row"
+      data-kind={task.kind}
+      data-status={task.status}
+      data-task-id={task.id}
+      data-ringed={ringed || undefined}
+    >
       <div className="flex items-start gap-2.5 px-3 py-2.5">
         {openable ? (
           <button type="button" onClick={open} className="group/agent flex min-w-0 flex-1 items-start gap-2.5 rounded-[7px] text-left" data-testid="agent-open">
@@ -117,7 +153,16 @@ export function AgentRow({ conversationId, task, now, parentTitle, onOpenTranscr
           <div className="flex min-w-0 flex-1 items-start gap-2.5">{body}</div>
         )}
         <div className="flex shrink-0 items-center">
-          {stoppable ? (
+          {restartable ? (
+            <RestartButton
+              conversationId={conversationId}
+              task={task}
+              call={call}
+              sendBlock={sendBlock}
+              open={restartOpen}
+              onOpenChange={onRestartOpenChange}
+            />
+          ) : stoppable ? (
             <button
               type="button"
               onClick={() => setConfirming(true)}
@@ -133,6 +178,13 @@ export function AgentRow({ conversationId, task, now, parentTitle, onOpenTranscr
           ) : null}
         </div>
       </div>
+
+      {limit && limit.phase !== 'stopped' && (
+        // Under the meta line, outside the row's toggle (a tooltip trigger can't sit inside a button): aligned with the text column.
+        <div className="-mt-1.5 pr-3 pb-2.5 pl-[46px]">
+          <TimeLimitBar status={limit} />
+        </div>
+      )}
 
       {output && (
         <div className="border-t border-border-soft px-3 py-2.5">
@@ -154,6 +206,133 @@ export function AgentRow({ conversationId, task, now, parentTitle, onOpenTranscr
         </ConfirmDialog>
       )}
     </div>
+  );
+}
+
+/**
+ * The time bar (DESIGN §6.1): a 260 × 4 track filled with the time since the start over the timeout — `primary`, `warning` in the last 5
+ * minutes — then mono "≈ 5 min left" (or "may stop any moment") and an info glyph. Hovering or focusing it says how the estimate is made.
+ */
+function TimeLimitBar({ status }: { status: LimitStatus }) {
+  const warn = status.phase !== 'counting';
+  const tip = limitBarTip(status.estimate!);
+  const left = limitLeftText(status);
+  return (
+    <Tooltip
+      content={
+        <span className="block">
+          {tip.text}
+          <span className="mt-[3px] block font-normal text-text-3">{tip.detail}</span>
+        </span>
+      }
+    >
+      <span
+        tabIndex={0}
+        aria-label={`${left}. ${tip.text}`}
+        className="flex w-fit max-w-full items-center gap-2 rounded-[4px] outline-none focus-visible:outline-2 focus-visible:outline-offset-2"
+        data-testid="agent-time-limit"
+        data-phase={status.phase}
+      >
+        <span aria-hidden className="relative h-1 w-[260px] min-w-[80px] shrink overflow-hidden rounded-full bg-surface-3">
+          <span className={cn('absolute inset-y-0 left-0 rounded-full', warn ? 'bg-warning' : 'bg-primary')} style={{ width: `${(status.fraction * 100).toFixed(1)}%` }} />
+        </span>
+        <span aria-hidden className={cn('font-mono text-[10.5px] font-medium whitespace-nowrap tabular', warn ? 'text-warning-text' : 'text-text-3')}>{left}</span>
+        <Info size={12} strokeWidth={2} aria-hidden className="shrink-0 text-text-4" />
+      </span>
+    </Tooltip>
+  );
+}
+
+/**
+ * Restart ▾ on a shell the CLI stopped at its background time limit (DESIGN §6.1): the main segment runs it in a terminal (copies a
+ * command MuxCode won't type in; asks Claude when the command isn't known here); the menu has both paths, each with what it does, and a
+ * footer note on the limit.
+ */
+function RestartButton({ conversationId, task, call, sendBlock, open, onOpenChange }: {
+  conversationId: string; task: BackgroundTask; call?: BashCall; sendBlock?: string; open?: boolean; onOpenChange?(open: boolean): void;
+}) {
+  const { cwd } = useSessionChat();
+  const home = useAppStore((s) => s.appInfo?.home);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const menuOpen = open ?? ownOpen;
+  const setMenuOpen = (o: boolean) => {
+    setOwnOpen(o);
+    onOpenChange?.(o);
+  };
+  const path = terminalPath(call);
+  const name = limitName(task, call);
+  const ask = () => void askClaudeToRestart(conversationId, task, call, name);
+  /** Whether a new terminal tab took the focus (it waits for ↵ there). */
+  const runInTerminal = (): boolean => {
+    if (path.kind === 'type' && call) return !!openInTerminal({ conversationId, task, call, mode: 'run' });
+    if (path.kind === 'copy') copyCommand(path.command);
+    return false;
+  };
+  // The menu's Run it in a terminal focused the new tab: the menu's close must not hand focus back to the chevron, where the ↵ the tab
+  // asks for would open this menu again (and a second tab). Copy and Ask leave focus on the chevron, as usual.
+  const handedOff = useRef(false);
+  const onMain = () => {
+    if (path.kind !== 'none') runInTerminal();
+    else if (!sendBlock) ask();
+    else setMenuOpen(true);   // nothing to do on its own: show the choices and why they're unavailable
+  };
+  const mono = (text: string) => <span className="font-mono text-[11px] whitespace-nowrap">{text}</span>;
+  const folder = cwd ? tildify(cwd, home) : 'the session’s folder';
+  const head = path.kind === 'none' ? '' : commandHead(path.command);
+  const max = `${BACKGROUND_MAX_TIMEOUT_MS / 3_600_000} hours`;
+  return (
+    <SplitButton
+      icon={RotateCcw}
+      onClick={onMain}
+      menuLabel="More ways to restart"
+      open={menuOpen}
+      onOpenChange={setMenuOpen}
+      onCloseAutoFocus={(e) => {
+        if (!handedOff.current) return;
+        handedOff.current = false;
+        e.preventDefault();
+      }}
+      data-testid="agent-restart"
+      menu={
+        <>
+          {path.kind === 'copy' ? (
+            <DropdownMenuItem icon={Copy} shortcut="↵" description={path.why} onSelect={runInTerminal} data-testid="restart-copy">
+              Copy the command
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem
+              icon={SquareTerminal}
+              shortcut={path.kind === 'type' ? '↵' : undefined}
+              disabled={path.kind === 'none'}
+              description={path.kind === 'type' ? <>Opens a terminal tab in {mono(folder)} with {mono(head)} typed in. Terminals have no time limit.</> : path.why}
+              onSelect={() => {
+                handedOff.current = runInTerminal();
+              }}
+              data-testid="restart-terminal"
+            >
+              Run it in a terminal
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuItem
+            icon={MessageSquareText}
+            disabled={!!sendBlock}
+            description={sendBlock ?? `Sends Claude a message to run it again in the background with a longer timeout. It stops again after ${max} at most.`}
+            onSelect={ask}
+            data-testid="restart-ask"
+          >
+            Ask Claude to start it again
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <MenuNote>
+            {path.kind === 'type' ? 'Restart on its own runs it in a terminal.' : path.kind === 'copy' ? 'Restart on its own copies the command.' : 'Restart on its own asks Claude.'}{' '}
+            Claude Code stops a background command after {BACKGROUND_DEFAULT_TIMEOUT_MS / 60_000} minutes unless Claude sets a timeout, {max} at
+            most.
+          </MenuNote>
+        </>
+      }
+    >
+      Restart
+    </SplitButton>
   );
 }
 

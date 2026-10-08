@@ -3,6 +3,7 @@
 
 import { Bot, Globe, ListTree, Radio, SquareTerminal, Workflow, type LucideIcon } from 'lucide-react';
 import type { BackgroundTask, BgKind, WorkflowAgentView } from '@shared/transcript/background';
+import { commandHead, limitEstimate, type BashCall } from '@shared/agents/backgroundLimit';
 import { elapsedMs, isTaskLive } from '@shared/agents/tasks';
 import { formatDuration, formatTokens, plural } from '../../../lib/format';
 
@@ -51,10 +52,15 @@ export function finishedStatusText(task: BackgroundTask): string {
 /**
  * Mono meta pieces for an agent row: agentType · model · effort · from <parent> · elapsed · tokens · tool uses (only the ones present).
  * The effort shows only when the Agent call asked for one; `parentTitle` is the title of the agent that started this task, given only
- * when that agent is in the list (an id the list cannot find is no parent, TF 5.8).
+ * when that agent is in the list (an id the list cannot find is no parent, TF 5.8). A shell whose Bash call is known (`call`) leads with
+ * its command, and "timeout 2h" when the call set its own (DESIGN §6.1 background time limit).
  */
-export function agentMetaParts(task: BackgroundTask, now: number, parentTitle?: string): string[] {
+export function agentMetaParts(task: BackgroundTask, now: number, parentTitle?: string, call?: BashCall): string[] {
   const parts: string[] = [];
+  const command = task.kind === 'shell' || task.kind === 'monitor' ? commandHead(call?.command) : '';
+  if (command && command !== task.title) parts.push(command);
+  const estimate = limitEstimate(task, call);   // a shell, or a Bash the reducer calls a monitor (its call says it is a Bash)
+  if (estimate?.fromCall) parts.push(`timeout ${formatDuration(estimate.timeoutMs)}`);
   if (task.agentType) parts.push(task.agentType);
   if (task.model) parts.push(task.model);
   if (task.effort) parts.push(`${task.effort} effort`);

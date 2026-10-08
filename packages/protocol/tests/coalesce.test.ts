@@ -81,6 +81,8 @@ describe('filterEvent', () => {
     expect(filterEvent({ type: 'terminal.data', terminalId: 'term-mine', data: 'x' }, sub)).toBeDefined();
     expect(filterEvent({ type: 'terminal.data', terminalId: 'term-theirs', data: 'x' }, sub)).toBeUndefined();
     expect(filterEvent({ type: 'terminal.exit', terminalId: 'term-theirs', exitCode: 0 }, sub)).toBeUndefined();
+    expect(filterEvent({ type: 'terminal.typedIn', terminalId: 'term-mine', typed: true }, sub)).toBeDefined();
+    expect(filterEvent({ type: 'terminal.typedIn', terminalId: 'term-theirs', typed: true }, sub)).toBeUndefined();
     expect(filterEvent({ type: 'git.changed', cwd: '/Users/alex/Projects/harbor' }, sub)).toBeDefined();
     expect(filterEvent({ type: 'git.changed', cwd: '/Users/alex/Projects/tempo' }, sub)).toBeUndefined();
   });

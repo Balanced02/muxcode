@@ -267,7 +267,7 @@ export type ItemsBody = Omit<Extract<HostFrame, { t: 'items' }>, 't' | 'seq'>;
 export const MUX_EVENT_TYPES = [
   'session.items', 'session.state', 'session.background', 'session.agentActivity', 'conversation.updated',
   'usage.changed', 'accounts.changed', 'login.changed',
-  'terminal.data', 'terminal.exit', 'terminal.limit',
+  'terminal.data', 'terminal.exit', 'terminal.limit', 'terminal.typedIn',
   'notice', 'activity.added', 'routines.changed',
   'browser.profiles', 'browser.status', 'browser.view', 'browser.frame', 'browser.cursor', 'browser.favicon', 'browser.activity',
   'git.changed', 'summaries.changed', 'projects.changed', 'remote.state', 'computer.state', 'menu', 'session.open', 'routines.open',
@@ -296,6 +296,7 @@ export function laneForEvent(e: MuxEvent): Lane {
     case 'terminal.data':
     case 'terminal.exit':
     case 'terminal.limit':
+    case 'terminal.typedIn':
       return 'term';
     default:
       return 'live';

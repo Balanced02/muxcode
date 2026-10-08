@@ -81,7 +81,11 @@
 //                             step 3 that run ends; then one dev-server line per step (up to 200). Later prompts start nothing new: /resume/i
 //                             sends SendMessage to the researcher (2.1.292's backfilled type/recipient/recipient_kind/content; the result
 //                             {success, message, resumedAgentId}) and a new run whose tool_use_id is the SendMessage's, ending a step later;
-//                             any other prompt gets "Noted: <prompt>". FAKE_CLAUDE_BG_LIMIT_MS stops the dev server that long after it started
+//                             one with /\bagain\b/i that names `npm run dev` (MuxCode's "Ask Claude to start it again") starts the dev
+//                             server again: a new main-thread Bash, run_in_background, its `timeout` the first "<n> ms" the prompt names
+//                             (else 7200000), a new task, and the reply "Started the dev server again."; any other prompt gets
+//                             "Noted: <prompt>". FAKE_CLAUDE_SHELL_TIMEOUT_MS gives the first dev server's Bash call that `timeout` (none by
+//                             default: the 30-minute default applies). FAKE_CLAUDE_BG_LIMIT_MS stops the dev server that long after it started
 //                             the way 2.1.292's background time limit does: "[killed]" on its output, task_updated killed, a `stopped`
 //                             notification 'Background command "Start the dev server" was stopped after reaching its background time limit',
 //                             the level, then a turn the CLI starts itself (a task-notification user record with <status>killed</status> and
@@ -157,7 +161,8 @@
 //   FAKE_CLAUDE_HANG (comma list of control subtypes never answered, e.g. "get_usage"),
 //   FAKE_CLAUDE_FAIL (comma list of control subtypes answered with a control_response error, as a CLI that lacks them, e.g. "list_models";
 //     "get_task_output" is 2.1.284, which lacks it: the request otherwise answers as 2.1.292 does, see `shells`),
-//   FAKE_CLAUDE_SHELL_STEP_MS, FAKE_CLAUDE_SHELL_FLOOD, FAKE_CLAUDE_BG_LIMIT_MS (the `shells` scenario's clock, cut tail and time limit),
+//   FAKE_CLAUDE_SHELL_STEP_MS, FAKE_CLAUDE_SHELL_FLOOD, FAKE_CLAUDE_BG_LIMIT_MS, FAKE_CLAUDE_SHELL_TIMEOUT_MS (the `shells` scenario's clock,
+//     cut tail, time limit and the dev server's own `timeout`),
 //   FAKE_CLAUDE_EXIT_ON_START (exit code; stderr FAKE_CLAUDE_EXIT_MESSAGE), FAKE_CLAUDE_DEFAULT_MODEL,
 //   FAKE_CLAUDE_STARTUP_FAILURE (a startup_failure_reason, TF 5.15: a stream-json start fails the way 2.1.292's does — stderr, exit 1,
 //     never an initialize answer — and writes the zeroed error_during_execution result naming the reason first ONLY when the child env
@@ -3115,6 +3120,7 @@ class Engine {
     const S = this.S;
     if (!this.shellsState) return this.launchShells(turn, started, promptText);
     if (/resume/i.test(promptText)) return this.resumeResearcher(turn, started, promptText);
+    if (/\bagain\b/i.test(promptText) && promptText.includes(this.shellsState.dev.command)) return this.restartDevServer(turn, started, promptText);
     const reply = `Noted: ${promptText}`;
     const usage = this.usageFor(8, promptText.length);
     await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
@@ -3133,8 +3139,7 @@ class Engine {
     const dev = { id: shellId(), toolUseId: `toolu_${rand(8)}`, description: 'Start the dev server', command: 'npm run dev', out: '' };
     const st = { agent, nested, build, dev, shells: new Map([[build.id, build], [dev.id, dev]]) };
     this.shellsState = st;
-    const bgText = (id) =>
-      `Command running in background with ID: ${id}. Output is being written to: ${this.outputFile(id)}. You will be notified when it completes. To check interim output, use Read on that file path.`;
+    const bgText = (id) => this.bgLaunchText(id);
     // A sub-agent's frames reach the host with its Agent call as parent_tool_use_id, and on 2.1.292 its agent_id, type and description.
     const fwd = (role, content) =>
       this.emit({
@@ -3168,7 +3173,9 @@ class Engine {
 
     // 3. The main thread starts the dev server in the background.
     const usage2 = this.usageFor(20, 0);
-    await this.assistantMessage(turn, [{ type: 'tool_use', id: dev.toolUseId, name: 'Bash', input: { command: dev.command, description: dev.description, run_in_background: true } }], { stopReason: 'tool_use', usage: usage2 });
+    const devTimeout = intEnv('FAKE_CLAUDE_SHELL_TIMEOUT_MS', 0);
+    const devInput = { command: dev.command, description: dev.description, run_in_background: true, ...(devTimeout > 0 ? { timeout: devTimeout } : {}) };
+    await this.assistantMessage(turn, [{ type: 'tool_use', id: dev.toolUseId, name: 'Bash', input: devInput }], { stopReason: 'tool_use', usage: usage2 });
     const devAssistant = S.lastUuid;
     this.startTask({ task_id: dev.id, task_type: 'local_bash', description: dev.description }, { tool_use_id: dev.toolUseId, is_backgrounded: true });
     this.toolResult(dev.toolUseId, bgText(dev.id), { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: dev.id }, devAssistant);
@@ -3182,6 +3189,36 @@ class Engine {
     const limitMs = intEnv('FAKE_CLAUDE_BG_LIMIT_MS', 0);
     if (limitMs > 0) setTimeout(() => this.shellTimeLimit(st, dev), limitMs).unref();
     void this.runShellSteps(st).catch(() => undefined);
+  }
+
+  /** A background Bash's tool result text (2.1.292; TF 5.8): the launch line naming the task and its output file. */
+  bgLaunchText(id) {
+    return `Command running in background with ID: ${id}. Output is being written to: ${this.outputFile(id)}. You will be notified when it completes. To check interim output, use Read on that file path.`;
+  }
+
+  /**
+   * MuxCode's "Ask Claude to start it again" (DESIGN §6.1): the model starts the dev server again in the background, with the timeout the
+   * message asks for — a new Bash call and a new task (nothing in the protocol restarts a task, TF 5.8). The new shell joins the level.
+   */
+  async restartDevServer(turn, started, promptText) {
+    const S = this.S;
+    const st = this.shellsState;
+    const ms = /(\d{4,})\s*ms\b/.exec(promptText);
+    const timeout = ms ? Number(ms[1]) : 7_200_000;
+    const dev = { id: shellId(), toolUseId: `toolu_${rand(8)}`, description: st.dev.description, command: st.dev.command, out: '' };
+    const usage1 = this.usageFor(20, promptText.length);
+    await this.assistantMessage(turn, [{ type: 'tool_use', id: dev.toolUseId, name: 'Bash', input: { command: dev.command, description: dev.description, run_in_background: true, timeout } }],
+      { stopReason: 'tool_use', usage: usage1 });
+    const assistantUuid = S.lastUuid;
+    st.shells.set(dev.id, dev);
+    this.startTask({ task_id: dev.id, task_type: 'local_bash', description: dev.description }, { tool_use_id: dev.toolUseId, is_backgrounded: true });
+    this.toolResult(dev.toolUseId, this.bgLaunchText(dev.id), { stdout: '', stderr: '', interrupted: false, isImage: false, noOutputExpected: false, backgroundTaskId: dev.id }, assistantUuid);
+    await turn.pause();
+    const reply = 'Started the dev server again.';
+    const usage2 = this.usageFor(8, 0);
+    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: usage2 });
+    S.okTurns++;
+    this.emit(this.resultFrame({ text: reply, usage: sumUsage(usage1, usage2), started, numTurns: 2 }));
   }
 
   /** The shells' clock (header: `shells`): runs end, the build wakes the researcher, the dev server's output grows. */

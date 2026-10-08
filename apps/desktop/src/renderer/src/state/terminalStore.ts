@@ -1,5 +1,6 @@
 // Terminals per conversation (right-panel dock + Terminal tab): pty lifecycle over terminal.open/write/resize/close, the
-// terminal.data / terminal.exit / terminal.limit events, tabs + split per conversation, and which mounted view shows them.
+// terminal.data / terminal.exit / terminal.limit / terminal.typedIn events, tabs + split per conversation, and which mounted view shows
+// them.
 //
 // A session outlives the view that shows it: hiding the dock (⌘J) or switching tabs keeps the shell running. Output goes to a
 // TerminalScreen (the xterm instance from components/terminal/xtermScreens.ts, a fake in tests); output that arrives before a
@@ -15,6 +16,16 @@
 // DA, DSR or colour query the snapshot replays) are dropped, never written into the pty (`replaying`). Exited tabs come back as exited,
 // with their last screen and exit line; a TUI's usage-limit banner comes back unless the owner had dismissed it. A tab's pty is named by
 // `lastTerminalId` after it exits, so closing an exited tab drops main's tombstone of it (and it does not come back on the next move).
+//
+// A command typed in for the owner (DESIGN §6.1 background time limit: "Run it in a terminal", "Move it to a terminal"): `open` with
+// `typed` labels the tab with the command, asks main to type it in once the shell's line editor is ready (terminal.open `initialInput`,
+// never a newline: nothing runs until the owner presses ↵), and shows an info line over the pane until that first ↵. The first ↵ counts
+// only once main says the command is on the prompt (terminal.typedIn): a ↵ before that is held until it is, at most TYPING_HOLD_MS, and
+// then goes to the shell as it is (an rc file may be reading a line); a shell that never got ready gets nothing typed, and the line
+// offers the command to copy. The tab's first ↵ may first run a hook (`beforeRun`: stop the background copy so its port is free); the ↵,
+// and whatever is typed after it, wait for the hook — at most FIRST_RUN_HOLD_MS — in order. A ↵ inside a bracketed paste runs nothing,
+// so it is not that ↵. Only that tab, only its first run. A tab another window takes over keeps neither the info line nor the hook (the
+// carry names tabs, not intentions).
 
 import { create } from 'zustand';
 import type { MuxEvent } from '@shared/ipc';
@@ -47,7 +58,36 @@ export interface TerminalSession {
   limit?: LimitBlock;
   /** The owner dismissed the limit banner: it stays dismissed when the tab moves to another window (the carry says so). */
   limitDismissed?: boolean;
+  /** An info line over the pane: a command typed in for the owner to run (TypedCommand.note), until its first ↵ has gone through. */
+  note?: string;
+  /** The first ↵ is being held while the tab's beforeRun runs (the note says what it waits for). */
+  holding?: boolean;
+  /** Main has not typed the command in yet (it waits for the shell's line editor; terminal.typedIn ends it). */
+  typing?: boolean;
+  /** A typed-in command waits for its first ↵ (TypedCommand): the next ↵ or ⌃J typed here runs beforeRun first. */
+  awaitingRun?: boolean;
+  /** The shell never got ready, so nothing was typed in: the info line (TypedCommand.failNote) offers this command to copy. */
+  copy?: string;
   openedAt: number;
+}
+
+/** A command typed into a new shell tab and not run (TerminalOpenRequest.typed). */
+export interface TypedCommand {
+  /** Typed in by main once the shell is ready (terminal.open `initialInput`): it must hold no control character (typeInRefusal). */
+  input: string;
+  /** The tab's info line once main typed it in, until its first ↵: what was typed in, and that ↵ runs it. */
+  note: string;
+  /** The info line until main has typed it in (default `note`). */
+  waitNote?: string;
+  /** The info line when the shell never got ready and nothing was typed in (it offers `input` to copy). */
+  failNote?: string;
+  /**
+   * Runs at the tab's first ↵ (or ⌃J) before that keystroke reaches the shell; what is typed after it waits behind it, in order. Never
+   * longer than FIRST_RUN_HOLD_MS: then the keystroke goes through anyway.
+   */
+  beforeRun?: () => void | Promise<void>;
+  /** The info line while beforeRun runs. */
+  holdNote?: string;
 }
 
 export interface TerminalGroup {
@@ -81,6 +121,10 @@ export interface TerminalOpenRequest {
   rows?: number;
   /** Make the new session the active tab (default true). */
   activate?: boolean;
+  /** The tab's label instead of "zsh 2" (a typed-in command's first line). */
+  label?: string;
+  /** kind 'shell': a command typed in but not run, with an info line until the first ↵ (DESIGN §6.1). */
+  typed?: TypedCommand;
 }
 
 export interface TerminalState {
@@ -109,7 +153,7 @@ export interface TerminalState {
   /** Show a second terminal beside the active one (opening a shell when there is no other tab), or stop splitting. */
   toggleSplit(conversationId: string): Promise<void>;
   dismissLimit(key: string): void;
-  /** terminal.data / terminal.exit / terminal.limit. Other events are ignored. */
+  /** terminal.data / terminal.exit / terminal.limit / terminal.typedIn. Other events are ignored. */
   applyEvent(e: MuxEvent): void;
   /**
    * Takes over the session's terminals that wait for this window (terminal.adopt; §5.10 session windows): parked when the session left
@@ -143,6 +187,13 @@ export const PENDING_OUTPUT_LIMIT = 2 * 1024 * 1024;
 export { IDLE_TERMINAL_CLOSE_MS };
 /** How often the idle sweep runs. */
 export const IDLE_SWEEP_INTERVAL_MS = 60_000;
+/** The longest a tab's first ↵ waits for its beforeRun (a stop that must land before the command runs again). */
+export const FIRST_RUN_HOLD_MS = 8_000;
+/**
+ * The longest a ↵ typed before main typed the command in waits for it (terminal.typedIn): long enough for the command already on its
+ * way, short enough for an rc file that is reading a line. Then it goes to the shell as it is.
+ */
+export const TYPING_HOLD_MS = 1_000;
 const ORPHAN_IDS_LIMIT = 32;
 const ORPHAN_EVENTS_LIMIT = 512;
 const CLOSED_IDS_LIMIT = 256;
@@ -197,6 +248,19 @@ const replayedTo = new Map<string, number>();
 const forceResize = new Set<string>();
 /** Adoptions in flight, by conversation. */
 const adopting = new Map<string, Promise<string[]>>();
+/** Session key -> the command main types in at its first start (TypedCommand.input); dropped once a pty took it. */
+const typedInputs = new Map<string, string>();
+/** Session key -> what its first ↵ runs first (TypedCommand.beforeRun), and the note while it does. */
+const beforeRuns = new Map<string, { run?: TypedCommand['beforeRun']; holdNote?: string }>();
+/** Session key -> its info lines and command until main says whether it typed it in (terminal.typedIn). */
+const typedNotes = new Map<string, { note: string; failNote?: string; input: string }>();
+/**
+ * Session key -> input typed from its held first ↵ on, written once beforeRun has finished (or FIRST_RUN_HOLD_MS passed) — or, for a ↵
+ * typed before main typed the command in, once it has (or TYPING_HOLD_MS passed: `typingHolds`).
+ */
+const heldInput = new Map<string, string[]>();
+/** Session key -> the timer that lets a ↵ held for terminal.typedIn go as it is. */
+const typingHolds = new Map<string, ReturnType<typeof setTimeout>>();
 let detachEvents: (() => void) | null = null;
 
 function touch(key: string, now = Date.now()): void {
@@ -256,6 +320,26 @@ function holdOrphan(terminalId: string, e: MuxEvent): void {
   if (orphans.size > ORPHAN_IDS_LIMIT) orphans.delete(orphans.keys().next().value!);
 }
 
+const PASTE_START = '\x1b[200~';
+const PASTE_END = '\x1b[201~';
+
+/**
+ * Where the first ↵ or ⌃J the shell acts on is in a chunk of input, or -1. Not one inside a bracketed paste (ESC[200~ … ESC[201~, which
+ * xterm sends as one chunk while the shell asked for it): zsh inserts a pasted line break as text, and runs nothing.
+ */
+export function runKeyAt(data: string): number {
+  for (let i = 0; i < data.length; i++) {
+    const c = data[i];
+    if (c === '\r' || c === '\n') return i;
+    if (c === '\x1b' && data.startsWith(PASTE_START, i)) {
+      const end = data.indexOf(PASTE_END, i + PASTE_START.length);
+      if (end < 0) return -1;
+      i = end + PASTE_END.length - 1;
+    }
+  }
+  return -1;
+}
+
 function ensureEvents(): void {
   if (detachEvents) return;
   const off = onMuxEvent((e) => useTerminalStore.getState().applyEvent(e));
@@ -310,6 +394,12 @@ function dropLocal(key: string): void {
   snapshots.delete(key);
   replaying.delete(key);
   forceResize.delete(key);
+  typedInputs.delete(key);
+  beforeRuns.delete(key);
+  typedNotes.delete(key);
+  heldInput.delete(key);
+  clearTimeout(typingHolds.get(key));
+  typingHolds.delete(key);
   try {
     screen?.dispose();
   } catch (err) {
@@ -449,7 +539,11 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     const size = terminalSize(key);
     patchSession(key, { status: 'opening', terminalId: undefined, exitCode: undefined, error: undefined, limit: undefined });
     try {
-      const { terminalId, moved } = await api.terminal.open(s.conversationId, { cols: size.cols, rows: size.rows, kind: s.kind });
+      const initialInput = typedInputs.get(key);
+      const { terminalId, moved } = await api.terminal.open(s.conversationId, {
+        cols: size.cols, rows: size.rows, kind: s.kind, ...(initialInput ? { initialInput } : {}),
+      });
+      typedInputs.delete(key);   // typed in once: a Reopen starts a plain shell
       if (moved) {
         // The session left this window while the pty (or the TUI) started: main parked it for the window that holds the session now,
         // which takes it over. This tab goes, and nothing is closed (§5.10 session windows).
@@ -474,6 +568,60 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     }
   };
 
+  /** The typed-in command's first ↵ (`data` starts with it): run beforeRun, holding the keystroke and what follows until it settles. */
+  const firstRun = (key: string, data: string) => {
+    const s = get().sessions[key];
+    if (!s?.terminalId) return;
+    const hook = beforeRuns.get(key);
+    beforeRuns.delete(key);
+    if (!hook?.run) {
+      patchSession(key, { awaitingRun: false, note: undefined });
+      api.terminal.write(s.terminalId, data).catch(() => undefined);
+      return;
+    }
+    heldInput.set(key, [data]);
+    patchSession(key, { awaitingRun: false, holding: true, ...(hook.holdNote ? { note: hook.holdNote } : {}) });
+    let ran: Promise<void>;
+    try {
+      ran = Promise.resolve(hook.run());   // at once: the ↵ is the moment it is for
+    } catch (err) {
+      ran = Promise.reject(err);
+    }
+    const bounded = new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, FIRST_RUN_HOLD_MS);
+      void ran
+        .catch((err: unknown) => console.warn('[terminal] before the first run', errorMessage(err)))
+        .finally(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+    });
+    void bounded.then(() => {
+      const queued = heldInput.get(key);
+      heldInput.delete(key);
+      const cur = get().sessions[key];
+      if (!cur) return;
+      patchSession(key, { holding: undefined, note: undefined });
+      if (queued?.length && cur.status === 'running' && cur.terminalId) api.terminal.write(cur.terminalId, queued.join('')).catch(() => undefined);
+    });
+  };
+
+  /**
+   * Lets go of a ↵ (and what followed it) held for terminal.typedIn: as the first run once the command is on the prompt (`asRun`), else
+   * as it is — the shell never got ready, or TYPING_HOLD_MS passed (an rc file may be reading that line).
+   */
+  const releaseTypingHold = (key: string, asRun: boolean) => {
+    if (!typingHolds.has(key)) return;
+    clearTimeout(typingHolds.get(key));
+    typingHolds.delete(key);
+    const queued = heldInput.get(key);
+    heldInput.delete(key);
+    const cur = get().sessions[key];
+    if (!queued?.length || !cur || cur.status !== 'running' || !cur.terminalId) return;
+    if (asRun) firstRun(key, queued.join(''));
+    else api.terminal.write(cur.terminalId, queued.join('')).catch(() => undefined);
+  };
+
   return {
     sessions: {},
     groups: {},
@@ -492,10 +640,16 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
       }
       const key = `term-${++keySeq}`;
       const sameKind = (group?.tabs ?? []).filter((k) => get().sessions[k]?.kind === kind).length;
+      const typed = kind === 'shell' ? o.typed : undefined;
       const session: TerminalSession = {
-        key, conversationId, kind, label: sameKind ? `${terminalKindLabel(kind)} ${sameKind + 1}` : terminalKindLabel(kind),
-        status: 'opening', openedAt: Date.now(),
+        key, conversationId, kind, label: o.label || (sameKind ? `${terminalKindLabel(kind)} ${sameKind + 1}` : terminalKindLabel(kind)),
+        status: 'opening', openedAt: Date.now(), ...(typed ? { note: typed.waitNote ?? typed.note, typing: true } : {}),
       };
+      if (typed) {
+        typedInputs.set(key, typed.input);
+        beforeRuns.set(key, { run: typed.beforeRun, holdNote: typed.holdNote });
+        typedNotes.set(key, { note: typed.note, ...(typed.failNote ? { failNote: typed.failNote } : {}), input: typed.input });
+      }
       sizes.set(key, { cols: clampDim(o.cols ?? DEFAULT_TERMINAL_SIZE.cols), rows: clampDim(o.rows ?? DEFAULT_TERMINAL_SIZE.rows) });
       const g = group ?? { conversationId, tabs: [] };
       set({ sessions: { ...get().sessions, [key]: session } });
@@ -541,7 +695,25 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
       if (!s || s.status !== 'running' || !s.terminalId || !data) return;
       if (replaying.has(key)) return;   // the screen answering a query in an adopted snapshot: the program asked that long ago
       touch(key);
-      api.terminal.write(s.terminalId, data).catch(() => undefined);
+      const held = heldInput.get(key);
+      if (held) {
+        held.push(data);   // the first ↵ waits for its beforeRun (or for the command to be typed in): what follows it waits behind it, in order
+        return;
+      }
+      const at = s.awaitingRun || s.typing ? runKeyAt(data) : -1;
+      if (at < 0) {
+        api.terminal.write(s.terminalId, data).catch(() => undefined);
+        return;
+      }
+      // The typed-in command's first run: ↵ (or ⌃J). What came before it in this chunk goes now; the keystroke waits — for main to type
+      // the command in, when it has not yet (it would land on an empty prompt and the command after it), then for beforeRun.
+      if (at > 0) api.terminal.write(s.terminalId, data.slice(0, at)).catch(() => undefined);
+      if (s.typing) {
+        heldInput.set(key, [data.slice(at)]);
+        typingHolds.set(key, setTimeout(() => releaseTypingHold(key, false), TYPING_HOLD_MS));
+        return;
+      }
+      firstRun(key, data.slice(at));
     },
 
     resize(key, cols, rows) {
@@ -587,7 +759,7 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     },
 
     applyEvent(e) {
-      if (e.type !== 'terminal.data' && e.type !== 'terminal.exit' && e.type !== 'terminal.limit') return;
+      if (e.type !== 'terminal.data' && e.type !== 'terminal.exit' && e.type !== 'terminal.limit' && e.type !== 'terminal.typedIn') return;
       const key = byTerminalId.get(e.terminalId);
       if (!key || !get().sessions[key]) {
         holdOrphan(e.terminalId, e);
@@ -603,12 +775,33 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
           byTerminalId.delete(e.terminalId);
           rememberClosed(e.terminalId);
           replayedTo.delete(e.terminalId);
-          patchSession(key, { status: 'exited', exitCode: e.exitCode, terminalId: undefined });
+          beforeRuns.delete(key);   // a typed-in command that never ran: its shell is gone, and a Reopen starts a plain one
+          typedNotes.delete(key);
+          clearTimeout(typingHolds.get(key));
+          typingHolds.delete(key);
+          patchSession(key, {
+            status: 'exited', exitCode: e.exitCode, terminalId: undefined, note: undefined, awaitingRun: undefined, typing: undefined, copy: undefined,
+          });
           output(key, exitLine(e.exitCode));
           return;
         case 'terminal.limit':
           patchSession(key, { limit: e.block, limitDismissed: undefined });
           return;
+        case 'terminal.typedIn': {
+          // Main typed the command in (after the output that showed the prompt), or gave up: the first ↵ counts from now on, or never.
+          const notes = typedNotes.get(key);
+          typedNotes.delete(key);
+          if (!notes || !get().sessions[key]?.typing) return;
+          if (e.typed) {
+            patchSession(key, { typing: undefined, awaitingRun: true, note: notes.note });
+            releaseTypingHold(key, true);
+          } else {
+            beforeRuns.delete(key);
+            patchSession(key, { typing: undefined, note: notes.failNote, copy: notes.failNote ? notes.input : undefined });
+            releaseTypingHold(key, false);
+          }
+          return;
+        }
       }
     },
 
@@ -730,6 +923,12 @@ export function resetTerminalStoreForTests(): void {
   replayedTo.clear();
   forceResize.clear();
   adopting.clear();
+  typedInputs.clear();
+  beforeRuns.clear();
+  typedNotes.clear();
+  heldInput.clear();
+  for (const timer of typingHolds.values()) clearTimeout(timer);
+  typingHolds.clear();
   detachEvents?.();
   detachEvents = null;
   useTerminalStore.setState({ sessions: {}, groups: {}, hosts: {} });

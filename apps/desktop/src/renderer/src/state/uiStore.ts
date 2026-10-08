@@ -16,6 +16,7 @@ import {
 } from '../lib/router';
 import { api, errorMessage } from '../lib/api';
 import { isSessionWindow, sessionWindowId } from '../lib/windowMode';
+import { useAgentsViewStore } from './agentsViewStore';
 import { useAppStore } from './appStore';
 import { hostsHere, liveConversationId } from './windowsStore';
 
@@ -138,6 +139,13 @@ export interface SwitcherOverlay { conversationId?: string }
 /** `reloginAccountId`: reconnect that account. `namingAccountId`: open straight at Name this account for a connected, unnamed account. */
 export interface SignInOverlay { reloginAccountId?: string; namingAccountId?: string }
 export interface NewSessionOverlay { projectId?: string }
+/**
+ * showAgentsTask(): the Agents tab's List of `conversationId` brings one task's row into view, once per `seq` — Finished opened for an
+ * ended task, the row scrolled to and ringed for AGENTS_FOCUS_RING_MS — and with `openRestart`, opens its Restart menu (DESIGN §6.1).
+ */
+export interface AgentsFocusRequest { conversationId: string; taskId: string; openRestart: boolean; seq: number }
+/** How long a row reached by showAgentsTask keeps its ring. */
+export const AGENTS_FOCUS_RING_MS = 1_600;
 
 export interface UiState {
   route: Route;
@@ -184,6 +192,8 @@ export interface UiState {
   /** requestBypassConfirm(): the composer's ModeChip of `conversationId` runs its "Switch to Bypass?" confirm, so the palette's
    *  bypass commands go through the same first-switch confirmation as ⇧Tab. */
   bypassConfirmRequest: { conversationId: string; seq: number } | null;
+  /** showAgentsTask(): the row the Agents List of that session brings into view next (AgentsFocusRequest). */
+  agentsFocusRequest: AgentsFocusRequest | null;
   /**
    * A session row (or the title-bar pop-out button) is being dragged out of this window, from just after dragstart to dragend: the
    * drop zone over the content area, the sidebar's hint and its frozen order show while it is set (lib/tearOff.ts).
@@ -236,6 +246,11 @@ export interface UiState {
   requestRename(conversationId: string): void;
   /** Ask the composer's ModeChip of `conversationId` to run its Bypass confirmation (palette bypass → the same confirm as ⇧Tab). */
   requestBypassConfirm(conversationId: string): void;
+  /**
+   * Opens the session's Agents tab on List (a link always forces List: Graph and Office draw no shells) and brings one task's row into
+   * view, opening its Restart menu with `openRestart` (the Bash card's link, the time-limit notice's Show in Agents; DESIGN §6.1).
+   */
+  showAgentsTask(conversationId: string, taskId: string, o?: { openRestart?: boolean }): void;
   setSessionDrag(drag: SessionDrag | null): void;
   setSessionDragGhost(conversationId: string | null): void;
 }
@@ -279,6 +294,7 @@ export const useUiStore = create<UiState>()((set, get) => {
     composerFocusRequest: null,
     renameRequest: null,
     bypassConfirmRequest: null,
+    agentsFocusRequest: null,
     sessionDrag: null,
     sessionDragGhost: null,
 
@@ -455,6 +471,11 @@ export const useUiStore = create<UiState>()((set, get) => {
     },
     requestBypassConfirm(conversationId) {
       set({ bypassConfirmRequest: { conversationId, seq: (get().bypassConfirmRequest?.seq ?? 0) + 1 } });
+    },
+    showAgentsTask(conversationId, taskId, o = {}) {
+      useAgentsViewStore.getState().setView(conversationId, 'list');
+      set({ agentsFocusRequest: { conversationId, taskId, openRestart: o.openRestart === true, seq: (get().agentsFocusRequest?.seq ?? 0) + 1 } });
+      get().navigate({ name: 'session', conversationId, tab: 'agents' });
     },
     setSessionDrag(sessionDrag) {
       if (sessionDrag?.conversationId !== get().sessionDrag?.conversationId) set({ sessionDrag });

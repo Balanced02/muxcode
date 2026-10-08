@@ -21,6 +21,7 @@ import { TerminalView } from '../terminal/TerminalView';
 import { Button } from '../ui/Button';
 import { EmptyState, Skeleton } from '../ui/Surfaces';
 import { AvailabilityBanner, composerDisabledReason, sessionAvailability, useBannerDismissal } from './AvailabilityBanner';
+import { BackgroundLimitNotice } from './BackgroundLimitNotice';
 import { ChatSurface } from './ChatSurface';
 import { SessionChatProvider, useNow, userInitialOf, type SessionChatContext } from './chat/SessionContext';
 import { Transcript } from './chat/Transcript';
@@ -194,8 +195,14 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
                   loadingEarlier={entry?.loadingEarlier}
                 />
               )}
+              {/* The background time-limit notice sits just above the composer card; above a waiting permission card instead, so the
+                  card that needs a decision stays next to the input (DESIGN §6.1). */}
+              {pending.length > 0 && (
+                <BackgroundLimitNotice conversationId={conversationId} sendBlock={disabledReason} className="mx-auto max-w-[832px] shrink-0 px-4 py-2" />
+              )}
               {pending.length > 0 && <PermissionPrompt conversationId={conversationId} requests={pending} />}
               <Composer
+                notice={pending.length === 0 ? <BackgroundLimitNotice conversationId={conversationId} sendBlock={disabledReason} className="mb-2" /> : undefined}
                 conversationId={conversationId}
                 cwd={conversation?.cwd}
                 account={account}
@@ -212,7 +219,9 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           {tab === 'files' && <FilesTab cwd={conversation?.cwd} />}
           {tab === 'git' && <GitTab cwd={conversation?.cwd} sessionTitle={conversation?.title} />}
           {tab === 'tasks' && <TasksTab tasks={tasks} loading={loadingItems} />}
-          {tab === 'agents' && <AgentsTab conversationId={conversationId} account={account} chosenModel={conversation?.model} runningModel={live?.model} />}
+          {tab === 'agents' && (
+            <AgentsTab conversationId={conversationId} account={account} chosenModel={conversation?.model} runningModel={live?.model} sendBlock={disabledReason} />
+          )}
           {tab === 'terminal' && <TerminalView conversationId={conversationId} kind="shell" variant="tab" />}
           {tab === 'browser' && <BrowserView conversationId={conversationId} variant="tab" />}
         </div>

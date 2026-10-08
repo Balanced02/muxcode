@@ -1,8 +1,9 @@
 // Mock: background work (sub-agents, workflows, background tasks) for the Agents tab / header pill / mission indicators.
 // Placeholder data only (no real labels/paths/UUIDs). One target session (the main conversation) carries running sub-agents (one in
 // a worktree, one from the terminal that has gone quiet, a researcher on the web, one asked to run at high effort), finished, stopped,
-// ended and failed ones (the failed one started by another agent), a dev server one agent started, a monitor and a preview server stopped
-// at its background time limit (List only; the shells are `local_bash` with `b…` ids, so their rows open an Output block), a running
+// ended and failed ones (the failed one started by another agent), a dev server about 4 minutes from its estimated background time limit,
+// a monitor and a preview server stopped at that limit (List only; the shells are `local_bash` with `b…` ids, so their rows open an Output
+// block, and their Bash calls are in the main transcript, mockChat.ts: the time bar, Restart and the notice above the composer), a running
 // workflow with three phases and eleven slots (a retry, a failure, one known only from the CLI's prose), and a finished terminal
 // workflow for the scope picker; a timer advances progress and emits `session.background`, `stopBackgroundTask` settles a task, and
 // `taskOutput` reads a growing placeholder tail. `watchAgents` plays live per-agent activity for those same agents (agentActivityMock.ts).
@@ -130,9 +131,10 @@ export function createBackgroundMock(ctx: MockContext): BackgroundMock {
       spawnDepth: 2, parentTaskId: 'agent-migration-tests', startedAt: now0 - 5 * MIN, endedAt: now0 - 4 * MIN, error: 'Lint failed: 3 errors', usage: { tokens: 1_100, toolUses: 3 },
     },
     // Background tasks the Graph and Office do not draw (the List does). Background Bash: `local_bash`, `b` + 8 base36 (TF 5.8).
+    // Started 26 minutes ago with no timeout of its own: Claude Code's 30-minute default leaves about 4 (the bar in `warning`, the notice).
     {
       id: DEV_SERVER_ID, kind: 'shell', wireType: 'local_bash', status: 'running', background: true, source: 'live',
-      title: 'npm run dev', toolUseId: 'toolu_shell_1', parentTaskId: 'agent-migration-tests', startedAt: now0 - 20 * MIN,
+      title: 'Start the dev server', toolUseId: 'toolu_shell_1', startedAt: now0 - 26 * MIN,
       lastActivity: 'Local: http://localhost:5173',
     },
     {

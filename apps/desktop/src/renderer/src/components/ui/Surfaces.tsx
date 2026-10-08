@@ -159,6 +159,22 @@ export interface BannerProps {
   actions?: ReactNode;
   onDismiss?: () => void;
   className?: string;
+  /**
+   * `regular` (default): the availability banner's card. `compact` (DESIGN §6.1 background time-limit notice): one 40 px line — a 24 px
+   * tile, the title 12.5/600 with `children` as an inline detail in 12 text-3 — that wraps to two lines, the actions underneath, below
+   * about 720 px of column (`wrapBelow`); the detail truncates and then drops first, and the title truncates only once it has none left.
+   * A compact banner is a polite `status`, whatever its tone.
+   */
+  size?: 'regular' | 'compact';
+  /** compact: a control right after the detail that must never be cut off with it (the notice's ⓘ). */
+  detailAside?: ReactNode;
+  /**
+   * compact: the column width below which the actions wrap under the text — about 720 px (`default`, two actions), or 900 px (`wide`:
+   * three, as the stopped notice has, which leave a one-line 800 px column no room for its title and command).
+   */
+  wrapBelow?: 'default' | 'wide';
+  'data-testid'?: string;
+  'data-state'?: string;
 }
 
 const bannerTone: Record<BannerTone, { box: string; tile: string; icon: ComponentType<LucideProps> }> = {
@@ -169,9 +185,45 @@ const bannerTone: Record<BannerTone, { box: string; tile: string; icon: Componen
 };
 
 /** Availability banner (B smqda, A J0H63): tinted card, 26 px icon tile, title 13/600 + detail 12, actions, dismiss ×. */
-export function Banner({ tone = 'warning', icon, title, children, actions, onDismiss, className }: BannerProps) {
+export function Banner({
+  tone = 'warning', icon, title, children, actions, onDismiss, className, size = 'regular', detailAside, wrapBelow = 'default', ...data
+}: BannerProps) {
   const t = bannerTone[tone];
   const Icon = icon ?? t.icon;
+  if (size === 'compact') {
+    return (
+      <div role="status" className={cn('@container/banner w-full', className)} data-tone={tone} {...data}>
+        <div className={cn('flex min-h-10 flex-wrap items-center gap-x-2.5 gap-y-1 rounded-card border py-[5px] pr-1.5 pl-2', t.box)}>
+          <span aria-hidden className={cn('flex size-6 shrink-0 items-center justify-center rounded-[6px]', t.tile)}>
+            <Icon size={14} strokeWidth={2} />
+          </span>
+          <div className="flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap">
+            <span className="min-w-0 shrink truncate text-[12.5px] font-semibold text-text" data-banner-title>{title}</span>
+            {children && (
+              // A zero basis capped at its content (flex 1 1 0%, max-width max-content): the detail takes only what the title leaves, so
+              // it truncates first and the title only once the detail is down to nothing; the ⓘ stays right after it.
+              <span className="min-w-0 max-w-max flex-1 truncate text-[12px] text-text-3 @max-[600px]/banner:hidden" data-banner-detail>
+                {children}
+              </span>
+            )}
+            {detailAside}
+          </div>
+          {(actions || onDismiss) && (
+            <div
+              className={cn(
+                'ml-auto flex shrink-0 items-center gap-1',
+                wrapBelow === 'wide' ? '@max-[900px]/banner:w-full @max-[900px]/banner:justify-end' : '@max-[720px]/banner:w-full @max-[720px]/banner:justify-end',
+              )}
+              data-banner-actions
+            >
+              {actions}
+              {onDismiss && <IconButton icon={X} label="Dismiss" size="sm" onClick={onDismiss} />}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
     <div role={tone === 'error' || tone === 'warning' ? 'alert' : 'status'} className={cn('flex flex-wrap items-center gap-3 rounded-card border px-3.5 py-3', t.box, className)}>
       <span aria-hidden className={cn('flex size-[26px] shrink-0 items-center justify-center self-start rounded-[7px]', t.tile)}>

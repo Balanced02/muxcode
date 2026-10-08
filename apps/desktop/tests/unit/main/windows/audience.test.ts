@@ -20,6 +20,7 @@ const SAMPLES: { [K in MuxEvent['type']]: EventOf<K> } = {
   'terminal.data': { type: 'terminal.data', terminalId: 'term-7', data: 'x', offset: 1 },
   'terminal.exit': { type: 'terminal.exit', terminalId: 'term-7', exitCode: 0 },
   'terminal.limit': { type: 'terminal.limit', terminalId: 'term-7', conversationId: 'conv-out', block: any },
+  'terminal.typedIn': { type: 'terminal.typedIn', terminalId: 'term-7', typed: true },
   notice: { type: 'notice', level: 'info', message: 'x' },
   'activity.added': { type: 'activity.added', entry: any },
   'routines.changed': { type: 'routines.changed', routines: [] },
@@ -63,7 +64,7 @@ describe('event audience', () => {
   });
 
   it("sends a terminal's bytes, exit and limit to the window that holds it, nowhere while parked, and everywhere for an unknown id", () => {
-    for (const type of ['terminal.data', 'terminal.exit', 'terminal.limit'] as const) {
+    for (const type of ['terminal.data', 'terminal.exit', 'terminal.limit', 'terminal.typedIn'] as const) {
       const e = SAMPLES[type];
       expect(set(eventAudience(e, ctx())), type).toEqual(['7']);
       expect(set(eventAudience({ ...e, terminalId: 'term-main' }, ctx())), type).toEqual(['1']);
@@ -109,7 +110,7 @@ describe('event audience', () => {
     expect(set(eventAudience(SAMPLES.menu, ctx({ focused: null })))).toEqual(['1']);
     expect(set(eventAudience(SAMPLES['window.navigate'], ctx()))).toEqual([]);   // only ever sent to one window, by name
     expect(set(eventAudience(SAMPLES['window.quitRefused'], ctx()))).toEqual([]);   // the same: the manager sends it to main
-    const targeted = new Set(['terminal.data', 'terminal.exit', 'terminal.limit', 'session.items', 'session.background', 'browser.frame',
+    const targeted = new Set(['terminal.data', 'terminal.exit', 'terminal.limit', 'terminal.typedIn', 'session.items', 'session.background', 'browser.frame',
       'session.agentActivity', 'notice', 'session.open', 'routines.open', 'menu', 'window.navigate', 'window.quitRefused']);
     for (const e of Object.values(SAMPLES)) {
       if (!targeted.has(e.type)) expect(eventAudience(e, ctx()), e.type).toBe('all');

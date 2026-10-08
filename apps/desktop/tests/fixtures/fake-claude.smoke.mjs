@@ -964,12 +964,13 @@ await test('print mode, interactive (terminal) mode, .fake-scenario beats FAKE_C
   assert.equal(fs.readdirSync(path.join(personal.dir, 'sessions')).length, 0);
 });
 
-await test('shells: 2.1.292 run ids, the completion order, parents, effort, get_task_output, resume and the time limit (TF 5.8)', async () => {
+await test('shells: 2.1.292 run ids, the completion order, parents, effort, get_task_output, resume, the time limit and a restart (TF 5.8)', async () => {
   const home = tempHome();
   const personal = writeDefaultProfile(home);
   setScenario(personal.dir, 'shells');
   const cwd = project(home);
-  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_SHELL_STEP_MS: '60', FAKE_CLAUDE_BG_LIMIT_MS: '700', FAKE_CLAUDE_SHELL_FLOOD: '20038' } }), cwd });
+  const extra = { FAKE_CLAUDE_SHELL_STEP_MS: '60', FAKE_CLAUDE_BG_LIMIT_MS: '700', FAKE_CLAUDE_SHELL_FLOOD: '20038', FAKE_CLAUDE_SHELL_TIMEOUT_MS: '360000' };
+  const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra }), cwd });
   assert.equal((await p.request('initialize')).subtype, 'success');
   // A turn's own result, not idle: with session-state events on, idle waits for the shells and agents (TF 5.8).
   const turn = async (text) => {
@@ -1004,6 +1005,11 @@ await test('shells: 2.1.292 run ids, the completion order, parents, effort, get_
   const subagents = path.join(personal.dir, 'projects', projectSlug(cwd), agent.session_id, 'subagents');
   assert.equal(JSON.parse(fs.readFileSync(path.join(subagents, `agent-${agent.task_id}.meta.json`), 'utf8')).effort, 'high');
   assert.equal(JSON.parse(fs.readFileSync(path.join(subagents, `agent-${nested.task_id}.meta.json`), 'utf8')).parentAgentId, agent.task_id);
+  // The dev server's own `timeout` (FAKE_CLAUDE_SHELL_TIMEOUT_MS), and the launch line its result carries with the task's id.
+  const devCall = frames.find((f) => f.type === 'assistant' && f.message.content[0]?.id === dev.tool_use_id).message.content[0];
+  assert.deepEqual(devCall.input, { command: 'npm run dev', description: 'Start the dev server', run_in_background: true, timeout: 360000 });
+  const devResult = frames.find((f) => f.type === 'user' && f.tool_use_result?.backgroundTaskId === dev.task_id);
+  assert.match(devResult.message.content[0].content, /^Command running in background with ID: b[0-9a-z]{8}\. Output is being written to: /);
   const forwarded = frames.find((f) => f.type === 'assistant' && f.parent_tool_use_id === agent.tool_use_id);
   assert.equal(forwarded.agent_id, agent.task_id);
   assert.equal(forwarded.task_description, 'Survey the berths');
@@ -1051,6 +1057,22 @@ await test('shells: 2.1.292 run ids, the completion order, parents, effort, get_
   const rec = recs.find((r) => r.origin?.kind === 'task-notification');
   assert.match(rec.message.content, /<status>killed<\/status>/);
   assert.match(rec.message.content, /was stopped after reaching its background time limit<\/summary>/);
+
+  // MuxCode's "Ask Claude to start it again": a new Bash call with the timeout the message names, a new task, and the level holds it.
+  const from = p.frames.length;
+  const again = await turn('Start the dev server again: run `npm run dev` in the background with a 2-hour timeout (7200000 ms), the most Claude Code allows.');
+  const restart = again.find((f) => f.type === 'assistant' && f.message.content[0]?.name === 'Bash').message.content[0];
+  assert.deepEqual(restart.input, { command: 'npm run dev', description: 'Start the dev server', run_in_background: true, timeout: 7200000 });
+  const restarted = sys('task_started', from).find((f) => f.tool_use_id === restart.id);
+  assert.equal(restarted.task_type, 'local_bash');
+  assert.notEqual(restarted.task_id, dev.task_id);
+  assert.equal(again.find((f) => f.type === 'user' && f.tool_use_result?.backgroundTaskId).tool_use_result.backgroundTaskId, restarted.task_id);
+  assert.ok(sys('background_tasks_changed', from).at(-1).tasks.some((t) => t.task_id === restarted.task_id));
+  assert.equal(again.find((f) => f.type === 'result').result, 'Started the dev server again.');
+  // A live shell holds a closed stdin (below): stop it first, as the Agents view's Stop would.
+  await p.request('stop_task', { task_id: restarted.task_id });
+  await p.frame((f) => f.subtype === 'task_notification' && f.task_id === restarted.task_id && f.status === 'stopped', 'the restarted dev server stopped', from);
+  await p.until(() => sys('background_tasks_changed').at(-1)?.tasks.length === 0, 'nothing left running', 5000);
   await p.closeAndWait();
 
   // 2.1.284 has no get_task_output: FAKE_CLAUDE_FAIL reproduces its refusal.
