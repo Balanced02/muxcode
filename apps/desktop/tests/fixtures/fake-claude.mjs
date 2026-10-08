@@ -137,6 +137,8 @@
 //   the ultracode flag, so applied.ultracode follows the new model's availability with nothing else sent (TF 5.10's set_model rows).
 //   .fake-subscription  subscription type string
 //   .fake-logged-out    marker: treat the profile as signed out
+//   .fake-auth-failure  revoked | expired | failed (beats FAKE_CLAUDE_AUTH_FAILURE; default revoked): which of 2.1.292's texts a signed-in
+//                       profile's `auth_failed` turn carries (authFailedText), always with error authentication_failed
 //   .fake-permission-flags  comma list (beats FAKE_CLAUDE_PERMISSION_FLAGS; re-read per ask) of the TF 5.5 flags the `permission`
 //                       scenario's Write ask, the `plan` scenario's ExitPlanMode ask and every SDK server tool ask (sdkToolCall) carry, as
 //                       2.1.292 emits them: `suppress` suppress_always_allow_rule; `default_to_no` default_to_no WITH suppress and
@@ -286,6 +288,19 @@ function parseIsoMs(s) {
   const frac = m[2] ? `.${m[2].slice(0, 3).padEnd(3, '0')}` : '';
   const t = Date.parse(`${m[1]}${frac}${m[3] ?? 'Z'}`);
   return Number.isFinite(t) ? t : null;
+}
+
+/**
+ * A signed-in profile's `auth_failed` text, in a session that is not interactive (TF 1.6), as <configDir>/.fake-auth-failure, else
+ * FAKE_CLAUDE_AUTH_FAILURE, picks: `revoked` (the default) a revoked token (the terminal says "OAuth token revoked · Please run /login"),
+ * `expired` a session the CLI could not refresh (the terminal: "Login expired · Please run /login"), `failed` any other 401, here the
+ * API's "Invalid bearer token" (the terminal: "Please run /login · API Error: 401 Invalid bearer token").
+ */
+function authFailedText() {
+  const kind = (readText(path.join(CONFIG_DIR, '.fake-auth-failure')) ?? env.FAKE_CLAUDE_AUTH_FAILURE ?? '').trim();
+  if (kind === 'expired') return 'Failed to authenticate: OAuth session expired and could not be refreshed';
+  if (kind === 'failed') return 'Failed to authenticate. API Error: 401 Invalid bearer token';
+  return 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.';
 }
 
 function readText(p) {
@@ -2234,12 +2249,13 @@ class Engine {
 
   async authFailedTurn(turn, started, acct) {
     const S = this.S;
-    // A signed-in profile's revoked token: 2.1.292's text in a session that is not interactive (TF 1.6; the terminal says "OAuth token
-    // revoked · Please run /login"). MuxCode goes by `error: 'authentication_failed'`, never by the text.
-    const text = acct.oa
-      ? 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.'
-      : 'Not logged in · Please run /login';
-    const requestId = `req_${rand(12)}`;
+    // MuxCode goes by `error: 'authentication_failed'`; the text only tells it why (TF 1.6). A profile with no credential at all (no
+    // oauthAccount, or the .fake-logged-out marker, and no key or token in the env) is told so without an API call: no request id and a
+    // null api_error_status. An API key's 401 (the API's "invalid x-api-key") has 2.1.292's own text; an OAuth login's or a token's,
+    // authFailedText's.
+    const sent = acct.loggedIn;
+    const text = !sent ? 'Not logged in · Please run /login' : acct.apiKeySource ? 'Invalid API key · Fix external API key' : authFailedText();
+    const requestId = sent ? `req_${rand(12)}` : undefined;
     const message = {
       id: uuid(),
       type: 'message',
@@ -2250,11 +2266,13 @@ class Engine {
       stop_sequence: '',
       usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
     };
-    const rec = S.append('assistant', { message, error: 'authentication_failed', isApiErrorMessage: true, apiErrorStatus: 401, requestId });
-    this.emit({ type: 'assistant', message, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, error: 'authentication_failed', request_id: requestId });
+    const rec = S.append('assistant', { message, error: 'authentication_failed', isApiErrorMessage: true, ...(sent ? { apiErrorStatus: 401, requestId } : {}) });
+    this.emit({
+      type: 'assistant', message, parent_tool_use_id: null, session_id: S.sid, uuid: rec.uuid, error: 'authentication_failed', ...(sent ? { request_id: requestId } : {}),
+    });
     await turn.pause();
     this.emit(
-      this.resultFrame({ isError: true, text, started, stopReason: 'stop_sequence', extra: { api_error_status: 401, terminal_reason: 'api_error' } }),
+      this.resultFrame({ isError: true, text, started, stopReason: 'stop_sequence', extra: { api_error_status: sent ? 401 : null, terminal_reason: 'api_error' } }),
     );
   }
 

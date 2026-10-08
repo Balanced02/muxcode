@@ -980,7 +980,8 @@ the session, its branch, account and mode, the last thing Claude said, the actio
 way into the session (or "5 agents · Watch" when it has agents at work) and "Next", which skips without deciding. The kinds are the
 desktop's: a permission (a dangerous call is held, and may ask for Face ID, §3.4; "Or deny with a note…" under it), a plan, a question,
 a limit (continue on another account through the switch sheet, or resume at the reset — `continueOn` and `scheduleResumeAtReset`, both
-`allow`), a failed turn (reply in the session, continue elsewhere when the account is limited, or dismiss on this phone), and a
+`allow`), a failed turn (reply in the session, continue elsewhere when the account is limited, reconnect it on the Mac when it is
+disconnected — "claude-ops's sign-in was revoked." when a turn found its sign-in dead, ARCHITECTURE §5.6 — or dismiss on this phone), and a
 finished session to review (its changed files from `git.status`, a commit box, archive). Acting slides the next card in by the
 desktop's rule (`advanceTarget` / `afterDecision`: the same session when it asked again, else where the decision was headed), with a
 confirmation over it for a moment — "Allowed · Carer home layout pass", your Mac has it; under Reduce motion it is a cut. A note typed

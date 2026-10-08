@@ -2,7 +2,7 @@
 // validation (the subset of `git check-ref-format --branch` a typed name can break), the default account and the MCP line.
 
 import type { Account, AccountUsageState, AppSettings, McpServerInfo, Project } from '@shared/models';
-import { accountAvailability } from '@shared/accounts';
+import { accountAvailability, withSignInLoss } from '@shared/accounts';
 
 export const BRANCH_PREFIX = 'session/';
 const MAX_SLUG = 48;
@@ -56,7 +56,8 @@ export function branchNameError(branch: string, existing: readonly string[] = []
 /** Whether a session may start on this account in this project (not disconnected, allowed by the project's policy). */
 export function accountSelectable(a: Account, usage: AccountUsageState | undefined, project: Pick<Project, 'id' | 'allowedAccountIds'> | undefined): { ok: boolean; reason?: string } {
   if (project?.allowedAccountIds && !project.allowedAccountIds.includes(a.id)) return { ok: false, reason: 'Not allowed in this project' };
-  if (accountAvailability(a, usage).kind === 'disconnected') return { ok: false, reason: 'Disconnected' };
+  // A lost sign-in says which (§5.6): "Disconnected · Sign-in was revoked".
+  if (accountAvailability(a, usage).kind === 'disconnected') return { ok: false, reason: withSignInLoss(a, 'Disconnected') };
   return { ok: true };
 }
 

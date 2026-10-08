@@ -12,7 +12,7 @@ import FolderOpen from 'lucide-react-native/icons/folder-open';
 import { useEffect, useState } from 'react';
 import { StyleSheet } from 'react-native';
 
-import { accountAvailability } from '@shared/accounts';
+import { accountAvailability, withSignInLoss } from '@shared/accounts';
 import type { Account, AccountUsageState, Project } from '@shared/models';
 
 import { useTheme } from '../../theme';
@@ -121,7 +121,8 @@ export function NewSessionSheet({
         <OptionRow
           key={a.id}
           title={a.alias}
-          description={accountAvailability(a, usage.find((u) => u.accountId === a.id), accountId, now).label}
+          // "Disconnected · Sign-in was revoked" when a turn on the Mac found the sign-in dead (ARCHITECTURE §5.6).
+          description={withSignInLoss(a, accountAvailability(a, usage.find((u) => u.accountId === a.id), accountId, now).label)}
           selected={a.id === accountId}
           leading={<AccountBadge account={a} size="md" />}
           onPress={() => setAccountId(a.id)}

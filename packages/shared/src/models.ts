@@ -45,6 +45,13 @@ export type AccountOrigin =
 export type AccountStatus =
   | 'ready' | 'needs_signin' | 'plaintext_credentials' | 'subscription_overridden' | 'duplicate' | 'error';
 
+/**
+ * What a session turn's `authentication_failed` said happened to an account's sign-in (TF 1.6): 2.1.287+ words a revoked token and a
+ * session that could not be refreshed apart; anything else is a plain failure. Read from the CLI's text by `signInLossFromText`
+ * (src/shared/accounts.ts); only the error code decides that a sign-in failed.
+ */
+export type SignInLoss = 'revoked' | 'expired' | 'failed';
+
 export interface AccountFlags {
   plaintextCredentials: boolean;   // <dir>/.credentials.json exists
   apiKeyOverride: boolean;         // settings.json apiKeyHelper or env.ANTHROPIC_*
@@ -64,6 +71,12 @@ export interface Account {
   kind: 'personal' | 'organization' | 'unknown';
   status: AccountStatus;
   statusDetail?: string;
+  /**
+   * A session turn on this account failed with `authentication_failed` (TF 1.6: `auth status` only checks locally, so only a turn finds
+   * out). Persisted in accounts.json; while set the account reads `needs_signin` with its line as `statusDetail` ("Sign-in was revoked"),
+   * whatever a refresh derives, unless that is `error`. Cleared by a MuxCode sign-in of this account or a later turn the API answered.
+   */
+  signInLost?: { reason: SignInLoss; at: number };
   flags: AccountFlags;
   tierWeight: number;              // ranking weight, default 1
   models?: AccountModel[];         // from initialize probe (value, resolvedModel, displayName, description, effort support)

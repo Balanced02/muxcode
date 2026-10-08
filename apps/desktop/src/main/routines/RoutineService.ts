@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import type { CreateConversationOptions } from '@shared/ipc';
 import type { Account, AccountUsageState, Conversation, LiveSessionState, Project } from '@shared/models';
-import { accountAvailability } from '@shared/accounts';
+import { accountAvailability, notConnectedText } from '@shared/accounts';
 import { isEffortLevel } from '@shared/effort';
 import { isPermissionMode } from '@shared/permissionModes';
 import {
@@ -250,7 +250,7 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
     if (!account) return 'Its account was removed from MuxCode';
     if (project.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) return `${account.alias} is not allowed in ${project.name}`;
     const availability = accountAvailability(account, this.o.usage().find((u) => u.accountId === account.id), undefined, this.now());
-    if (availability.kind === 'disconnected') return `${account.alias} needs to be connected again`;
+    if (availability.kind === 'disconnected') return notConnectedText(account);
     if (availability.kind === 'limited') return `${account.alias} is ${availability.label.replace(/^Limited/, 'limited')}`;
     if (trigger === 'manual') return undefined;
     const previous = routine.runs.find((r) => r.status === 'started' && r.conversationId);

@@ -10,7 +10,7 @@
 //
 // Pure TypeScript: no React, no React Native. Every string is what the tests assert.
 
-import { accountAvailability, accountMonogram } from '@shared/accounts';
+import { accountAvailability, accountMonogram, signInLossLine } from '@shared/accounts';
 import type { ChatItem } from '@shared/chat';
 import type { ClearedEntry, ClearedVerb } from '@shared/inbox/cleared';
 import { digestTools, latestAssistantText } from '@shared/inbox/digest';
@@ -362,8 +362,12 @@ export function errorCard(item: InboxItem, o: { account?: Account; best?: Accoun
   const u = o.usage.find((x) => x.accountId === o.account?.id);
   const availability = o.account ? accountAvailability(o.account, u, undefined, o.now) : undefined;
   let wayOn: ErrorWayOn;
-  if (availability?.kind === 'disconnected' && o.account) wayOn = { kind: 'reconnect', note: `${o.account.alias} is signed out. Reconnect it on your Mac, then reply.` };
-  else if (availability?.kind === 'limited') wayOn = { kind: 'continue', label: o.best ? `Continue on ${o.best.alias}` : 'Continue on another account…' };
+  if (availability?.kind === 'disconnected' && o.account) {
+    // A lost sign-in (ARCHITECTURE §5.6) says which: "claude-ops's sign-in was revoked."
+    const lost = signInLossLine(o.account);
+    const why = lost ? `${o.account.alias}'s ${lost.toLowerCase()}.` : `${o.account.alias} is signed out.`;
+    wayOn = { kind: 'reconnect', note: `${why} Reconnect it on your Mac, then reply.` };
+  } else if (availability?.kind === 'limited') wayOn = { kind: 'continue', label: o.best ? `Continue on ${o.best.alias}` : 'Continue on another account…' };
   else wayOn = { kind: 'reply', label: 'Reply in the session' };
   return { title: 'The last turn failed', text, wayOn };
 }

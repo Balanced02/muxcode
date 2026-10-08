@@ -4,7 +4,7 @@
 import type {
   Account, AccountId, Conversation, HandoffPackage, HandoffPreview, RankedCandidate, Segment, SwitchPreview, SwitchWarningKind,
 } from '@shared/models';
-import { accountAvailability, crossesOrgBoundary, orgLabel } from '@shared/accounts';
+import { accountAvailability, crossesOrgBoundary, notConnectedText, orgLabel } from '@shared/accounts';
 import { switchEffort } from '@shared/effort';
 import { formatResetsIn } from '@shared/usage/format';
 import { rankAccounts } from '@shared/usage/rank';
@@ -79,7 +79,7 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
       warningKinds.push(kind);
     };
     if (from.id === to.id) warn('same_account', `This session already uses ${to.alias}`);
-    if (to.status === 'needs_signin' || to.status === 'error') warn('disconnected', `${to.alias} needs to be connected again`);
+    if (to.status === 'needs_signin' || to.status === 'error') warn('disconnected', notConnectedText(to));
     const block = targetState?.block;
     if (block && (block.resetsAt === null || block.resetsAt > now)) {
       warn('limited', `${to.alias} reached its usage limit${block.resetsAt !== null ? ` · ${formatResetsIn(block.resetsAt, now)}` : ''}`);
@@ -141,7 +141,7 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
       const c = ctx.findConversation(id);
       const from = ctx.currentAccountId(c);
       const to = ctx.findAccount(toAccountId);
-      if (to.status === 'needs_signin' || to.status === 'error') return ctx.fail(`${to.alias} needs to be connected again`);
+      if (to.status === 'needs_signin' || to.status === 'error') return ctx.fail(notConnectedText(to));
       const check = previewSwitch(c, to.id);
       if (check.blockedByProjectPolicy) return ctx.fail(`${to.alias} is not allowed in ${ctx.projectOf(c.projectId)?.name ?? 'this project'}`);
       if (check.crossesOrgBoundary && data.settings.confirmCrossOrgSwitch && !opts.acknowledgeCrossOrg) {

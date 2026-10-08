@@ -6,7 +6,7 @@ import type { ChatItem } from '@shared/chat';
 import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
 import { CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE, SUMMARIES_DEBOUNCE_MS } from '../../../src/main/sessions/SessionManager';
 import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE } from '@shared/permissions';
-import { listTranscripts, projectSlug, readJsonl, setScenario, writeLiveSession } from '../../fixtures/home.mjs';
+import { listTranscripts, projectSlug, readJsonl, setAuthFailure, setLoggedOut, setScenario, writeLiveSession } from '../../fixtures/home.mjs';
 import { alive, makeHarness, type Harness } from './harness';
 
 let H: Harness;
@@ -1195,7 +1195,7 @@ describe('auth failure and scheduled resume', () => {
     const state = await H.sendAndWait(conv.id, 'Hello', (s) => s.phase === 'error');
     expect(state.lastError).toBe('claude-work needs to sign in again');
     expect(H.store.latestSegment(conv.id)).toMatchObject({ endReason: 'auth' });
-    expect(failed).toEqual([{ accountId: H.work.id, conversationId: conv.id }]);
+    expect(failed).toEqual([{ accountId: H.work.id, conversationId: conv.id, reason: 'revoked' }]);
     expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message.startsWith('claude-work needs to sign in again') && e.conversationId === conv.id)).toBe(true);
     await new Promise((r) => setTimeout(r, 30));
     expect(H.state(conv.id)!.phase).toBe('error');                      // the idle frame after the result does not hide it
@@ -1208,6 +1208,120 @@ describe('auth failure and scheduled resume', () => {
     expect(seg.endReason).toBeUndefined();
     expect(seg.endedAt).toBeUndefined();
     expect(H.log()).toHaveLength(1);
+  });
+
+  it("auth-failed takes its reason from the CLI's text: revoked, expired, a plain failure, and a profile that is signed out", async () => {
+    const failed: { reason: string }[] = [];
+    H.sm.on('auth-failed', (e) => failed.push(e));
+    setScenario(H.workProfile.dir, 'auth_failed');
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    for (const kind of ['expired', 'failed', 'revoked'] as const) {
+      setAuthFailure(H.workProfile.dir, kind);
+      await H.sendAndWait(conv.id, `Hello (${kind})`, (s) => s.phase === 'error');
+      expect(failed.at(-1)).toMatchObject({ accountId: H.work.id, conversationId: conv.id, reason: kind });
+    }
+    setScenario(H.workProfile.dir, null);
+    setAuthFailure(H.workProfile.dir, null);
+    setLoggedOut(H.workProfile.dir, true);                              // "Not logged in · Please run /login"
+    await H.sendAndWait(conv.id, 'Hello (signed out)', (s) => s.phase === 'error');
+    expect(failed.map((e) => e.reason)).toEqual(['expired', 'failed', 'revoked', 'failed']);
+  });
+
+  it("a lost sign-in: a new session says why it cannot start; the next turn the API answers on the account emits auth-ok, a local command's does not", async () => {
+    const ok: unknown[] = [];
+    H.sm.on('auth-ok', (e) => ok.push(e));
+    H.sm.on('auth-failed', ({ accountId, reason }) => {
+      // What AccountService then reads (§5.6): needs_signin with the reason, until a sign-in or an answered turn.
+      const a = H.accounts.find((x) => x.id === accountId)!;
+      a.status = 'needs_signin';
+      a.signInLost = { reason, at: Date.now() };
+    });
+    setScenario(H.workProfile.dir, 'auth_failed');
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(conv.id, 'Hello', (s) => s.phase === 'error');
+    expect(H.work.signInLost?.reason).toBe('revoked');
+
+    const fresh = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await expect(H.sm.send(fresh.id, 'Start')).rejects.toThrow('claude-work needs to be connected again: its sign-in was revoked');
+    expect((await H.sm.previewSwitch(conv.id, H.work.id)).warnings).toContain('claude-work needs to be connected again: its sign-in was revoked');
+
+    // The failed session's process is still live: a local command runs without the API and proves nothing.
+    setScenario(H.workProfile.dir, null);
+    await H.sendAndWait(conv.id, '/context');
+    expect(ok).toEqual([]);
+    // The sign-in works again (re-signed in elsewhere, or the CLI recovered): the API answers, and the result says so once.
+    await H.sendAndWait(conv.id, 'Hello again');
+    expect(ok).toEqual([{ accountId: H.work.id, conversationId: conv.id }]);
+    H.work.status = 'ready';
+    delete H.work.signInLost;
+    await H.sendAndWait(conv.id, 'And again');
+    expect(ok).toHaveLength(1);                                         // nothing marked, nothing to clear
+  });
+
+  it('a reply that came before another session lost the sign-in does not clear the mark', async () => {
+    const ok: unknown[] = [];
+    H.sm.on('auth-ok', (e) => ok.push(e));
+    H.sm.on('auth-failed', ({ accountId, reason }) => {
+      H.accounts.find((x) => x.id === accountId)!.signInLost = { reason, at: Date.now() };
+    });
+    const turnResults = (id: string) => H.items(id).filter((i) => i.kind === 'turn_result').length;
+    // On a marked account, a turn the API answered (its Write ask), then stopped, says the sign-in works.
+    H.work.signInLost = { reason: 'expired', at: Date.now() };
+    setScenario(H.workProfile.dir, 'permission');
+    const b = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sm.send(b.id, 'Write the berth list');
+    await H.waitFor(() => H.state(b.id)?.phase === 'requires_action', 'the Write ask');
+    await H.sm.interrupt(b.id);
+    await H.waitFor(() => ok.length === 1, 'auth-ok');
+    expect(ok).toEqual([{ accountId: H.work.id, conversationId: b.id }]);
+
+    // The same, but another session's turn fails in between: the reply came before the failure, so B's result proves nothing.
+    await H.sm.send(b.id, 'Write it again');
+    await H.waitFor(() => H.state(b.id)?.phase === 'requires_action', 'the second Write ask');
+    setScenario(H.workProfile.dir, 'auth_failed');
+    const a = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(a.id, 'Hello', (s) => s.phase === 'error');
+    expect(H.work.signInLost?.reason).toBe('revoked');
+    await H.sm.interrupt(b.id);
+    await H.waitFor(() => turnResults(b.id) === 2 && H.state(b.id)?.phase === 'idle', 'the second stopped turn');
+    expect(ok).toHaveLength(1);
+  });
+
+  it('a reply still streaming when another session lost the sign-in does not clear the mark; a request accepted after it does', async () => {
+    const ok: unknown[] = [];
+    H.sm.on('auth-ok', (e) => ok.push(e));
+    H.sm.on('auth-failed', ({ accountId, reason }) => {
+      H.accounts.find((x) => x.id === accountId)!.signInLost = { reason, at: Date.now() };
+    });
+    H.extraEnv.FAKE_CLAUDE_SLOW_MS = '5000';
+    H.extraEnv.FAKE_CLAUDE_SLOW_TICK_MS = '100';
+    setScenario(H.workProfile.dir, 'slow');
+    const a = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sm.send(a.id, 'Write a long answer');
+    // A's request was accepted before B's turn fails; its reply finishes streaming (its committed frame) after the failure.
+    await H.waitFor(() => ofKind(H.items(a.id), 'assistant_text').some((t) => t.streaming), "A's streaming reply");
+    setScenario(H.workProfile.dir, 'auth_failed');
+    const b = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(b.id, 'Hello', (s) => s.phase === 'error');
+    expect(H.work.signInLost?.reason).toBe('revoked');
+    expect(H.state(a.id)?.phase).toBe('running');
+    await H.waitFor(() => H.state(a.id)?.phase === 'idle', "A's reply to end", 15_000);
+    expect(ok).toEqual([]);
+
+    // A request accepted after the failure proves the sign-in again.
+    setScenario(H.workProfile.dir, null);
+    await H.sendAndWait(a.id, 'Hello again');
+    expect(ok).toEqual([{ accountId: H.work.id, conversationId: a.id }]);
+  });
+
+  it("a limit that hit the turn's first request does not clear the mark (its only reply is <synthetic>)", async () => {
+    const ok: unknown[] = [];
+    H.sm.on('auth-ok', (e) => ok.push(e));
+    H.work.signInLost = { reason: 'expired', at: Date.now() };
+    setScenario(H.workProfile.dir, 'limit_on_first_turn');
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(conv.id, 'Hello', (s) => s.phase === 'limited');
+    expect(ok).toEqual([]);
   });
 
   it('resumes a limited session on the same account after the reset', async () => {

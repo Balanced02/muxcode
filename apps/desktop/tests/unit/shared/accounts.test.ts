@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Account, AccountUsageState, LimitBlock, UsageWindow } from '@shared/models';
-import { ACCOUNT_COLORS, ALIAS_RE, NEAR_LIMIT_PCT, accountAvailability, accountMonogram, crossesOrgBoundary } from '@shared/accounts';
+import {
+  ACCOUNT_COLORS, ALIAS_RE, NEAR_LIMIT_PCT, accountAvailability, accountMonogram, crossesOrgBoundary, notConnectedText, signInLossFromText,
+  signInLossLine, withSignInLoss,
+} from '@shared/accounts';
 import { ACCOUNT_PALETTE } from '../../../src/main/accounts/naming';
 
 // Local noon, so "same local day" expectations hold in every time zone.
@@ -224,5 +227,45 @@ describe('accountAvailability', () => {
     const before = structuredClone({ a, u });
     expect(accountAvailability(a, u).kind).toBe('limited');
     expect({ a, u }).toEqual(before);
+  });
+});
+
+describe('a lost sign-in (§5.6, TF 1.6)', () => {
+  it("reads the reason from the CLI's text only: revoked and expired as 2.1.287+ word them, anything else a plain failure", () => {
+    // 2.1.292, a session that is not interactive (MuxCode's), then the terminal's wording.
+    expect(signInLossFromText('Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.')).toBe('revoked');
+    expect(signInLossFromText('OAuth token revoked · Please run /login')).toBe('revoked');
+    expect(signInLossFromText('Failed to authenticate: OAuth session expired and could not be refreshed')).toBe('expired');
+    expect(signInLossFromText('Login expired · Please run /login')).toBe('expired');
+    // A plain 401 (TF 1.6), no usable credential, an API key's, an older CLI's text that does not say which, nothing at all.
+    expect(signInLossFromText('Failed to authenticate. API Error: 401 Invalid bearer token')).toBe('failed');
+    expect(signInLossFromText('Please run /login · API Error: 401 Invalid bearer token')).toBe('failed');
+    expect(signInLossFromText('Not logged in · Please run /login')).toBe('failed');
+    expect(signInLossFromText('Invalid API key · Fix external API key')).toBe('failed');
+    expect(signInLossFromText('Authentication required · Sign in again to continue')).toBe('failed');
+    expect(signInLossFromText('OAuth token has expired or been revoked · Please run /login')).toBe('failed');
+    expect(signInLossFromText('')).toBe('failed');
+    expect(signInLossFromText(undefined)).toBe('failed');
+    expect(signInLossFromText({ text: 'OAuth token revoked' })).toBe('failed');
+  });
+
+  it('gives one line per reason, only while the account reads needs_signin because of it', () => {
+    const lost = (reason: string, status: Account['status'] = 'needs_signin') =>
+      account({ status, signInLost: { reason: reason as 'revoked', at: NOW - HOUR } });
+    expect(signInLossLine(lost('revoked'))).toBe('Sign-in was revoked');
+    expect(signInLossLine(lost('expired'))).toBe('Sign-in expired');
+    expect(signInLossLine(lost('failed'))).toBe('Sign-in failed');
+    expect(signInLossLine(lost('stolen'))).toBe('Sign-in failed');            // a newer Mac's reason, read leniently
+    expect(signInLossLine(lost('revoked', 'error'))).toBeUndefined();         // `error` keeps its own wording
+    expect(signInLossLine(account({ status: 'needs_signin' }))).toBeUndefined();
+    expect(signInLossLine(account())).toBeUndefined();
+    expect(signInLossLine(undefined)).toBeUndefined();
+    // Still "Disconnected" to every availability rule: the reason is said beside it, never instead of the state.
+    expect(accountAvailability(lost('revoked'), undefined, undefined, NOW)).toEqual({ kind: 'disconnected', label: 'Disconnected' });
+    expect(withSignInLoss(lost('expired'), 'Disconnected')).toBe('Disconnected · Sign-in expired');
+    expect(withSignInLoss(account({ status: 'needs_signin' }), 'Disconnected')).toBe('Disconnected');
+    expect(notConnectedText(lost('revoked'))).toBe('claude-work needs to be connected again: its sign-in was revoked');
+    expect(notConnectedText(lost('failed'))).toBe('claude-work needs to be connected again: its sign-in failed');
+    expect(notConnectedText(account({ status: 'needs_signin' }))).toBe('claude-work needs to be connected again');
   });
 });

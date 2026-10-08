@@ -442,6 +442,22 @@ key now reports `authMethod: "api_key"`, where it said `claude.ai`. MuxCode's ow
 with `--console` now reads `api_key` here (not exercised).
 A revoked token still reads `loggedIn:true` here, since nothing is sent to the server; only a turn finds out (`error:"authentication_failed"`,
 §4.2, whose 2.1.292 texts tell "OAuth token revoked" from "OAuth session expired and could not be refreshed" [S]).
+**Which text, on 2.1.292** [S][E] (2026-10-08, read in the binary, then run with `-p` stream-json in a scratch `HOME` and
+`CLAUDE_CONFIG_DIR`, a fake `security` exiting 44, a dummy `ANTHROPIC_API_KEY` (none for the no-credential case) and a 127.0.0.1 mock
+Messages API answering 401; every case is `error:"authentication_failed"` with the text as the synthetic `assistant` frame's one text block
+and as the `is_error` result's `result`): a 403 "OAuth token has been revoked" or a 401 "OAuth access token has been revoked" gives "Failed
+to authenticate: OAuth token revoked. Please log in again or contact your administrator." in a session that is not interactive (the
+terminal: "OAuth token revoked · Please run /login"); a refresh token that is no longer valid (`OAuthRefreshDeadError`) gives "Failed to
+authenticate: OAuth session expired and could not be refreshed" ("Login expired · Please run /login"; read only, not run); any other
+first-party 401/403 gives "Failed to authenticate. API Error: <status> <the API's message>" (the mock's "Invalid bearer token": "Failed to
+authenticate. API Error: 401 Invalid bearer token"; the terminal: "Please run /login · API Error: …"). "Not logged in · Please run /login"
+(in some hosts "Authentication required · Sign in again to continue") comes only when no usable credential was sent: the API's error names
+`x-api-key`, a claude.ai credential header was invalid, or there is no credential at all — then the CLI says it without calling the API,
+the result's `api_error_status` is null and the JSONL record has no `apiErrorStatus` or `requestId`. An `ANTHROPIC_API_KEY` or
+`apiKeyHelper` source gets "Invalid API key · Fix external API key" for the `x-api-key` error instead. The others carry the API's status as
+`api_error_status` (401 in every run). Before the fix the binary's changelog names ("a revoked claude.ai login showing a generic `API
+Error: 401`"), a revoked login was not told apart at all. MuxCode reads only the reason from these texts, never whether a sign-in failed
+(ARCHITECTURE §5.6 `signInLost`).
 
 - **Output format.** Stdout is JSON by default; `--text` gives human-readable output. Exit code is 0 when logged in, 1 when not. It takes about 0.15 s. [E]
 - **Locality.** It is a **local presence check only** and never contacts the server. A made-up token gives `loggedIn:true`, and so does merely having `ANTHROPIC_API_KEY` in the environment. [E][S] LB

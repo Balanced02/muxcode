@@ -257,7 +257,8 @@ describe('source hygiene', () => {
   const files = ['classify.ts', 'rank.ts', 'format.ts'].map((f) => [f, readFileSync(resolve(__dirname, '../../../../../../packages/shared/src/usage', f), 'utf8')] as const);
   it.each(files)('%s: only relative shared imports, no hidden clock', (_f, src) => {
     const imports = [...src.matchAll(/^import\s[^;]*?from\s+'([^']+)'/gm)].map((m) => m[1]);
-    for (const spec of imports) expect(['../models', '../protocol', './classify', './format']).toContain(spec);
+    // '../accounts' (pure; rank.ts reads a lost sign-in's line from it, §5.6) imports only './usage/format' back: no cycle, no clock.
+    for (const spec of imports) expect(['../models', '../protocol', '../accounts', './classify', './format']).toContain(spec);
     expect(src).not.toMatch(/\brequire\(|\bprocess\.|Date\.now\(|new Date\(\s*\)|performance\.now/);
   });
   afterEach(() => vi.restoreAllMocks());

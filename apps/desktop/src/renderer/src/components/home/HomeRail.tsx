@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import type { ComponentType } from 'react';
 import type { ActivityEntry, ActivityKind } from '@shared/models';
-import { accountAvailability } from '@shared/accounts';
+import { accountAvailability, signInLossLine } from '@shared/accounts';
 import { cn } from '../../lib/cn';
 import { timeAgo } from '../../lib/format';
 import { useAccountsStore } from '../../state/accountsStore';
@@ -79,7 +79,8 @@ function AccountsSection({ now }: { now: number }) {
         {accounts.map((a) => {
           const info = accountAvailability(a, usage[a.id], undefined, now);
           const count = accountProjectIds(a.id, projects, summaries).length;
-          const statusLine = `${info.label} · ${count} ${count === 1 ? 'project' : 'projects'}`;
+          // A lost sign-in says which instead of "Disconnected" (DESIGN §6.4): "Sign-in was revoked · 2 projects".
+          const statusLine = `${signInLossLine(a) ?? info.label} · ${count} ${count === 1 ? 'project' : 'projects'}`;
           return (
             <button
               key={a.id}

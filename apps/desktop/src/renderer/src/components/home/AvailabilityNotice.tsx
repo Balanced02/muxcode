@@ -4,6 +4,7 @@
 import { Hourglass } from 'lucide-react';
 import { useState } from 'react';
 import type { Account, AccountAvailabilityInfo } from '@shared/models';
+import { signInLossLine } from '@shared/accounts';
 import { formatDuration, formatResetTime } from '../../lib/format';
 import { useUiStore } from '../../state/uiStore';
 import { AccountMonogram } from '../ui/Account';
@@ -76,7 +77,7 @@ export function DisconnectedAccountCard({ account }: { account: Account }) {
         <AccountMonogram account={account} size={28} shape="circle" decorative />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="truncate font-mono text-[13px] font-semibold text-text">{account.alias}</span>
-          <span className="text-[11.5px] text-warning">Disconnected</span>
+          <span className="text-[11.5px] text-warning">{signInLossLine(account) ?? 'Disconnected'}</span>
         </div>
         <Button variant="primary" size="sm" onClick={() => openSignIn({ reloginAccountId: account.id })}>
           Reconnect

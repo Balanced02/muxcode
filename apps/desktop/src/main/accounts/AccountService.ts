@@ -8,6 +8,8 @@
 // `monogram` (recomputed on alias change) and `shellAlias` (from rc origins or an app install); update() of an alias also
 // renames an app-added shell alias line. Activity: account_connected (login success / import), account_disconnected (forget/remove).
 // A new account from beginLogin carries `needsNaming` until accounts.update(alias), confirmNaming or an import answers it (persisted).
+// A session turn's `authentication_failed` marks the account `signInLost` (markSignInLost, persisted): every read then says needs_signin
+// with its reason, whatever `auth status` derives (TF 1.6: it only checks locally), until a verified re-login or clearSignInLost.
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -16,10 +18,10 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type {
   Account, AccountFlags, AccountId, AccountIdentity, AccountOrigin, AccountStatus, AppSettings, AuthStatus, BinaryInfo, GitInstallInfo,
-  McpServerInfo, RecentRepo, ScanCandidate, ScanResult, ShellAliasInfo,
+  McpServerInfo, RecentRepo, ScanCandidate, ScanResult, ShellAliasInfo, SignInLoss,
 } from '@shared/models';
 import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
-import { ALIAS_RE, accountMonogram } from '@shared/accounts';
+import { ALIAS_RE, accountMonogram, signInLossLine } from '@shared/accounts';
 import type { JsonStore } from '../store/jsonStore';
 import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
 import { commandsFromList, probeAccount, type ProbeResult } from '../claude/probe';
@@ -75,6 +77,7 @@ export const LOGOUT_TIMEOUT_MS = 30_000;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const STATUSES: ReadonlySet<AccountStatus> = new Set<AccountStatus>(['ready', 'needs_signin', 'plaintext_credentials', 'subscription_overridden', 'duplicate', 'error']);
 const FINAL_LOGIN_STATES: ReadonlySet<LoginAttemptInfo['state']> = new Set(['success', 'error', 'cancelled']);
+const SIGN_IN_LOSSES: ReadonlySet<string> = new Set<SignInLoss>(['revoked', 'expired', 'failed']);
 
 interface LoginContext {
   attemptId: string;
@@ -153,7 +156,28 @@ function normalizeAccount(raw: unknown, index: number, now: number): Account | u
     a.shellAlias = { name: sa.name, file: sa.file, line: sa.line, installedByApp: sa.installedByApp === true };
   }
   if (raw.needsNaming === true) a.needsNaming = true;
+  // A lost sign-in survives a restart (§5.6). A reason this build does not know is still a lost sign-in: a plain failure.
+  const lost = raw.signInLost;
+  if (isObject(lost)) {
+    a.signInLost = {
+      reason: typeof lost.reason === 'string' && SIGN_IN_LOSSES.has(lost.reason) ? (lost.reason as SignInLoss) : 'failed',
+      at: typeof lost.at === 'number' && Number.isFinite(lost.at) ? lost.at : now,
+    };
+  }
   return a;
+}
+
+/**
+ * What every read of an account returns: a copy, with a lost sign-in shown over the status a refresh derived (§5.6). `error` (an invalid
+ * dir, a re-login as someone else) keeps its own wording; accounts.json keeps the derived status, so clearing the mark restores it.
+ */
+function view(a: Account): Account {
+  const out = structuredClone(a);
+  if (out.signInLost && out.status !== 'error') {
+    out.status = 'needs_signin';
+    out.statusDetail = signInLossLine(out);
+  }
+  return out;
 }
 
 export class AccountService extends EventEmitter {
@@ -212,18 +236,18 @@ export class AccountService extends EventEmitter {
   }
 
   list(): Account[] {
-    return structuredClone(this.accounts);
+    return this.accounts.map(view);
   }
 
   get(id: AccountId): Account | undefined {
     const a = this.accounts.find((x) => x.id === id);
-    return a ? structuredClone(a) : undefined;
+    return a ? view(a) : undefined;
   }
 
   /** Exact byte-for-byte configDir match; null = default profile. */
   findByConfigDir(configDir: string | null): Account | undefined {
     const a = this.accounts.find((x) => x.configDir === configDir);
-    return a ? structuredClone(a) : undefined;
+    return a ? view(a) : undefined;
   }
 
   // ---- setup ----
@@ -362,7 +386,7 @@ export class AccountService extends EventEmitter {
     if (p.color !== undefined) a.color = p.color;
     if (p.tierWeight !== undefined) a.tierWeight = p.tierWeight;
     this.changed();
-    return structuredClone(a);
+    return view(a);
   }
 
   /**
@@ -375,7 +399,7 @@ export class AccountService extends EventEmitter {
       delete a.needsNaming;
       this.changed();
     }
-    return structuredClone(a);
+    return view(a);
   }
 
   /** Global config + flags + keychain item + auth status for one profile, with the derived status. */
@@ -464,7 +488,27 @@ export class AccountService extends EventEmitter {
     this.applyInspection(current, inspection, probe);
     this.recomputeDuplicates();
     this.changed();
-    return structuredClone(current);
+    return view(current);
+  }
+
+  /**
+   * A session turn on this account failed with `authentication_failed` (services.ts, SessionManager 'auth-failed'): persists
+   * `signInLost` with the reason the CLI's text gave, so the account reads needs_signin through refreshes and restarts (TF 1.6). Emits
+   * 'changed' only when the mark or its reason changes; an unknown id is ignored. Never touches the profile, its tokens or the keychain.
+   */
+  markSignInLost(id: AccountId, reason: SignInLoss): void {
+    const a = this.accounts.find((x) => x.id === id);
+    if (!a || a.signInLost?.reason === reason) return;
+    a.signInLost = { reason, at: this.now() };
+    this.changed();
+  }
+
+  /** A later turn on this account was answered by the API (SessionManager 'auth-ok'): the sign-in works after all. No-op when unmarked. */
+  clearSignInLost(id: AccountId): void {
+    const a = this.accounts.find((x) => x.id === id);
+    if (!a?.signInLost) return;
+    delete a.signInLost;
+    this.changed();
   }
 
   /**
@@ -706,6 +750,7 @@ export class AccountService extends EventEmitter {
         throw new Error(a.statusDetail);
       }
       this.applyInspection(a, inspection, probe);
+      delete a.signInLost;   // signed in again through MuxCode, as the same Claude account (§5.6)
       account = a;
     } else {
       const taken = this.accounts.map((a) => a.alias);

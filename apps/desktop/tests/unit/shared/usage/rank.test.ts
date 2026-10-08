@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Account, AccountUsageState, LimitBlock, RankedCandidate, UsageWindow } from '@shared/models';
+import type { Account, AccountUsageState, LimitBlock, RankedCandidate, SignInLoss, UsageWindow } from '@shared/models';
 import { ACCOUNT_COLORS } from '@shared/accounts';
 import {
   MIN_HEADROOM_PCT, STALE_USAGE_MS, TIE_POINTS, activeBlockFor, blockAppliesToModel, modelFamily, modelOffered, rankAccounts, rankAccountsWith,
@@ -301,6 +301,18 @@ describe('rankAccounts (TF 4.6)', () => {
       const r = byId(rank({ accounts: [account(WORK.id, 'claude-work', { status })] }), WORK.id);
       expect(r).toMatchObject({ eligible: false, reason, headroomPct: 54 });
     });
+
+    it.each<[SignInLoss, string]>([['revoked', 'sign-in was revoked'], ['expired', 'sign-in expired'], ['failed', 'sign-in failed']])(
+      'a lost sign-in (%s) is never the target, however much headroom it has, and says which: %s',
+      (lossReason, reason) => {
+        expect(rank({ accounts: [CLAUDE, WORK], currentAccountId: CLAUDE.id })[0]).toMatchObject({ accountId: WORK.id, eligible: true });
+        // Main reads it needs_signin while signInLost is set (§5.6), so the target it would have been is not offered.
+        const lost = account(WORK.id, 'claude-work', { status: 'needs_signin', signInLost: { reason: lossReason, at: NOW - MIN } });
+        const r = rank({ accounts: [CLAUDE, lost], currentAccountId: CLAUDE.id });
+        expect(byId(r, WORK.id)).toMatchObject({ eligible: false, reason, headroomPct: 54 });
+        expect(r.some((c) => c.eligible)).toBe(false);
+      },
+    );
 
     it('sorts ineligible accounts: refreshable, limited (soonest first), status, not allowed, current', () => {
       const accounts = [

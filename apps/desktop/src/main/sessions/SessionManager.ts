@@ -36,7 +36,7 @@ import {
   applyBackgroundFrame, applyDiskAgentMeta, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState, type BackgroundState,
   type BackgroundTask,
 } from '@shared/transcript/background';
-import { orgLabel } from '@shared/accounts';
+import { notConnectedText, orgLabel, signInLossFromText } from '@shared/accounts';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions, refuseSuppressedUpdates } from '@shared/permissions';
 import { ASK_USER_QUESTION, sanitizeAnswers } from '@shared/askUserQuestion';
 import { CHROME_LIST_BROWSERS_TOOL, CHROME_MCP_SERVER, CHROME_SELECT_BROWSER_TOOL, mcpResultText, parseConnectedBrowsers } from '@shared/chrome';
@@ -361,6 +361,11 @@ interface Live {
    */
   awaitingStart?: boolean;
   authFailed: boolean;
+  /**
+   * The API accepted a request of this turn (a `stream_event` `message_start`) since its last result and since the account's last
+   * authentication_failed: the turn's result clears the account's lost sign-in ('auth-ok', §5.6).
+   */
+  apiAnswered?: boolean;
   /** A rejected rate_limit_event of the current turn (TF 4.5: the turn's result decides). */
   lastEventBlock?: LimitBlock;
   /** uuid of the current turn's API error assistant frame (the limit item id, same as its JSONL record). */
@@ -490,6 +495,13 @@ const isInsideDir = (base: string, p: string): boolean => {
 const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 const ownerOf = (conversationId: string): string => `chat:${conversationId}`;
 
+/** The text blocks of an `assistant` frame, joined (an API error's frame carries one: the CLI's message, TF 4.2). */
+function assistantText(frame: Record<string, any>): string {
+  const content = isObject(frame.message) ? frame.message.content : undefined;
+  if (!Array.isArray(content)) return '';
+  return content.filter((b) => isObject(b) && b.type === 'text' && typeof b.text === 'string').map((b) => b.text as string).join('\n');
+}
+
 /** One path a removal may delete, with the account whose profile holds it (the confirmation groups transcripts by alias). */
 type DoomedPath = FootprintEntry & { accountAlias: string };
 
@@ -549,7 +561,8 @@ function lastTurnOk(items: ChatItem[]): boolean {
 }
 
 export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent: session.items/state, summaries.changed, notice)
-  // Additional events: 'auth-failed' ({ accountId, conversationId }) when a session gets authentication_failed.
+  // Additional events: 'auth-failed' ({ accountId, conversationId, reason: SignInLoss }) when a session gets authentication_failed, and
+  // 'auth-ok' ({ accountId, conversationId }) when a turn the API answered ends on an account marked `signInLost` (§5.6).
   /** The app's single-writer lock (§0 rule 6). Pass this instance to TerminalManager (`lock`). */
   readonly lock = new LiveLock();
   /**
@@ -2956,7 +2969,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   private assertConnected(a: Account): void {
-    if (a.status === 'needs_signin' || a.status === 'error') throw new Error(`${a.alias} needs to be connected again`);
+    if (a.status === 'needs_signin' || a.status === 'error') throw new Error(notConnectedText(a));
   }
 
   /** An unexpired block on the account that limits `model` (a model-scoped block still lets other models run, TF 4.5). */
@@ -4370,10 +4383,16 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         // resolved model (TF 5.8). applyBackgroundFrame attaches them to the task and ignores every other user frame.
         if (applyBackgroundFrame(live.bg, frame, this.now())) this.scheduleBackgroundEmit(live, false);
         break;
+      case 'stream_event':
+        // The API accepted a request, so the sign-in works (§5.6). Its start, not its committed `assistant` frame: a reply still streaming
+        // when another session's failure resets the flag must not set it again at its end. Every spawn streams (--include-partial-messages);
+        // an API error is a `<synthetic>` frame that never streams (TF 4.2), and a sub-agent's request runs on the same login.
+        if (isObject(frame.event) && frame.event.type === 'message_start') live.apiAnswered = true;
+        break;
       case 'assistant':
         if (typeof frame.error === 'string' && !frame.parent_tool_use_id) {
           if (typeof frame.uuid === 'string') live.lastErrorUuid = frame.uuid;
-          if (frame.error === 'authentication_failed') this.onAuthFailed(live);
+          if (frame.error === 'authentication_failed') this.onAuthFailed(live, frame);
         }
         if (!frame.parent_tool_use_id && isObject(frame.message) && frame.message.model !== '<synthetic>') {
           // Context size = the usage of the latest main-thread API request (every frame of one message repeats it). A result's usage adds
@@ -4742,6 +4761,17 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.lastErrorUuid = undefined;
     if (r.block) this.onLimit(live, r.block, errorUuid ?? (typeof frame.uuid === 'string' ? frame.uuid : undefined));
     else if (!live.authFailed && live.state.phase !== 'limited' && frame.is_error !== true) live.state.lastError = undefined;
+    // §5.6: a result without authentication_failed, of a turn the API answered, clears the account's lost sign-in; a limited one too
+    // when an earlier request of the turn was accepted. A local command's result, or a limit on the turn's first request, proves nothing.
+    const answered = live.apiAnswered === true && !live.authFailed;
+    live.apiAnswered = false;
+    if (answered && accountId && this.o.accounts().find((a) => a.id === accountId)?.signInLost) {
+      try {
+        this.emit('auth-ok', { accountId, conversationId: live.id });
+      } catch (e) {
+        console.error('[SessionManager] an auth-ok listener threw', e);
+      }
+    }
     this.resolveWaiters(live);   // a stop waiting on the interrupted turn has its answer either way
     if (!ends) {
       // An earlier prompt's turn ended and MuxCode's newest is still to run (a send now preempted it), or a wake turn ended in front of a
@@ -4797,10 +4827,17 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.notify('alert', conv.id, limitBody(alias, label, block.resetsAt !== null ? formatResetsIn(block.resetsAt, now) : undefined));
   }
 
-  private onAuthFailed(live: Live): void {
+  private onAuthFailed(live: Live, frame: Record<string, any>): void {
     if (live.authFailed) return;
     live.authFailed = true;
     const accountId = live.segment?.accountId ?? live.state.accountId;
+    // Revoked, expired or a plain failure, in the CLI's own words (TF 1.6); the error code alone said that it failed.
+    const reason = signInLossFromText(assistantText(frame));
+    // A request accepted before this failure (another session's turn on the account, its reply maybe still streaming) no longer proves
+    // the sign-in works; one accepted after it does.
+    for (const other of this.lives.values()) {
+      if ((other.segment?.accountId ?? other.state.accountId) === accountId) other.apiAnswered = false;
+    }
     const alias = this.o.accounts().find((a) => a.id === accountId)?.alias ?? 'This account';
     if (!live.switching) live.state.phase = 'error';
     live.state.lastError = `${alias} needs to sign in again`;
@@ -4810,7 +4847,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.turnNotify = false;
     this.notify('alert', live.id, `${alias} needs to sign in again`);
     try {
-      this.emit('auth-failed', { accountId, conversationId: live.id });
+      this.emit('auth-failed', { accountId, conversationId: live.id, reason });
     } catch (e) {
       console.error('[SessionManager] an auth-failed listener threw', e);
     }
@@ -4942,7 +4979,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       warningKinds.push(kind);
     };
     if (from?.id === to.id) warn('same_account', `This session already uses ${to.alias}`);
-    if (to.status === 'needs_signin' || to.status === 'error') warn('disconnected', `${to.alias} needs to be connected again`);
+    if (to.status === 'needs_signin' || to.status === 'error') warn('disconnected', notConnectedText(to));
     const block = targetState?.block;
     if (block && (block.resetsAt === null || block.resetsAt > now)) {
       warn('limited', `${to.alias} reached its ${limitLabel(block.kind)}${block.resetsAt !== null ? ` · ${formatResetsIn(block.resetsAt, now)}` : ''}`);

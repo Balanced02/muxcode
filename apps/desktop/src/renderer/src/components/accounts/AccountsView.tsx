@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Account, AccountUsageState, Project, SessionSummary } from '@shared/models';
-import { accountAvailability } from '@shared/accounts';
+import { accountAvailability, signInLossLine } from '@shared/accounts';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { tildify } from '../../lib/format';
@@ -241,6 +241,7 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
   const options = disconnectOptions(a);
   const secondary = a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default profile');
   const plaintextNote = plaintextCredentialsNote(a.flags);
+  const lostSignIn = signInLossLine(a);   // DESIGN §6.7: a turn found the sign-in dead; ↻ Reconnect signs in again
 
   return (
     <div role="row" data-account-row={a.id} data-testid="account-row" className="flex min-h-[56px] items-center gap-4 border-b border-border-soft px-4 py-3 transition-colors duration-150 last:border-b-0 hover:bg-[color-mix(in_srgb,var(--mux-surface-2)_55%,transparent)] light:hover:bg-surface-2">
@@ -265,6 +266,11 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
         <Badge tone={statusTone(info.kind)} title={a.statusDetail}>
           {info.kind === 'available' ? 'Connected' : info.label}
         </Badge>
+        {lostSignIn && (
+          <span data-testid="account-signin-reason" className="max-w-full truncate text-[11px] leading-[14px] text-warning">
+            {lostSignIn}
+          </span>
+        )}
         {plaintextNote && (
           <Badge tone="warning" title={plaintextNote}>
             Plaintext credentials

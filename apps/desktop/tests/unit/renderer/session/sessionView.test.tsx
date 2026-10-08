@@ -4,7 +4,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AccountUsageState, LiveSessionState } from '@shared/models';
-import { sessionAvailability } from '../../../../src/renderer/src/components/session/AvailabilityBanner';
+import { AvailabilityBanner, sessionAvailability } from '../../../../src/renderer/src/components/session/AvailabilityBanner';
 import { SessionView } from '../../../../src/renderer/src/components/session/SessionView';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
@@ -183,5 +183,22 @@ describe('sessionAvailability', () => {
     expect(sessionAvailability({ ...ACCOUNTS.work, status: 'needs_signin' }, usage, undefined, now)).toEqual({ kind: 'disconnected' });
     expect(sessionAvailability(ACCOUNTS.work, { accountId: ACCOUNTS.work.id, probing: false, block: { ...block, resetsAt: now - 1 } }, liveState({}), now)).toBeUndefined();
     expect(sessionAvailability(undefined, usage, undefined, now)).toBeUndefined();
+  });
+
+  it("a lost sign-in's banner says which before the way on, and Reconnect signs in again (§5.6)", () => {
+    const onReconnect = vi.fn();
+    const noop = () => {};
+    const account = { ...ACCOUNTS.work, status: 'needs_signin' as const, signInLost: { reason: 'expired' as const, at: now } };
+    render(<AvailabilityBanner account={account} state={{ kind: 'disconnected' }} onSwitchAccount={noop} onViewAccount={noop} onReconnect={onReconnect} onDismiss={noop} />);
+    const banner = screen.getByTestId('availability-banner');
+    expect(banner.textContent).toContain(`${ACCOUNTS.work.alias} needs to be connected again`);
+    expect(banner.textContent).toContain('Sign-in expired. Sign in again to keep working here, or continue this session with another connected account.');
+    fireEvent.click(within(banner).getByRole('button', { name: 'Reconnect' }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    cleanup();
+    render(<AvailabilityBanner account={{ ...ACCOUNTS.work, status: 'needs_signin' }} state={{ kind: 'disconnected' }} onSwitchAccount={noop} onViewAccount={noop} onReconnect={noop} onDismiss={noop} />);
+    expect(screen.getByTestId('availability-banner').textContent).toContain('Sign in again to keep working here');
+    expect(screen.getByTestId('availability-banner').textContent).not.toContain('Sign-in');
+    cleanup();
   });
 });

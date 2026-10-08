@@ -13,6 +13,7 @@ import type {
   Conversation, EditableFile, FileEntry, FilePreview, FileStamp, FileVersion, LiveSessionState, PermissionMode, PermissionRequest,
   RemovalObstacle, SlashCommandInfo,
 } from '@shared/models';
+import { notConnectedText } from '@shared/accounts';
 import { MAX_ATTACHMENT_BYTES, attachmentFileName, attachmentTooLargeMessage } from '@shared/attachments';
 import { FILE_CHANGED_MESSAGE, newPathError } from '@shared/files';
 import type { MuxApi } from '@shared/ipc';
@@ -551,7 +552,7 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
         return ctx.reply(undefined);
       }
       if (state.phase === 'limited') return ctx.fail(`${account?.alias ?? 'This account'} isn't available for new requests`);
-      if (account && (account.status === 'needs_signin' || account.status === 'error')) return ctx.fail(`${account.alias} needs to be connected again`);
+      if (account && (account.status === 'needs_signin' || account.status === 'error')) return ctx.fail(notConnectedText(account));
       startTurn(c, [...(state.queuedMessages ?? []), { text }]);
       if (state.queuedMessages?.length) ctx.setLive({ ...ctx.liveState(c), queuedMessages: undefined });
       return ctx.reply(undefined);

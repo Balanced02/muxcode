@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { MenuAction, MuxEvent, MuxHandlers } from '@shared/ipc';
-import type { ActivityEntry, AppSettings, BinaryInfo } from '@shared/models';
+import type { ActivityEntry, AppSettings, BinaryInfo, SignInLoss } from '@shared/models';
 import type { Routine } from '@shared/routines';
 import type { BrowserActivity, BrowserCursor } from '@shared/browser';
 import type { FuseState } from '@shared/computer';
@@ -735,9 +735,10 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     if (e.type === 'session.state' && agentActivity.awaitingApproval(e.state.conversationId)) agentActivity.refresh(e.state.conversationId);
   });
   agentActivity.on('event', (e: MuxEvent) => send(e));
-  sessions.on('auth-failed', ({ accountId }: { accountId: string }) => {
-    void accounts.refresh(accountId).catch(() => undefined);
-  });
+  // §5.6: a turn's authentication_failed marks the account until a MuxCode sign-in or a later answered turn. No refresh: `auth status`
+  // only checks locally (TF 1.6) and would call a dead sign-in ready.
+  sessions.on('auth-failed', ({ accountId, reason }: { accountId: string; reason: SignInLoss }) => accounts.markSignInLost(accountId, reason));
+  sessions.on('auth-ok', ({ accountId }: { accountId: string }) => accounts.clearSignInLost(accountId));
   git.on('changed', (cwd: string) => send({ type: 'git.changed', cwd }));
   activity.on('added', (entry) => send({ type: 'activity.added', entry }));
 

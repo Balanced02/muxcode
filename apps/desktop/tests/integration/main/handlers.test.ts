@@ -17,8 +17,8 @@ import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import type { ShownNotification } from '../../../src/main/sessions/notifier';
 import {
-  addProfile, aliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, readInvocationLog, writeDefaultProfile, writeRcFile,
-  writeTranscript, type ProfileInfo, type TempHome,
+  addProfile, aliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, readInvocationLog, setAuthFailure, setScenario,
+  writeDefaultProfile, writeRcFile, writeTranscript, type ProfileInfo, type TempHome,
 } from '../../fixtures/home.mjs';
 import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
 import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/childPty';
@@ -353,6 +353,55 @@ describe('handlers', () => {
       && e.items.some((i) => i.kind === 'turn_result')), 'the first turn');
     expect((await api.accounts.list()).find((a) => a.id === team.id)?.models?.map((m) => m.value)).toEqual(['default', 'sonnet', 'haiku']);
     expect(events.some((e) => e.type === 'accounts.changed' && e.accounts.find((a) => a.id === team.id)?.models?.length === 3)).toBe(true);
+  });
+
+  it('a turn that loses the sign-in marks the account until a turn the API answers; refresh and a restart keep it (§5.6, TF 1.6)', async () => {
+    const { personal, team } = await onboard();
+    const project = await api.projects.add(repo);
+    const changedTeam = () => {
+      for (let i = events.length - 1; i >= 0; i--) {
+        const e = events[i]!;
+        if (e.type === 'accounts.changed') return e.accounts.find((a) => a.id === team.id);
+      }
+      return undefined;
+    };
+    setScenario(work.dir, 'auth_failed');
+    setAuthFailure(work.dir, 'expired');
+    const conv = await api.conversations.create(project.id, { accountId: team.id });
+    await api.conversations.send(conv.id, 'Plan the berth report');
+    await waitFor(() => lastState(conv.id)?.phase === 'error' && changedTeam()?.signInLost, 'the failed turn to mark claude-work');
+    expect(changedTeam()).toMatchObject({ status: 'needs_signin', statusDetail: 'Sign-in expired', signInLost: { reason: 'expired' } });
+    const authStatusRuns = () => readInvocationLog(logFile).filter((l) => l.argv[0] === 'auth' && l.argv[1] === 'status').length;
+    // `auth status` still reads signed in (it only checks locally): a refresh leaves the mark.
+    const statusRuns = authStatusRuns();
+    expect(await api.accounts.refresh(team.id)).toMatchObject({ status: 'needs_signin', statusDetail: 'Sign-in expired' });
+    expect(authStatusRuns()).toBe(statusRuns + 1);
+
+    // Never the target when a limit hits, and a new session on it says why.
+    const other = await api.conversations.create(project.id, { accountId: personal.id });
+    expect((await api.usage.rankFor(other.id)).find((r) => r.accountId === team.id)).toMatchObject({ eligible: false, reason: 'sign-in expired' });
+    await expect(api.conversations.continueOn(other.id, team.id, { mode: 'clean', acknowledgeCrossOrg: true }))
+      .rejects.toThrow('claude-work needs to be connected again: its sign-in expired');
+    const fresh = await api.conversations.create(project.id, { accountId: team.id });
+    await expect(api.conversations.send(fresh.id, 'Start the berth report')).rejects.toThrow('claude-work needs to be connected again: its sign-in expired');
+
+    // The failed session's CLI is still live: once the sign-in works again, its next answered turn clears the mark.
+    setScenario(work.dir, null);
+    await api.conversations.send(conv.id, 'Try again');
+    await waitFor(() => lastState(conv.id)?.phase === 'idle' && changedTeam()?.status === 'ready', 'the answered turn to clear claude-work');
+    expect((await api.accounts.list()).find((a) => a.id === team.id)?.signInLost).toBeUndefined();
+
+    // Revoked this time, then a restart: the mark is MuxCode's own, in accounts.json.
+    setScenario(work.dir, 'auth_failed');
+    setAuthFailure(work.dir, 'revoked');
+    await api.conversations.send(conv.id, 'And once more');
+    await waitFor(() => changedTeam()?.signInLost?.reason === 'revoked', 'the second mark');
+    await s.dispose();
+    events = [];
+    await startServices();
+    expect((await api.accounts.list()).find((a) => a.id === team.id))
+      .toMatchObject({ status: 'needs_signin', statusDetail: 'Sign-in was revoked', signInLost: { reason: 'revoked' } });
+    expect(readInvocationLog(logFile).some((l) => l.argv[0] === 'auth' && l.argv[1] === 'login')).toBe(false);
   });
 
   it('a notice about a session reaches the windows with its conversationId: the relay passes it on (§5.10 session windows)', async () => {

@@ -18,6 +18,7 @@ import {
   projectSlug,
   readInvocationLog,
   readJsonl,
+  setAuthFailure,
   setScenario,
   setUsage,
   stripOsc8,
@@ -904,9 +905,14 @@ await test('auth_failed + signed-out profile: authentication_failed assistant + 
   const u = await p.request('get_usage');
   assert.equal(u.response.rate_limits_available, false);
   const frames = await p.turn('hi');
-  assert.equal(frames.find((f) => f.type === 'assistant').error, 'authentication_failed');
+  const a = frames.find((f) => f.type === 'assistant');
+  assert.equal(a.error, 'authentication_failed');
+  // No credential at all: 2.1.292 says so without an API call (TF 1.6), so no request id and a null api_error_status.
+  assert.equal(a.message.content[0].text, 'Not logged in · Please run /login');
+  assert.equal(a.request_id, undefined);
   const r = frames.find((f) => f.type === 'result');
   assert.equal(r.is_error, true);
+  assert.equal(r.api_error_status, null);
   assert.ok(!frames.some((f) => f.type === 'rate_limit_event'));
   await p.closeAndWait();
 });
@@ -1136,7 +1142,7 @@ await test('SIGTERM removes sessions/<pid>.json; real-profile guard; FAKE_CLAUDE
   assert.match(r.stderr, /refusing to use real Claude profile/);
 });
 
-await test("2.1.292's texts: a revoked sign-in, the Fable limit, the kill switch above VERSION and provider_not_allowed", async () => {
+await test("2.1.292's texts: a revoked, expired or failed sign-in, the Fable limit, the kill switch above VERSION and provider_not_allowed", async () => {
   const home = tempHome();
   const personal = writeDefaultProfile(home);
   const cwd = project(home);
@@ -1146,7 +1152,36 @@ await test("2.1.292's texts: a revoked sign-in, the Fable limit, the kill switch
   const a = frames.find((f) => f.type === 'assistant');
   assert.equal(a.error, 'authentication_failed');
   assert.equal(a.message.content[0].text, 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.');
+  // .fake-auth-failure (re-read per turn) beats FAKE_CLAUDE_AUTH_FAILURE; every kind keeps error authentication_failed and a 401 result.
+  const texts = {
+    expired: 'Failed to authenticate: OAuth session expired and could not be refreshed',
+    failed: 'Failed to authenticate. API Error: 401 Invalid bearer token',
+    revoked: 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.',
+  };
+  for (const kind of ['expired', 'failed', 'revoked']) {
+    setAuthFailure(personal.dir, kind);
+    const turn = await p.turn('again');
+    const failed = turn.find((f) => f.type === 'assistant');
+    assert.equal(failed.error, 'authentication_failed');
+    assert.equal(failed.message.content[0].text, texts[kind]);
+    assert.equal(failed.message.model, '<synthetic>');
+    const result = turn.find((f) => f.type === 'result');
+    assert.equal(result.is_error, true);
+    assert.equal(result.result, texts[kind]);
+    assert.equal(result.api_error_status, 401);
+  }
   await p.closeAndWait();
+  setAuthFailure(personal.dir, null);
+  const byEnv = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_AUTH_FAILURE: 'expired' } }), cwd });
+  assert.equal((await byEnv.turn('hi')).find((f) => f.type === 'assistant').message.content[0].text, texts.expired);
+  await byEnv.closeAndWait();
+  // An API key's 401 (the API's "invalid x-api-key") is never an OAuth text: 2.1.292 says "Invalid API key · Fix external API key".
+  const byKey = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { ANTHROPIC_API_KEY: 'FAKE' } }), cwd });
+  const keyTurn = await byKey.turn('hi');
+  assert.equal(keyTurn.find((f) => f.type === 'assistant').message.content[0].text, 'Invalid API key · Fix external API key');
+  assert.equal(keyTurn.find((f) => f.type === 'result').api_error_status, 401);
+  await byKey.closeAndWait();
+  setScenario(personal.dir, null);
 
   setScenario(personal.dir, 'limit_on_first_turn');
   const q = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_LIMIT_TYPE: 'seven_day_overage_included' } }), cwd });

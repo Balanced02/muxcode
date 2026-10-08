@@ -194,6 +194,14 @@ describe('the limit, error and review cards', () => {
     expect(errorCard(household, { account: CL, best: CO, usage: USAGE, now: NOW }).wayOn).toEqual({ kind: 'continue', label: 'Continue on claude-ops' });
     expect(errorCard(household, { account: { ...CO, status: 'needs_signin' }, usage: USAGE, now: NOW }).wayOn)
       .toEqual({ kind: 'reconnect', note: 'claude-ops is signed out. Reconnect it on your Mac, then reply.' });
+    // A turn on the Mac found the sign-in dead (ARCHITECTURE §5.6): the note says which, in the Mac's words.
+    const lost = (reason: 'revoked' | 'expired' | 'failed') => ({ ...CO, status: 'needs_signin' as const, signInLost: { reason, at: NOW } });
+    expect(errorCard(household, { account: lost('revoked'), usage: USAGE, now: NOW }).wayOn)
+      .toEqual({ kind: 'reconnect', note: "claude-ops's sign-in was revoked. Reconnect it on your Mac, then reply." });
+    expect(errorCard(household, { account: lost('expired'), usage: USAGE, now: NOW }).wayOn)
+      .toEqual({ kind: 'reconnect', note: "claude-ops's sign-in expired. Reconnect it on your Mac, then reply." });
+    expect(errorCard(household, { account: lost('failed'), usage: USAGE, now: NOW }).wayOn)
+      .toEqual({ kind: 'reconnect', note: "claude-ops's sign-in failed. Reconnect it on your Mac, then reply." });
   });
 
   it('a review counts from the summary until the folder\'s status lands, then lists it', () => {

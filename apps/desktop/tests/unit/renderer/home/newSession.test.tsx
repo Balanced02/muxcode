@@ -67,6 +67,9 @@ describe('accounts for a new session', () => {
     expect(defaultAccountFor(accounts, usage, { ...project, defaultAccountId: 'claude-ops' }, undefined)).toBe('claude');
     expect(defaultAccountFor(accounts, usage, { ...project, allowedAccountIds: ['claude-work'] }, { defaultAccountId: 'claude' })).toBe('claude-work');
     expect(accountSelectable(accounts[2]!, undefined, project)).toEqual({ ok: false, reason: 'Disconnected' });
+    // A turn found its sign-in dead (§5.6): the popover's row says which.
+    const revoked = account('claude-ops', { status: 'needs_signin', signInLost: { reason: 'revoked', at: 0 } });
+    expect(accountSelectable(revoked, undefined, project)).toEqual({ ok: false, reason: 'Disconnected · Sign-in was revoked' });
     expect(accountSelectable(accounts[0]!, undefined, { id: 'p', allowedAccountIds: ['claude-work'] })).toEqual({ ok: false, reason: 'Not allowed in this project' });
   });
 

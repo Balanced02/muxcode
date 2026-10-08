@@ -1,7 +1,7 @@
 // Small pure account helpers shared by main and renderer (docs/ARCHITECTURE.md §2, DESIGN.md §2). Pure TS.
 
 import type {
-  Account, AccountAvailability, AccountAvailabilityInfo, AccountUsageState, LimitBlock, UsageWindow, WindowKey,
+  Account, AccountAvailability, AccountAvailabilityInfo, AccountUsageState, LimitBlock, SignInLoss, UsageWindow, WindowKey,
 } from './models';
 import { formatResetTime } from './usage/format';
 
@@ -94,6 +94,52 @@ export function orgLabel(a: Pick<Account, 'kind' | 'alias' | 'identity'>): strin
   if (a.kind === 'organization') return a.identity?.organizationName ?? `${a.alias}'s organisation`;
   if (a.kind === 'personal') return `${a.alias} (personal account)`;
   return `${a.alias} (organisation unknown)`;
+}
+
+/**
+ * What an `authentication_failed` turn's text says happened to the sign-in (TF 1.6). CLI 2.1.287+ words two cases apart: a revoked
+ * token ("Failed to authenticate: OAuth token revoked. …", "OAuth token revoked · Please run /login" in a terminal) and a session it
+ * could not refresh ("Failed to authenticate: OAuth session expired and could not be refreshed", "Login expired · Please run /login").
+ * Anything else — a plain 401's "Failed to authenticate. API Error: 401 …", no usable credential's "Not logged in · Please run /login",
+ * an older CLI's "OAuth token has expired or been revoked" — is a plain failure. The text never decides THAT a sign-in failed: only
+ * `error: 'authentication_failed'` does.
+ */
+export function signInLossFromText(text: unknown): SignInLoss {
+  if (typeof text !== 'string') return 'failed';
+  if (/\bOAuth token revoked\b/i.test(text)) return 'revoked';
+  if (/\bOAuth session expired\b|\bLogin expired\b/i.test(text)) return 'expired';
+  return 'failed';
+}
+
+const SIGN_IN_LOSS_LINES: Record<SignInLoss, string> = {
+  revoked: 'Sign-in was revoked',
+  expired: 'Sign-in expired',
+  failed: 'Sign-in failed',
+};
+
+/**
+ * The one-line reason a lost sign-in gives under "Disconnected" (DESIGN §6.7): "Sign-in was revoked", "Sign-in expired", "Sign-in
+ * failed" (also for a reason this build does not know). Undefined unless the account reads `needs_signin` because of `signInLost`.
+ */
+export function signInLossLine(a: Pick<Account, 'status' | 'signInLost'> | undefined): string | undefined {
+  const reason = a?.status === 'needs_signin' ? a.signInLost?.reason : undefined;
+  if (reason === undefined) return undefined;
+  return SIGN_IN_LOSS_LINES[reason] ?? SIGN_IN_LOSS_LINES.failed;
+}
+
+/** An account's state label with a lost sign-in's reason after it: "Disconnected · Sign-in was revoked"; the label alone otherwise. */
+export function withSignInLoss(a: Pick<Account, 'status' | 'signInLost'>, label: string): string {
+  const lost = signInLossLine(a);
+  return lost ? `${label} · ${lost}` : label;
+}
+
+/**
+ * Why an account cannot run sessions, as main's errors and skip reasons say it: "claude-work needs to be connected again", and, for a
+ * lost sign-in, which: "claude-work needs to be connected again: its sign-in was revoked".
+ */
+export function notConnectedText(a: Pick<Account, 'alias' | 'status' | 'signInLost'>): string {
+  const lost = signInLossLine(a);
+  return `${a.alias} needs to be connected again${lost ? `: its ${lost.toLowerCase()}` : ''}`;
 }
 
 /**

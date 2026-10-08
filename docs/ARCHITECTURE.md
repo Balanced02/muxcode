@@ -282,6 +282,11 @@ export type AccountOrigin =
 export type AccountStatus =
   | 'ready' | 'needs_signin' | 'plaintext_credentials' | 'subscription_overridden' | 'duplicate' | 'error';
 
+// What a session turn's `authentication_failed` said happened to an account's sign-in (TF 1.6): 2.1.287+ words a revoked token and a
+// session that could not be refreshed apart; anything else is a plain failure. Read from the CLI's text by `signInLossFromText` (§2b);
+// only the error code decides that a sign-in failed.
+export type SignInLoss = 'revoked' | 'expired' | 'failed';
+
 // One entry of an account's CLI model list (initialize `models[]` / list_models, an SDK ModelInfo subset; mapped by probe.ts
 // modelsFromList). `resolvedModel` is the id the row runs today — on CLI 2.1.284 `sonnet` → claude-sonnet-5-5, `default` / `opus` →
 // claude-opus-5-5 (TF 5.6) — which is what a live session's system/init names; an alias row's version lives there and in `description`,
@@ -312,6 +317,7 @@ export interface Account {
   kind: 'personal' | 'organization' | 'unknown';
   status: AccountStatus;
   statusDetail?: string;
+  signInLost?: { reason: SignInLoss; at: number };   // a session turn failed with authentication_failed (TF 1.6). Persisted; while set the account reads needs_signin with its line as statusDetail ("Sign-in was revoked"), whatever a refresh derives, unless that is error. Cleared by a MuxCode sign-in of this account or a later turn the API answered (§5.6)
   flags: AccountFlags;
   tierWeight: number;              // ranking weight, default 1
   models?: AccountModel[];         // from the initialize probe, merged with list_models (§5.5)
@@ -410,7 +416,7 @@ export interface AccountUsageState {
 }
 export interface RankedCandidate {
   accountId: AccountId; eligible: boolean; headroomPct: number | null; score: number;
-  reason: string;                  // "most weekly headroom", "limited until 3:45 PM", "needs sign-in"
+  reason: string;                  // "most weekly headroom", "limited until 3:45 PM", "needs sign-in", "sign-in was revoked"
   availableAt?: number | null; dataAgeMs?: number;
 }
 
@@ -761,6 +767,10 @@ export const NEAR_LIMIT_PCT = 85;
 export function accountMonogram(alias: string): string;
 export function accountAvailability(a: Account, u: AccountUsageState | undefined, currentAccountId?: string, now?: number /* Date.now() */): AccountAvailabilityInfo;
 export function crossesOrgBoundary(from: Account | undefined, to: Account): boolean;   // §0 rule 7, one rule for main and renderer (see below)
+export function signInLossFromText(text: unknown): SignInLoss;    // an authentication_failed turn's text -> revoked | expired | failed (below)
+export function signInLossLine(a: Pick<Account, 'status' | 'signInLost'> | undefined): string | undefined;   // "Sign-in was revoked" | "Sign-in expired" | "Sign-in failed"
+export function withSignInLoss(a: Pick<Account, 'status' | 'signInLost'>, label: string): string;   // "Disconnected · Sign-in was revoked"; the label alone otherwise
+export function notConnectedText(a: Pick<Account, 'alias' | 'status' | 'signInLost'>): string;   // "claude-work needs to be connected again[: its sign-in was revoked]"
 export type { AccountAvailability, AccountAvailabilityInfo };   // re-exported from models.ts
 ```
 - **Alias style** (DESIGN §2, B `GFAXV`): the default profile is `claude`; a profile launched by a shell alias keeps the alias name
@@ -787,6 +797,15 @@ export type { AccountAvailability, AccountAvailabilityInfo };   // re-exported f
 
   `resetsAt` is set for `limited` and `near_limit`. Limited/disconnected rows are not selectable for "This session" (DESIGN §6.2);
   a model-limited (`near_limit`) account stays selectable.
+- **A lost sign-in** (`Account.signInLost`, §5.6) is still `disconnected` to every rule above; it is said beside the state, never instead
+  of it. `signInLossFromText` reads the CLI's text (TF 1.6): "OAuth token revoked" (2.1.287+: "Failed to authenticate: OAuth token
+  revoked. …"; the terminal's "OAuth token revoked · Please run /login") is `revoked`; "OAuth session expired" ("Failed to authenticate:
+  OAuth session expired and could not be refreshed") or "Login expired" is `expired`; anything else — a plain 401's "Failed to
+  authenticate. API Error: 401 …", no usable credential's "Not logged in · Please run /login", an older CLI's "OAuth token has expired or
+  been revoked", no text — is `failed`. `signInLossLine` gives the line only while the account reads `needs_signin` (an `error` keeps
+  its own wording), and "Sign-in failed" for a reason this build does not know.
+  `notConnectedText` is main's refusal for every start on a disconnected account (SessionManager's send, continueOn, regenerate and
+  previewSwitch's `disconnected` warning, RoutineService's skip reason, and the renderer mock).
 - **Org boundary** (`crossesOrgBoundary`): crossing unless both accounts are known, have the same known `kind` (not `unknown`) and the
   same non-empty `organizationUuid`. SessionManager (`previewSwitch`, `continueOn`, `regenerateHandoffSummary`), TerminalManager
   (`switchAccount`, re-exported there and from `sessions/history.ts`) and the renderer mock all use this one function.
@@ -1968,6 +1987,8 @@ export class AccountService extends EventEmitter {     // emits 'changed' (Accou
   update(id: AccountId, patch: AccountPatch): Promise<Account>;           // accounts.update (an alias also clears needsNaming)
   confirmNaming(id: AccountId): Promise<Account>;                         // accounts.confirmNaming: clears needsNaming, keeps the alias
   refresh(id: AccountId): Promise<Account>;                               // accounts.refresh: auth status + initialize probe
+  markSignInLost(id: AccountId, reason: SignInLoss): void;                // SessionManager 'auth-failed': persists signInLost (below)
+  clearSignInLost(id: AccountId): void;                                   // SessionManager 'auth-ok': a later turn the API answered
   applyProbeResult(id: AccountId, result: ProbeResult): void;             // merge identity/models from a probe run elsewhere
   forget(id: AccountId): Promise<void>;                                   // accounts.forget (app only)
   removeAppOwned(id: AccountId): Promise<void>;                           // accounts.removeAppOwned (TF 1.9)
@@ -2072,6 +2093,19 @@ Implemented behaviour (accounts):
     the target profile), and a running sign-in. It keeps everything when
     `auth logout` (30 s) exits non-zero, else removes the dir and `<realpath(dir)>.lock`. `forget`/`removeAppOwned` clear a matching
     `settings.defaultAccountId`.
+  - **A lost sign-in** (`signInLost`, TF 1.6). `auth status` only checks locally, so a revoked or expired login still reads signed in
+    there; only a turn finds out. On SessionManager's `'auth-failed'`, services.ts calls `markSignInLost(accountId, reason)` (no refresh,
+    which would call the account ready again): it persists `{ reason, at }` in `accounts.json` and emits `changed` only when the mark or
+    its reason changes; an unknown id is ignored. Every read (`list`, `get`, `findByConfigDir`, what `update`/`confirmNaming`/`refresh`
+    resolve with, `accounts.changed`) then shows `status: 'needs_signin'` and `statusDetail` = `signInLossLine` ("Sign-in was revoked",
+    "Sign-in expired", "Sign-in failed"), whatever a refresh or an import derives, unless that is `error` (an invalid dir, a re-login as
+    someone else), which keeps its own wording. `accounts.json` keeps the derived status beside the mark, so clearing it restores that
+    status with no refresh. It is cleared only by a re-login of this account through MuxCode that completes as the same Claude account
+    (`completeLogin`; a mismatched one leaves it under the `error`) and by `clearSignInLost` on SessionManager's `'auth-ok'`. `load` keeps
+    an object `signInLost` (an unknown `reason` becomes `failed`, a missing `at` the load time) and drops anything else. Being
+    `needs_signin`, the account is excluded wherever that status is: ranking (§5.7), `continueOn`/`regenerateHandoffSummary`/a new
+    session's send (§5.8, saying why: "claude-work needs to be connected again: its sign-in was revoked"), a Claude terminal (§5.9),
+    routines and the usage poll. Nothing reads, refreshes or logs a token, and nothing signs in by itself.
   - `refresh` skips the probe when the status is `needs_signin`/`error` and keeps the last identity when the profile is signed out.
     `applyProbeResult` normalises `subscriptionType` (`Claude Team` → `team`). `update` also validates `color` (`#RRGGBB`) and `tierWeight`
     (finite, ≥ 0). Shell alias calls pass `baseEnv().SHELL`. `load` repairs `accounts.json` (drops entries without id/alias/configDir or with
@@ -2136,7 +2170,9 @@ Rules (implemented):
   stale data) → no usage data → stale (also when `observedAt` is not a finite number; `dataAgeMs` is then omitted). Ineligible order:
   refreshable (stale/no data), limited (soonest `availableAt` first), status, not allowed, current. A block applies by its **kind**, whatever its
   scope: five_hour/seven_day/`unknown` always, a model window (billing ones included) only when it matches the session model family. A
-  non-finite reset counts as unknown (`availableAt: null`).
+  non-finite reset counts as unknown (`availableAt: null`). An account whose sign-in a turn found lost (`signInLost`, §5.6) reads
+  `needs_signin`, so it is never eligible, however much headroom it has, and its reason says which (`signInLossLine` in lower case:
+  "sign-in was revoked", "sign-in expired", "sign-in failed") instead of "needs sign-in"; the phone's switch sheet shows it under the row.
 - **Format.** Reset countdowns round minutes down (TF 7.3): under a minute or past → "resets now", 59m 59s → "resets in 59m · …",
   23h 59m 59s → "resets in 23h 59m · …", 24 h → "resets Thu 9:00 PM". The default zone is resolved on every call, so the clock follows a system
   zone change. NaN / Infinity instants never throw ('' from `formatResetTime`).
@@ -2357,7 +2393,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   assertWorktreeRemovable(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;   // no force: rejects changed or ignored files; force: rejects any not in opts.expected
   assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): { mode: HandoffMode; to: Account; fromId: string | undefined };   // continueOn's checks, no side effects
   activeTimerCount(): number;                                          // test seam
-  // events besides 'event': 'auth-failed' ({ accountId, conversationId })
+  // events besides 'event': 'auth-failed' ({ accountId, conversationId, reason: SignInLoss }), 'auth-ok' ({ accountId, conversationId })
 }
 export function stderrForUi(tail: string, n: number, env?: Record<string, string | undefined>): string;   // re-export of claude/stderrForUi.ts: last n stderr lines, secrets redacted
 // shared/permissions.ts: matchingPermissionSuggestions(updates, suggestions) -> updates, or throws "Permission update does not match the CLI suggestions";
@@ -2442,9 +2478,9 @@ Live `system/init.mcp_servers` are merged into `LiveSessionState.mcpServers` wit
 `buildHandoffPackage(conversation, items, git status of cwd, tasks, now)`. No model call. **regenerateHandoffSummary** runs
 `regenerateWithClaude` on the target account and logs `handoff_summarised`.
 
-**continueOn.** Rejects when the target is blocked by project policy, needs sign-in, or crosses an org boundary without
-`acknowledgeCrossOrg` (when `settings.confirmCrossOrgSwitch`). Every mode: stop the source → check live holders (§0 rule 6) → new Segment
-with `handoffMode` → `account_switch` item → log `account_switched` ("Switched Harbor to claude-work").
+**continueOn.** Rejects when the target is blocked by project policy, needs sign-in (a lost sign-in says which, §5.6), or crosses an org
+boundary without `acknowledgeCrossOrg` (when `settings.confirmCrossOrgSwitch`). Every mode: stop the source → check live holders (§0 rule 6)
+→ new Segment with `handoffMode` → `account_switch` item → log `account_switched` ("Switched Harbor to claude-work").
 - `full_history` (TF 3.5): spawn the target with `--resume <abs transcript> --fork-session --session-id <uuid> --model <m>`; send
   `message ?? "Continue from where you left off."`; record `cache_creation_input_tokens` of the first result as `firstTurnCacheCreationTokens`;
   re-apply the title with `rename_session`.
@@ -3024,28 +3060,38 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   clock) sends "Continue from where you left off." when the monitor shows no block (else it waits for the next reset). `stop`,
   `releaseForTerminal` and `continueOn` cancel a scheduled resume.
 - **Auth:** an `assistant` frame with `error: "authentication_failed"` → phase `error`, `lastError` "<alias> needs to sign in again",
-  segment end `auth`, a `notice`, and the `'auth-failed'` event (index.ts can refresh the account). Unexpected exit (non-zero or signal) →
-  phase `error`, `lastError` "Claude Code exited unexpectedly (code N | SIGNAL)" + the last stderr lines; exit 0 or a requested stop →
-  `closed`. **A start the CLI refused names why** (TF 5.15; `buildChildEnv` sets `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`): before it exits,
-  a stream-json CLI that cannot start writes one zeroed `result` with `startup_failure_reason`, ahead of any `initialize` answer. `onFrame`
-  keeps it (`startupFailureOf`) and never hands it to the reducer (its `errors[]` echo the environment verbatim, a proxy URL's password with
-  it); the failed start's error — the rejected send, `lastError`, and the exit's — is then `startupFailureMessage`: the remote kill switch
-  (`cli_version_too_old`) "MuxCode's built-in Claude Code (2.1.292) is too old: Anthropic now requires version Y or newer. Update MuxCode to
-  start sessions again." (its stderr ended on "claude update", which cannot update the bundled binary) — for the built-in binary only:
-  `startupFailureMessage(failure, env, binary)` takes the `BinaryInfo` that ran, and a `system` or `custom` claude is "The Claude Code at
-  ~/.local/bin/claude (X) is too old: … Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code ›
-  Binary.", `MUXCODE_CLAUDE_BIN` "The Claude Code in MUXCODE_CLAUDE_BIN (<path>) (X) is too old: … Update it, or unset MUXCODE_CLAUDE_BIN
-  to use MuxCode's built-in one." (updating MuxCode leaves those refused), `proxy_invalid` naming the variable
-  and never its value, `temp_dir_unusable`, `cwd_unavailable`, `shell_tool_missing`, `session_held_by_background`, the worktree refusals and
-  `bypass_root` each with its fix, the organisation / managed-settings / gateway reasons (`provider_not_allowed` among them, 2.1.292) as the
-  organisation's settings (§5.3), and anything else
+  segment end `auth`, a `notice`, and the `'auth-failed'` event with `reason` = `signInLossFromText` of the frame's text blocks (§2b; the
+  error code alone decides that it failed), which services.ts turns into the account's `signInLost` (§5.6). Every live session on that
+  account forgets any request the API had accepted (`apiAnswered`): one accepted before the failure proves nothing after it, even when its
+  reply is still streaming and its `assistant` frame comes after the failure. A `stream_event` `message_start` sets `apiAnswered` (the API
+  accepted a request: every spawn passes `--include-partial-messages`, an API error is a `<synthetic>` frame that never streams, TF 4.2,
+  and a sub-agent's counts, it runs on the same login); at the turn's `result`, without `authentication_failed`, an answered turn on an
+  account that reads `signInLost` emits `'auth-ok'` (→ `clearSignInLost`), and the flag resets. A result whose only reply is `<synthetic>`
+  — a local command's, or a limit that hit the turn's first request — never clears it; a limit's result clears it when an earlier
+  request of the same turn was accepted (a model reply, then a 429 in its tool loop: the API did answer). A send that must
+  start a process on a `needs_signin` account rejects with `notConnectedText` ("claude-work needs to be connected again: its sign-in was
+  revoked"); a send to the failed session's still-live process goes through, which is how its next answered turn can clear the mark.
+  Unexpected exit (non-zero or signal) → phase `error`, `lastError` "Claude Code exited unexpectedly (code N | SIGNAL)" + the last stderr
+  lines; exit 0 or a requested stop → `closed`. **A start the CLI refused names why** (TF 5.15; `buildChildEnv` sets
+  `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`): before it exits, a stream-json CLI that cannot start writes one zeroed `result` with
+  `startup_failure_reason`, ahead of any `initialize` answer. `onFrame` keeps it (`startupFailureOf`) and never hands it to the reducer
+  (its `errors[]` echo the environment verbatim, a proxy URL's password with it); the failed start's error — the rejected send,
+  `lastError`, and the exit's — is then `startupFailureMessage`: the remote kill switch (`cli_version_too_old`) "MuxCode's built-in Claude
+  Code (2.1.292) is too old: Anthropic now requires version Y or newer. Update MuxCode to start sessions again." (its stderr ended on
+  "claude update", which cannot update the bundled binary) — for the built-in binary only: `startupFailureMessage(failure, env, binary)`
+  takes the `BinaryInfo` that ran, and a `system` or `custom` claude is "The Claude Code at ~/.local/bin/claude (X) is too old: … Update
+  it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.", `MUXCODE_CLAUDE_BIN` "The Claude
+  Code in MUXCODE_CLAUDE_BIN (<path>) (X) is too old: … Update it, or unset MUXCODE_CLAUDE_BIN to use MuxCode's built-in one." (updating
+  MuxCode leaves those refused), `proxy_invalid` naming the variable and never its value, `temp_dir_unusable`, `cwd_unavailable`,
+  `shell_tool_missing`, `session_held_by_background`, the worktree refusals and `bypass_root` each with its fix, the organisation /
+  managed-settings / gateway reasons (`provider_not_allowed` among them, 2.1.292) as the organisation's settings (§5.3), and anything else
   as the CLI's first line, redacted. The probe (§5.5; `binarySource`) and the handoff one-shot (`RegenerateOptions.binarySource`) say the
-  same. A result with `startup_failure_reason: null`
-  ("No conversation found…", TF 3.3) stays an ordinary error result. Every stderr-derived UI string goes through `stderrForUi` (`claude/stderrForUi.ts`, re-exported here): `lastError`, the probe
-  error (usage meter), `claude auth status` errors (scan warnings, `statusDetail`), LoginRunner errors (sign-in dialog) and the
-  regenerate notice (its error `result` text too, through `redactForUi`). ClaudeProcess's non-JSON stdout echoes are dropped, and
-  `sk-ant-…`, `Bearer …`/`Basic …`, secret-looking `key=value` pairs, `scheme://user:password@` credentials and the values of
-  secret-looking child env keys are redacted before the text is cut (§0 rule 1).
+  same. A result with `startup_failure_reason: null` ("No conversation found…", TF 3.3) stays an ordinary error result. Every
+  stderr-derived UI string goes through `stderrForUi` (`claude/stderrForUi.ts`, re-exported here): `lastError`, the probe error (usage
+  meter), `claude auth status` errors (scan warnings, `statusDetail`), LoginRunner errors (sign-in dialog) and the regenerate notice (its
+  error `result` text too, through `redactForUi`). ClaudeProcess's non-JSON stdout echoes are dropped, and `sk-ant-…`, `Bearer …`/`Basic
+  …`, secret-looking `key=value` pairs, `scheme://user:password@` credentials and the values of secret-looking child env keys are redacted
+  before the text is cut (§0 rule 1).
 - **continueOn** also rejects the current account, an unknown mode, and a target whose usage state holds an unexpired block that applies
   to the session's model. Its checks are `assertCanContinueOn` (public, no side effects: no live entry is created and nothing loads), run
   once up front and again after the history loaded and a start in flight finished. Once the checks pass it cancels a scheduled resume, sets `switching`, waits for a start already in flight, and
@@ -3709,14 +3755,15 @@ export function createTerminalParking(o: { terminals: Pick<TerminalManager, 'isC
   plus `TERM=xterm-256color`, `COLORTERM=truecolor`, `MUXCODE_SESSION_ID=<conversationId>` and `LANG=en_US.UTF-8` when no locale is set.
   `$SHELL` is used only when absolute. The account is `store.currentAccountId`; an account that is no longer connected rejects.
 - **open (claude):** at most one claude terminal per conversation (a second `open` rejects; a shell beside it is fine). Order:
-  session/cwd/account/project policy (`allowedAccountIds`, same message as a chat send)/account needing sign-in (`needs_signin` or `error`:
-  "<alias> needs sign-in")/config-dir/binary checks (a failing open never stops the chat) → `releaseForTerminal` → the same checks again → for an
-  existing latest segment `findLiveHolders(sid)` must be empty → `lock.acquire(sid, 'terminal:<id>')` (rejects when the chat or another
-  terminal holds it) → tail started → spawn → Segment `{ accountId, configDir, claudeSessionId,
-  transcriptPath: <profile>/projects/<slug(realpath cwd)>/<sid>.jsonl, startedAt }` only for a session without segments. A latest segment
-  whose transcript file does not exist yet (nothing was ever sent) is started with `--session-id <its sid>` instead of `--resume`. The
-  segment stays open when the TUI exits (the session goes on). `--permission-mode` is always passed (conversation, else
-  `settings().defaultPermissionMode`, else `default`). A `dispose` during any await makes the open reject without spawning.
+  session/cwd/account/project policy (`allowedAccountIds`, same message as a chat send)/account needing sign-in (`needs_signin` or
+  `error`: "<alias> needs sign-in", plus ": its sign-in was revoked" for a lost sign-in, §5.6)/config-dir/binary checks (a failing open
+  never stops the chat) → `releaseForTerminal` → the same checks again → for an existing latest segment `findLiveHolders(sid)` must be
+  empty → `lock.acquire(sid, 'terminal:<id>')` (rejects when the chat or another terminal holds it) → tail started → spawn → Segment `{
+  accountId, configDir, claudeSessionId, transcriptPath: <profile>/projects/<slug(realpath cwd)>/<sid>.jsonl, startedAt }` only for a
+  session without segments. A latest segment whose transcript file does not exist yet (nothing was ever sent) is started with
+  `--session-id <its sid>` instead of `--resume`. The segment stays open when the TUI exits (the session goes on). `--permission-mode` is
+  always passed (conversation, else `settings().defaultPermissionMode`, else `default`). A `dispose` during any await makes the open
+  reject without spawning.
 - **Events:** output produced before `open` resolves is delivered right after it (so the renderer knows the id first), merged into one
   `terminal.data` that carries the later chunk's `offset`. `terminal.exit` is emitted once per terminal; its `exitCode` is `null` when the
   process died from a signal. `write`/`resize` after the exit or during a switch are ignored; sizes are clamped to 1–2000.
@@ -3977,7 +4024,8 @@ remote   = RemoteService{ userData, appVersion, settings, updateSettings, crypto
 windowsAudience))`, so each goes only to the windows that hear it, §5.10 **Who hears what**): AccountService
 `'changed'` → `accounts.changed` (+ `usage.syncAccounts()`), `'login'` → `login.changed`; UsageMonitor `'changed'` → `usage.changed`;
 ConversationStore `'conversation'` → `conversation.updated`, `'projects'` → `projects.changed`; SessionManager and TerminalManager `'event'` as
-is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.refresh(accountId)`; GitService
+is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.markSignInLost(accountId, reason)`
+and `'auth-ok'` → `accounts.clearSignInLost(accountId)` (no refresh: `auth status` only checks locally, TF 1.6; §5.6); GitService
 `'changed'` → `git.changed`; ActivityLog `'added'` → `activity.added`; startup conditions → `notice` (a missing claude binary: `error`; git
 missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent to the main window at every load of its page, never
 to a session window). RoutineService `'changed'` →
@@ -5003,7 +5051,8 @@ MuxCode watches the clock itself, like Claude Code Desktop's local scheduled tas
   asleep (more than 7 days ago)"; `run` starts it. Starts are serialised with Run now (one at a time).
 - **A start:** skipped with a reason when its project was removed ("Its project was removed from MuxCode"), its account was removed ("Its
   account was removed from MuxCode"), the project doesn't allow the account ("<alias> is not allowed in <project>"), the account is
-  disconnected ("<alias> needs to be connected again") or limited ("<alias> is limited · resets …", `accountAvailability`), or — for a
+  disconnected ("<alias> needs to be connected again", plus ": its sign-in was revoked" / "expired" / "failed" for a lost sign-in,
+  `notConnectedText`, §2b · §5.6) or limited ("<alias> is limited · resets …", `accountAvailability`), or — for a
   scheduled or catch-up run, not Run now — the previous started run's session is still `starting` / `running` / `requires_action` ("The
   previous run is still in progress"). Otherwise `sessions.create(projectId, { accountId, permissionMode, title: "<name> · Sep 17", model?,
   effort? }, { routineId })` then `sessions.send(id, prompt)`: recorded `started` with the session, activity `routine_ran` "Ran routine “<name>” in
@@ -8597,9 +8646,14 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
     `result {subtype:"success", is_error:true, api_error_status:429}`, and a JSONL record with `isApiErrorMessage`, `apiErrorStatus` and `quotaLimits`
     (the Fable variant carries `errorDetails` instead, and 2.1.292's text: "You've reached your Fable limit. Switch to another model, or
     manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.", TF 4.2).
-  - `auth_failed`: a signed-in profile's turn is a synthetic `assistant` frame with `error:"authentication_failed"` and 2.1.292's revoked
-    text in a session that is not interactive ("Failed to authenticate: OAuth token revoked. Please log in again or contact your
-    administrator."), then an `is_error` result with `api_error_status: 401`; a signed-out one says "Not logged in · Please run /login".
+  - `auth_failed`: a signed-in profile's turn is a synthetic `assistant` frame with `error:"authentication_failed"` and one of 2.1.292's
+    texts in a session that is not interactive (TF 1.6), then an `is_error` result with the same text and `api_error_status: 401`.
+    `<dir>/.fake-auth-failure` (re-read per turn; beats `FAKE_CLAUDE_AUTH_FAILURE`; `setAuthFailure` in home.mjs) picks it: `revoked`, the
+    default ("Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator."), `expired` ("Failed to
+    authenticate: OAuth session expired and could not be refreshed") or `failed` (any other 401, "Failed to authenticate. API Error: 401
+    Invalid bearer token"). An `ANTHROPIC_API_KEY` in the env says "Invalid API key · Fix external API key" instead. A profile with no
+    credential at all (no `oauthAccount`, or the `.fake-logged-out` marker, and no key or token in the env) always says "Not logged in ·
+    Please run /login", with no `request_id` and `api_error_status: null` (2.1.292 says it without an API call).
   - Transcripts are compact JSONL at `<config>/projects/<slug(realpath cwd)>/<sid>.jsonl`. `--resume <id>` searches only the active profile
     (slug dir, long-slug siblings, then a unique cross-project match); `--resume <abs path>` appends in place when the basename is `<sid>.jsonl`,
     otherwise writes `dirname/<sid>.jsonl`; `--fork-session` copies the chain into the **current** profile with `sessionId` and `cwd` rewritten.
@@ -11570,3 +11624,32 @@ It now stops them with the Mac's rules, through `conversations.stopBackgroundTas
   stop reaches the fake CLI as exactly one `stop_task`, only that task ends, and a phone gets the Mac's refusal once no process is live.
 - Verification: typecheck clean; desktop 5,311 of 5,311, mobile 463 of 463, protocol 284 of 284; E2E journeys 18 and 24 (the Mac header's
   shared filter) 13 of 13; `check:privacy` clean.
+
+### 9.70 A lost sign-in sticks on the account until it signs in again (2026-10-08)
+
+An `authentication_failed` turn only refreshed the account, and `claude auth status` checks locally (TF 1.6), so the card went back to
+ready while the account's sign-in was dead, and a limit could hand a session to it.
+
+- **The mark** (§2, §5.6, §5.8 Auth). `Account.signInLost: { reason: 'revoked' | 'expired' | 'failed', at }` is saved in accounts.json and
+  overlaid on every read as `needs_signin` with "Sign-in was revoked" / "Sign-in expired" / "Sign-in failed", so neither a refresh nor a
+  restart clears it. `error: 'authentication_failed'` stays the only trigger; the reason comes from the CLI's text alone
+  (`@shared/accounts` `signInLossFromText`; 2.1.292's texts in TF 1.6, now [S][E]). It clears on a verified MuxCode re-login of the same
+  Claude account, or when the API accepts a request on that account again (a `stream_event` `message_start`) in a turn that ends without
+  the error: a local command or a limit on the turn's first request proves nothing, and a reply already streaming when another session
+  on the account failed does not count. `'auth-failed'` carries the reason, and a new `'auth-ok'` event clears it; services.ts calls
+  `markSignInLost` / `clearSignInLost` instead of `accounts.refresh`.
+- **Never a target** (§5.9, §5.17, TF 4.6). Being `needs_signin`, the account is never ranked or offered when a limit hits (rank reason
+  "sign-in was revoked"). Starting a session, continueOn, regenerate, routines and the switch preview say why ("claude-work needs to be
+  connected again: its sign-in was revoked"), and Claude terminals add the reason to "needs sign-in".
+- **Shown** (DESIGN §6.1, §6.4, §6.7, §6.9, §6.17; REMOTE §7.1). The Accounts row keeps "Disconnected" with a warning reason line and ↻
+  Reconnect; the Home rail and its Disconnected card, the session banner and the New Session popover show the reason. On the phone, the New
+  session sheet and the switch sheet show it, and the Inbox error card says to reconnect the account on the Mac.
+- **Fake CLI** (§7): `.fake-auth-failure` / `FAKE_CLAUDE_AUTH_FAILURE` = revoked (default) | expired | failed sends 2.1.292's text with
+  `authentication_failed`; an API-key profile gets "Invalid API key · Fix external API key", and a profile with no credential "Not logged
+  in · Please run /login" with no request id.
+- Tests: AccountService (set, persisted across refresh, re-import and restart; a same-account re-login clears it, another account's does
+  not), SessionManager (the three reasons, `auth-ok`, a reply streaming across another session's failure, a limit on the first request),
+  handlers wiring, ranking, the renderer's cards, the phone's error card, the fake's smoke, and journey 04's revoked-sign-in case.
+- Verification: typecheck clean; desktop 5,327 of 5,328 in the full run (integration/computer/click.test.ts's "gone away from the point
+  while it waited", a load-timing case that also failed before this item, then 124 of 124 three times alone), mobile 463 of 463, protocol
+  284 of 284; smoke 35 of 35; journey 04 7 of 7; `check:privacy` clean.

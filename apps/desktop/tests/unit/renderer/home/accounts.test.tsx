@@ -11,6 +11,7 @@ import {
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
+import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { useUsageStore } from '../../../../src/renderer/src/state/usageStore';
 import { seedStores, stubDom, tick } from './fixtures';
 
@@ -81,6 +82,21 @@ describe('AccountsView', () => {
     expect(within(work).getAllByText('linear').length).toBeGreaterThan(0);
     expect(within(accountRow('claude-ops')).getByText('Disconnected')).toBeTruthy();
     expect(screen.getByText(/MuxCode never reads or displays tokens/)).toBeTruthy();
+  });
+
+  it('a lost sign-in keeps the Disconnected badge and says which beneath it; ↻ Reconnect signs that account in again (§5.6)', () => {
+    const ops = useAccountsStore.getState().accounts.find((a) => a.alias === 'claude-ops')!;
+    useAccountsStore.setState({
+      accounts: useAccountsStore.getState().accounts.map((a) => (a.id === ops.id
+        ? { ...a, status: 'needs_signin' as const, statusDetail: 'Sign-in was revoked', signInLost: { reason: 'revoked' as const, at: Date.now() } } : a)),
+    });
+    render(<AccountsView />);
+    const row = accountRow('claude-ops');
+    expect(within(row).getByText('Disconnected')).toBeTruthy();
+    expect(within(row).getByTestId('account-signin-reason').textContent).toBe('Sign-in was revoked');
+    expect(within(accountRow('claude-work')).queryByTestId('account-signin-reason')).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: 'Reconnect claude-ops' }));
+    expect(useUiStore.getState().signIn).toEqual({ reloginAccountId: ops.id });
   });
 
   it('asks for every account\'s cwd-less MCP server list, which is what fills Account.mcpServers for the MCP column', async () => {

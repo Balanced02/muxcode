@@ -1,6 +1,7 @@
 // Headroom ranking (pure; TF 4.6). docs/ARCHITECTURE.md §5.7
 
 import type { Account, AccountUsageState, LimitBlock, RankedCandidate, UsageWindow, WindowKey } from '../models';
+import { signInLossLine } from '../accounts';
 import { effectiveUsedPct, windowLabel } from './classify';
 import { formatResetTime, type UsageFormatOptions } from './format';
 
@@ -146,7 +147,8 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
 
   if (a.id === i.currentAccountId) return reject(Category.Current, 'current account');
   if (i.allowedAccountIds && !i.allowedAccountIds.includes(a.id)) return reject(Category.NotAllowed, 'not allowed for this workspace');
-  if (a.status !== 'ready') return reject(Category.Status, STATUS_REASONS[a.status] ?? a.status);
+  // A lost sign-in (§5.6 signInLost) says which: "sign-in was revoked", "sign-in expired", "sign-in failed".
+  if (a.status !== 'ready') return reject(Category.Status, signInLossLine(a)?.toLowerCase() ?? STATUS_REASONS[a.status] ?? a.status);
 
   // Blocked: an unexpired block (TF 4.5: cleared once now >= resetsAt) that applies to this session, or a relevant window under the
   // headroom floor. Usage only grows until a reset, so even stale data showing an exhausted window still means "limited".

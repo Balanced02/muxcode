@@ -109,6 +109,25 @@ describe('HomeView', () => {
     expect(useUiStore.getState().signIn).toEqual({ reloginAccountId: 'acc-claude-work' });
   });
 
+  it("a lost sign-in says which on the Reconnect card and in the rail's account list (§5.6)", () => {
+    seedStores('disconnected');
+    useAccountsStore.setState({
+      accounts: useAccountsStore.getState().accounts.map((a) => (a.alias === 'claude-work' ? { ...a, signInLost: { reason: 'expired' as const, at: Date.now() } } : a)),
+    });
+    render(<HomeView />);
+    const card = screen.getByRole('alert');
+    expect(card.textContent).toContain('claude-work needs to be connected again before it can run new sessions.');
+    expect(within(card).getByText('Sign-in expired')).toBeTruthy();
+    expect(within(card).queryByText('Disconnected')).toBeNull();
+    const rows = within(screen.getByTestId('account-list')).getAllByTestId('account-row');
+    const work = rows.find((r) => r.textContent?.includes('claude-work'))!;
+    expect(work.textContent).toMatch(/Sign-in expired · \d+ projects?$/);
+    expect(work.getAttribute('aria-label')).toMatch(/Sign-in expired · \d+ projects?$/);
+    expect(rows.filter((r) => r !== work).some((r) => r.textContent?.includes('Sign-in'))).toBe(false);
+    fireEvent.click(within(card).getByRole('button', { name: 'Reconnect' }));
+    expect(useUiStore.getState().signIn).toEqual({ reloginAccountId: 'acc-claude-work' });
+  });
+
   it('empty state: no projects offers a secondary Add project… (New project stays the one primary); one account offers Add account', () => {
     seedStores('empty');
     render(<HomeView />);

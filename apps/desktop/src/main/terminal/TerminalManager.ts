@@ -30,7 +30,7 @@ import { terminalArgs } from '../claude/args';
 import { TranscriptTail } from './transcriptTail';
 import { nodePtySpawn } from './ptyFactory';
 import { createTerminalMirror, type TerminalMirror, type TerminalSnapshot } from './mirror';
-import { crossesOrgBoundary } from '@shared/accounts';
+import { crossesOrgBoundary, signInLossLine } from '@shared/accounts';
 
 /** The subset of a node-pty IPty the manager uses. */
 export interface PtyLike {
@@ -147,6 +147,12 @@ export function transcriptPathFor(configDir: string | null, home: string, cwd: s
 
 /** §0 rule 7 org-boundary rule, shared with the renderer (src/shared/accounts.ts); re-exported for existing importers. */
 export { crossesOrgBoundary };
+
+/** "claude-work needs sign-in", plus what happened to it when a turn found its sign-in lost (§5.6): ": its sign-in was revoked". */
+function needsSignInText(a: Account): string {
+  const lost = signInLossLine(a);
+  return `${a.alias} needs sign-in${lost ? `: its ${lost.toLowerCase()}` : ''}`;
+}
 
 /** Segment end reason for a limit block: five_hour -> limit_5h, seven_day -> limit_week, model windows -> limit_model, unknown -> limit_5h. */
 export function endReasonForBlock(block: LimitBlock): SegmentEndReason {
@@ -420,7 +426,7 @@ export class TerminalManager extends EventEmitter {
     if (project?.allowedAccountIds && !project.allowedAccountIds.includes(target.id)) {
       throw new Error(`${target.alias} is not allowed for this workspace`);
     }
-    if (target.status === 'needs_signin' || target.status === 'error') throw new Error(`${target.alias} needs sign-in`);
+    if (target.status === 'needs_signin' || target.status === 'error') throw new Error(needsSignInText(target));
     const source = accounts.find((a) => a.id === t.accountId);
     const confirm = this.o.settings?.().confirmCrossOrgSwitch ?? true;
     if (confirm && !o?.acknowledgeCrossOrg && crossesOrgBoundary(source, target)) {
@@ -661,7 +667,7 @@ export class TerminalManager extends EventEmitter {
     const account = this.accountFor(conversationId);
     // Same rules as a chat send (SessionManager.startForSend): the project policy (§0 rule 7) and a connected account.
     this.assertAllowed(conversation, account);
-    if (account.status === 'needs_signin' || account.status === 'error') throw new Error(`${account.alias} needs sign-in`);
+    if (account.status === 'needs_signin' || account.status === 'error') throw new Error(needsSignInText(account));
     const env = buildTerminalEnv(this.o.baseEnv(), account, conversationId);
     const binary = this.binaryPath();
     return { conversation, cwd, account, env, binary };

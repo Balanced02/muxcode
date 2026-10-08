@@ -2,13 +2,15 @@
 // (`.fake-scenario limit_on_first_turn`): the availability banner, the limited mark in the sidebar and Mission Control, and the
 // ⌘⇧A switcher (claude-work limited, claude available). The handoff continues with full history on claude (personal → Acme Ltd
 // crossing needs the checkbox), the reply still knows PAPAYA-42, the continuation divider names claude, and the CLI was started with
-// --resume <absolute transcript> --fork-session --session-id and without CLAUDE_CONFIG_DIR.
+// --resume <absolute transcript> --fork-session --session-id and without CLAUDE_CONFIG_DIR. Then claude's sign-in is revoked
+// (`.fake-scenario auth_failed`, 2.1.292's text): the banner, the composer, the switcher and the Accounts page say so, through a
+// refresh and a restart (ARCHITECTURE §5.6).
 import { expect, test } from '@playwright/test';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import {
-  accountsByAlias, addProjectViaApi, assistantReply, clickMenu, conversation, createSessionViaApi, createWorld, disposeWorld, launch,
-  sendMessage, setupAccountsViaApi, shoot, waitIdle, type AccountLite, type ConversationLite, type Launched, type World,
+  accountsByAlias, addProjectViaApi, assistantReply, clickMenu, conversation, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch,
+  mux, relaunch, sendMessage, setupAccountsViaApi, shoot, waitIdle, type AccountLite, type ConversationLite, type Launched, type World,
 } from '../support/harness';
 
 test.describe.configure({ mode: 'serial' });
@@ -169,4 +171,39 @@ test('the CLI resumed the absolute claude-work transcript, forked it with a new 
   // The fork landed in the default profile, the source transcript stayed where it was.
   expect(target!.transcriptPath.startsWith(path.join(w.home, '.claude', 'projects'))).toBe(true);
   expect(source!.transcriptPath.startsWith(path.join(w.workProfile, 'projects'))).toBe(true);
+});
+
+test("claude's sign-in is revoked: the banner, the switcher and the Accounts page say so, through a refresh and a restart", async () => {
+  const { page, app } = s;
+  w.fx.setScenario(w.defaultProfile, 'auth_failed');                    // 2.1.292's revoked text, error authentication_failed
+  await sendMessage(page, 'Plan the berths for Sunday');
+  const banner = page.getByTestId('availability-banner');
+  await expect(banner).toHaveAttribute('data-kind', 'disconnected', { timeout: 20_000 });
+  await expect(banner).toContainText('claude needs to be connected again');
+  await expect(banner).toContainText('Sign-in was revoked. Sign in again to keep working here');
+  await expect(page.getByRole('textbox', { name: 'Message Claude' })).toBeDisabled();
+  await shoot(page, w, '06-signin-revoked');
+
+  // The switcher reads claude as disconnected, not current: it is no target, and neither is the limited claude-work.
+  await clickMenu(app, 'Session', 'Switch Account…');
+  const dialog = page.getByRole('dialog', { name: 'Account switcher' });
+  await expect(dialog.locator(`[role="option"][data-account-id="${accounts.claude!.id}"]`).getByTestId('switcher-status')).toHaveText('Disconnected');
+  await expect(dialog.locator(`[role="option"][data-account-id="${accounts['claude-work']!.id}"]`)).toHaveAttribute('aria-disabled', 'true');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  // `auth status` only checks locally and still reads signed in: a refresh keeps the mark.
+  await mux(page, 'accounts.refresh', accounts.claude!.id);
+  await gotoHash(page, '#/accounts');
+  const row = page.locator(`[data-account-row="${accounts.claude!.id}"]`);
+  await expect(row.getByText('Disconnected')).toBeVisible();
+  await expect(row.getByTestId('account-signin-reason')).toHaveText('Sign-in was revoked');
+  await shoot(page, w, '07-accounts-signin-revoked');
+
+  s = await relaunch(w, s);
+  const after = await accountsByAlias(s.page);
+  expect(after.claude!.status).toBe('needs_signin');
+  await gotoHash(s.page, '#/accounts');
+  await expect(s.page.locator(`[data-account-row="${accounts.claude!.id}"]`).getByTestId('account-signin-reason')).toHaveText('Sign-in was revoked');
+  expect(w.fx.readInvocationLog(w.logFile).some((r) => r.argv[0] === 'auth' && r.argv[1] === 'login')).toBe(false);
 });

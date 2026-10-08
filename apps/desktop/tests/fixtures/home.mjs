@@ -191,6 +191,10 @@ export function setHooks(profileDir, hooks) {
 export function setLoggedOut(profileDir, loggedOut) {
   setOrRemove(path.join(profileDir, '.fake-logged-out'), loggedOut ? '' : null);
 }
+/** Which 2.1.292 text a signed-in profile's `auth_failed` turn carries (`.fake-auth-failure`): null goes back to revoked. */
+export function setAuthFailure(profileDir, kind) {
+  setOrRemove(path.join(profileDir, '.fake-auth-failure'), kind == null ? null : `${kind}\n`);
+}
 
 /** get_usage style ISO timestamp with microseconds and +00:00 (TF 4.3). */
 export function isoPy(ms) {

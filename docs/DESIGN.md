@@ -531,7 +531,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - Title: "claude-work isn't available for new requests".
   - Detail: "Session limit resets at 3:45 PM (in 1h 12m). You can wait, or continue this session with another connected account."
   - Buttons: **Switch account** (secondary; opens the switcher) and **View account**, plus a dismiss ×.
-  - When the account is disconnected, the button is "Reconnect".
+  - When the account is disconnected, the button is "Reconnect", and the title is "claude-work needs to be connected again". When a turn
+    found its sign-in dead (MuxCode addition; ARCHITECTURE §5.6), the detail starts with the reason: "Sign-in was revoked. Sign in again to
+    keep working here, or continue this session with another connected account." ("Sign-in expired.", "Sign-in failed.").
 - **Agents tab (background work — MuxCode addition, not in the .pen file; ARCHITECTURE §5.8 · §5.8e · §6, TF 5.8):** the ⌘6 tab for this
   session's sub-agents, workflows and background tasks (live frames merged with the on-disk journals). Three views over one view model
   (ARCHITECTURE §6 `agentsViewModel`, now `@shared/agents/viewModel`): **Graph** (the default — the Live graph style, below), **Office** (the Night shift style) and
@@ -933,11 +935,14 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Drop zone:** dashed border, "Drop a folder here to add a project" (R1), "or paste a Git URL with ⌘V".
 - **Right column (300):**
   - **Accounts:** monogram, mono alias, email, status line "Connected · 3 workspaces", a coloured status dot, and a "+ Connect another account" row.
+    An account whose sign-in a turn found dead says which in its status line, in warning, instead of "Disconnected": "Sign-in was revoked ·
+    2 projects" (MuxCode addition; ARCHITECTURE §5.6).
   - **Recent activity:** icon + text + time, e.g. "Switched Harbor to claude-work", "Summarised session for handoff", "Committed 4 files on feat/routines", "Connected claude-client", "Created workspace Lumen Studio".
 - **New session popover** (anchored to "New session"):
   - Title "New session in Harbor · ~/Projects/harbor" and a Session name input.
   - **Worktree:** checkbox "Create git worktree", then a mono branch input `session/<slug>` with "from main" on the right.
-  - **Account for this session:** a select showing monogram, alias and "2 MCP servers · linear, github".
+  - **Account for this session:** a select showing monogram, alias and "2 MCP servers · linear, github". A disconnected account is listed
+    but not selectable, with "Disconnected" (or "Disconnected · Sign-in was revoked") in place of the servers.
   - **Model**, then **Effort** — the same seven-stop dragger the session picker uses (Default · Low · Medium · High · Extra high · Max ·
     Ultracode, §4), the field's own label row naming the current choice in full on the right ("Effort" · "Extra high") and only the two ends
     named under the track. The whole control is dimmed and inert until an account is picked. Under it, the same one-line note: what ultracode
@@ -982,6 +987,10 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Table columns:**
   - **Account:** monogram, mono alias, star when it's the default for new sessions, email.
   - **Status** badge: Connected / Limited · resets 3:45 PM / Disconnected.
+    - **A lost sign-in** (MuxCode addition; ARCHITECTURE §5.6): a session turn failed with `authentication_failed`, which `claude auth
+      status` cannot see (it only checks locally, TF 1.6). The badge stays "Disconnected"; under it, one line in warning at 11 px says
+      which, in the CLI's terms: "Sign-in was revoked", "Sign-in expired" or "Sign-in failed". It stays through a refresh and a restart
+      until the account signs in again — ↻ Reconnect, in warning, opens the sign-in for it — or a later turn on it gets a reply.
   - **Usage:** mono `5h 12% · wk 40%` with tiny bars (MuxCode addition).
   - **MCP servers:** mono chips, "+N" overflow.
   - **Sessions** count and **Projects** count.
@@ -1062,6 +1071,7 @@ unchanged apart from that toggle.
 - **No projects:** folder icon tile, "Add a project folder to start working with Claude.", secondary **Add project…** (the header's **New project** stays the one primary button; the subline reads "No projects yet.").
 - **No additional accounts:** "Connect another authorised Claude account when you need a separate work or personal identity." **Add account**.
 - **Account disconnected:** "claude-work needs to be connected again before it can run new sessions." An account row with a warning outline and **Reconnect**.
+  The row's state reads "Disconnected", or the lost sign-in's line ("Sign-in was revoked") when a turn found it (§6.7).
 
 ### 6.10 Settings › Permissions (MuxCode addition; ARCHITECTURE §6, TF 5.9)
 A section in Settings, in the design language (no .pen artboard).
@@ -1620,6 +1630,10 @@ full-width call to action and 44 pt in a row of them.
 - **The canvas draws only happy paths.** Every state it does not — not connected, Mac asleep, Local Network denied, a capability not armed, an empty
   list, a send that failed, the age of the last sync — stays, in the same language. They are what separates an honest client from a spinner, and
   `REMOTE.md` §5.3 is why each one has to name itself rather than spin.
+- **A lost sign-in reads as the Mac reads it** (ARCHITECTURE §5.6). An account whose sign-in a turn found dead is "Disconnected ·
+  Sign-in was revoked" on the New session sheet ("Sign-in expired", "Sign-in failed"); the switch sheet keeps "Disconnected" on the right
+  and puts the Mac's ranking reason, "sign-in was revoked", under the address in `warning`; and a failed turn's card says "claude-ops's sign-in
+  was revoked. Reconnect it on your Mac, then reply." Signing in again happens on the Mac.
 
 ### 6.18 Settings › Storage (MuxCode addition; ARCHITECTURE §5.8c · §6)
 A section in Settings, in the design language (no .pen artboard), between Remote control and Appearance. It exists because the app used to keep two

@@ -1,7 +1,7 @@
 import { Hourglass, Unplug, X } from 'lucide-react';
 import { forwardRef, useState } from 'react';
 import type { Account, AccountUsageState, LimitBlock, LiveSessionState } from '@shared/models';
-import { accountAvailability } from '@shared/accounts';
+import { accountAvailability, signInLossLine } from '@shared/accounts';
 import { limitName } from '@shared/usage/format';
 import { formatDuration, formatResetTime } from '../../lib/format';
 import { IconButton } from '../ui/IconButton';
@@ -67,7 +67,8 @@ export const AvailabilityBanner = forwardRef<HTMLDivElement, AvailabilityBannerP
 
   let detail: string;
   if (disconnected) {
-    detail = 'Sign in again to keep working here, or continue this session with another connected account.';
+    const lost = signInLossLine(account);   // "Sign-in was revoked. Sign in again…" (§5.6)
+    detail = `${lost ? `${lost}. ` : ''}Sign in again to keep working here, or continue this session with another connected account.`;
   } else {
     const name = limitName(state.block);
     const resetsAt = state.resetsAt;

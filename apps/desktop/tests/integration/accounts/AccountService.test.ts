@@ -329,6 +329,99 @@ describe('login', () => {
   });
 });
 
+describe('a lost sign-in (signInLost, §5.6)', () => {
+  const NOW = 1_800_000_000_000;
+  const onDisk = () => (JSON.parse(readFileSync(path.join(userData, 'accounts.json'), 'utf8')) as AccountsFile).accounts;
+
+  it('reads needs_signin with its reason through a refresh, an import and a restart; clearing it restores the derived status', async () => {
+    const { work, workAcc } = await importTypical();
+    let before = changedCount;
+    service.markSignInLost(workAcc.id, 'revoked');
+    expect(changedCount).toBe(before + 1);
+    expect(service.get(workAcc.id)).toMatchObject({ status: 'needs_signin', statusDetail: 'Sign-in was revoked', signInLost: { reason: 'revoked', at: NOW } });
+    expect(service.list().find((a) => a.id === workAcc.id)?.status).toBe('needs_signin');
+    expect(service.findByConfigDir(work.dir)?.statusDetail).toBe('Sign-in was revoked');
+    service.markSignInLost(workAcc.id, 'revoked');                      // the same finding again: nothing to tell
+    expect(changedCount).toBe(before + 1);
+    service.markSignInLost('acc-unknown', 'revoked');                   // an account removed meanwhile: ignored
+    expect(changedCount).toBe(before + 1);
+
+    // `auth status` only checks locally (TF 1.6): the profile still reads signed in, and the mark stays.
+    const refreshed = await service.refresh(workAcc.id);
+    expect(refreshed).toMatchObject({ status: 'needs_signin', statusDetail: 'Sign-in was revoked', identity: { email: 'work@acme.example' } });
+    await service.scan();
+    const reimported = await service.importCandidates([{ key: work.dir, alias: 'claude-work' }]);
+    expect(reimported.find((a) => a.id === workAcc.id)).toMatchObject({ status: 'needs_signin', statusDetail: 'Sign-in was revoked' });
+    expect((await service.update(workAcc.id, { color: '#5B8DEF' })).status).toBe('needs_signin');
+
+    service.markSignInLost(workAcc.id, 'expired');                      // a later turn said something else: the latest reason wins
+    expect(service.get(workAcc.id)).toMatchObject({ statusDetail: 'Sign-in expired', signInLost: { reason: 'expired' } });
+    await service.flush();
+    // accounts.json keeps the status a refresh derived beside the mark, so clearing the mark needs no refresh.
+    expect(onDisk().find((a) => a.id === workAcc.id)).toMatchObject({ status: 'ready', signInLost: { reason: 'expired', at: NOW } });
+    expect(onDisk().find((a) => a.id === workAcc.id)?.statusDetail).toBeUndefined();
+
+    const restarted = makeService();
+    await restarted.load();
+    expect(restarted.get(workAcc.id)).toMatchObject({ status: 'needs_signin', statusDetail: 'Sign-in expired', signInLost: { reason: 'expired', at: NOW } });
+    await restarted.dispose();
+
+    before = changedCount;
+    service.clearSignInLost(workAcc.id);
+    expect(changedCount).toBe(before + 1);
+    const cleared = service.get(workAcc.id)!;
+    expect(cleared.status).toBe('ready');
+    expect(cleared.statusDetail).toBeUndefined();
+    expect(cleared.signInLost).toBeUndefined();
+    service.clearSignInLost(workAcc.id);                                // nothing to clear: no event
+    expect(changedCount).toBe(before + 1);
+    expect(readInvocationLog(logFile).filter((l) => l.argv[1] === 'login')).toEqual([]);   // nothing ever signs in by itself
+  });
+
+  it('a profile that is invalid or signed out keeps its own status under the mark: error its wording, needs_signin the reason', async () => {
+    const { work, workAcc } = await importTypical();
+    service.markSignInLost(workAcc.id, 'failed');
+    setLoggedOut(work.dir, true);
+    expect(await service.refresh(workAcc.id)).toMatchObject({ status: 'needs_signin', statusDetail: 'Sign-in failed' });
+    writeFileSync(path.join(userData, 'accounts.json'), JSON.stringify({ version: 1, accounts: [
+      { id: 'a1', alias: 'claude-work', configDir: '/Users/alex/.claude-work', status: 'error', statusDetail: 'Signed in as someone else', signInLost: { reason: 'revoked', at: 5 } },
+      { id: 'a2', alias: 'claude-ops', configDir: '/Users/alex/.claude-ops', status: 'ready', signInLost: { reason: 'stolen' } },
+      { id: 'a3', alias: 'claude-client', configDir: '/Users/alex/.claude-client', status: 'ready', signInLost: 'revoked' },
+    ] }));
+    const s = makeService();
+    await s.load();
+    expect(s.get('a1')).toMatchObject({ status: 'error', statusDetail: 'Signed in as someone else', signInLost: { reason: 'revoked', at: 5 } });
+    // A reason this build does not know is still a lost sign-in; a mark without a time is dated by the load.
+    expect(s.get('a2')).toMatchObject({ status: 'needs_signin', statusDetail: 'Sign-in failed', signInLost: { reason: 'failed', at: NOW } });
+    expect(s.get('a3')).toMatchObject({ status: 'ready' });
+    expect(s.get('a3')!.signInLost).toBeUndefined();
+    await s.dispose();
+  });
+
+  it('a re-login through MuxCode as the same account clears it; one as somebody else leaves it under the error', async () => {
+    await service.dispose();
+    service = makeService({ FAKE_LOGIN_AUTO_COMPLETE_MS: '200', FAKE_LOGIN_EMAIL: 'work@acme.example', FAKE_LOGIN_ORG: 'Acme Ltd', FAKE_LOGIN_ORG_TYPE: 'claude_team' });
+    await service.load();
+    const { workAcc } = await importTypical();
+    service.markSignInLost(workAcc.id, 'revoked');
+    const ok = await service.beginLogin({ reloginAccountId: workAcc.id });
+    expect(service.get(workAcc.id)?.status).toBe('needs_signin');      // until the sign-in is verified
+    await waitForLogin(ok.attemptId, (e) => e.state === 'success');
+    expect(service.get(workAcc.id)).toMatchObject({ status: 'ready', alias: 'claude-work' });
+    expect(service.get(workAcc.id)!.signInLost).toBeUndefined();
+    expect(service.get(workAcc.id)!.statusDetail).toBeUndefined();
+
+    service.markSignInLost(workAcc.id, 'expired');
+    await service.dispose();
+    service = makeService({ FAKE_LOGIN_AUTO_COMPLETE_MS: '200', FAKE_LOGIN_EMAIL: 'someone.else@example.com' });
+    await service.load();
+    const bad = await service.beginLogin({ reloginAccountId: workAcc.id });
+    await waitForLogin(bad.attemptId, (e) => e.state === 'error');
+    expect(service.get(workAcc.id)).toMatchObject({ status: 'error', signInLost: { reason: 'expired' } });
+    expect(service.get(workAcc.id)!.statusDetail).toMatch(/^Signed in as someone\.else@example\.com instead of work@acme\.example/);
+  });
+});
+
 describe('default, forget, remove', () => {
   it('setDefault sets and clears settings.defaultAccountId; unknown ids reject; forget clears it', async () => {
     const { def, workAcc, work } = await importTypical();
