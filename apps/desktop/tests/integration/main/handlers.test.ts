@@ -1022,6 +1022,25 @@ describe('handlers', () => {
     await waitFor(() => events.some((e) => e.type === 'terminal.exit' && e.terminalId === second.terminalId), 'terminal exit on archive');
   });
 
+  it("terminal.open with a typed-in command's limitTaskId hands that command to the terminal for the summary, until the terminal exits (§5.8 summaries)", async () => {
+    const { personal } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    const noted = vi.spyOn(s.sessions, 'noteLimitHandoff');
+    const ended = vi.spyOn(s.sessions, 'endLimitHandoffs');
+    const handed = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'shell', initialInput: 'npm run dev', limitTaskId: 'bdevsrv01' });
+    expect(noted.mock.calls).toEqual([[conv.id, 'bdevsrv01', handed.terminalId]]);
+    // A plain shell, or a task id with nothing typed in for it, is no hand-off.
+    const plain = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'shell', limitTaskId: 'bdevsrv01' });
+    const typed = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'shell', initialInput: 'npm run dev' });
+    expect(noted).toHaveBeenCalledTimes(1);
+    // Its tab closed: the terminal has gone, and so has the hand-off.
+    expect(ended).not.toHaveBeenCalledWith(handed.terminalId);
+    await api.terminal.close(handed.terminalId);
+    await waitFor(() => ended.mock.calls.some(([id]) => id === handed.terminalId), 'the hand-off ended with its terminal');
+    for (const t of [plain, typed]) await api.terminal.close(t.terminalId);
+  });
+
   it('git.removeWorktree: refuses ignored files before anything stops, lists them, then closes the terminals and removes with force', async () => {
     const { personal } = await onboard();
     const project = await api.projects.add(repo);

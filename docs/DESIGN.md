@@ -1657,6 +1657,48 @@ full-width call to action and 44 pt in a row of them.
   title at 13.5/600 with the project in meta, the desktop's row line (the verb in its tone, then mono or plain), the time or "ON SCREEN", the
   account badge; the row on screen on `surface-3`. Then a 44 pt `surface` row "2 running and 2 idle sessions are on Sessions ›", and
   "Cleared on this phone today" with 44 pt rows and "newest first · 1 earlier".
+- **Background time limit** (the owner's two picks, combined: P1, the session notice, and P3, a card in the deck; the Mac's notice of
+  §6.1 on a phone, in its words — `@shared/agents/backgroundLimit` — so the two never disagree). Every time shown before the stop is an
+  estimate ("about", "≈"), in the phone's clock format; after it no time is shown but the deck's wait. A terminal is never drawn as a
+  control on the phone: "Move it to a terminal" and "Run it in a terminal" are named as the Mac's buttons, in text.
+  - **The session notice** sits at the top of the session screen's bottom stack, inside the 14 pt card gutter and 8 pt above the chips —
+    above a permission card when one is up, so the card that needs a decision stays next to the input — not with the banners under the
+    header. A radius 10 card with 10 pt of padding, a 24 pt icon tile (radius 6), the title at 13/600, the rest under it; a polite
+    status, announced once per state — an announcement when the state changes, not a live region, so the countdown's minutes are not
+    read out again. **Soon**: `warning-soft` under a `warning-border` hairline, a `timer` in a `warning` tile at 14 %
+    under 30 %; "The dev server stops in about 5 min" (the minutes follow the screen's clock; "may stop any moment" past the estimate, and
+    5 minutes later it steps aside until the stop); under it the mono command (11 in `text-2`, dropped when the title already is the
+    command, which is then mono in the title) · "≈ 30 min limit" · an ⓘ, and **Let it stop**, a 28 pt chip (12/600 in `text-2` under a
+    `warning-border` hairline, a 44 pt target): no ✕, Let it stop is the dismissal. **Stopped**: neutral — `surface` under `border`, a
+    `circle-stop` in a `surface-2` tile in `text-3` — "The dev server stopped at its time limit" with a ✕ (24 pt glyph box, 44 pt target),
+    the mono command, **Ask Claude to start it again** (a secondary, 32 pt drawn and 44 pt to the finger, `rotate-ccw` glyph; dimmed with
+    the composer's own sentence under it when the session cannot send), then "Run it in a terminal on your Mac: no time limit there." in
+    meta beside a laptop glyph. **Several**: one line, "2 background commands stop in about 5 min", with ✕ only (the wall draws no shells,
+    so the Mac's Show in Agents has no phone twin). Cleared when Claude starts the same command again, and gone while it is in a terminal
+    at the Mac. It speaks of what the deck's card speaks of (both follow the session summary, docs/REMOTE.md §7.1), and draws
+    nothing until the transcript's first page has landed.
+  - **The ⓘ is a sheet** (a phone has no hover; the standard Sheet with its ×): "Stops at about 2:32 PM" over the command's name; "That's
+    an estimate, not a deadline from Claude Code."; four 30 pt fact rows on `surface` under a `border-soft` hairline, radius 10 (Command
+    in mono · Started · Limit "≈ 30 min" with "Claude set no timeout" · Stops "≈ 2:32 PM" with "about 5 min from now"), the Mac's tooltip
+    detail, and "To keep it running with no limit, use **Move it to a terminal** on your Mac. This phone doesn't open terminals."
+  - **Ask is a sheet too**, so nothing is sent unseen: "Ask Claude to start it again", "Sends one message in this session.", the uppercase
+    "Sends Claude this message" over the exact message drawn literally, backticks included (as the user bubble will show it), on `surface`
+    under `border-soft`, radius 8, in `transcript` 13.5; a clock glyph and where it goes ("Claude is working, so it waits in the queue and
+    goes when this turn ends…", or that it goes now); and the app's sheet footer, **Cancel** (ghost, its own width) and **Queue it** — or
+    **Send** with no turn running — (primary, `block`, 44 pt). The queued message is an ordinary one in the composer's queue row.
+  - **The deck's card**, "NEEDS YOU · TIME LIMIT", after every request, limit and error. The heads-up: the kicker's right slot counts down
+    — a timer and "≈ 5 min left" in `warning-text` where other cards say "Waiting 6m" —; a 15 pt `timer` heading in `warning-text`; the
+    mono command · "≈ 30 min limit"; a 4 pt bar (a `surface-3` track, a `warning` fill) over "started 2:02 PM" and, in `warning-text` at
+    500, "stops ≈ 2:32 PM", both mono 10.5; the List bar's tooltip as a sentence ("An estimate: … Claude Code doesn't report the
+    deadline."); a secondary **Let it stop** and, in meta, "To keep it running, move it to a terminal on your Mac." The stop takes the same
+    slot ("Waiting just now"): a `circle-stop` heading in `text-2`; a "Sends Claude" box (`terminal` under a `border-soft` hairline,
+    radius 8, its code span in mono 500 in `text`, "It waits in the queue if Claude is mid-turn." in meta); a primary **Ask Claude to
+    start it again** over a secondary **Leave it stopped** (Ask shows the button's spinner and Leave dims while the Mac answers; a refusal
+    stays in the card's problem box); "Terminals have no limit: run it in one on your Mac." The footer says "Open session": a shell is not
+    an agent. The confirmation reads "✓ **Asked Claude** · … · Your Mac has it" or "✓ **Left stopped** · … · On this phone only".
+  - **The queue sheet's row**: a 28 pt `warning` tile with `timer` (`timer-off` once something stopped), and the row line "**Time limit**
+    The dev server stops in about 5 min" / "The dev server stopped". The tab's badge and the title's pill count it like any need.
+  - **Put away on this phone only**, the card and the notice alike; the Mac's notice is the Mac's.
 - **Agents — the wall** (a pushed screen, from the deck's footer and a 44 pt agents button in the session header). A 52 pt header (chevron,
   "Harbor · Carer home layout pass" over the workflow's name at 17/600, a 44 pt "…" for scopes, the workflow's Stop and Stop all), a LIVE line (a clay dot in an 18 %
   halo, "4m 10s so far", then the state counts), the **phase strip** (cells on `surface`, radius 9: the mono number and the uppercase title,

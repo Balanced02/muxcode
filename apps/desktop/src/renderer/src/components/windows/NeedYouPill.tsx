@@ -14,6 +14,7 @@ import { useProjectsStore } from '../../state/projectsStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
 import { useWindowsStore } from '../../state/windowsStore';
+import { MISSION_TIME_LIMIT_CARDS } from '../mission/inbox/inboxLayout';
 import { useLiveOverrides, useNowTick } from '../mission/inbox/useInboxModel';
 import { SessionStatusMark } from '../sidebar/SessionStatusMark';
 import { AccountMonogram } from '../ui/Account';
@@ -29,7 +30,7 @@ export function useNeedsYou(exclude?: string): InboxItem[] {
   const liveOverrides = useLiveOverrides();
   const now = useNowTick(15_000);
   return useMemo(() => {
-    const model = buildInbox({ summaries, liveOverrides, usage, accounts, dismissedErrors: new Set(dismissed), now });
+    const model = buildInbox({ summaries, liveOverrides, usage, accounts, dismissedErrors: new Set(dismissed), timeLimitCards: MISSION_TIME_LIMIT_CARDS, now });
     return (model.sections.find((s) => s.id === 'needs')?.items ?? []).filter((i) => i.conversationId !== exclude);
   }, [summaries, liveOverrides, usage, accounts, dismissed, now, exclude]);
 }

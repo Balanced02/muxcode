@@ -282,4 +282,39 @@ describe('a session\'s agents', () => {
     expect(agentsSubs.at(-1)).toEqual([]);
     expect(api.conversations.unwatchAgents).toHaveBeenCalled();
   });
+
+  it('follows the task list alone for the session screen: one backgroundTasks, the session.background events, no watch', async () => {
+    const signals: ((signal: SessionSignal) => void)[] = [];
+    const agentsSubs: string[][] = [];
+    const shell = { id: 'bdevsrv01', kind: 'shell', wireType: 'local_bash', status: 'running', background: true, source: 'live', title: 'Start the dev server' };
+    const api = {
+      accounts: { list: vi.fn(async () => []) },
+      usage: { getAll: vi.fn(async () => []) },
+      projects: { list: vi.fn(async () => []), summaries: vi.fn(async () => []) },
+      app: { getInfo: vi.fn(async () => ({ settings: {} })) },
+      conversations: { backgroundTasks: vi.fn(async () => [shell]), watchAgents: vi.fn(async () => []), unwatchAgents: vi.fn(async () => {}) },
+    } as unknown as MuxHandlers;
+    const store = createSessionStore({
+      onSignal(listener) {
+        signals.push(listener);
+        return () => {};
+      },
+      status: () => CONNECTED,
+      onStatusChange: () => () => {},
+      api: () => api,
+      access: () => ({ caps: noCaps() }),
+      focus: () => {},
+      agents: (ids) => agentsSubs.push(ids),
+    });
+    const send = (signal: SessionSignal) => signals.forEach((l) => l(signal));
+    const release = store.followBackground('c1');
+    await flush();
+    expect(store.agents('c1').tasks).toEqual([shell]);
+    send({ type: 'event', event: { type: 'session.background', conversationId: 'c1', tasks: [{ ...shell, status: 'stopped', stopReason: 'time_limit' }] } as unknown as MuxEvent });
+    expect(store.agents('c1').tasks?.[0]).toMatchObject({ status: 'stopped', stopReason: 'time_limit' });
+    expect(api.conversations.watchAgents).not.toHaveBeenCalled();
+    expect(agentsSubs).toEqual([]);
+    release();
+    expect(store.agents('c1').tasks).toBeUndefined();
+  });
 });

@@ -3,9 +3,11 @@
 // message, what may be typed into a terminal, and the notice's state machine. Pure; `now` is passed in. Placeholder data only.
 import { describe, expect, it } from 'vitest';
 import {
-  BACKGROUND_DEFAULT_TIMEOUT_MS, BACKGROUND_MAX_TIMEOUT_MS, LIMIT_OVERDUE_MS, NO_BASH_CALLS, TYPE_IN_MAX_CHARS, bashCallOf, hasBackgroundLimit,
-  indexBashCalls, limitBarTip, limitEstimate, limitLeftText, limitName, limitNoticeTip, limitNoticeVerb, limitSpanText, limitStatus,
-  limitTimeoutText, pickLimitNotice, restartMessage, typeInRefusal, typeInRefusalText, type BashCall,
+  BACKGROUND_DEFAULT_TIMEOUT_MS, BACKGROUND_MAX_TIMEOUT_MS, LIMIT_ESTIMATE_NOTE, LIMIT_NOT_REPORTED, LIMIT_OVERDUE_MS, LIMIT_SOON_MS, NO_BASH_CALLS,
+  TYPE_IN_MAX_CHARS, bashCallOf, hasBackgroundLimit, indexBashCalls, limitBarTip, limitEdges, limitEstimate, limitLeftText, limitName,
+  limitNoticeTip, limitNoticeVerb, limitSeveralTitle, limitSpanText, limitStatus, limitStopsAtText, limitTimeoutText, pickLimitNotice,
+  readSummaryLimit, restartMessage, summaryEstimate, summaryLimit, summaryLimitLine, summaryLimitShown, summaryLimitTaskIds, summaryLimitTitle,
+  typeInRefusal, typeInRefusalText, type BashCall,
 } from '@shared/agents/backgroundLimit';
 import type { ChatItem } from '@shared/chat';
 import { formatClock } from '@shared/format';
@@ -319,5 +321,118 @@ describe('the notice', () => {
       shell({ id: 'agent-1', kind: 'agent', wireType: 'local_agent' }),
     ];
     expect(pickLimitNotice({ tasks, calls, now: NOW })).toBeUndefined();
+  });
+});
+
+// ---- the session summary's copy (SessionSummary.backgroundLimit: main's, for the phone's Inbox deck) ----------------------
+
+describe("the summary's copy of the notice", () => {
+  const calls = indexBashCalls([
+    bash('toolu_dev', { command: 'npm run dev', description: 'Start the dev server', run_in_background: true },
+      { text: '', isError: false, structured: { stdout: '', stderr: '', backgroundTaskId: 'bdevsrv01' } }),
+    bash('toolu_prev', { command: 'npm run preview', description: 'Serve the preview build', run_in_background: true },
+      { text: '', isError: false, structured: { stdout: '', stderr: '', backgroundTaskId: 'bpreview1' } }),
+  ]);
+  const preview = (o: Partial<BackgroundTask> = {}) =>
+    shell({ id: 'bpreview1', toolUseId: 'toolu_prev', title: 'Serve the preview build', status: 'stopped', stopReason: 'time_limit', startedAt: NOW - 60 * MIN, endedAt: NOW - 30 * MIN, ...o });
+  const clock = (ms: number) => `@${(ms - NOW) / MIN}`;
+
+  it('soon: the name, the command, the whole estimate, and the soon edge as when it began — and nothing that moves with the clock', () => {
+    const soon = summaryLimit([shell()], calls, NOW)!;
+    expect(soon).toEqual({
+      state: 'soon', taskId: 'bdevsrv01', name: { title: 'The dev server', phrase: 'the dev server', mono: false }, command: 'npm run dev',
+      stopAt: NOW + 5 * MIN, startAt: NOW - 25 * MIN, timeoutMs: 30 * MIN, fromCall: false, moved: false, at: NOW + 5 * MIN - LIMIT_SOON_MS,
+    });
+    // The same summary a minute later: byte-identical, so main sends nothing new until an edge.
+    expect(summaryLimit([shell()], calls, NOW + MIN)).toEqual(soon);
+    // The words, on the reader's own clock.
+    expect(summaryLimitTitle(soon, NOW)).toBe('The dev server stops in about 5 min');
+    expect(summaryLimitTitle(soon, NOW + 3 * MIN)).toBe('The dev server stops in about 2 min');
+    expect(summaryLimitTitle(soon, NOW + 6 * MIN)).toBe('The dev server may stop any moment');
+    expect(summaryLimitLine(soon, NOW)).toBe('The dev server stops in about 5 min');
+    expect(summaryEstimate(soon)).toEqual(limitEstimate(shell(), bashCallOf(shell(), calls)));
+    // 5 minutes past the estimate it steps aside, as the notice does, even before the summary that says so.
+    expect(summaryLimitShown(soon, NOW + 5 * MIN + LIMIT_OVERDUE_MS - 1)).toBe(true);
+    expect(summaryLimitShown(soon, NOW + 5 * MIN + LIMIT_OVERDUE_MS)).toBe(false);
+    expect(summaryLimit([shell({ startedAt: NOW - 10 * MIN })], calls, NOW)).toBeUndefined();
+  });
+
+  it('stopped: no time at all but when it stopped; cleared once Claude starts the same command again', () => {
+    const stopped = summaryLimit([preview()], calls, NOW)!;
+    expect(stopped).toEqual({
+      state: 'stopped', taskId: 'bpreview1', name: { title: 'The preview build', phrase: 'the preview build', mono: false }, command: 'npm run preview', at: NOW - 30 * MIN,
+    });
+    expect(summaryEstimate(stopped)).toBeUndefined();
+    expect(summaryLimitTitle(stopped, NOW)).toBe('The preview build stopped at its time limit');
+    expect(summaryLimitLine(stopped, NOW)).toBe('The preview build stopped');
+    expect(summaryLimitShown(stopped, NOW + 24 * 60 * MIN)).toBe(true);
+    expect(restartMessage(stopped.name, stopped.command)).toBe(restartMessage(limitName(preview(), bashCallOf(preview(), calls)), 'npm run preview'));
+    const again = shell({ id: 'bpreview2', toolUseId: 'toolu_prev2', title: 'Serve the preview build', startedAt: NOW - MIN });
+    const withAgain = indexBashCalls([
+      bash('toolu_prev', { command: 'npm run preview', description: 'Serve the preview build' }, { text: '', isError: false, structured: { backgroundTaskId: 'bpreview1' } }),
+      bash('toolu_prev2', { command: 'npm run preview', description: 'Serve the preview build', timeout: 7_200_000 }, { text: '', isError: false, structured: { backgroundTaskId: 'bpreview2' } }),
+    ]);
+    expect(summaryLimit([preview(), again], withAgain, NOW)).toBeUndefined();
+  });
+
+  it('several: every task it counts, how many stopped, the soonest estimate and the oldest wait', () => {
+    const both = summaryLimit([shell(), preview()], calls, NOW)!;
+    expect(both).toMatchObject({ state: 'several', taskId: 'bdevsrv01', taskIds: ['bdevsrv01', 'bpreview1'], stoppedCount: 1, stopAt: NOW + 5 * MIN, at: NOW - 30 * MIN });
+    expect(summaryLimitTaskIds(both)).toEqual(['bdevsrv01', 'bpreview1']);
+    expect(summaryLimitTitle(both, NOW)).toBe('2 background commands are at or near their time limit');
+    const twoStopped = summaryLimit([preview(), preview({ id: 'bpreview9', toolUseId: 'toolu_x', title: 'Serve the docs', endedAt: NOW - 20 * MIN })], calls, NOW)!;
+    expect(twoStopped).toMatchObject({ state: 'several', stoppedCount: 2, taskIds: ['bpreview9', 'bpreview1'] });
+    expect(twoStopped.stopAt).toBeUndefined();
+    expect(summaryLimitTitle(twoStopped, NOW)).toBe('2 background commands stopped at their time limit');
+    // The shared title is the notice's own, word for word.
+    expect(limitSeveralTitle(2, 0, { leftMs: 3 * MIN, due: false })).toBe('2 background commands stop in about 3 min');
+    expect(limitSeveralTitle(2, 0, { leftMs: 0, due: true })).toBe('2 background commands may stop any moment');
+  });
+
+  it('names a command in mono when its description does not fit, and carries no command a terminal would refuse for length', () => {
+    const plain = indexBashCalls([bash('toolu_dev', { command: 'npm run dev' }, { text: '', isError: false, structured: { backgroundTaskId: 'bdevsrv01' } })]);
+    expect(summaryLimit([shell({ title: '' })], plain, NOW)).toMatchObject({ name: { title: 'npm run dev', mono: true }, command: 'npm run dev' });
+    const long = `node scripts/serve.js ${'x'.repeat(TYPE_IN_MAX_CHARS)}`;
+    const huge = indexBashCalls([bash('toolu_dev', { command: long, description: 'Start the dev server' }, { text: '', isError: false, structured: { backgroundTaskId: 'bdevsrv01' } })]);
+    const limit = summaryLimit([shell()], huge, NOW)!;
+    expect(limit.command).toBeUndefined();
+    expect(limit.name.title).toBe('The dev server');
+  });
+
+  it("the edges main re-summarises at: each live command's soon edge and the end of its overdue window, never one in the past", () => {
+    expect(limitEdges([shell({ startedAt: NOW - 10 * MIN })], calls, NOW)).toEqual([NOW + 15 * MIN, NOW + 20 * MIN + LIMIT_OVERDUE_MS]);
+    expect(limitEdges([shell()], calls, NOW)).toEqual([NOW + 5 * MIN + LIMIT_OVERDUE_MS]);
+    expect(limitEdges([preview(), shell({ id: 'bmon00001', kind: 'monitor', toolUseId: 'toolu_monitor' }), shell({ source: 'disk' })], calls, NOW)).toEqual([]);
+    expect(limitEdges([shell({ startedAt: NOW - 10 * MIN })], calls, NOW, new Set(['bdevsrv01']))).toEqual([]);
+  });
+
+  it('leaves out a command handed to a terminal on the Mac, whatever its state; the rest are counted as before', () => {
+    const handedOff = new Set(['bpreview1']);
+    expect(summaryLimit([preview()], calls, NOW)).toMatchObject({ state: 'stopped', taskId: 'bpreview1' });
+    expect(summaryLimit([preview()], calls, NOW, handedOff)).toBeUndefined();
+    expect(summaryLimit([shell()], calls, NOW, new Set(['bdevsrv01']))).toBeUndefined();
+    // Of two, the other alone: no longer several.
+    expect(summaryLimit([shell(), preview()], calls, NOW, handedOff)).toEqual(summaryLimit([shell()], calls, NOW));
+    expect(summaryLimit([shell(), preview()], calls, NOW, new Set())).toEqual(summaryLimit([shell(), preview()], calls, NOW));
+  });
+
+  it('is read leniently: unknown states, missing ids or names give nothing; unreadable optional fields are dropped', () => {
+    const soon = summaryLimit([shell()], calls, NOW)!;
+    expect(readSummaryLimit(JSON.parse(JSON.stringify(soon)))).toEqual(soon);
+    expect(readSummaryLimit({ ...soon, futureField: { x: 1 } })).toEqual(soon);
+    expect(readSummaryLimit({ ...soon, state: 'in-terminal' })).toBeUndefined();
+    expect(readSummaryLimit({ ...soon, taskId: '' })).toBeUndefined();
+    expect(readSummaryLimit({ ...soon, name: 'The dev server' })).toBeUndefined();
+    expect(readSummaryLimit(undefined)).toBeUndefined();
+    expect(readSummaryLimit([soon])).toBeUndefined();
+    expect(readSummaryLimit({ state: 'stopped', taskId: 'b1', name: { title: 'X' }, at: 'soon', stopAt: 'later', taskIds: [1, 'b2'], stoppedCount: -1 }))
+      .toEqual({ state: 'stopped', taskId: 'b1', name: { title: 'X', phrase: 'X', mono: false }, at: 0, taskIds: ['b2'] });
+  });
+
+  it("the words the phone reuses are the Mac's tooltips, unchanged", () => {
+    const e = limitEstimate(shell(), bashCallOf(shell(), calls))!;
+    expect(limitStopsAtText(e, clock)).toBe('Stops at about @5');
+    expect(limitNoticeTip(e, clock).text).toBe(`Stops at about @5. ${LIMIT_ESTIMATE_NOTE}`);
+    expect(limitBarTip(e, clock).detail).toBe(`${LIMIT_NOT_REPORTED} MuxCode's terminals have no limit.`);
   });
 });

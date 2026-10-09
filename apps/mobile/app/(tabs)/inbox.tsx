@@ -3,8 +3,9 @@
 // The Approvals tab grew into this. The Inbox is a deck: the oldest thing that needs the owner fills the screen, with the context the
 // desktop's detail pane gives it — what Claude last said, the session's latest calls, where it runs — and acting on it slides the next
 // one in (a cut under Reduce motion). The kinds are the desktop inbox's: a permission (a dangerous one is held), a plan, a question, a
-// limit (continue on another account, or resume at the reset), a failed turn, and a finished session to review and commit. Running and
-// idle sessions stay on Sessions. The old Approvals list survives as the queue sheet behind the list button.
+// limit (continue on another account, or resume at the reset), a failed turn, and a finished session to review and commit — plus one
+// of the phone's own, a background command near or at its time limit (let it stop, or ask Claude to start it again). Running and idle
+// sessions stay on Sessions. The old Approvals list survives as the queue sheet behind the list button.
 //
 // Which sessions are in the deck and in what order is the desktop's own inbox model (`@shared/inbox/model`), so the phone and the Mac
 // cannot disagree about it. What the phone cannot do the way the Mac does, it says where it matters:
@@ -12,6 +13,7 @@
 //   - a card's full context costs one `conversations.open` (REMOTE.md §2.4); until it lands, the card shows the summary's line;
 //   - "Always allow" and Commit need the Mac's grants ("Permission rules", "Files and Git"), drawn disabled with the Mac's sentence;
 //   - a dangerous call is held, and may ask for Face ID (src/approvals);
+//   - a command at its time limit is never moved to a terminal from here: that is the Mac's, and the card says so;
 //   - "cleared today" is this phone's own record (src/inbox/memory.ts).
 
 import { useBottomTabBarHeight } from 'expo-router/js-tabs';
@@ -31,16 +33,17 @@ import { useReduceMotion } from '../../src/components/useReduceMotion';
 import { DeckCard } from '../../src/inbox/DeckCard';
 import { DeckHeader } from '../../src/inbox/DeckHeader';
 import {
-  actionRecord, bestAccount, buildDeck, cardContext, cardMeta, confirmation, decisionRecord, decisionTarget, errorCard, footerAction,
-  kicker, limitCard, nextCard, pickCard, positionLine, queueModel, reviewCard, runningAgents, stripSegments, waitedText,
-  type ClearedRecord, type Deck, type Decided,
+  actionRecord, bestAccount, buildDeck, cardContext, cardMeta, commandFor, confirmation, decisionRecord, decisionTarget, errorCard,
+  footerAction, isCountdown, kicker, limitCard, nextCard, pickCard, positionLine, queueModel, reviewCard, runningAgents, stripSegments,
+  timeLimitCard, waitedText, type ClearedRecord, type Deck, type Decided,
 } from '../../src/inbox/deck';
-import { ErrorAction, LimitAction, ReviewAction } from '../../src/inbox/KindActions';
+import { ErrorAction, LimitAction, ReviewAction, TimeLimitAction } from '../../src/inbox/KindActions';
 import { deckMemory } from '../../src/inbox/memory';
 import { CONFIRMATION_MS, cardEntrance } from '../../src/inbox/motion';
 import { QueueSheet } from '../../src/inbox/QueueSheet';
 import { useDeckMemory } from '../../src/inbox/useDeck';
 import { controlFor, type ControlContext } from '../../src/session/controls';
+import { askBlocker } from '../../src/session/limitNotice';
 import { LiveRemote } from '../../src/session/live';
 import { useAccess, useCatalogue, useRemoteStatus, useRemoteStore, type ConversationView } from '../../src/session/remote';
 import { useNow } from '../../src/session/useNow';
@@ -86,10 +89,10 @@ function InboxView() {
   const deck = useMemo(
     () => buildDeck({
       summaries: catalogue.summaries, accounts: catalogue.accounts, usage: catalogue.usage, answered: memory.answered,
-      dismissedErrors: memory.dismissedErrors, settling, now,
+      dismissedErrors: memory.dismissedErrors, dismissedLimits: memory.dismissedLimits, settling, now,
       ...(conv?.live && conv.live.conversationId === currentId ? { live: conv.live } : {}),
     }),
-    [catalogue.summaries, catalogue.accounts, catalogue.usage, memory.answered, memory.dismissedErrors, settling, conv?.live, currentId, now],
+    [catalogue.summaries, catalogue.accounts, catalogue.usage, memory.answered, memory.dismissedErrors, memory.dismissedLimits, settling, conv?.live, currentId, now],
   );
 
   // ---- which card is on screen -------------------------------------------------------------------------------------------
@@ -381,6 +384,34 @@ function Card({ item, deck, conv, control, now, onAnswered, onSettle, onSwitch, 
         }}
       />
     );
+  } else if (item.kind === 'timeLimit' && item.timeLimit) {
+    // The card's own transcript holds the Bash call's full command, where the summary carries none (one longer than it sends).
+    const command = commandFor(loaded ? conv?.items : undefined, item.timeLimit.taskId);
+    const model = timeLimitCard(item, { now, ...(command ? { command } : {}) });
+    const message = model?.message;
+    const blocked = askBlocker({
+      connected: control.connected, ...(item.live?.phase ? { phase: item.live.phase } : {}), ...(c.archived ? { archived: true } : {}),
+      send: controlFor('conversations:send', control),
+    });
+    body = model ? (
+      <TimeLimitAction
+        model={model}
+        busy={busy}
+        {...(problem ? { problem } : {})}
+        {...(blocked ? { askBlocked: blocked } : {})}
+        // One ordinary send, ↵ semantics: never `interrupt`, so main queues it while a turn runs (and stamps it the owner's, TF 5.4).
+        onAsk={() => void run(async () => {
+          if (!message) throw new Error('There is no message to send.');
+          await api().conversations.send(item.conversationId, message);
+          deckMemory.dismissLimits(item.conversationId, model.taskIds);
+          return actionRecord(item, 'Asked Claude');
+        })}
+        onDismiss={() => {
+          deckMemory.dismissLimits(item.conversationId, model.taskIds);
+          onSettle(item, actionRecord(item, model.dismissVerb));
+        }}
+      />
+    ) : null;
   } else if (item.kind === 'review') {
     body = (
       <ReviewAction
@@ -412,6 +443,7 @@ function Card({ item, deck, conv, control, now, onAnswered, onSettle, onSwitch, 
       title={c.title}
       kicker={kicker(item)}
       {...(waited ? { waited } : {})}
+      {...(isCountdown(item) ? { countdown: true } : {})}
       meta={meta}
       {...(context ? { context } : {})}
       {...(item.summary.activity?.text ? { activityLine: item.summary.activity.text } : {})}
@@ -448,7 +480,7 @@ function EmptyDeck({ connected, synced, status }: { connected: boolean; synced: 
   return (
     <Notice
       title="Nothing needs you"
-      detail="A request to allow, a plan, a question, a limit, a failed turn or a finished session to review comes here, one at a time."
+      detail="A request to allow, a plan, a question, a limit, a failed turn, a command at its time limit or a finished session to review comes here, one at a time."
       meta="There is no push: this phone fills the deck only while it is open and on the same Wi-Fi as your Mac. A session that needs you while the app is closed simply waits."
     />
   );

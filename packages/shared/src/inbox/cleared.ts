@@ -7,11 +7,16 @@ export type ClearedVerb =
   | 'Allowed' | 'Always allowed' | 'Allowed for this session' | 'Denied' | 'Denied with note' | 'Approved plan' | 'Kept planning'
   | 'Answered' | 'Skipped' | 'Resume scheduled' | 'Dismissed' | 'Committed' | 'Archived' | 'Replied'
   /** The session moved to another account (the phone's limit card; the desktop records a continue as its handoff's own notice). */
-  | 'Continued';
+  | 'Continued'
+  /**
+   * The phone's time-limit card (docs/REMOTE.md §7.1): the restart message went to Claude ("Ask Claude to start it again"), or the
+   * command was put away on this phone ("Leave it stopped", "Let it stop"). A client that does not know them drops them when it parses.
+   */
+  | 'Asked Claude' | 'Left stopped';
 
 export const CLEARED_VERBS: readonly ClearedVerb[] = [
   'Allowed', 'Always allowed', 'Allowed for this session', 'Denied', 'Denied with note', 'Approved plan', 'Kept planning', 'Answered',
-  'Skipped', 'Resume scheduled', 'Dismissed', 'Committed', 'Archived', 'Replied', 'Continued',
+  'Skipped', 'Resume scheduled', 'Dismissed', 'Committed', 'Archived', 'Replied', 'Continued', 'Asked Claude', 'Left stopped',
 ];
 
 export interface ClearedEntry {

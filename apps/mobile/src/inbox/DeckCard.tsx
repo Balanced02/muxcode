@@ -11,6 +11,7 @@ import Check from 'lucide-react-native/icons/check';
 import ChevronRight from 'lucide-react-native/icons/chevron-right';
 import CircleX from 'lucide-react-native/icons/circle-x';
 import Clock from 'lucide-react-native/icons/clock';
+import Timer from 'lucide-react-native/icons/timer';
 import Workflow from 'lucide-react-native/icons/workflow';
 import type { ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
@@ -29,6 +30,8 @@ export interface DeckCardProps {
   title: string;
   kicker: { text: string; tone: 'warning' | 'error' | 'purple' };
   waited?: string;
+  /** `waited` counts down to an estimated stop ("≈ 5 min left", a time limit still ahead): a timer in `warning-text`, not the clock. */
+  countdown?: boolean;
   meta: CardMeta;
   /** What the card's session said and did; undefined until its one `conversations.open` answers. */
   context?: CardContext;
@@ -44,7 +47,7 @@ export interface DeckCardProps {
   now: number;
 }
 
-export function DeckCard({ title, kicker, waited, meta, context, activityLine, showSaid, children, footer, nextTitle, onFooter, onNext, now }: DeckCardProps) {
+export function DeckCard({ title, kicker, waited, countdown, meta, context, activityLine, showSaid, children, footer, nextTitle, onFooter, onNext, now }: DeckCardProps) {
   const theme = useTheme();
   const tone = KICKER_TONE[kicker.tone];
   const said = context?.said.trim();
@@ -67,8 +70,12 @@ export function DeckCard({ title, kicker, waited, meta, context, activityLine, s
           </Text>
           {waited ? (
             <View style={styles.waited}>
-              <Clock size={11} strokeWidth={2} color={theme.colours.text3} />
-              <Text variant="meta">{waited}</Text>
+              {countdown ? (
+                <Timer size={11} strokeWidth={2} color={theme.colours.warningText} />
+              ) : (
+                <Clock size={11} strokeWidth={2} color={theme.colours.text3} />
+              )}
+              <Text variant="meta" {...(countdown ? { tone: 'warningText' as const } : {})}>{waited}</Text>
             </View>
           ) : null}
         </View>

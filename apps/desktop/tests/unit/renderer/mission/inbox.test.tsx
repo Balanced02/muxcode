@@ -10,11 +10,12 @@ vi.hoisted(() => {
 });
 
 import { MissionControlView } from '../../../../src/renderer/src/components/mission/MissionControlView';
-import { DECISION_ARM_MS } from '../../../../src/renderer/src/components/mission/inbox/inboxLayout';
+import { DECISION_ARM_MS, MISSION_TIME_LIMIT_CARDS } from '../../../../src/renderer/src/components/mission/inbox/inboxLayout';
 import { DENY_MESSAGE } from '../../../../src/renderer/src/components/session/permissionDecisions';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { readLocation } from '../../../../src/renderer/src/lib/router';
 import { CLEARED_KEY, DISMISSED_ERRORS_KEY, useMissionStore } from '../../../../src/renderer/src/state/missionStore';
+import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
 import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { TooltipProvider } from '../../../../src/renderer/src/components/ui/Tooltip';
@@ -56,6 +57,26 @@ afterEach(() => {
 });
 
 describe('Mission Control inbox (mock=inbox)', () => {
+  it("shows no card for a background command's time limit: the Mac keeps it on the List row and above the composer (ARCHITECTURE §9.72)", async () => {
+    await mount();
+    const idle = screen.getAllByTestId('inbox-item').find((r) => r.getAttribute('data-kind') === 'idle')!;
+    const id = idle.getAttribute('data-conversation-id')!;
+    const before = useProjectsStore.getState().summaries;
+    // What main sends the phone for a session whose dev server stopped at its limit: the phone's deck makes a card of it, the Mac not.
+    act(() => useProjectsStore.setState({
+      summaries: before.map((x) => (x.conversation.id === id
+        ? { ...x, backgroundLimit: { state: 'stopped', taskId: 'bdevsrv01', name: { title: 'The dev server', phrase: 'the dev server', mono: false }, command: 'npm run dev', at: Date.now() - 60_000 } }
+        : x)),
+    }));
+    await sleep(20);
+    expect(row(id).getAttribute('data-kind')).toBe('idle');
+    expect(screen.getAllByTestId('inbox-item').some((r) => r.getAttribute('data-kind') === 'timeLimit')).toBe(false);
+    expect(screen.getByTestId('inbox-need-count').textContent).toBe('5');
+    expect(screen.getByTestId('inbox-queue').textContent).not.toContain('Time limit');
+    expect(MISSION_TIME_LIMIT_CARDS).toBe(false);
+    act(() => useProjectsStore.setState({ summaries: before }));
+  });
+
   it('renders the story: sections by urgency, "5 need you", the first request selected and focused, its card and context', async () => {
     await mount();
     const queue = screen.getByTestId('inbox-queue');

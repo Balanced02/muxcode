@@ -99,8 +99,10 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     agents/tasks.ts           isTaskLive, elapsedMs, canStopTask, stopAllTasks (pure) (§6)
     agents/backgroundLimit.ts the background time limit as MuxCode shows it: the Bash calls behind tasks, the estimate, the one status
                               the List bar and the notice share, the naming rule, the restart message, typeInRefusal, the notice's
-                              state machine pickLimitNotice (pure) (§5.2 · §6 · TF 5.8)
-apps/mobile/                  the Expo phone app (docs/REMOTE.md §7): src/session (the store over the connection, agentWatches.ts),
+                              state machine pickLimitNotice, and the summary's copy of it for the phone (summaryLimit, limitEdges,
+                              readSummaryLimit) (pure) (§5.2 · §5.8 · §6 · TF 5.8)
+apps/mobile/                  the Expo phone app (docs/REMOTE.md §7): src/session (the store over the connection, agentWatches.ts,
+                              the time-limit notice: limitNotice.ts, BackgroundLimitNotice.tsx),
                               src/approvals, src/inbox (the Inbox deck over @shared/inbox/model), src/agents (the Agents wall over
                               @shared/agents/viewModel, and its Stops: stop.ts), src/composer, src/auth, src/remote, src/state, src/theme
 packages/protocol/            @muxcode/protocol — the remote-control wire contract, reached through the `@protocol` alias
@@ -649,6 +651,22 @@ export interface SessionSummary {
   activity?: SessionActivity;
   changes?: { files: number; additions: number; deletions: number };   // uncommitted changes in cwd
   backgroundTasks?: { running: number; total: number };   // running/total sub-agents & workflows (backgroundCounts; src/shared/transcript/background.ts)
+  backgroundLimit?: SessionBackgroundLimit;   // a background command near or at its time limit (summaryLimit, §5.8 summaries; TF 5.8)
+}
+// The notice main would show above the composer (pickLimitNotice, no window's dismissals, less a command handed to a terminal on the Mac),
+// worded for a client without the task list or the Bash calls: the phone's Inbox deck, and the verdict the phone's session notice defers
+// to (docs/REMOTE.md §7.1). Optional and read leniently (readSummaryLimit); every time in it but a stop's `at` is an ESTIMATE. No `now` in
+// it, so a summary recomputed for another reason is byte-identical.
+export interface SessionBackgroundLimit {
+  state: 'soon' | 'stopped' | 'several';
+  taskId: string;                  // the command's task; several: the first (soonest to stop, else latest stopped)
+  name: { title: string; phrase: string; mono: boolean };   // limitName: "The dev server", or the command in mono
+  command?: string;                // the Bash call's command, when known and ≤ TYPE_IN_MAX_CHARS (the restart message's)
+  stopAt?: number;                 // soon (several while one is soon): the estimated stop
+  startAt?: number; timeoutMs?: number; fromCall?: boolean; moved?: boolean;   // the rest of that LimitEstimate
+  at: number;                      // when it began to need the owner: stopAt − LIMIT_SOON_MS, or the stop (endedAt); 0 = unknown
+  taskIds?: string[];              // several: every command it counts, soonest first, then the latest stopped
+  stoppedCount?: number;           // several: how many of them already stopped
 }
 
 export type ActivityKind =
@@ -1166,9 +1184,14 @@ export interface RemoveWorktreeOptions {
 /**
  * terminal.open options. `initialInput` (kind 'shell' only): a command typed into the new shell once its line editor asks for a line, and
  * never run: no newline is ever written, and one holding a line break or any other control character is refused (§5.9; DESIGN §6.1).
- * `terminal.typedIn` says when it was typed in, or that the shell never got ready and nothing was.
+ * `terminal.typedIn` says when it was typed in, or that the shell never got ready and nothing was. `limitTaskId` (with `initialInput`):
+ * the session's background command it was typed in for (Run it / Move it to a terminal): while that terminal lives, main's session
+ * summary leaves the command's time limit out (`SessionSummary.backgroundLimit`, §5.8 summaries), so a phone does not offer to start a
+ * second copy.
  */
-export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */; initialInput?: string }
+export interface TerminalOpenOptions {
+  cols: number; rows: number; kind?: TerminalKind /* default 'shell' */; initialInput?: string; limitTaskId?: string;
+}
 
 /** conversations.saveAttachment's upload (defined in shared/attachments.ts, re-exported here). `type` is the File's MIME type ('' when unknown). */
 export interface AttachmentUpload { name: string; type: string; data: Uint8Array }
@@ -1223,7 +1246,7 @@ export interface MuxApi {
     sessions(projectId: string): Promise<{ conversations: Conversation[]; discovered: DiscoveredSession[] }>;
     recentRepos(): Promise<RecentRepo[]>;
     clone(url: string, parentDir: string): Promise<Project>;           // git clone into parentDir, then add
-    summaries(): Promise<SessionSummary[]>;                            // every non-archived session (home, sidebar, mission control)
+    summaries(): Promise<SessionSummary[]>;                            // every non-archived session (home, sidebar, mission control, the phone's Inbox)
   };
   conversations: {
     create(projectId: string, opts: CreateConversationOptions): Promise<Conversation>;   // never a routine's run: only main passes SessionManager.create's `internal` (§5.17)
@@ -1328,7 +1351,7 @@ export interface MuxApi {
     activities(): Promise<BrowserActivity[]>;                                                                  // B9: every session with tabs, a running browser tool or a page waiting for the owner (idle ones are absent); never rejects
   };
   terminal: {                                                          // terminal 5
-    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string; moved?: true }>;   // moved (additive): the session went to another window while the pty started; that window takes the terminal over and this one drops the tab (§5.9). opts.initialInput (additive): a command typed in, never run (§5.9)
+    open(conversationId: string, opts?: TerminalOpenOptions): Promise<{ terminalId: string; moved?: true }>;   // moved (additive): the session went to another window while the pty started; that window takes the terminal over and this one drops the tab (§5.9). opts.initialInput (additive): a command typed in, never run (§5.9); opts.limitTaskId (additive): the background command it restarts, left out of the summary while the terminal lives (§5.8 summaries)
     write(terminalId: string, data: string): Promise<void>;
     resize(terminalId: string, cols: number, rows: number): Promise<void>;
     close(terminalId: string): Promise<void>;
@@ -1466,7 +1489,10 @@ and `activities`, §5.19a.) The agents' monitor enrichments (§5.8f) added no ch
 `conversations.watchAgents` carry the new preview kinds (`web`, `websearch`, `read` with `content`, `search` with `mode`) in the shapes
 they already had. The background time limit (§5.2, §6) added no channel: one optional field, `TerminalOpenOptions.initialInput`
 (§5.9), the event that answers it, `terminal.typedIn` (34 event types; a phone gets it for the terminals it opened, like `terminal.exit`),
-and `BackgroundTask.backgroundedAt` on `session.background` (§5.8).
+and `BackgroundTask.backgroundedAt` on `session.background` (§5.8). Its phone half added none either: one optional field,
+`SessionSummary.backgroundLimit` (§2, §5.8 summaries), on `summaries.changed` and `projects.summaries` as they were, which a client that
+does not know it ignores — no `PROTOCOL_VERSION` bump (docs/REMOTE.md §2.1) — and one more on `terminal.open`,
+`TerminalOpenOptions.limitTaskId`, which tells main a command was handed to a terminal.
 
 Path conventions: `GitFileChange.path`, `git.diff` and `git.commit` paths are **repo-root relative**; `FileEntry.path`,
 `files.list(dir)` and `files.read(path)` are **cwd-relative**; all use `/`. Every cwd passed over IPC is an absolute path the
@@ -2391,6 +2417,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   taskOutput(conversationId: string, taskId: string): Promise<TaskOutputResult>;   // live chat only; get_task_output, mapped to an answer (§5.8 below)
   agentTranscript(conversationId: string, opts: { taskId?: string; agentId?: string; runId?: string; limit?: number }): Promise<ChatItem[]>;   // read-only: readJsonlRecords(agent-<id>.jsonl) → itemsFromRecords, capped
   summaries(): Promise<SessionSummary[]>;                              // projects.summaries
+  noteLimitHandoff(conversationId: string, taskId: string, terminalId: string): void;   // terminal.open limitTaskId: the summary leaves that command's time limit out while the terminal lives (§5.8 summaries)
+  endLimitHandoffs(terminalId: string): void;                         // terminal.exit: the commands handed to it are the summary's again
   removeWorktree(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;   // git.removeWorktree
   releaseForTerminal(conversationId: string): Promise<void>;          // stop chat process so the terminal becomes the single writer
   dispose(): Promise<void>;
@@ -2522,6 +2550,27 @@ the last one is not emitted at all — so a trigger that moved nothing a summary
 `summaries.changed` when a session in that folder would show other counts or another branch (not when they are the same): the toolbar's
 Git count, Mission Control and the palette follow what the Changes panel, the Git tab, Home and Mission Control's watches load, also for a
 folder nobody watched while it changed.
+**`backgroundLimit` and its timer (TF 5.8; DESIGN §6.17; docs/REMOTE.md §7.1).** For a session MuxCode holds live,
+`backgroundLimitOf(live)` runs `summaryLimit(tasks, calls, now, limitHandoffs)` (`@shared/agents/backgroundLimit`: the renderer's
+`pickLimitNotice` with no window's dismissals, less the commands handed to a terminal (below), then worded — state, task, name, command, the estimate, `at`) over the live reducer's tasks and the loaded Bash
+calls; a session with no live `local_bash` task skips it, and a session without a live entry has no field (a terminal session's tasks are
+read from disk and have no limit). The field has no `now` in it, so between edges a recompute is byte-identical and nothing is sent. But
+"soon" is a time edge, not a frame: nothing the CLI sends marks the moment a command comes within 5 minutes of its estimated stop, so a
+phone that sees only summaries would never hear the heads-up. So every `summaries()` also collects `limitEdges` — each live background
+command's soon edge (stopAt − LIMIT_SOON_MS) and the end of its "may stop any moment" (stopAt + LIMIT_OVERDUE_MS), future ones only —
+and arms **one** unref'd timer (`armLimitTimer`) for the earliest across every session, 50 ms after it, never before. It fires
+`scheduleSummaries()`, so it is throttled like any other trigger and emits only when a summary really changed; `dispose()` clears it.
+**A command handed to a terminal** is a fact about the world, not a window's dismissal: "Run it in a terminal" and "Move it to a terminal"
+(§6) open their shell with `TerminalOpenOptions.limitTaskId`, and the `terminal:open` handler, once the terminal exists and still runs
+(also one parked for the session's next window, not one closed because its window went), calls `noteLimitHandoff(conversationId, taskId,
+terminalId)` — ignored unless the session's current process has that `local_bash` task. The task goes into the live entry's
+`limitHandoffs` with its terminal (reset with the background state at every spawn), `summaryLimit` and `limitEdges` leave it out (their
+`handedOff`), and summaries are rescheduled: the phone's deck card goes, and so does its session notice, which shows only what the
+summary names (docs/REMOTE.md §7.1). It lasts as long as that terminal: services.ts calls `endLimitHandoffs(terminalId)` on its
+`terminal.exit` (closed, or its shell ended), and the command is the summary's again — a tab closed before its ↵ never ran it, as the
+Mac's notice says by coming back, and one closed after it took the command down with its shell. Main never sees the ↵ itself.
+Mission Control's own inbox does not show the field (§6, `MISSION_TIME_LIMIT_CARDS`): the Mac says it on the Agents List row and above the
+composer.
 
 **removeWorktree.** App-created worktrees only (`worktree.createdByApp`). `assertWorktreeRemovable(id, opts)` runs before anything stops.
 Without `force` it rejects a worktree with changed or ignored files ("Removing this worktree deletes 2 changed files and 3 ignored entries
@@ -3794,6 +3843,8 @@ export function createTerminalParking(o: { terminals: Pick<TerminalManager, 'isC
   quiet for `INITIAL_INPUT_QUIET_MS` (1 s) after its latest chunk. After `INITIAL_INPUT_WAIT_MS` (30 s) without either, main gives up and
   types nothing. `terminal.typedIn { typed }` follows — after the output that showed the shell ready, and after the text went to the pty —
   `typed: false` for the give-up; a terminal that closes first gets nothing and sends none. Nothing runs until the owner presses ↵ in it.
+  A `limitTaskId` beside it is not TerminalManager's: the `terminal:open` handler hands it to `SessionManager.noteLimitHandoff` (§5.8
+  summaries), and the terminal's `terminal.exit` ends it.
 - **Events:** output produced before `open` resolves is delivered right after it (so the renderer knows the id first), merged into one
   `terminal.data` that carries the later chunk's `offset`. `terminal.exit` is emitted once per terminal; its `exitCode` is `null` when the
   process died from a signal. `write`/`resize` after the exit or during a switch are ignored; sizes are clamped to 1–2000.
@@ -6156,6 +6207,19 @@ its own capability (REMOTE.md §1.4).
 **Owner scopes.** A device's handlers are `handlersFor('remote:<deviceId>')`, so its git watches and terminals are its own and
 `releaseOwner` cleans them up — after a **90-second grace**, so a lock-screen blip does not kill a pty. Revocation releases at once.
 
+**A background command's time limit, with nothing streamed** (REMOTE.md §2.4, §7.1; DESIGN §6.17; TF 5.8). A phone on its Inbox has
+nothing focused, so neither `session.items` nor `session.background` reaches it; the limit reaches it on `summaries.changed`, which every
+device gets on the live lane. Main puts `SessionSummary.backgroundLimit` in each summary and re-summarises at each background command's
+soon edge (§5.8 summaries, `armLimitTimer`), so the heads-up arrives about 5 minutes before the estimated stop. Nothing in `remote/`
+changed for it: the field passes the filter, the coalescer and the projection as every summary field does, and the event stays
+rate-limited where it is produced (the timer only calls `scheduleSummaries`). The phone's one act on it — asking Claude to start the
+command again — is an ordinary `conversations:send` (`allow`): no `interrupt`, so main queues it while a turn runs, and it carries origin
+human like every send a phone makes (`SessionManager.send`, TF 5.4). `terminal:open` stays `cap: shell` and the phone has no terminal
+screen, so running the command in a terminal stays the Mac's — and once the Mac has handed it to one (`limitTaskId`, §5.8 summaries) the
+summary drops it while that terminal lives. The session screen's notice, which does follow the session's task list, still shows only what the summary names, and
+words a command whose Bash call is older than its 60-item window from the summary's fields: main read every item. No new channel and
+no new policy row.
+
 ```ts
 // RemoteService — the surface the rest of the app sees. Everything else in remote/ is reached through it.
 export class RemoteService {
@@ -7615,9 +7679,10 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
   - `state/terminalStore.ts`: terminal sessions per conversation outlive their views, so hiding the dock or switching tabs keeps the shell running.
     - Actions: `open(conversationId, kind?, { cols, rows, activate, label?, typed? })` allows one `claude` terminal per conversation; `reopen`, `close`, `closeAll(conversationId)`, `write`, `resize`, `setActive`, `toggleSplit`, `dismissLimit`.
     - State per session: `status` (`opening`/`running`/`exited`/`error`), `exitCode`, `limit` (from `terminal.limit`), and for a typed-in command `note`, `typing`, `awaitingRun`, `holding` and `copy`.
-    - **A command typed in, not run** (`typed: TypedCommand { input, note, waitNote?, failNote?, beforeRun?, holdNote? }`, kind `shell`;
-      DESIGN §6.1 background time limit): the tab is labelled with `label` (the command's first line), main types `input` in
-      (`terminal.open` `initialInput`, sent at the first start only: a Reopen starts a plain shell, a failed open keeps it for Try again),
+    - **A command typed in, not run** (`typed: TypedCommand { input, note, waitNote?, failNote?, beforeRun?, holdNote?, limitTaskId? }`,
+      kind `shell`; DESIGN §6.1 background time limit): the tab is labelled with `label` (the command's first line), main types `input` in
+      (`terminal.open` `initialInput`, with `limitTaskId` beside it — the hand-off main's summary hears of, §5.8 summaries — sent at the
+      first start only: a Reopen starts a plain shell, a failed open keeps it for Try again),
       and the info line over the pane is `waitNote` (with a spinner) while the tab is `typing`, until `terminal.typedIn`: then `note` with
       `awaitingRun`, or — `typed: false`, nothing was typed in — `failNote` with `copy` = the command (a Copy the command button) and no
       hook. The tab's **first ↵ (or ⌃J)** typed through `write` — never one inside a bracketed paste (`ESC[200~ … ESC[201~`, `runKeyAt`),
@@ -7771,10 +7836,21 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     "… are at or near their time limit") | undefined, with `limitNoticeVerb`: soon from 5 min before the estimate until
     `LIMIT_OVERDUE_MS` (5 min) past it; stopped until Claude starts the same command again (a newer shell with that command, or that
     title when no command is known); in-terminal last, only when no other command is soon or stopped, and not once Claude started the
-    same command again; dismissed ids never.
+    same command again; dismissed ids never. Its pieces are named for reuse: `limitSoonVerb(leftMs, due)`, `limitSeveralTitle(count,
+    stopped, soonest?)`, `limitStopsAtText(estimate)` ("Stops at about 2:32 PM"), `LIMIT_ESTIMATE_NOTE` and `LIMIT_NOT_REPORTED` (the
+    tooltips' sentences, so `limitNoticeTip` and `limitBarTip` say exactly what they said).
+  - **The summary's copy** (§2 `SessionBackgroundLimit`, §5.8 summaries), for the phone, which has neither the task list nor the calls of a
+    session it is not looking at: `summaryLimit(tasks, calls, now, handedOff?)` (pickLimitNotice with `handedOff` — the commands handed
+    to a terminal on the Mac — as its dismissals, then worded: state, first task, name, the command when ≤ `TYPE_IN_MAX_CHARS`, the
+    estimate while soon, `at` — the soon edge or the stop —, `taskIds` and `stoppedCount` for several; no `now` in it), `limitEdges(tasks,
+    calls, now, handedOff?)` (the clock edges main re-summarises at), and the reader's half: `readSummaryLimit(v)`
+    (lenient: an unknown state, no task id or no name gives nothing), `summaryLimitTaskIds`, `summaryEstimate`, `summaryLimitShown(limit,
+    now)` (a soon one steps aside LIMIT_OVERDUE_MS past its estimate, on the reader's clock), `summaryLimitTitle` and `summaryLimitLine`
+    (the Inbox row's "The dev server stopped").
   - **Renderer:** `session/backgroundLimitActions.ts` — `useBashCalls(conv)`, `terminalPath(call)` (`type` | `copy` with why | `none`),
     `openInTerminal({ conversationId, task, call, mode: 'run' | 'move' })` (shows the session's terminals — the dock when the right panel is
-    on screen, else the Terminal tab — and opens a shell tab with `label` = the command's first line and `typed` = the command, the note
+    on screen, else the Terminal tab — and opens a shell tab with `label` = the command's first line and `typed` = the command (and
+    `limitTaskId` = the task, for main's summary), the note
     "Typed in for “<title>”. Press ↵ to run it; this terminal has no time limit." (until then "Typing in “<title>” once the shell is
     ready…"; "This shell never said it was ready, so “<title>” wasn't typed in. Copy the command to run it here." when main gave up) and a
     `beforeRun`: `move` stops the background copy
@@ -8313,7 +8389,7 @@ Component ownership and final props. `App.tsx` routes to them and mounts the ove
 `buildInbox` classifies every `SessionSummary` — plus the live state of any session this window has open, and minus the requests this
 window already answered but has no live state for yet — into four sections: NEEDS YOU (permission / plan / question, then limits, then
 errors; oldest first by `sinceOf` — a request's `createdAt` (else its question activity's time), a limit's `observedAt` (else its limit
-activity's), an error's time — unknown ages last), READY TO REVIEW,
+activity's), an error's time — unknown ages last; on the phone a fourth tier after errors, below), READY TO REVIEW,
 RUNNING and IDLE (a scheduled resume sits there). CLEARED TODAY is not a model section: it is `missionStore`'s cleared log, drawn under
 the queue. **Running** (`classify`): when the window has a live state for the session, the live state decides — phase `starting`,
 `running`, `switching` or `requires_action`, or background agents running — and the summary's own `running` status is not read, because
@@ -8347,7 +8423,18 @@ there is one path to each name. Only what the phone does not have stayed: `missi
 `inboxLayout`, `DECISION_ARM_MS`, `OPEN_DEBOUNCE_MS`, `KEY_ECHO_MS`) and the Myers line diff behind an Edit row's "+12 −3", which
 `MissionInboxView` passes to `rowLine` / `itemAriaLabel` as `RowContext.editHunks` (packages/shared has no `diff` dependency; without the
 injection the whole-block `replacementDiff` counts the change). `cardTime` moved to `@shared/transcript/mission` and `limitName` to
-`@shared/usage/format` for the same reason. The tests moved with the code, to `tests/unit/shared/inbox` and `tests/unit/shared/agents`;
+`@shared/usage/format` for the same reason.
+**One switch tells the clients apart: `InboxInput.timeLimitCards`.** On, a session whose summary carries `backgroundLimit` (§2, §5.8
+summaries) is a NEEDS YOU item of kind `timeLimit` ("Time limit", `NEEDS_TIER` 3, after errors), classified before Running — a session
+whose only running work is the dev server counts as running, so it would never come otherwise — and after a fresh error (a dismissed or
+stale one no longer hides it); `sinceOf` is its `at`, `rowLine` "Time limit · The dev server stopped", `cardIdentity` adds the task and
+the state (the stop is a card of its own in the heads-up's slot), and `dismissedLimits` (`limitKey(conversationId, taskId)`) puts one
+away on that client — several only once every one of them is. The phone's deck turns it on. **Mission Control leaves it off**: the owner
+kept the Mac's time limit on the Agents List row and the notice above the composer (§9.72), so every Mac caller of `buildInbox` /
+`classify` — the Inbox (`useInboxModel`), the "N need you" pill and a popped session's placeholder — passes `timeLimitCards:
+MISSION_TIME_LIMIT_CARDS` (`mission/inbox/inboxLayout.ts`, false), and `KIND_TONE` carries the kind only to stay exhaustive. Absent, the
+switch is off. `@shared/inbox/cleared` gained the phone's two verbs, "Asked Claude" and "Left stopped" (an older client's parse drops
+them). The tests moved with the code, to `tests/unit/shared/inbox` and `tests/unit/shared/agents`;
 `tests/unit/renderer/mission/inboxLayout.test.ts` covers what stayed.
 
 Models and usage details (integration): the session header's model pill and menu list the session account's `Account.models` (label =
@@ -11857,3 +11944,39 @@ above the composer (C); B's one-line transcript note was dropped because the not
 - Left open: the phone (the tile's bar, a Restart sheet, the notice); a "Sent from Restart" marker; reading a profile's
   `BASH_*_TIMEOUT_MS` to sharpen the estimate; a warning when the Chat tab is not showing; carrying the typed-in line across a session
   window move; shells do not survive a respawn or an app restart.
+
+### 9.73 A background command's time limit on the phone (2026-10-09)
+
+§9.72 left the phone open. The owner picked two of three rendered phone directions, combined: a notice in the session (P1) and a card in
+the Inbox deck (P3). Both speak the Mac's words, from `@shared/agents/backgroundLimit`, and the phone never offers what it cannot do:
+it opens no terminal on the Mac (`terminal:open` needs the `shell` capability, and the phone has no terminal screen), so running the
+command in a terminal is only ever named as the Mac's.
+
+- **The session notice** (DESIGN §6.17; `apps/mobile/src/session/BackgroundLimitNotice.tsx`, `limitNotice.ts`), above the composer's
+  chips and above a waiting permission card: soon (warning; the command, "≈ 30 min limit", an ⓘ sheet with the estimate, Let it stop),
+  stopped (neutral; ✕, and Ask Claude to start it again behind a sheet that shows the exact message, its button Queue it while a turn
+  runs or waits on a request, else Send; "Run it in a terminal on your Mac: no time limit there."), one line for several commands. It
+  follows main's summary, so it speaks only of the commands the summary names and agrees with the deck card even when the phone's
+  60-item window has lost the Bash call. It announces itself once per state (not as an Android live region, which TalkBack re-read each
+  minute). The open session follows its task list without an Agents watch (`agentWatches.follow`, `useBackgroundTasks`).
+- **The Inbox deck card**: a new kind, Time limit (after requests, usage limits and errors; classified before Running). A heads-up with a
+  countdown, the time bar and Let it stop, then the stop in the same slot with a "Sends Claude" box, Ask Claude to start it again and Leave
+  it stopped; a queue-sheet row, the badge count, and the cleared verbs "Asked Claude" and "Left stopped" (parsed leniently).
+- **How the phone hears of it** (§2, §4, §5.8 summaries, §5.20; REMOTE.md §2.4, §7.1). `SessionSummary.backgroundLimit` (optional) is
+  computed in main by the shared `summaryLimit`; it carries no clock, so a summary between edges is unchanged and nothing extra goes out.
+  One timer for the earliest soon or overdue edge across sessions re-summarises through the throttled path, since "soon" is a moment, not
+  a frame. No protocol version bump, channel or policy row. A command handed to a Mac terminal (`TerminalOpenOptions.limitTaskId`,
+  `noteLimitHandoff`) drops out of the summary while that terminal lives, so neither phone surface offers to start a second copy.
+- **The Mac keeps B + C**: the shared inbox model's `timeLimitCards` is on for the phone's deck and off for Mission Control, the "N need
+  you" pill and the popped placeholder (`MISSION_TIME_LIMIT_CARDS`); a one-line switch turns it on.
+- **Asking** is one ordinary `conversations.send` with the exact message: queued while a turn runs, origin human, never send-now; disabled
+  with the composer's own reason. Dismissals are this phone's, shared by the card and the notice. `taskOutput` stays `never`.
+- Tests: the phone's controllers (the notice, the deck card, the follow, the send flow, the 60-item window, the hand-off, the
+  announcement), the shared inbox model and summary helpers, protocol pass-through, desktop integration (the soon-edge timer, the stop,
+  the Mission Control gate, the hand-off) and a remote test where a phone with nothing focused gets the heads-up and the stop from
+  summaries and its ask is queued during the CLI's wake turn, then written with priority later and origin human; E2E journey 29 gains a
+  case. The phone UI was typechecked and its logic tested, but not looked at on a device.
+- Verification: typecheck clean; desktop 5,428 of 5,429 (integration/browser/interactive.test.ts's "a cast restarted…", which flakes on
+  main too), mobile 492 of 492, protocol 287 of 287; `check:privacy` clean; E2E 165 of 173 with journey 20's 12c missing its 500 ms
+  layout bound once and stopping the seven cases after it. Alternated with main's build five times each, journey 20 passed 4 of 5 on main
+  and 3 of 5 here, with spikes over the bound on both (904 ms on main): the bound is flaky on this machine, not changed by this item.

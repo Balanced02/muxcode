@@ -6,15 +6,18 @@
 //   - at the stop the notice turns neutral, the card's link reads "Stopped ›", and the link opens Agents › List on the row, ringed,
 //     with its Restart menu open;
 //   - "Run it in a terminal" opens a terminal tab (a real zsh) labelled with the command, the command typed in and NOT run, with the
-//     info line saying so and the keyboard focus in it; the notice says it is ready there; closing the tab brings the stopped notice back;
+//     info line saying so and the keyboard focus in it; the notice says it is ready there, and main's summary — the phone's view —
+//     leaves the stop out while that terminal lives; closing the tab brings the stopped notice back, and the summary's stop;
+//   - main's session summary carries the stop for the phone's Inbox (SessionSummary.backgroundLimit), and Mission Control's Inbox on the
+//     Mac shows no time-limit card: the Mac keeps the notice and the List row (the shared model's `timeLimitCards` off);
 //   - "Ask Claude to start it again" sends the restart message through the composer's ↵ path: the fake starts the dev server again with a
 //     2-hour timeout, and the notice clears.
 // Placeholder data only (Harbor, alex@example.com).
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import {
-  accountsByAlias, addProjectViaApi, assistantReply, createSessionViaApi, createWorld, disposeWorld, launch, sendMessage, setupAccountsViaApi,
-  shoot, waitIdle, type ConversationLite, type Launched, type World,
+  accountsByAlias, addProjectViaApi, assistantReply, clickMenu, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, mux, sendMessage,
+  setupAccountsViaApi, shoot, waitIdle, type ConversationLite, type Launched, type World,
 } from '../support/harness';
 
 test.describe.configure({ mode: 'serial' });
@@ -51,6 +54,10 @@ const noticeTitle = (page: Page) => notice(page).locator('[data-banner-title]');
 /** The dev server's Bash card (the first: the restart adds a second one). */
 const devCard = (page: Page) => page.getByTestId('bash-output').filter({ hasText: '$ npm run dev' }).first();
 const devRow = (page: Page) => page.getByTestId('agent-row').filter({ hasText: 'Start the dev server' });
+/** The session summary's time limit, as a phone gets it (SessionSummary.backgroundLimit). */
+const summaryLimitState = async (page: Page) =>
+  (await mux<{ conversation: { id: string }; backgroundLimit?: { state: string } }[]>(page, 'projects.summaries'))
+    .find((x) => x.conversation.id === session.id)?.backgroundLimit?.state;
 
 /** Whether text-overflow cuts an element's text: its text is wider than its box, by a fraction of a pixel too. */
 const isCut = (l: Locator) => l.evaluate((el) => {
@@ -133,6 +140,25 @@ test('the CLI stops it at its limit: the notice turns neutral, the card says Sto
   await shoot(page, w, '02-stopped');
 });
 
+test("the summary carries the stop for the phone's Inbox; Mission Control on the Mac shows no time-limit card", async () => {
+  const { page, app } = s;
+  const summaries = await mux<{ conversation: { id: string }; backgroundLimit?: { state: string; command?: string; name: { title: string } } }[]>(page, 'projects.summaries');
+  expect(summaries.find((x) => x.conversation.id === session.id)?.backgroundLimit).toMatchObject({
+    state: 'stopped', command: 'npm run dev', name: { title: 'The dev server' },
+  });
+  await clickMenu(app, 'View', 'Mission Control');
+  await expect(page.getByTestId('mission-inbox')).toBeVisible();
+  const queue = page.getByTestId('inbox-queue');
+  const row = queue.locator(`[data-testid="inbox-item"][data-conversation-id="${session.id}"]`);
+  await expect(row).toHaveCount(1);
+  await expect(row).not.toHaveAttribute('data-kind', 'timeLimit');
+  await expect(row).not.toHaveAttribute('data-section', 'needs');
+  await expect(queue.locator('[data-kind="timeLimit"]')).toHaveCount(0);
+  await expect(queue).not.toContainText('Time limit');
+  await gotoHash(page, `#/s/${session.id}/chat`);
+  await expect(notice(page)).toHaveAttribute('data-state', 'stopped');
+});
+
 test('Run it in a terminal from the row: a tab labelled with the command, typed in and not run; the notice says it waits there', async () => {
   const { page } = s;
   // The card's "Stopped ›" opens Agents › List on the row, ringed, its Restart menu open on "Run it in a terminal".
@@ -164,12 +190,15 @@ test('Run it in a terminal from the row: a tab labelled with the command, typed 
   await expect(notice(page)).toHaveAttribute('data-state', 'in-terminal');
   await expect(noticeTitle(page)).toHaveText('The dev server is ready in a terminal');
   await expect(notice(page)).toContainText('press ↵ there to start it');
+  // Main heard of the hand-off with the open (terminal.open limitTaskId): a phone is no longer offered the stop.
+  await expect.poll(() => summaryLimitState(page)).toBeUndefined();
 
   // Closing that tab without running it: the stopped notice comes back with both ways to restart.
   await dock.getByRole('button', { name: 'New terminal' }).click();
   await page.getByRole('menuitem', { name: 'Close npm run dev' }).click();
   await expect(dock.getByRole('tab', { name: 'npm run dev' })).toHaveCount(0);
   await expect(notice(page)).toHaveAttribute('data-state', 'stopped');
+  await expect.poll(() => summaryLimitState(page)).toBe('stopped');
 });
 
 test('Ask Claude to start it again: the restart message goes with ↵, Claude starts it with a 2-hour timeout, and the notice clears', async () => {

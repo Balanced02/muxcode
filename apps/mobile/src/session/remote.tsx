@@ -105,6 +105,11 @@ export interface RemoteStore {
    * Only a screen that draws the monitors calls it: the stream is up to four events a second.
    */
   watchAgents(conversationId: string): () => void;
+  /**
+   * Follow a session's task list alone (one `conversations.backgroundTasks`, then `session.background`; never `watchAgents`). The
+   * session screen calls it for its time-limit notice; `agents(id).tasks` is where the list lands. Returns a release; reference-counted.
+   */
+  followBackground(conversationId: string): () => void;
   blob(ref: string): LoadedBlob | undefined;
   /** Asks for a blob's bytes. False when this build cannot fetch one, so a row can say so instead of spinning. */
   requestBlob(ref: string): boolean;
@@ -142,6 +147,7 @@ export const disconnectedStore: RemoteStore = Object.freeze({
   loadEarlier: async () => {},
   agents: () => NO_AGENTS,
   watchAgents: () => () => {},
+  followBackground: () => () => {},
   blob: () => undefined,
   requestBlob: () => false,
 });
@@ -218,6 +224,17 @@ export function useConversation(conversationId: string): ConversationView {
 export function useSummary(conversationId: string): SessionSummary | undefined {
   const { summaries } = useCatalogue();
   return useMemo(() => summaries.find((s) => s.conversation.id === conversationId), [summaries, conversationId]);
+}
+
+/**
+ * A session's background task list, followed for as long as the screen is mounted, without the agents' live activity: the session
+ * screen's time-limit notice reads it. undefined until the list arrives.
+ */
+export function useBackgroundTasks(conversationId: string): AgentsView['tasks'] {
+  const store = useRemoteStore();
+  useEffect(() => store.followBackground(conversationId), [store, conversationId]);
+  const select = useCallback((s: RemoteStore) => s.agents(conversationId).tasks, [conversationId]);
+  return useStoreValue(select);
 }
 
 /**

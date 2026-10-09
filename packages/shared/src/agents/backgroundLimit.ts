@@ -5,14 +5,16 @@
 // the limit, so the estimate can come early but never late.
 //
 // One module for every place that shows it — the Agents List row's time bar, the notice above the composer and the Bash card's link
-// (and later the phone) — so they read the same estimate, the same state and the same words, and can never disagree. It applies only to
-// a chat session's background shells (`local_bash`, live): a Monitor task has no deadline, and a terminal session runs the TUI on a pty,
-// which has none.
+// on the Mac; the session notice and the Inbox deck's card on the phone, both through the copy main puts in the session summary
+// (`summaryLimit`, SessionSummary.backgroundLimit) — so they read the same estimate, the same state and the same words, and can never
+// disagree. It applies only to a chat session's background shells (`local_bash`, live): a Monitor task has no deadline, and a terminal
+// session runs the TUI on a pty, which has none.
 //
 // Pure: no React, no node, no electron. `now` is passed in; clock times use @shared/format.
 
 import type { ChatItem } from '../chat';
 import { formatClock } from '../format';
+import type { SessionBackgroundLimit } from '../models';
 import type { BackgroundTask } from '../transcript/background';
 import { isTaskLive } from './tasks';
 
@@ -189,6 +191,9 @@ export function limitTimeoutText(estimate: LimitEstimate): string {
   return `≈ ${limitSpanText(estimate.timeoutMs)} limit`;
 }
 
+/** Why the List bar's time is only an estimate; the phone's deck card closes the bar's sentence with it too. */
+export const LIMIT_NOT_REPORTED = "Claude Code doesn't report the deadline.";
+
 /** The List bar's tooltip: how the estimate was made, then why it is only one (DESIGN §6.1). */
 export function limitBarTip(estimate: LimitEstimate, clock: (ms: number) => string = formatClock): { text: string; detail: string } {
   const at = clock(estimate.startAt);
@@ -197,7 +202,15 @@ export function limitBarTip(estimate: LimitEstimate, clock: (ms: number) => stri
     : estimate.fromCall
       ? `An estimate: it started at ${at} with a timeout of ${spanWords(estimate.timeoutMs)}, and Claude Code stops a background command at its timeout.`
       : `An estimate: it started at ${at}, and Claude Code stops a background command after ${spanWords(estimate.timeoutMs)} unless Claude set a longer timeout.`;
-  return { text, detail: "Claude Code doesn't report the deadline. MuxCode's terminals have no limit." };
+  return { text, detail: `${LIMIT_NOT_REPORTED} MuxCode's terminals have no limit.` };
+}
+
+/** The notice's ⓘ says this after the clock time; the phone's estimate sheet says it under its title. */
+export const LIMIT_ESTIMATE_NOTE = "That's an estimate, not a deadline from Claude Code.";
+
+/** "Stops at about 2:32 PM": the estimated clock time, the ⓘ tooltip's lead and the phone's estimate sheet's title. */
+export function limitStopsAtText(estimate: Pick<LimitEstimate, 'stopAt'>, clock: (ms: number) => string = formatClock): string {
+  return `Stops at about ${clock(estimate.stopAt)}`;
 }
 
 /** The notice's ⓘ tooltip: the estimated clock time, said to be an estimate (DESIGN §6.1). */
@@ -207,7 +220,7 @@ export function limitNoticeTip(estimate: LimitEstimate, clock: (ms: number) => s
     ? `Claude Code stops a command moved to the background ${limitSpanText(estimate.timeoutMs)} after the move, and doesn't say when.`
     : `Claude Code stops a background command ${limitSpanText(BACKGROUND_DEFAULT_TIMEOUT_MS)} after it starts, or at the timeout Claude asked for (${max} at most), and doesn't say when.`;
   return {
-    text: `Stops at about ${clock(estimate.stopAt)}. That's an estimate, not a deadline from Claude Code.`,
+    text: `${limitStopsAtText(estimate, clock)}. ${LIMIT_ESTIMATE_NOTE}`,
     detail: `${how} Terminals in MuxCode have no limit.`,
   };
 }
@@ -389,26 +402,158 @@ export function pickLimitNotice(input: LimitNoticeInput): LimitNotice | undefine
       ? { state: 'soon', task: soon[0].task, ...(soon[0].call ? { call: soon[0].call } : {}), name, status: soon[0].status }
       : { state: 'stopped', task: one.task, ...(one.call ? { call: one.call } : {}), name };
   }
-  let title: string;
-  if (stopped.length === 0) {
-    const first = soon[0]!.status;
-    title = first.phase === 'due' ? `${count} background commands may stop any moment` : `${count} background commands stop in about ${limitSpanText(first.leftMs)}`;
-  } else if (soon.length === 0) {
-    title = `${count} background commands stopped at their time limit`;
-  } else {
-    title = `${count} background commands are at or near their time limit`;
-  }
+  const first = soon[0]?.status;
+  const title = limitSeveralTitle(count, stopped.length, first ? { leftMs: first.leftMs, due: first.phase === 'due' } : undefined);
   return { state: 'several', tasks: [...soon.map((s) => s.task), ...stopped.map((s) => s.task)], tone: soon.length ? 'warning' : 'info', title };
+}
+
+/** "stops in about 5 min", or "may stop any moment" once the estimate has passed: a soon command's verb. */
+export function limitSoonVerb(leftMs: number, due: boolean): string {
+  return due ? 'may stop any moment' : `stops in about ${limitSpanText(leftMs)}`;
+}
+
+/**
+ * One title for several commands: "2 background commands stop in about 5 min" (the soonest's time), "… may stop any moment", "… stopped
+ * at their time limit", "… are at or near their time limit".
+ */
+export function limitSeveralTitle(count: number, stopped: number, soonest?: { leftMs: number; due: boolean }): string {
+  if (stopped === 0) {
+    return soonest?.due ? `${count} background commands may stop any moment` : `${count} background commands stop in about ${limitSpanText(soonest?.leftMs ?? 0)}`;
+  }
+  return stopped >= count ? `${count} background commands stopped at their time limit` : `${count} background commands are at or near their time limit`;
 }
 
 /** What follows the name in a single command's notice title: "stops in about 5 min", "may stop any moment", "stopped at its time limit". */
 export function limitNoticeVerb(notice: Exclude<LimitNotice, { state: 'several' }>): string {
   switch (notice.state) {
     case 'soon':
-      return notice.status.phase === 'due' ? 'may stop any moment' : `stops in about ${limitSpanText(notice.status.leftMs)}`;
+      return limitSoonVerb(notice.status.leftMs, notice.status.phase === 'due');
     case 'stopped':
       return 'stopped at its time limit';
     default:
       return 'is ready in a terminal';
   }
+}
+
+// ---- the session summary's copy -----------------------------------------------------------------------------------------
+
+/**
+ * What a session summary says about the time limit (SessionSummary.backgroundLimit; ARCHITECTURE §5.8 summaries, docs/REMOTE.md §7.1):
+ * the notice main would show (pickLimitNotice, with no window's dismissals), in fields a client that holds neither the task list nor
+ * the Bash calls can word — the phone's Inbox deck — and the verdict the phone's session notice defers to. `handedOff`: commands the
+ * owner handed to a terminal on the Mac that is still open (Run it / Move it to a terminal: TerminalOpenOptions.limitTaskId), which
+ * run — or wait for ↵ — there now, so no client offers to have Claude start a second copy. undefined: nothing to say. Stable between the edges that change it
+ * (no `now` in it), so a summary recomputed for any other reason is byte-identical and nothing is sent.
+ */
+export function summaryLimit(
+  tasks: readonly BackgroundTask[], calls: BashCallIndex, now: number, handedOff?: ReadonlySet<string>,
+): SessionBackgroundLimit | undefined {
+  const notice = pickLimitNotice({ tasks, calls, now, ...(handedOff?.size ? { dismissed: handedOff } : {}) });
+  if (!notice || notice.state === 'in-terminal') return undefined;
+  const members = notice.state === 'several' ? notice.tasks : [notice.task];
+  const read = members.map((task) => {
+    const call = bashCallOf(task, calls);
+    return { task, call, status: limitStatus(task, call, now) };
+  });
+  const first = read[0]!;
+  const estimate = first.status?.estimate;
+  const command = first.call?.command.trim();
+  const atOf = (m: (typeof read)[number]) => (m.status?.estimate ? m.status.estimate.stopAt - LIMIT_SOON_MS : (m.task.endedAt ?? 0));
+  const out: SessionBackgroundLimit = {
+    state: notice.state,
+    taskId: first.task.id,
+    name: { ...limitName(first.task, first.call) },
+    ...(command && command.length <= TYPE_IN_MAX_CHARS ? { command } : {}),
+    ...(estimate
+      ? { stopAt: estimate.stopAt, startAt: estimate.startAt, timeoutMs: estimate.timeoutMs, fromCall: estimate.fromCall, moved: estimate.moved }
+      : {}),
+    at: Math.min(...read.map(atOf)),
+  };
+  if (notice.state === 'several') {
+    out.taskIds = read.map((m) => m.task.id);
+    out.stoppedCount = read.filter((m) => m.status?.phase === 'stopped').length;
+  }
+  return out;
+}
+
+/**
+ * The moments a session's summary changes by the clock alone, after `now`: each live background command's soon edge (5 min before its
+ * estimated stop) and the end of its "may stop any moment" (LIMIT_OVERDUE_MS past it). Main re-summarises at the next one, so the
+ * heads-up reaches a phone that sees only summaries. A command handed to a terminal (`handedOff`, as summaryLimit) has none.
+ */
+export function limitEdges(tasks: readonly BackgroundTask[], calls: BashCallIndex, now: number, handedOff?: ReadonlySet<string>): number[] {
+  const edges: number[] = [];
+  for (const task of tasks) {
+    if (task.ambient || !isTaskLive(task.status) || handedOff?.has(task.id)) continue;
+    const estimate = limitEstimate(task, bashCallOf(task, calls));
+    if (!estimate) continue;
+    for (const edge of [estimate.stopAt - LIMIT_SOON_MS, estimate.stopAt + LIMIT_OVERDUE_MS]) if (edge > now) edges.push(edge);
+  }
+  return edges;
+}
+
+const LIMIT_STATES: ReadonlySet<string> = new Set(['soon', 'stopped', 'several']);
+const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+/**
+ * SessionSummary.backgroundLimit, read leniently (CLAUDE.md): undefined for anything this build cannot word — an unknown state, no task
+ * id, no name — and an optional field it cannot read is dropped rather than trusted. Unknown fields are ignored.
+ */
+export function readSummaryLimit(v: unknown): SessionBackgroundLimit | undefined {
+  if (!isObj(v) || typeof v.state !== 'string' || !LIMIT_STATES.has(v.state)) return undefined;
+  if (typeof v.taskId !== 'string' || !v.taskId || !isObj(v.name) || typeof v.name.title !== 'string' || !v.name.title) return undefined;
+  const name = { title: v.name.title, phrase: typeof v.name.phrase === 'string' && v.name.phrase ? v.name.phrase : v.name.title, mono: v.name.mono === true };
+  const out: SessionBackgroundLimit = { state: v.state as SessionBackgroundLimit['state'], taskId: v.taskId, name, at: finite(v.at) ? v.at : 0 };
+  if (typeof v.command === 'string' && v.command.trim()) out.command = v.command;
+  if (finite(v.stopAt)) out.stopAt = v.stopAt;
+  if (finite(v.startAt)) out.startAt = v.startAt;
+  if (finite(v.timeoutMs) && v.timeoutMs > 0) out.timeoutMs = v.timeoutMs;
+  if (typeof v.fromCall === 'boolean') out.fromCall = v.fromCall;
+  if (typeof v.moved === 'boolean') out.moved = v.moved;
+  if (Array.isArray(v.taskIds)) {
+    const ids = v.taskIds.filter((id): id is string => typeof id === 'string' && !!id);
+    if (ids.length) out.taskIds = ids;
+  }
+  if (finite(v.stoppedCount) && v.stoppedCount >= 0) out.stoppedCount = Math.floor(v.stoppedCount);
+  return out;
+}
+
+/** Every task a summary's time limit is about: the one, or each of several. */
+export function summaryLimitTaskIds(limit: SessionBackgroundLimit): string[] {
+  return limit.taskIds?.length ? [...limit.taskIds] : [limit.taskId];
+}
+
+/** The estimate a summary's soon state carries, whole, or undefined (a stop has none; an older Mac may send only `stopAt`). */
+export function summaryEstimate(limit: SessionBackgroundLimit): LimitEstimate | undefined {
+  if (limit.stopAt === undefined || limit.startAt === undefined || limit.timeoutMs === undefined) return undefined;
+  return { startAt: limit.startAt, timeoutMs: limit.timeoutMs, stopAt: limit.stopAt, fromCall: limit.fromCall === true, moved: limit.moved === true };
+}
+
+/**
+ * Whether a summary's time limit still has something to say at `now`, on this client's clock: a soon command steps aside
+ * LIMIT_OVERDUE_MS past its estimate, as the notice does, even before the summary that says so arrives.
+ */
+export function summaryLimitShown(limit: SessionBackgroundLimit, now: number): boolean {
+  return !(limit.state === 'soon' && limit.stopAt !== undefined && now - limit.stopAt >= LIMIT_OVERDUE_MS);
+}
+
+/** The soonest command's reading at `now`: time left (never negative) and whether its estimate has passed. */
+function soonAt(limit: SessionBackgroundLimit, now: number): { leftMs: number; due: boolean } | undefined {
+  return limit.stopAt === undefined ? undefined : { leftMs: Math.max(0, limit.stopAt - now), due: now >= limit.stopAt };
+}
+
+/** The notice's title from a summary: "The dev server stops in about 5 min", "… stopped at its time limit", "2 background commands …". */
+export function summaryLimitTitle(limit: SessionBackgroundLimit, now: number): string {
+  if (limit.state === 'several') {
+    const ids = summaryLimitTaskIds(limit);
+    return limitSeveralTitle(ids.length, limit.stoppedCount ?? 0, soonAt(limit, now));
+  }
+  if (limit.state === 'stopped') return `${limit.name.title} stopped at its time limit`;
+  const soon = soonAt(limit, now);
+  return `${limit.name.title} ${limitSoonVerb(soon?.leftMs ?? 0, soon?.due ?? false)}`;
+}
+
+/** The Inbox row's words after "Time limit": "The dev server stops in about 5 min", "The dev server stopped", or the several title. */
+export function summaryLimitLine(limit: SessionBackgroundLimit, now: number): string {
+  return limit.state === 'stopped' ? `${limit.name.title} stopped` : summaryLimitTitle(limit, now);
 }

@@ -11,6 +11,7 @@ import { useProjectsStore } from '../../../state/projectsStore';
 import { useSessionStore } from '../../../state/sessionStore';
 import { useUsageStore } from '../../../state/usageStore';
 import { buildInbox, type InboxModel } from '@shared/inbox/model';
+import { MISSION_TIME_LIMIT_CARDS } from './inboxLayout';
 
 export function useNowTick(intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());
@@ -53,7 +54,7 @@ export function useInboxModel(): InboxModel {
   const now = useNowTick(1000);
   const dismissedErrors = useMemo(() => new Set(dismissed), [dismissed]);
   return useMemo(
-    () => buildInbox({ summaries, liveOverrides, answered, usage, accounts, dismissedErrors, now }),
+    () => buildInbox({ summaries, liveOverrides, answered, usage, accounts, dismissedErrors, timeLimitCards: MISSION_TIME_LIMIT_CARDS, now }),
     [summaries, liveOverrides, answered, usage, accounts, dismissedErrors, now],
   );
 }

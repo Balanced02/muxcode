@@ -6,6 +6,9 @@
 //     card that lingers is a card that gets answered twice, so it goes at once; the entry is pruned once the Mac stops listing it.
 //   - **dismissed errors**: "Dismiss" on an error card is local, keyed by that exact failure (`InboxItem.errorKey`), so a new failure
 //     in the same session comes back.
+//   - **dismissed time limits**: a background command put away on this phone (`limitKey`, per session and task) — "Let it stop" and
+//     "Leave it stopped" on the deck's card, "Let it stop" and ✕ on the session's notice, and asking Claude to start it again from
+//     either. One set for both, so a command put away in one place is put away in the other; the Mac's own notice is the Mac's.
 //   - **settling**: a card acted on here whose change the Mac has not sent yet — a limit continued, a review committed. It is held
 //     out of the deck for SETTLE_MS, so it does not flash back before the summary that retires it; if that summary never comes, the
 //     card returns, which is the truth.
@@ -17,6 +20,7 @@
 // store: a tab switch must not lose it. Pure TypeScript: no React, no React Native.
 
 import { appendCleared, todayEntries, type ClearedEntry } from '@shared/inbox/cleared';
+import { limitKey } from '@shared/inbox/model';
 import type { SessionSummary } from '@shared/models';
 
 import type { ClearedRecord } from './deck';
@@ -24,6 +28,8 @@ import type { ClearedRecord } from './deck';
 export interface DeckMemoryState {
   answered: Readonly<Record<string, readonly string[]>>;
   dismissedErrors: ReadonlySet<string>;
+  /** `limitKey(conversationId, taskId)` of every time limit put away on this phone. */
+  dismissedLimits: ReadonlySet<string>;
   /** Today's, newest first. */
   cleared: readonly ClearedEntry[];
   /** `cardIdentity` → when it was acted on. */
@@ -36,6 +42,8 @@ export interface DeckMemory {
   subscribe(listener: () => void): () => void;
   answered(conversationId: string, requestId: string): void;
   dismiss(errorKey: string): void;
+  /** Put a session's time limit away on this phone, for these tasks (`limitKey`). */
+  dismissLimits(conversationId: string, taskIds: readonly string[]): void;
   /** Hold a card out of the deck for SETTLE_MS: it was acted on, and the Mac's word on it is still on its way. */
   settle(identity: string): void;
   /** The identities still settling at `now`. */
@@ -60,7 +68,7 @@ const NOTHING_SETTLING: ReadonlySet<string> = new Set();
 export function createDeckMemory(o: { now?: () => number } = {}): DeckMemory {
   const now = o.now ?? (() => Date.now());
   const listeners = new Set<() => void>();
-  let state: DeckMemoryState = { answered: {}, dismissedErrors: new Set(), cleared: [], settling: new Map() };
+  let state: DeckMemoryState = { answered: {}, dismissedErrors: new Set(), dismissedLimits: new Set(), cleared: [], settling: new Map() };
   let seq = 0;
 
   const set = (next: DeckMemoryState) => {
@@ -82,6 +90,13 @@ export function createDeckMemory(o: { now?: () => number } = {}): DeckMemory {
     dismiss(errorKey) {
       if (state.dismissedErrors.has(errorKey)) return;
       set({ ...state, dismissedErrors: new Set(state.dismissedErrors).add(errorKey) });
+    },
+    dismissLimits(conversationId, taskIds) {
+      const keys = taskIds.map((t) => limitKey(conversationId, t)).filter((k) => !state.dismissedLimits.has(k));
+      if (keys.length === 0) return;
+      const dismissedLimits = new Set(state.dismissedLimits);
+      for (const k of keys) dismissedLimits.add(k);
+      set({ ...state, dismissedLimits });
     },
     settle(identity) {
       const at = now();
@@ -125,5 +140,13 @@ export function createDeckMemory(o: { now?: () => number } = {}): DeckMemory {
   };
 }
 
-/** The phone's one deck memory, shared by the Inbox screen and the tab bar's badge. */
+/** The task ids of one session's time limits put away on this phone: what its notice's `pickLimitNotice` leaves out. */
+export function dismissedTaskIds(keys: ReadonlySet<string>, conversationId: string): ReadonlySet<string> {
+  const prefix = `${conversationId}:`;
+  const out = new Set<string>();
+  for (const k of keys) if (k.startsWith(prefix)) out.add(k.slice(prefix.length));
+  return out;
+}
+
+/** The phone's one deck memory, shared by the Inbox screen, the tab bar's badge and the session screen's time-limit notice. */
 export const deckMemory: DeckMemory = createDeckMemory();

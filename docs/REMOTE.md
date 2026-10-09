@@ -294,7 +294,9 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
    (a Read monitor's `content`, read from the Mac's disk; ARCHITECTURE §5.8f). The URL, the prompt, the result's text, the search results
    and the read's path and range stay. Always send `session.state` (small, and it drives every badge and the Inbox), `notice` (with
    the `conversationId` of the session it is about, when it is about one: ARCHITECTURE §5.8; a phone may ignore it),
-   `summaries.changed`, `conversation.updated`, and the list events.
+   `summaries.changed`, `conversation.updated`, and the list events. A summary carries what a phone with nothing focused must still hear
+   of a session it is not streaming — its background time limit too (`SessionSummary.backgroundLimit`: a command about 5 minutes from
+   its estimated stop, or stopped at it; ARCHITECTURE §2, §5.8; TF 5.8), which is how the Inbox deck learns of it (§7.1).
 2. **Coalesce.** A keyed pending map drained by **two clocks, one per urgency**, because the traffic has two urgencies and they do not
    line up with the focus.
    - The **`live`** lane — `session.state`, `summaries.changed`, `usage.changed`, `notice`, `conversation.updated`, the list events —
@@ -312,7 +314,9 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
    The live lane is safe to release early on both counts that matter: it is already exempt from the send window (`RESERVED_LANES`), so
    nothing it sends was waiting on credit; and **every event on it is rate-limited where it is produced** — `summaries.changed` by
    `SUMMARIES_DEBOUNCE_MS`, `usage.changed` by its own emit throttle, `session.state` at lifecycle boundaries — so a shorter window
-   cannot make anything arrive oftener, only sooner. An event that is not throttled at its source does not belong on this lane.
+   cannot make anything arrive oftener, only sooner. An event that is not throttled at its source does not belong on this lane. The
+   time-limit timer (ARCHITECTURE §5.8 summaries) is not a new source: at a background command's soon edge it asks for the same
+   debounced recompute, and an identical summary array is never sent.
 
    Queue depth applies `FLUSH_BACKOFF_MS` (500 ms) as a **floor on the interval, never a replacement**. As a replacement it was a
    speed-up for the screen that mattered: against the 1 s a list-watching phone used to get, the branch named "backoff" was the fastest
@@ -885,7 +889,11 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           keeps a row's identity when its items are unchanged; `status.ts` and `groups.ts` are the Sessions
                           screen's wording and grouping; `blobs.ts` turns a muxblob:// ref into a data URI; `markdown.ts` is
                           the small block splitter an assistant turn is rendered through; `live.tsx` is the one file that
-                          imports both halves. From phase 5: `controls.ts` decides which controls a capability set enables
+                          imports both halves. `limitNotice.ts` and `BackgroundLimitNotice.tsx` are the background time-limit
+                          notice above the composer (§7.1): the Mac's state machine and words over the session's own task list,
+                          for what the summary's `backgroundLimit` names (a call older than the window made from it), the
+                          estimate and the restart message as two sheets, and `createAskFlow`, one ordinary send.
+                          From phase 5: `controls.ts` decides which controls a capability set enables
                           and what the rest say instead (`welcome.policy` first, this build's table as the fallback) and
                           names the model chip and the Model sheet's rows (`modelChipLabel`, `modelSheetRows`; `modelSheetPick`: a
                           press on the checked row picks nothing, as on the Mac, so a stored `opus[1m]` is not rewritten `opus`), and
@@ -899,10 +907,11 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           request gets and what it names are `@shared/permissionRequest`'s, re-exported here
   src/inbox/              the Inbox deck (§7.1): `deck.ts` lays the desktop's own inbox model (`@shared/inbox/model`) out one
                           card at a time — the card on screen and after a decision, the strip, each kind's words, the queue
-                          sheet, what a decision records — and `memory.ts` is what only this phone remembers (answered
-                          requests until the Mac drops them, dismissed errors, cards settling, "cleared today"); `motion.ts`
-                          is the slide or, under Reduce motion, the cut. Beside them the RN deck card, the limit, error and
-                          review actions, the header and the queue sheet
+                          sheet, what a decision records, the time-limit card's words (`timeLimitCard`) — and `memory.ts` is
+                          what only this phone remembers (answered requests until the Mac drops them, dismissed errors, time
+                          limits put away — shared with the session's notice —, cards settling, "cleared today"); `motion.ts`
+                          is the slide or, under Reduce motion, the cut. Beside them the RN deck card, the limit, error, review
+                          and time-limit actions, the header and the queue sheet
   src/agents/             the Agents wall (§7.1): `decode.ts` reads `session.background` and `session.agentActivity` leniently
                           (a newer Mac's `stopReason`, `effort`, `parentTaskId`, `runs` kept only when this build can read them),
                           `wall.ts` lays `@shared/agents/viewModel` out as a phase strip and tiles of mini monitors (the lead's
@@ -915,7 +924,10 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           and the hooks over the two controllers) render them
   src/session/agentWatches.ts  following a session's agents: `sub.agents` before `conversations.watchAgents`, reference-counted
                           per session, serialised so no ref is left behind, re-watched on every `welcome`, and a seed never
-                          overwrites a newer event
+                          overwrites a newer event. Beside the watch, `follow` (the store's `followBackground`, the hook
+                          `useBackgroundTasks`): the task list alone, for the session screen's time-limit notice — one
+                          `conversations.backgroundTasks`, then the `session.background` the Mac already streams to the focused
+                          conversation; no `watchAgents`, no `sub.agents`, re-seeded on `welcome`, let go with the screen
   src/auth/               the phone's own gate: `gate.ts` is the five-minute re-auth window over an injected prompt, and
                           `localAuth.ts` is the `expo-local-authentication` half no test loads
   src/composer/           the write path's own pure half: `queue.ts` (send, queue, send now, stop the turn, take a queued
@@ -982,12 +994,44 @@ desktop's: a permission (a dangerous call is held, and may ask for Face ID, §3.
 a limit (continue on another account through the switch sheet, or resume at the reset — `continueOn` and `scheduleResumeAtReset`, both
 `allow`), a failed turn (reply in the session, continue elsewhere when the account is limited, reconnect it on the Mac when it is
 disconnected — "claude-ops's sign-in was revoked." when a turn found its sign-in dead, ARCHITECTURE §5.6 — or dismiss on this phone), and a
-finished session to review (its changed files from `git.status`, a commit box, archive). Acting slides the next card in by the
+finished session to review (its changed files from `git.status`, a commit box, archive) — plus one of the phone's own, a background
+command near or at its time limit (below; the shared model's `timeLimitCards`, off in Mission Control). Acting slides the next card in by the
 desktop's rule (`advanceTarget` / `afterDecision`: the same session when it asked again, else where the decision was headed), with a
 confirmation over it for a moment — "Allowed · Carer home layout pass", your Mac has it; under Reduce motion it is a cut. A note typed
 for a request that has since been replaced is never sent to the new one. The strip counts what this phone cleared against what waits.
 The list button opens **Everything in the deck** — the old Approvals list, surviving as the queue: every card with the desktop's row
 words, where the running and idle sessions are (on Sessions — the deck holds only needs and reviews), and what this phone cleared today.
+
+**A background command's time limit** (the owner's two picks, combined: a card in the deck and a notice in the session; TF 5.8; DESIGN
+§6.17). Claude Code stops a chat session's background command 30 minutes in (the call's own timeout up to 2 hours), and no frame carries
+the deadline, so every time shown is an estimate, in the phone's clock format, from the Mac's own `@shared/agents/backgroundLimit` — the
+phone and the Mac say the same thing, word for word.
+- **The deck's card** is one more kind, "Time limit", after every request, usage limit and error (the shared model's `timeLimitCards`,
+  on for the phone, off for Mission Control, which keeps the Mac's List row and composer notice). It is built from the summary's
+  `backgroundLimit`, so it reaches a phone that streams nothing of that session: main re-summarises at each command's soon edge (§2.4).
+  About 5 minutes before the estimated stop a heads-up — the countdown in the kicker, the estimate's bar and why it is one, **Let it
+  stop** — then the stop in the same slot: the exact message **Ask Claude to start it again** sends, over **Leave it stopped**. Several
+  commands at once are one card with Dismiss. The row in the queue sheet reads "Time limit · The dev server stopped", and the tab's badge
+  counts it. Asking records "Asked Claude" ("Your Mac has it"); putting it away records "Left stopped" ("On this phone only").
+- **The session's notice** sits above the composer's chips, and above a permission card when one is up: soon (warning, the command and
+  "≈ 30 min limit", an ⓘ that opens the estimate as a sheet, Let it stop), stopped (neutral, ✕, Ask Claude to start it again, and "Run it
+  in a terminal on your Mac: no time limit there."), several (one line, ✕). It reads the session's task list without an Agents watch
+  (`agentWatches.follow`: one `conversations.backgroundTasks`, then `session.background`), and it clears when Claude starts the same command
+  again. **Whether it has anything to say is the summary's**: it speaks only of a command `backgroundLimit` names, because the phone opens
+  a session's newest 60 items and the Bash call behind a long-running command is often older than that — without it the estimate would be
+  the 30-minute default, the restart message would lose the command, and a restart under another description would go unseen. Main reads
+  every item, so a call the window lacks is made from the summary's command, timeout and name, and the card and the notice say the same
+  thing. Nothing is drawn until the open's first page has landed.
+- **Asking is one ordinary message.** Both send `conversations:send` (`allow`) with the restart message and nothing else — never
+  `interrupt`, so the Mac queues it while a turn runs (the notice's sheet says "Queue it", else "Send") and it carries origin human as
+  every phone send does. It is shown before it goes (the card's "Sends Claude" box, the notice's sheet), and drawn disabled with the
+  composer's own sentence when the session cannot send (not connected, archived, the account limited, switching, starting).
+- **Putting it away is this phone's.** Let it stop, Leave it stopped, ✕ and asking put the command away on this phone only, for both the
+  card and the notice (`memory.ts` `dismissedLimits`); the Mac's notice is the Mac's. A command the owner handed to a terminal at the Mac is
+  not a dismissal but a fact — it runs there now, or waits for ↵, and a second copy from Claude would fight it for its port — so main
+  hears of it (`TerminalOpenOptions.limitTaskId`, ARCHITECTURE §5.8 summaries) and leaves it out of the summary while that terminal
+  lives, which takes it off the card and the notice alike. When the terminal goes the command comes back: closed before its ↵ it never
+  ran, as the Mac's notice says too; closed after, it took the command down with it.
 
 **The Agents wall** (`app/agents/[id]`) is reached from the deck's footer and from the session header. A phase strip, then a tile per
 agent in phase order, the lead first, each with a mini monitor of what it is doing now: the diff being written, the command and its
@@ -1017,7 +1061,13 @@ Stopped (ten seconds at most), and a stopped agent's tile and page give the CLI'
 session's live work has no Stop, and its page — and, for a workflow, the sheet — say it is stopped there, with `/tasks`.
 
 What they cannot do, and say where it matters:
-- **No push.** The deck fills only while the app is open and on the Mac's network (§6, §9); its empty state says so.
+- **No push.** The deck fills only while the app is open and on the Mac's network (§6, §9); its empty state says so. A time limit's
+  five-minute heads-up is the card most likely to be missed for it.
+- **No terminal for a command at its time limit.** `terminal:open` needs `shell`, the phone has no terminal screen to show a typed-in
+  line or take the ↵ that runs it, and a terminal it opened would close with its link (§1.4). So "Move it to a terminal" and "Run it in a
+  terminal" are named as the Mac's buttons, in text, never drawn as controls; asking Claude to start it again is the phone's way back.
+  No time-limit channel is new: the card and the notice use `conversations:send` and `conversations:backgroundTasks`, both `allow`, and
+  `conversations:taskOutput` stays `never` (the command's output stays on the Mac).
 - **Commit and "Always allow" need the Mac's grants** — "Files and Git" (`write`) and "Permission rules" (`rules`), armed at the Mac
   for eight hours (§3.2). Without them the buttons are drawn disabled with the Mac's own sentence, never hidden — except on a request
   Claude Code asks about every time, which has no "Always allow" at any grant (§3.3). Deny, deny with a note, a plain allow, answers,
@@ -1027,7 +1077,8 @@ What they cannot do, and say where it matters:
 - **"Cleared today" is this phone's own record.** Main keeps no decision log, so it lists only what this phone decided, in memory for as
   long as the app runs; a decision made at the Mac simply leaves the deck. Dismissing an error is local too, as it is on the desktop.
 - **A card's full context costs a round trip.** Items stream only for the focused conversation and one previous (§2.4), so each card
-  makes one `conversations.open`; until it lands the card shows the summary's one-line activity. The footer's agent count needs the
+  makes one `conversations.open`; until it lands the card shows the summary's one-line activity. A time-limit card's own words come
+  with the summary; only a command too long for it (over 1,000 characters) waits for the open's Bash call. The footer's agent count needs the
   session's task list, one `conversations.backgroundTasks` for a card with background work.
 - **Live monitors only while the Agents screen is open, and never in low-data mode.** The wall names the session in `sub.agents` and
   calls `conversations:watchAgents` — both needed, §2.4 step 1 — and gives both back when it closes; it also focuses the session, since

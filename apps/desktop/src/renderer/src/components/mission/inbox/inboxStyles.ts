@@ -8,8 +8,8 @@ import { toolIcon } from '../../session/chat/ToolCard';
 import type { InboxItem, InboxKind, InboxSection, RowTone } from '@shared/inbox/model';
 
 export const KIND_TONE: Record<InboxKind, RowTone> = {
-  permission: 'warning', plan: 'purple', question: 'primary', limit: 'warning', error: 'error', review: 'purple', running: 'success',
-  scheduled: 'muted', idle: 'muted',
+  permission: 'warning', plan: 'purple', question: 'primary', limit: 'warning', error: 'error', timeLimit: 'warning', review: 'purple',
+  running: 'success', scheduled: 'muted', idle: 'muted',
 };
 
 /** Row tiles: a soft fill with a hairline in the same hue. */

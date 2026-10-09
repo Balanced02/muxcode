@@ -17,9 +17,10 @@ import type {
   Account, AccountModel, AccountUsageState, AppSettings, ArchivedSession, BinaryInfo, ChromeSessionState, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
   LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, QueuedMessage, RemovalObstacle, RemoveConversationOptions,
   RemoveConversationPreview, RemoveConversationResult, Segment,
-  SessionActivity, SessionSummary, SlashCommandInfo, SwitchPreview, SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
+  SessionActivity, SessionBackgroundLimit, SessionSummary, SlashCommandInfo, SwitchPreview, SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
 } from '@shared/models';
 import type { ChatItem } from '@shared/chat';
+import { NO_BASH_CALLS, indexBashCalls, limitEdges, summaryLimit } from '@shared/agents/backgroundLimit';
 import {
   COMPUTER_GRANT_SUGGESTION, COMPUTER_MCP_SERVER, COMPUTER_TOOL_PREFIX, isComputerTool,
   type ComputerAccessRequest, type ComputerGrantSuggestion, type ComputerLevel, type ComputerSessionState,
@@ -192,6 +193,8 @@ export const SUMMARIES_DEBOUNCE_MS = 500;
 export const BG_THROTTLE_MS = 250;
 /** summaries()'s bounded disk-background check is cached this long per session (parent-liveness can change without a dir mtime change). */
 const BG_COUNTS_TTL_MS = 10_000;
+/** The time-limit timer fires this long after a soon edge (§5.8 summaries), never before it: an early one would recompute the same summary. */
+const LIMIT_EDGE_SLACK_MS = 50;
 /** The CLI's own rejection text: the reducer recognises it as a denial (§3). */
 /** Why a continueOn stopped by `stop` (archive, project removal, Stop) rejects. */
 export const SWITCH_CANCELLED_MESSAGE = 'The account switch was cancelled because the session was stopped';
@@ -387,6 +390,11 @@ interface Live {
   /** session.background throttle: the scheduled emit and the last emit time. */
   bgTimer?: NodeJS.Timeout;
   bgLastEmit?: number;
+  /**
+   * Background commands of this process the owner handed to a MuxCode terminal, by task id, with that terminal (noteLimitHandoff): the
+   * summary's time limit leaves them out while the terminal lives (§5.8 summaries). Reset with `bg`, whose task ids it names.
+   */
+  limitHandoffs?: Map<string, string>;
   mcpBase?: McpServerInfo[];
   mcpInit?: unknown;
   turnWaiters: (() => void)[];
@@ -598,6 +606,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private lastSummariesJson: string | undefined;
   /** Only the newest recompute may emit: an older in-flight summaries() resolving late would roll a phone's whole list back. */
   private summariesSeq = 0;
+  /**
+   * §5.8 summaries, SessionSummary.backgroundLimit: the next moment a background command's time limit changes by the clock alone (its
+   * soon edge, or the end of "may stop any moment") across every session, and the timer that re-summarises then.
+   */
+  private limitTimer?: NodeJS.Timeout;
+  private limitTimerAt?: number;
   private disposed = false;
   private disposing?: Promise<void>;
 
@@ -2468,14 +2482,16 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /**
    * projects.summaries: one SessionSummary per non-archived conversation, newest first. status = missionStatus(live,
    * {lastTurnOk, hasUncommittedChanges: the cwd has uncommitted changes AND lastTurnMadeEdits(items)}); activity = missionActivity(items, live) for loaded sessions, else from the latest transcript's
-   * tail; changes/branch from GitService.status(cwd) (one cached status call per distinct cwd, dropped on git.changed).
+   * tail; changes/branch from GitService.status(cwd) (one cached status call per distinct cwd, dropped on git.changed); backgroundLimit
+   * from the live tasks and the loaded Bash calls (backgroundLimitOf), and the time-limit timer armed for the next clock edge.
    */
   async summaries(): Promise<SessionSummary[]> {
     const conversations = this.o.store.listAllConversations();
     const usageStates = this.o.usage.getAll();
     const statuses = new Map<string, Promise<GitStatus | undefined>>();
     for (const c of conversations) if (!statuses.has(c.cwd)) statuses.set(c.cwd, this.gitStatusCached(c.cwd));
-    return Promise.all(conversations.map(async (c): Promise<SessionSummary> => {
+    const edges: number[] = [];
+    const out = await Promise.all(conversations.map(async (c): Promise<SessionSummary> => {
       const live = this.lives.get(c.id);
       const git = await statuses.get(c.cwd);
       let activity: SessionActivity | undefined;
@@ -2510,8 +2526,82 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (branch) summary.branch = branch;
       if (activity) summary.activity = activity;
       if (git?.isRepo) summary.changes = { files: git.files.length, additions: git.additions, deletions: git.deletions };
+      const limit = live ? this.backgroundLimitOf(live, edges) : undefined;
+      if (limit) summary.backgroundLimit = limit;
       return summary;
     }));
+    this.armLimitTimer(edges);
+    return out;
+  }
+
+  /**
+   * SessionSummary.backgroundLimit (§5.8 summaries; TF 5.8): the time-limit notice main would show for a session's background commands
+   * (summaryLimit — the renderer's pickLimitNotice with no window's dismissals, less the commands handed to a terminal that still lives:
+   * noteLimitHandoff), from the live reducer's tasks and the loaded Bash calls;
+   * the moments it next changes by the clock alone go into `edges`. Only live tasks can have a limit (a terminal session's are read from
+   * disk), so a session with no live `local_bash` task costs nothing here.
+   */
+  private backgroundLimitOf(live: Live, edges: number[]): SessionBackgroundLimit | undefined {
+    const tasks = materialiseBackground(live.bg, { parentAlive: this.procAlive(live) });
+    if (!tasks.some((t) => t.wireType === 'local_bash')) return undefined;
+    const calls = live.loaded ? indexBashCalls(live.tx.items) : NO_BASH_CALLS;
+    const now = this.now();
+    const handedOff = live.limitHandoffs?.size ? new Set(live.limitHandoffs.keys()) : undefined;
+    edges.push(...limitEdges(tasks, calls, now, handedOff));
+    return summaryLimit(tasks, calls, now, handedOff);
+  }
+
+  /**
+   * A background command the owner handed to a MuxCode terminal on the Mac — "Run it in a terminal" or "Move it to a terminal" typed it
+   * into a new shell (terminal.open `limitTaskId`, DESIGN §6.1) — runs there now, or waits there for ↵. While that terminal lives, the
+   * summary leaves its time limit out (§5.8 summaries), so neither the phone's deck card nor its session notice, which defers to the
+   * summary, offers to have Claude start a second copy (docs/REMOTE.md §7.1). Only a background command of the session's current process
+   * counts; anything else is ignored.
+   */
+  noteLimitHandoff(conversationId: string, taskId: string, terminalId: string): void {
+    const live = this.lives.get(conversationId);
+    if (!live || live.limitHandoffs?.get(taskId) === terminalId) return;
+    const tasks = materialiseBackground(live.bg, { parentAlive: this.procAlive(live) });
+    if (!tasks.some((t) => t.id === taskId && t.wireType === 'local_bash')) return;
+    (live.limitHandoffs ??= new Map()).set(taskId, terminalId);
+    this.scheduleSummaries();
+  }
+
+  /**
+   * The terminal a command was handed to has gone (terminal.exit: closed, or its shell ended): nothing holds the command there any more —
+   * a tab closed before its ↵ never ran it, and one closed after took it down with the shell — so the summary may speak of it again, as
+   * the Mac's notice does for a tab closed before its ↵.
+   */
+  endLimitHandoffs(terminalId: string): void {
+    let changed = false;
+    for (const live of this.lives.values()) {
+      for (const [taskId, held] of live.limitHandoffs ?? []) {
+        if (held !== terminalId) continue;
+        live.limitHandoffs!.delete(taskId);
+        changed = true;
+      }
+    }
+    if (changed) this.scheduleSummaries();
+  }
+
+  /**
+   * "Soon" is a time edge, not a frame: nothing the CLI sends marks the moment a background command comes within 5 minutes of its
+   * estimated stop (TF 5.8), so a client that sees only summaries — a phone on its Inbox — would never hear of it. One timer, for the
+   * earliest edge any session has, re-summarises then (and summaries.changed goes out only if a summary really changed).
+   */
+  private armLimitTimer(edges: readonly number[]): void {
+    if (this.disposed) return;
+    const next = edges.length ? Math.min(...edges) : undefined;
+    if (next === this.limitTimerAt && (next === undefined || this.limitTimer)) return;
+    this.cancel(this.limitTimer);
+    this.limitTimer = undefined;
+    this.limitTimerAt = next;
+    if (next === undefined) return;
+    this.limitTimer = this.later(() => {
+      this.limitTimer = undefined;
+      this.limitTimerAt = undefined;
+      this.scheduleSummaries();
+    }, next - this.now() + LIMIT_EDGE_SLACK_MS);
   }
 
   /**
@@ -2901,6 +2991,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.o.store.off('projects', this.onStoreChanged);
       this.cancel(this.summariesTimer);
       this.summariesTimer = undefined;
+      this.cancel(this.limitTimer);
+      this.limitTimer = undefined;
       await Promise.all([...this.lives.values()].map(async (live) => {
         this.cancel(live.resumeTimer);
         live.resumeTimer = undefined;
@@ -3710,6 +3802,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.cancel(live.bgTimer);
     live.bgTimer = undefined;
     live.bg = createBackgroundState();
+    live.limitHandoffs = undefined;
     if (!live.switching) live.state.phase = 'starting';
     live.state.lastError = undefined;
     this.emitState(live);

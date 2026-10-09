@@ -3,10 +3,12 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionSummary } from '@shared/models';
 import {
-  ERROR_FRESH_MS, PROGRESS_MAX_SEGMENTS, advanceTarget, afterDecision, buildInbox, classify, formatWaited, itemAriaLabel,
-  justCleared, navigationOrder, progressSegments, reconcileSelection, replyMode, rowLine, rowTime, sectionPosition, sinceOf, upNext,
-  waitingLabel, type InboxInput,
+  ERROR_FRESH_MS, KIND_LABEL, NEEDS_TIER, PROGRESS_MAX_SEGMENTS, advanceTarget, afterDecision, buildInbox, cardIdentity, classify, formatWaited,
+  itemAriaLabel, justCleared, limitKey, navigationOrder, progressSegments, reconcileSelection, replyMode, rowLine, rowTime, sectionPosition,
+  sinceOf, upNext, waitingLabel, type InboxInput,
 } from '@shared/inbox/model';
+import { LIMIT_OVERDUE_MS, LIMIT_SOON_MS } from '@shared/agents/backgroundLimit';
+import type { SessionBackgroundLimit } from '@shared/models';
 import { ACCOUNTS, MIN, NOW, USAGE, limitedUsage, live, question, request, sampleSummaries, summary } from './builders';
 
 const input = (summaries: SessionSummary[], o: Partial<InboxInput> = {}): InboxInput => ({
@@ -275,5 +277,88 @@ describe('advance and reconciliation', () => {
     expect(justCleared(entries, 'berth', NOW)).toBe('allowed');
     expect(justCleared(entries, 'berth', NOW + 60_000)).toBeUndefined();
     expect(justCleared(entries, 'pontoon', NOW)).toBeUndefined();
+  });
+});
+
+// ---- a background command's time limit (the phone's deck only: timeLimitCards; ARCHITECTURE §9.72 keeps the Mac's at B + C) ---------
+
+describe('time limits', () => {
+  const name = { title: 'The dev server', phrase: 'the dev server', mono: false };
+  const soon: SessionBackgroundLimit = {
+    state: 'soon', taskId: 'bdevsrv01', name, command: 'npm run dev', stopAt: NOW + 4 * MIN, startAt: NOW - 26 * MIN, timeoutMs: 30 * MIN,
+    fromCall: false, moved: false, at: NOW + 4 * MIN - LIMIT_SOON_MS,
+  };
+  const stopped: SessionBackgroundLimit = { state: 'stopped', taskId: 'bdevsrv01', name, command: 'npm run dev', at: NOW - 2 * MIN };
+  // The dev server is the session's only running work: the summary counts it, so without the card the session would be Running.
+  const devSession = (limit: SessionBackgroundLimit | undefined, o: Parameters<typeof summary>[3] = {}) => {
+    // After the stop nothing runs any more: main's status is idle, and its count says none run.
+    const stoppedOnly = limit?.state === 'stopped';
+    const s = summary('dev', 'harbor', stoppedOnly ? 'idle' : 'running', { backgroundTasks: { running: stoppedOnly ? 0 : 1, total: 1 }, live: { phase: 'idle' }, ...o });
+    return limit ? { ...s, backgroundLimit: limit } : s;
+  };
+  const phone = { ...ctx, timeLimitCards: true };
+
+  it("is the phone's card only: with the switch off (Mission Control) the session stays where it was", () => {
+    expect(classify(devSession(soon), live('dev', { phase: 'idle' }), ctx)).toMatchObject({ section: 'running', kind: 'running' });
+    expect(classify(devSession(stopped, { live: null }), undefined, { ...ctx, timeLimitCards: false })).toMatchObject({ kind: 'idle' });
+    const mac = buildInbox(input([devSession(soon), devSession(stopped, { title: 'stopped' })].map((x, i) => ({ ...x, conversation: { ...x.conversation, id: `dev-${i}` } }))));
+    expect(mac.flat.some((i) => i.kind === 'timeLimit')).toBe(false);
+    expect(mac.needsCount).toBe(0);
+  });
+
+  it('with the switch on it needs the owner, tested before Running — or the heads-up would never come', () => {
+    const item = classify(devSession(soon), live('dev', { phase: 'idle' }), phone);
+    expect(item).toMatchObject({ section: 'needs', kind: 'timeLimit', timeLimit: soon });
+    expect(KIND_LABEL.timeLimit).toBe('Time limit');
+    expect(classify(devSession(stopped), live('dev', { phase: 'idle' }), phone)).toMatchObject({ section: 'needs', kind: 'timeLimit' });
+    // After the stop it outranks the session's own "Ready to review".
+    expect(classify(devSession(stopped, { live: null }), undefined, phone).kind).toBe('timeLimit');
+    const review = { ...summary('dev', 'harbor', 'review', { changes: { files: 2, additions: 3, deletions: 1 } }), backgroundLimit: stopped };
+    expect(classify(review, undefined, phone).kind).toBe('timeLimit');
+  });
+
+  it('comes after a request, a usage limit and a fresh error of the same session; a dismissed error no longer hides it', () => {
+    expect(classify(devSession(soon), live('dev', { phase: 'requires_action', pendingPermissions: [request('a')] }), phone).kind).toBe('permission');
+    expect(classify(devSession(soon), live('dev', { phase: 'limited', limit: limitedUsage('acc-claude').block }), phone).kind).toBe('limit');
+    const failed = devSession(stopped, { activity: { kind: 'error', text: 'Claude Code exited (code 1)', at: NOW - MIN }, backgroundTasks: { running: 0, total: 1 }, live: null });
+    const error = classify(failed, undefined, phone);
+    expect(error.kind).toBe('error');
+    expect(classify(failed, undefined, { ...phone, dismissedErrors: new Set([error.errorKey!]) }).kind).toBe('timeLimit');
+    expect(NEEDS_TIER.timeLimit).toBeGreaterThan(NEEDS_TIER.error!);
+    const model = buildInbox(input([
+      summary('err', 'p', 'idle', { activity: { kind: 'error', text: 'boom', at: NOW - 1 * MIN } }),
+      { ...devSession(stopped, { live: null }), backgroundLimit: { ...stopped, at: NOW - 90 * MIN } },
+    ], { timeLimitCards: true }));
+    expect(model.sections[0]!.items.map((i) => i.kind)).toEqual(['error', 'timeLimit']);
+  });
+
+  it('waits since its soon edge or its stop; the row says what stopped; a soon command steps aside past its overdue window', () => {
+    const soonItem = buildInbox(input([devSession(soon)], { timeLimitCards: true })).flat[0]!;
+    expect(soonItem.since).toBe(soon.at);
+    expect(sinceOf(classify(devSession(stopped), undefined, phone))).toBe(NOW - 2 * MIN);
+    expect(rowLine(soonItem, { now: NOW })).toEqual({ verb: 'Time limit', tone: 'warning', text: 'The dev server stops in about 4 min', mono: false });
+    expect(rowLine(classify(devSession(stopped), undefined, phone), { now: NOW }).text).toBe('The dev server stopped');
+    expect(itemAriaLabel(soonItem, { projectName: 'Harbor', accountAlias: 'claude', now: NOW })).toBe('dev, Harbor. Time limit: The dev server stops in about 4 min. waiting 1m. claude');
+    const late = { ...phone, now: NOW + 4 * MIN + LIMIT_OVERDUE_MS };
+    expect(classify(devSession(soon), live('dev', { phase: 'idle' }), late).kind).toBe('running');
+    expect(classify(devSession(stopped), live('dev', { phase: 'idle' }), { ...late, now: NOW + 600 * MIN }).kind).toBe('timeLimit');
+  });
+
+  it('a time limit put away on this client leaves; several leave only once every one of them is put away', () => {
+    expect(classify(devSession(stopped), undefined, { ...phone, dismissedLimits: new Set([limitKey('dev', 'bdevsrv01')]) }).kind).not.toBe('timeLimit');
+    expect(classify(devSession(stopped), undefined, { ...phone, dismissedLimits: new Set([limitKey('other', 'bdevsrv01')]) }).kind).toBe('timeLimit');
+    const several: SessionBackgroundLimit = { ...stopped, state: 'several', taskIds: ['bdevsrv01', 'bpreview1'], stoppedCount: 2 };
+    expect(classify(devSession(several), undefined, { ...phone, dismissedLimits: new Set([limitKey('dev', 'bdevsrv01')]) }).kind).toBe('timeLimit');
+    expect(classify(devSession(several), undefined, { ...phone, dismissedLimits: new Set([limitKey('dev', 'bdevsrv01'), limitKey('dev', 'bpreview1')]) }).kind).not.toBe('timeLimit');
+  });
+
+  it('a heads-up and its stop are two cards in one slot; a summary field this build cannot read is no card', () => {
+    const a = cardIdentity(classify(devSession(soon), undefined, phone));
+    const b = cardIdentity(classify(devSession(stopped), undefined, phone));
+    expect(a).toBe('dev:timeLimit:bdevsrv01:soon');
+    expect(b).toBe('dev:timeLimit:bdevsrv01:stopped');
+    const odd = { ...devSession(undefined), backgroundLimit: { state: 'boiling', taskId: 'x' } as unknown as SessionBackgroundLimit };
+    expect(classify(odd, live('dev', { phase: 'idle' }), phone).kind).toBe('running');
+    expect(replyMode('timeLimit')).toBe('composer');
   });
 });

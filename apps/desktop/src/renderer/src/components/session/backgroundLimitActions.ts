@@ -4,7 +4,9 @@
 //   command typed in and NOT run (terminal.open `initialInput`, never a newline), and an info line saying so. A command holding a line
 //   break or any other control character is never typed: it is copied instead (typeInRefusal). "Move" leaves the background copy running
 //   until the owner presses ↵ in that tab; the tab's first ↵ then stops it (stopBackgroundTask) and waits — at most STOP_LAND_MS — for the
-//   stop to land, so its port is free, before the keystroke reaches the shell (terminalStore's first-run hold).
+//   stop to land, so its port is free, before the keystroke reaches the shell (terminalStore's first-run hold). The open names the task
+//   (`limitTaskId`), so while that terminal lives main's session summary — all a phone knows of it — stops offering to have Claude
+//   start it again.
 // - Ask Claude to start it again: one ordinary message through sessionStore.send with ↵ semantics: it queues while a turn runs, and is
 //   never sent now.
 // The estimate, the naming and the words are @shared/agents/backgroundLimit's.
@@ -115,6 +117,8 @@ export function openInTerminal({ conversationId, task, call, mode }: TerminalHan
       failNote: `This shell never said it was ready, so “${title}” wasn't typed in. Copy the command to run it here.`,
       holdNote: 'Stopping the background copy so its port is free…',
       beforeRun: mode === 'move' ? () => stopBackgroundCopy(conversationId, task.id) : () => limits.markRan(conversationId, task.id),
+      // Main learns of the hand-off too: while this terminal lives, the session summary leaves the command's time limit out (§5.8).
+      limitTaskId: task.id,
     },
   });
   // The tab exists as soon as open() is called (its pty may still be starting): it is the active one now.

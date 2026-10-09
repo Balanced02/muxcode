@@ -92,7 +92,8 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
     for (const listener of [...listeners]) listener();
   };
 
-  // A session's agents: its task list, and while the Agents screen is open what each agent is doing (agentWatches.ts).
+  // A session's agents: its task list (followed alone by the session screen, for the time-limit notice), and while the Agents screen is
+  // open what each agent is doing (agentWatches.ts).
   const agentWatches = createAgentWatches({
     api: () => feed.api() as AgentsApi | null,
     subscribe: (ids) => feed.agents?.(ids),
@@ -371,6 +372,7 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
     },
     agents: (conversationId) => agentWatches.view(conversationId),
     watchAgents: (conversationId) => agentWatches.watch(conversationId),
+    followBackground: (conversationId) => agentWatches.follow(conversationId),
     blob: (ref) => feed.blob?.(ref),
     requestBlob: (ref) => {
       if (!feed.requestBlob) return false;

@@ -5,9 +5,12 @@
 // person's send now (`bash` scenario) whose clock starts at the move.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  bashCallOf, indexBashCalls, limitEstimate, limitName, limitStatus, pickLimitNotice, restartMessage,
+  LIMIT_SOON_MS, bashCallOf, indexBashCalls, limitEstimate, limitName, limitStatus, pickLimitNotice, restartMessage,
 } from '@shared/agents/backgroundLimit';
 import type { ChatItem } from '@shared/chat';
+import { buildInbox } from '@shared/inbox/model';
+import type { MuxEvent } from '@shared/ipc';
+import type { SessionBackgroundLimit, SessionSummary } from '@shared/models';
 import { bashOutput } from '@shared/transcript/tools';
 import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
 import { setScenario } from '../../fixtures/home.mjs';
@@ -118,5 +121,89 @@ describe('a command moved to the background (bash scenario, send now)', () => {
     }, 'the call read as moved');
     expect(limitEstimate(moved, call)).toMatchObject({ startAt: moved.backgroundedAt, timeoutMs: 30 * MIN, moved: true, fromCall: false });
     await H.sm.stopBackgroundTask(conv.id, moved.id);
+  });
+});
+
+describe("the summary's time limit (SessionSummary.backgroundLimit, for the phone's Inbox)", () => {
+  const limitIn = (e: MuxEvent, id: string): SessionBackgroundLimit | undefined =>
+    e.type === 'summaries.changed' ? e.summaries.find((x) => x.conversation.id === id)?.backgroundLimit : undefined;
+
+  it('main re-summarises at the soon edge, with nothing else happening; the stop follows; Claude starting it again clears it', async () => {
+    // Its own timeout puts the dev server 2.5 s from its soon edge; the CLI stops it 5 s after the launch turn.
+    const { conv, dev } = await launchShells({ FAKE_CLAUDE_SHELL_TIMEOUT_MS: String(5 * MIN + 2_500), FAKE_CLAUDE_BG_LIMIT_MS: '5000' });
+    const seen: { at: number; limit?: SessionBackgroundLimit }[] = [];
+    H.sm.on('event', (e: MuxEvent) => {
+      if (e.type === 'summaries.changed') seen.push({ at: Date.now(), ...(limitIn(e, conv.id) ? { limit: limitIn(e, conv.id)! } : {}) });
+    });
+    const stopAt = dev.startedAt! + 5 * MIN + 2_500;
+    // Counting, 5 min and 2.5 s from its estimate: no field yet.
+    expect((await H.sm.summaries()).find((x) => x.conversation.id === conv.id)?.backgroundLimit).toBeUndefined();
+
+    const soonAt = await H.waitFor(() => seen.find((x) => x.limit?.state === 'soon'), 'the heads-up in a summary', 10_000);
+    expect(soonAt.limit).toEqual({
+      state: 'soon', taskId: dev.id, name: { title: 'The dev server', phrase: 'the dev server', mono: false }, command: 'npm run dev',
+      stopAt, startAt: dev.startedAt, timeoutMs: 5 * MIN + 2_500, fromCall: true, moved: false, at: stopAt - LIMIT_SOON_MS,
+    });
+    // It came at the edge — not before it, and not long after: the timer, since nothing else in the session moved.
+    expect(soonAt.at).toBeGreaterThanOrEqual(stopAt - LIMIT_SOON_MS);
+    expect(soonAt.at - (stopAt - LIMIT_SOON_MS)).toBeLessThan(1_500);
+    expect(seen.filter((x) => x.at < stopAt - LIMIT_SOON_MS).every((x) => x.limit === undefined)).toBe(true);
+
+    const stopped = await H.waitFor(() => seen.find((x) => x.limit?.state === 'stopped'), 'the stop in a summary', 15_000);
+    const stoppedTask = (await H.sm.backgroundTasks(conv.id)).find((t) => t.id === dev.id)!;
+    expect(stopped.limit).toEqual({ state: 'stopped', taskId: dev.id, name: { title: 'The dev server', phrase: 'the dev server', mono: false }, command: 'npm run dev', at: stoppedTask.endedAt });
+
+    // Mission Control on the Mac shows no time-limit card (the owner's B + C: its input's timeLimitCards is off, inboxLayout's
+    // MISSION_TIME_LIMIT_CARDS; journey 29 checks the window); the phone's deck does, from the same summaries.
+    const summaries: SessionSummary[] = await H.sm.summaries();
+    const base = { summaries, liveOverrides: {}, usage: {}, accounts: H.accounts, dismissedErrors: new Set<string>(), now: Date.now() };
+    const mac = buildInbox({ ...base, timeLimitCards: false });
+    expect(mac.flat.some((i) => i.kind === 'timeLimit')).toBe(false);
+    expect(mac.byId.get(conv.id)?.kind).not.toBe('timeLimit');
+    expect(buildInbox({ ...base, timeLimitCards: true }).byId.get(conv.id)).toMatchObject({ section: 'needs', kind: 'timeLimit', timeLimit: { state: 'stopped', taskId: dev.id } });
+
+    // Claude starts the same command again (the restart message): the stop clears from the summary, and the new command's own edge is
+    // ahead of it (2 h), so the next summary carries nothing.
+    await H.waitFor(() => H.state(conv.id)?.phase === 'idle', 'the woken turn done');
+    await H.sendAndWait(conv.id, restartMessage(stopped.limit!.name, stopped.limit!.command));
+    const again = await H.waitFor(async () => (await H.sm.backgroundTasks(conv.id)).find((t) => t.title === 'Start the dev server' && t.id !== dev.id), 'the new dev server');
+    await H.waitFor(async () => (await H.sm.summaries()).find((x) => x.conversation.id === conv.id)?.backgroundLimit === undefined, 'the stop cleared');
+    await H.sm.stopBackgroundTask(conv.id, again.id);
+    // Disposing the manager takes the time-limit timer with it.
+    await H.sm.dispose();
+    expect(H.sm.activeTimerCount()).toBe(0);
+  });
+
+  it('a stopped command handed to a terminal on the Mac leaves the summary while that terminal lives, so a phone does not offer to start it again', async () => {
+    const { conv, dev } = await launchShells({ FAKE_CLAUDE_BG_LIMIT_MS: '1500' });
+    const limitOf = async () => (await H.sm.summaries()).find((x) => x.conversation.id === conv.id)?.backgroundLimit;
+    await H.waitFor(async () => (await limitOf())?.state === 'stopped', 'the stop in a summary');
+    const seen: MuxEvent[] = [];
+    H.sm.on('event', (e: MuxEvent) => {
+      if (e.type === 'summaries.changed') seen.push(e);
+    });
+    // Not a background command of this session: nothing changes.
+    H.sm.noteLimitHandoff(conv.id, 'b-not-a-task', 'pty-1');
+    H.sm.noteLimitHandoff('conv-unknown', dev.id, 'pty-1');
+    expect(await limitOf()).toMatchObject({ state: 'stopped', taskId: dev.id });
+    // "Run it in a terminal" typed it into a new shell (terminal.open limitTaskId): the next summary goes out without it.
+    H.sm.noteLimitHandoff(conv.id, dev.id, 'pty-1');
+    await H.waitFor(() => seen.some((e) => limitIn(e, conv.id) === undefined), 'a summary without the stop');
+    expect(await limitOf()).toBeUndefined();
+    // Another terminal going changes nothing; that one closing — before its ↵, or after, which took the command down with it — brings
+    // the stop back, as the Mac's notice does.
+    H.sm.endLimitHandoffs('pty-2');
+    expect(await limitOf()).toBeUndefined();
+    seen.length = 0;
+    H.sm.endLimitHandoffs('pty-1');
+    await H.waitFor(() => seen.some((e) => limitIn(e, conv.id)?.state === 'stopped'), 'the stop back in a summary');
+  });
+
+  it('a session with no background command carries no field, and arms no timer', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'hello');
+    const summary = (await H.sm.summaries()).find((x) => x.conversation.id === conv.id)!;
+    expect('backgroundLimit' in summary).toBe(false);
+    expect(H.sm.activeTimerCount()).toBeLessThanOrEqual(1);   // at most the debounced summaries
   });
 });

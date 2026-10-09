@@ -88,6 +88,11 @@ export interface TypedCommand {
   beforeRun?: () => void | Promise<void>;
   /** The info line while beforeRun runs. */
   holdNote?: string;
+  /**
+   * The session's background command this restarts (DESIGN §6.1 Run it / Move it to a terminal): sent with `input` as terminal.open
+   * `limitTaskId`, so while this terminal lives main's session summary stops offering its time limit to a phone.
+   */
+  limitTaskId?: string;
 }
 
 export interface TerminalGroup {
@@ -248,8 +253,8 @@ const replayedTo = new Map<string, number>();
 const forceResize = new Set<string>();
 /** Adoptions in flight, by conversation. */
 const adopting = new Map<string, Promise<string[]>>();
-/** Session key -> the command main types in at its first start (TypedCommand.input); dropped once a pty took it. */
-const typedInputs = new Map<string, string>();
+/** Session key -> the command main types in at its first start (TypedCommand.input, with its limitTaskId); dropped once a pty took it. */
+const typedInputs = new Map<string, Pick<TypedCommand, 'input' | 'limitTaskId'>>();
 /** Session key -> what its first ↵ runs first (TypedCommand.beforeRun), and the note while it does. */
 const beforeRuns = new Map<string, { run?: TypedCommand['beforeRun']; holdNote?: string }>();
 /** Session key -> its info lines and command until main says whether it typed it in (terminal.typedIn). */
@@ -539,9 +544,10 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
     const size = terminalSize(key);
     patchSession(key, { status: 'opening', terminalId: undefined, exitCode: undefined, error: undefined, limit: undefined });
     try {
-      const initialInput = typedInputs.get(key);
+      const typedIn = typedInputs.get(key);
       const { terminalId, moved } = await api.terminal.open(s.conversationId, {
-        cols: size.cols, rows: size.rows, kind: s.kind, ...(initialInput ? { initialInput } : {}),
+        cols: size.cols, rows: size.rows, kind: s.kind,
+        ...(typedIn?.input ? { initialInput: typedIn.input, ...(typedIn.limitTaskId ? { limitTaskId: typedIn.limitTaskId } : {}) } : {}),
       });
       typedInputs.delete(key);   // typed in once: a Reopen starts a plain shell
       if (moved) {
@@ -646,7 +652,7 @@ export const useTerminalStore = create<TerminalState>()((set, get) => {
         status: 'opening', openedAt: Date.now(), ...(typed ? { note: typed.waitNote ?? typed.note, typing: true } : {}),
       };
       if (typed) {
-        typedInputs.set(key, typed.input);
+        typedInputs.set(key, { input: typed.input, ...(typed.limitTaskId ? { limitTaskId: typed.limitTaskId } : {}) });
         beforeRuns.set(key, { run: typed.beforeRun, holdNote: typed.holdNote });
         typedNotes.set(key, { note: typed.note, ...(typed.failNote ? { failNote: typed.failNote } : {}), input: typed.input });
       }

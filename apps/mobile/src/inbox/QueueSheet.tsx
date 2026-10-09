@@ -11,6 +11,8 @@ import Hourglass from 'lucide-react-native/icons/hourglass';
 import MessageCircleQuestionMark from 'lucide-react-native/icons/message-circle-question-mark';
 import PanelTop from 'lucide-react-native/icons/panel-top';
 import SquareTerminal from 'lucide-react-native/icons/square-terminal';
+import Timer from 'lucide-react-native/icons/timer';
+import TimerOff from 'lucide-react-native/icons/timer-off';
 import type { LucideIcon } from 'lucide-react-native';
 import { useState } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -28,7 +30,8 @@ import { clearedRows, type QueueModel, type QueueRow, type TileTone } from './de
 import type { ClearedEntry } from '@shared/inbox/cleared';
 
 const KIND_ICON: Partial<Record<InboxKind, LucideIcon>> = {
-  permission: SquareTerminal, plan: ClipboardList, question: MessageCircleQuestionMark, limit: Hourglass, error: CircleAlert, review: GitCommitHorizontal,
+  permission: SquareTerminal, plan: ClipboardList, question: MessageCircleQuestionMark, limit: Hourglass, error: CircleAlert, timeLimit: Timer,
+  review: GitCommitHorizontal,
 };
 const TILE: Readonly<Record<TileTone, { base: keyof ColourTokens; text: keyof ColourTokens }>> = {
   warning: { base: 'warning', text: 'warningText' }, error: { base: 'error', text: 'errorText' }, purple: { base: 'purple', text: 'purpleText' },
@@ -59,7 +62,7 @@ export function QueueSheet({ open, onClose, model, cleared, accounts, onPick, on
       {model.review.length > 0 ? <SectionHead label="Ready to review" count={model.review.length} dot="purple" tone="text3" /> : null}
       {model.review.map((row) => <Row key={row.id} row={row} accounts={accounts} bleed={bleed} onPress={() => onPick(row.id)} />)}
       {model.needs.length === 0 && model.review.length === 0 ? (
-        <Text variant="secondary">Nothing needs you. A request, a limit, a failed turn or a finished session to review appears here.</Text>
+        <Text variant="secondary">Nothing needs you. A request, a limit, a failed turn, a command at its time limit or a finished session to review appears here.</Text>
       ) : null}
 
       {model.elsewhere ? (
@@ -125,7 +128,8 @@ function SectionHead({ label, count, dot, tone = 'text3' }: { label: string; cou
 
 function Row({ row, accounts, bleed, onPress }: { row: QueueRow; accounts: readonly Account[]; bleed: object; onPress(): void }) {
   const theme = useTheme();
-  const Icon = KIND_ICON[row.kind] ?? CircleAlert;
+  // A time limit's tile is a timer while its command is still ahead of its stop, and the timer struck through once one stopped.
+  const Icon = row.kind === 'timeLimit' && row.limitStopped ? TimerOff : (KIND_ICON[row.kind] ?? CircleAlert);
   const tile = TILE[row.tone];
   const account = accounts.find((a) => a.id === row.accountId);
   const line = row.line;

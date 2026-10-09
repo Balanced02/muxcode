@@ -40,3 +40,14 @@ describe('clearedLog', () => {
     expect(parseClearedLog(raw, noon)).toEqual([entry('ok', noon - 5_000, { tool: 'Bash', target: 'npm run migrate' })]);
   });
 });
+
+describe("the phone's time-limit verbs", () => {
+  it('"Asked Claude" and "Left stopped" are kept; a log that names a verb this build does not know drops just that entry', () => {
+    const raw = JSON.stringify([
+      entry('asked', noon - 3_000, { verb: 'Asked Claude' }),
+      entry('left', noon - 2_000, { verb: 'Left stopped' }),
+      { ...entry('later', noon - 1_000), verb: 'Moved to a terminal' },
+    ]);
+    expect(parseClearedLog(raw, noon).map((e) => e.verb)).toEqual(['Left stopped', 'Asked Claude']);
+  });
+});

@@ -17,6 +17,9 @@
 //     feedback and then clears it — the same behaviour as the desktop, where it is literally the same text box. The card itself
 //     is `src/approvals`; this screen supplies the queue, the transcript the plan is read from, and the capability snapshot its
 //     own toolbar is already drawn from, and it answers nothing itself.
+//   - **A background command's time limit** sits at the top of the bottom stack (src/session/BackgroundLimitNotice), above the
+//     permission card and the chips, as the Mac's notice sits above the composer: it is about one command, and it sits where the
+//     owner types the answer. Not with the banners under the header, which are about the whole session.
 
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import ChevronLeft from 'lucide-react-native/icons/chevron-left';
@@ -28,6 +31,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { EffortLevel, PermissionMode } from '@shared/models';
 
 import { SessionApprovalCard } from '../../src/approvals';
+import { BackgroundLimitNotice } from '../../src/session/BackgroundLimitNotice';
 import { AccountBadge, Banner, Notice, Screen, StatusDot, Text, TranscriptList, TranscriptProvider } from '../../src/components';
 import { SESSION_TONE_COLOUR } from '../../src/components/tones';
 import { EffortSheet } from '../../src/components/session/EffortSheet';
@@ -320,6 +324,20 @@ function SessionView() {
         )}
 
         <View style={{ paddingBottom: keyboardUp ? 0 : insets.bottom }}>
+          {/* No vertical padding of its own: with nothing to say the notice renders nothing, and this takes no room. */}
+          <View style={{ paddingHorizontal: theme.layout.cardGutter }}>
+            <BackgroundLimitNotice
+              conversationId={conversationId}
+              items={view.items}
+              opening={view.loading && view.items.length === 0}
+              {...(live?.phase ? { phase: live.phase } : {})}
+              {...(conversation?.archived ? { archived: true } : {})}
+              connected={connected}
+              send={controls.send}
+              api={api}
+              now={now}
+            />
+          </View>
           {pending.length > 0 ? (
             <View style={[styles.approval, { paddingHorizontal: theme.layout.cardGutter }]}>
               <SessionApprovalCard

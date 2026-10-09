@@ -17,7 +17,7 @@ export function useDeckCount(catalogue: RemoteCatalogue, now: number): number {
   return useMemo(
     () => buildDeck({
       summaries: catalogue.summaries, accounts: catalogue.accounts, usage: catalogue.usage, answered: memory.answered,
-      dismissedErrors: memory.dismissedErrors, settling: deckMemory.settling(now), now,
+      dismissedErrors: memory.dismissedErrors, dismissedLimits: memory.dismissedLimits, settling: deckMemory.settling(now), now,
     }).needs,
     [catalogue.summaries, catalogue.accounts, catalogue.usage, memory, now],
   );

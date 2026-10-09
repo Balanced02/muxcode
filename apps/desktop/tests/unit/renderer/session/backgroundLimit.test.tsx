@@ -175,7 +175,8 @@ describe('the Agents List shell row', () => {
     await waitFor(() => expect(document.activeElement).toBe(items[0]));   // ↵ picks the default
 
     fireEvent.click(items[0]!);
-    await waitFor(() => expect(api.terminal.open).toHaveBeenCalledWith(CONV, expect.objectContaining({ kind: 'shell', initialInput: 'npm run preview' })));
+    // The open names the task too, so main's summary — the phone's view of it — leaves the stop out (§5.8 summaries).
+    await waitFor(() => expect(api.terminal.open).toHaveBeenCalledWith(CONV, expect.objectContaining({ kind: 'shell', initialInput: 'npm run preview', limitTaskId: 'bpreview1' })));
     const [tab] = Object.values(useTerminalStore.getState().sessions);
     expect(tab).toMatchObject({ label: 'npm run preview', typing: true, note: 'Typing in “Serve the preview build” once the shell is ready…' });
     await waitFor(() => expect(useTerminalStore.getState().sessions[tab!.key]?.status).toBe('running'));
@@ -322,7 +323,7 @@ describe('the notice above the composer', () => {
     seed([shell()]);
     render(<BackgroundLimitNotice conversationId={CONV} />);
     fireEvent.click(screen.getByTestId('limit-terminal'));
-    await waitFor(() => expect(api.terminal.open).toHaveBeenCalledWith(CONV, expect.objectContaining({ initialInput: 'npm run dev' })));
+    await waitFor(() => expect(api.terminal.open).toHaveBeenCalledWith(CONV, expect.objectContaining({ initialInput: 'npm run dev', limitTaskId: 'bdevsrv01' })));
     expect(notice().dataset.state).toBe('in-terminal');
     expect(notice().querySelector('[data-banner-title]')!.textContent).toBe('The dev server is ready in a terminal');
     expect(notice().textContent).toContain('press ↵ there: the background copy stops first');

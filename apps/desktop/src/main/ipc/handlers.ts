@@ -678,13 +678,25 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         // §5.10: a session's terminals open in the window that shows it. A phone keeps its own rules (REMOTE.md §3).
         if (windowCaller && w && w.hostOwner(conversationId) !== scope.owner) throw new Error('This session is in another window');
         const result = await terminals.open(conversationId, opts);
+        // A background command typed in here for the owner (Run it / Move it to a terminal): the summary stops offering its time limit
+        // to a phone while this terminal lives (§5.8 summaries; services.ts ends it at terminal.exit). A terminal closed below, for a
+        // window that went, was never handed one.
+        const handOff = () => {
+          const taskId = opts?.limitTaskId;
+          if (typeof taskId !== 'string' || !taskId || !opts?.initialInput || !terminals.info(result.terminalId)) return;
+          sessions.noteLimitHandoff(conversationId, taskId, result.terminalId);
+        };
         if (scope.released) {
           // The window went while the pty (or the TUI) started. A session window's terminals wait for the session's next window, and so
           // does this one; any other window's would never be closed by anyone.
-          if (scope.parkOnRelease && d.parking.park(result.terminalId, conversationId, scope)) return { ...result, moved: true as const };
+          if (scope.parkOnRelease && d.parking.park(result.terminalId, conversationId, scope)) {
+            handOff();
+            return { ...result, moved: true as const };
+          }
           void terminals.close(result.terminalId);
           return result;
         }
+        handOff();
         if (windowCaller && w && w.hostOwner(conversationId) !== scope.owner) {
           // The session moved to another window while the pty or the TUI started: that window takes it over (terminal.adopt, on the
           // windows.changed parking announces), and this one drops the tab. A pending Claude TUI never holds the lock with no view.

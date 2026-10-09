@@ -191,3 +191,71 @@ describe('following a session\'s agents', () => {
     expect(h.watches.view('conv-carer').tasks).toHaveLength(1);
   });
 });
+
+describe("following a session's task list alone (the session screen's time-limit notice)", () => {
+  it('seeds once with backgroundTasks — no sub.agents, no watchAgents — and keeps session.background, never activity', async () => {
+    const h = harness();
+    const release = h.watches.follow('conv-berth');
+    await flush();
+    expect(h.calls).toEqual(['tasks:conv-berth']);
+    expect(h.watches.view('conv-berth')).toMatchObject({ loading: false, live: false });
+    expect(h.watches.view('conv-berth').tasks).toHaveLength(1);
+    expect(h.watches.event({ type: 'session.background', conversationId: 'conv-berth', tasks: [] })).toBe(true);
+    expect(h.watches.view('conv-berth').tasks).toEqual([]);
+    // Activity is the Agents screen's: a follow neither asks for it nor keeps it.
+    expect(h.watches.event({ type: 'session.agentActivity', conversationId: 'conv-berth', agents: ACTIVITY })).toBe(false);
+    expect(h.watches.view('conv-berth').activity).toBeUndefined();
+    release();
+    release();
+    // Nothing reads the list once the screen went: it is let go, and later events for it are not kept.
+    expect(h.watches.view('conv-berth').tasks).toBeUndefined();
+    expect(h.watches.event({ type: 'session.background', conversationId: 'conv-berth', tasks: TASKS })).toBe(false);
+    expect(h.calls.some((c) => c.startsWith('sub:') || c.startsWith('watch:') || c.startsWith('unwatch:'))).toBe(false);
+  });
+
+  it('is reference-counted and re-seeded on a new connection', async () => {
+    const h = harness();
+    const a = h.watches.follow('conv-berth');
+    const b = h.watches.follow('conv-berth');
+    await flush();
+    expect(h.calls.filter((c) => c === 'tasks:conv-berth')).toHaveLength(1);
+    a();
+    expect(h.watches.view('conv-berth').tasks).toHaveLength(1);
+    h.calls.length = 0;
+    h.watches.closed();
+    h.watches.welcome();
+    await flush();
+    expect(h.calls).toEqual(['tasks:conv-berth']);
+    b();
+  });
+
+  it('never lets a seed that was in flight overwrite a session.background that arrived meanwhile', async () => {
+    const seed = deferred<unknown>();
+    const watches = createAgentWatches({
+      api: () => ({ conversations: { backgroundTasks: () => seed.promise, watchAgents: async () => [], unwatchAgents: async () => undefined } }),
+      subscribe: () => {},
+      changed: () => {},
+    });
+    watches.follow('conv-berth');
+    await flush();
+    watches.event({ type: 'session.background', conversationId: 'conv-berth', tasks: [] });
+    seed.resolve(TASKS);
+    await flush();
+    expect(watches.view('conv-berth').tasks).toEqual([]);
+  });
+
+  it('beside an Agents watch it adds nothing, and the list outlives the watch while the session screen still follows it', async () => {
+    const h = harness();
+    const release = h.watches.follow('conv-berth');
+    await flush();
+    const watch = h.watches.watch('conv-berth');
+    await flush();
+    h.calls.length = 0;
+    watch();
+    await flush();
+    expect(h.calls).toEqual(['sub:[]', 'unwatch:conv-berth']);
+    expect(h.watches.view('conv-berth').tasks).toHaveLength(1);
+    expect(h.watches.event({ type: 'session.background', conversationId: 'conv-berth', tasks: [] })).toBe(true);
+    release();
+  });
+});

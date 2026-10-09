@@ -120,6 +120,32 @@ describe('lenient decoding', () => {
   });
 });
 
+describe("a summary's background time limit (SessionSummary.backgroundLimit, optional: no version bump)", () => {
+  const summary = {
+    conversation: { id: 'conv-1', projectId: 'p-harbor', title: 'Wire up the berth booking page', cwd: '/Users/alex/Projects/harbor', createdAt: 1, updatedAt: 2, permissionMode: 'default', segments: [], origin: 'app' },
+    status: 'running', accountId: 'acc-1', backgroundTasks: { running: 1, total: 1 },
+    backgroundLimit: {
+      state: 'soon', taskId: 'bdevsrv01', name: { title: 'The dev server', phrase: 'the dev server', mono: false }, command: 'npm run dev',
+      stopAt: 1_700_001_800_000, startAt: 1_700_000_000_000, timeoutMs: 1_800_000, fromCall: false, moved: false, at: 1_700_001_500_000,
+    },
+  };
+
+  it('rides the live lane inside summaries.changed, byte for byte, as every summary field does', () => {
+    const frame = { t: 'ev', seq: 21, e: { type: 'summaries.changed', summaries: [summary] } } as unknown as HostFrame;
+    expect(decodeHostFrame(encodeFrame(frame))).toEqual(frame);
+    expect(laneForHostFrame(frame)).toBe('live');
+  });
+
+  it('passes a shape this build does not know through untouched: the phone reads the field leniently, not the transport', () => {
+    const newer = { ...summary, backgroundLimit: { ...summary.backgroundLimit, state: 'paused', extra: { why: 'a newer Mac' } } };
+    const frame = { t: 'ev', seq: 22, e: { type: 'summaries.changed', summaries: [newer] } } as unknown as HostFrame;
+    expect(decodeHostFrame(encodeFrame(frame))).toEqual(frame);
+    const older = { ...summary };
+    delete (older as { backgroundLimit?: unknown }).backgroundLimit;
+    expect(decodeHostFrame(encodeFrame({ t: 'ev', seq: 23, e: { type: 'summaries.changed', summaries: [older] } } as unknown as HostFrame))).toBeDefined();
+  });
+});
+
 describe('lanes and limits', () => {
   it('puts transcript and task churn on bulk, terminals on term, state on live', () => {
     const items: MuxEvent = { type: 'session.items', conversationId: 'conv-1', items: [] };

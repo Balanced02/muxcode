@@ -1,18 +1,24 @@
 // The inbox model (DESIGN §6.8 Inbox): every session sorted into Needs you / Ready to review / Running / Idle, the needs sorted by urgency
-// (a paused turn first, then limits, then errors; oldest first inside each), the row text, the "waiting 6m" age, auto-advance after a
-// decision and selection reconciliation when the list changes under it.
+// (a paused turn first, then limits, then errors, then — on the phone — a background command's time limit; oldest first inside each), the
+// row text, the "waiting 6m" age, auto-advance after a decision and selection reconciliation when the list changes under it.
 //
 // ONE model for both clients (docs/REMOTE.md §7): Mission Control's inbox on the Mac and the phone's Inbox deck classify, order and word
 // the same sessions with these functions, so the two can never disagree about what needs the owner or in what order. Only what one
 // client has and the other does not stays with it: the desktop's two-pane layout and key pacing (`mission/inbox/inboxLayout.ts`) and
 // its Myers line diff, which it passes in as `RowContext.editHunks`; the phone's deck (`apps/mobile/src/inbox/deck.ts`).
 //
+// One switch tells the two clients apart, and it is the input's, not the model's: `timeLimitCards`. The phone's deck turns it on, so a
+// session whose background command is near or at its time limit (SessionSummary.backgroundLimit, main's own pickLimitNotice) is a card
+// of its own, "Time limit"; Mission Control leaves it off, because the Mac already says so on the Agents List row and above the composer
+// (ARCHITECTURE §9.72), and the owner kept it at those two.
+//
 // Pure: no React, no stores, no DOM, no node, and `now` is always passed in. Every field it reads is a real one (SessionSummary,
 // LiveSessionState, PermissionRequest.createdAt, LimitBlock, AccountUsageState); what is unknown stays unknown (an age is never guessed).
 
 import { accountAvailability } from '../accounts';
+import { readSummaryLimit, summaryLimitLine, summaryLimitShown, summaryLimitTaskIds } from '../agents/backgroundLimit';
 import { formatClock } from '../format';
-import type { Account, AccountUsageState, LimitBlock, LiveSessionState, PermissionRequest, SessionSummary } from '../models';
+import type { Account, AccountUsageState, LimitBlock, LiveSessionState, PermissionRequest, SessionBackgroundLimit, SessionSummary } from '../models';
 import { asToolItem, promptKind, questionsOf, requestTarget, requestVerb } from '../permissionRequest';
 import { cardTime } from '../transcript/mission';
 import { EDIT_TOOLS, editHunks as sharedEditHunks, patchStats, type Hunk, type ToolItem } from '../transcript/tools';
@@ -33,14 +39,14 @@ export const PROGRESS_MAX_SEGMENTS = 24;
 export const DIGEST_TOOLS = 5;
 
 export type InboxSection = 'needs' | 'review' | 'running' | 'idle';
-export type InboxKind = 'permission' | 'plan' | 'question' | 'limit' | 'error' | 'review' | 'running' | 'scheduled' | 'idle';
+export type InboxKind = 'permission' | 'plan' | 'question' | 'limit' | 'error' | 'timeLimit' | 'review' | 'running' | 'scheduled' | 'idle';
 
 export const INBOX_SECTIONS: readonly InboxSection[] = ['needs', 'review', 'running', 'idle'];
 
 export const SECTION_LABEL: Record<InboxSection, string> = { needs: 'Needs you', review: 'Ready to review', running: 'Running', idle: 'Idle' };
 export const KIND_LABEL: Record<InboxKind, string> = {
-  permission: 'Permission', plan: 'Plan', question: 'Question', limit: 'Usage limit', error: 'Error', review: 'Ready to review',
-  running: 'Running', scheduled: 'Resume scheduled', idle: 'Idle',
+  permission: 'Permission', plan: 'Plan', question: 'Question', limit: 'Usage limit', error: 'Error', timeLimit: 'Time limit',
+  review: 'Ready to review', running: 'Running', scheduled: 'Resume scheduled', idle: 'Idle',
 };
 
 export interface InboxItem {
@@ -65,6 +71,8 @@ export interface InboxItem {
   /** error (and a stale error in idle): the first line of what failed; errorKey identifies that failure for "Dismiss". */
   errorText?: string;
   errorKey?: string;
+  /** timeLimit: the summary's background time limit (SessionSummary.backgroundLimit, read leniently). */
+  timeLimit?: SessionBackgroundLimit;
 }
 
 export interface InboxInput {
@@ -78,6 +86,13 @@ export interface InboxInput {
   usage: Readonly<Record<string, AccountUsageState | undefined>>;
   accounts: readonly Account[];
   dismissedErrors: ReadonlySet<string>;
+  /**
+   * A background command's time limit is a card ("Time limit", after errors): the phone's deck sets it, Mission Control on the Mac does
+   * not (it shows the limit on the Agents List and above the composer). Absent: off.
+   */
+  timeLimitCards?: boolean;
+  /** Time limits put away on this client (`limitKey(conversationId, taskId)`): Let it stop, Leave it stopped, asked Claude, ✕. */
+  dismissedLimits?: ReadonlySet<string>;
   now: number;
 }
 
@@ -98,7 +113,27 @@ interface ClassifyContext {
   usage: InboxInput['usage'];
   accounts: InboxInput['accounts'];
   dismissedErrors: ReadonlySet<string>;
+  timeLimitCards?: boolean;
+  dismissedLimits?: ReadonlySet<string>;
   now: number;
+}
+
+/** How a client remembers a time limit it put away: per session and task, as `errorKey` is per session and failure. */
+export function limitKey(conversationId: string, taskId: string): string {
+  return `${conversationId}:${taskId}`;
+}
+
+/**
+ * The summary's time limit when it is a card: the switch is on, it is readable, it still has something to say on this clock (a soon
+ * command steps aside LIMIT_OVERDUE_MS past its estimate), and not every command it is about was put away here.
+ */
+function timeLimitCard(summary: SessionSummary, o: ClassifyContext): SessionBackgroundLimit | undefined {
+  if (!o.timeLimitCards) return undefined;
+  const limit = readSummaryLimit(summary.backgroundLimit);
+  if (!limit || !summaryLimitShown(limit, o.now)) return undefined;
+  const dismissed = o.dismissedLimits;
+  if (dismissed?.size && summaryLimitTaskIds(limit).every((t) => dismissed.has(limitKey(summary.conversation.id, t)))) return undefined;
+  return limit;
 }
 
 /**
@@ -108,7 +143,9 @@ interface ClassifyContext {
  * 2. limited (live phase, or main's resting limit: status awaiting with no live, SessionManager.summaries) → needs/limit, or
  *    idle/scheduled when a resume at reset is armed
  * 3. error (live phase, or an error as the latest activity of a session not running) → needs/error while fresh and not dismissed,
- *    else idle (the row still names the failure)
+ *    else idle (the row still names the failure) — unless a time limit has a card
+ * 3b. a background command near or at its time limit (`timeLimitCards` only; SessionSummary.backgroundLimit) → needs/timeLimit. Before
+ *    Running on purpose: a session whose only running work is the dev server counts as running, and the heads-up would never come.
  * 4. requires_action with nothing pending → running (main flips it to running once the last request is answered)
  * 5. starting / running / switching, or background agents still running (summary.backgroundTasks, else the live state's) → running.
  *    The summary's own `running` status is not read while a live state exists: it is missionStatus() of an older copy of that same
@@ -142,14 +179,17 @@ export function classify(summary: SessionSummary, live: LiveSessionState | undef
   const agentsRunning = (summary.backgroundTasks?.running ?? live?.backgroundTasks?.running ?? 0) > 0;
   const running = RUNNING_PHASES.has(phase ?? '') || phase === 'requires_action' || agentsRunning || (!live && summary.status === 'running');
   const errorActivity = summary.activity?.kind === 'error' && !running;
+  const timeLimit = timeLimitCard(summary, o);
   if (phase === 'error' || errorActivity) {
     const errorText = firstLine(live?.lastError ?? (summary.activity?.kind === 'error' ? summary.activity.text : '') ?? '') || 'error';
     const at = summary.activity?.kind === 'error' ? summary.activity.at : 0;
     const errorKey = `${id}:${at || 0}:${errorText}`;
     const fresh = !at || o.now - at <= ERROR_FRESH_MS;
     if (fresh && !o.dismissedErrors.has(errorKey)) return { ...base, section: 'needs', kind: 'error', errorText, errorKey };
-    return { ...base, section: 'idle', kind: 'idle', errorText, errorKey };
+    // A failure put away (or gone stale) no longer hides the time limit: one card per session, the most urgent first.
+    if (!timeLimit) return { ...base, section: 'idle', kind: 'idle', errorText, errorKey };
   }
+  if (timeLimit) return { ...base, section: 'needs', kind: 'timeLimit', timeLimit };
   if (running) return { ...base, section: 'running', kind: 'running' };
   if (summary.status === 'review') return { ...base, section: 'review', kind: 'review' };
   return { ...base, section: 'idle', kind: 'idle' };
@@ -161,6 +201,7 @@ export function classify(summary: SessionSummary, live: LiveSessionState | undef
  *   activity (transcript/mission.ts missionActivity; the phone uses the same).
  * - a limit: when the block was observed (the session's own, then the account's), else the limit item's timestamp.
  * - an error: when it happened.
+ * - a time limit: its soon edge (5 min before the estimated stop), or the stop itself.
  */
 export function sinceOf(item: InboxItem, usage: InboxInput['usage'] = {}): number | undefined {
   if (item.section !== 'needs') return undefined;
@@ -175,13 +216,18 @@ export function sinceOf(item: InboxItem, usage: InboxInput['usage'] = {}): numbe
       return item.live?.limit?.observedAt ?? (item.accountId ? usage[item.accountId]?.block?.observedAt : undefined) ?? at('limited');
     case 'error':
       return at('error');
+    case 'timeLimit':
+      return item.timeLimit && item.timeLimit.at > 0 ? item.timeLimit.at : undefined;
     default:
       return undefined;
   }
 }
 
-/** "Blocking first": a live turn is literally paused on a request; a limit waits on a choice; an error waits on a reply. */
-export const NEEDS_TIER: Partial<Record<InboxKind, number>> = { permission: 0, plan: 0, question: 0, limit: 1, error: 2 };
+/**
+ * "Blocking first": a live turn is literally paused on a request; a limit waits on a choice; an error waits on a reply; a background
+ * command's time limit only says a command stops, or stopped, and asks nothing of the turn.
+ */
+export const NEEDS_TIER: Partial<Record<InboxKind, number>> = { permission: 0, plan: 0, question: 0, limit: 1, error: 2, timeLimit: 3 };
 
 const byId = (a: InboxItem, b: InboxItem) => (a.conversationId < b.conversationId ? -1 : a.conversationId > b.conversationId ? 1 : 0);
 const updated = (i: InboxItem) => i.summary.conversation.updatedAt;
@@ -203,7 +249,10 @@ function compareRunning(a: InboxItem, b: InboxItem): number {
 }
 
 export function buildInbox(input: InboxInput): InboxModel {
-  const ctx: ClassifyContext = { usage: input.usage, accounts: input.accounts, dismissedErrors: input.dismissedErrors, now: input.now };
+  const ctx: ClassifyContext = {
+    usage: input.usage, accounts: input.accounts, dismissedErrors: input.dismissedErrors, now: input.now,
+    ...(input.timeLimitCards ? { timeLimitCards: true } : {}), ...(input.dismissedLimits ? { dismissedLimits: input.dismissedLimits } : {}),
+  };
   const buckets: Record<InboxSection, InboxItem[]> = { needs: [], review: [], running: [], idle: [] };
   for (const s of input.summaries) {
     const id = s.conversation.id;
@@ -314,6 +363,8 @@ export function rowLine(item: InboxItem, ctx: RowContext): RowLine {
     }
     case 'error':
       return { verb: 'Error', tone: 'error', text: item.errorText ?? 'error', mono: true };
+    case 'timeLimit':
+      return { verb: 'Time limit', tone: 'warning', text: item.timeLimit ? summaryLimitLine(item.timeLimit, ctx.now) : '', mono: false };
     case 'review': {
       const files = s.changes?.files ?? 0;
       return {
@@ -478,8 +529,10 @@ export function isRequestKind(kind: InboxKind): boolean {
 
 /**
  * Identity of what the card shows: a new request of the same session re-arms the decision keys, and so does a new failure (its
- * errorKey), so `x` meant for the error on screen never dismisses the one that replaced it unseen.
+ * errorKey), so `x` meant for the error on screen never dismisses the one that replaced it unseen — and a time limit's command and state,
+ * so the stop that takes the heads-up's slot is a card of its own.
  */
 export function cardIdentity(item: InboxItem | undefined): string {
-  return item ? `${item.conversationId}:${item.kind}:${item.request?.requestId ?? item.errorKey ?? ''}` : '';
+  const limit = item?.timeLimit ? `${item.timeLimit.taskId}:${item.timeLimit.state}` : undefined;
+  return item ? `${item.conversationId}:${item.kind}:${item.request?.requestId ?? item.errorKey ?? limit ?? ''}` : '';
 }

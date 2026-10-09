@@ -16,6 +16,12 @@
 //     old ref and releases it when it has not, then `watchAgents` for a fresh seed. Resumption is resync-always here as everywhere;
 //   - a seed never overwrites an event that arrived while it was in flight (the desktop's lib/agentActivity.ts rule).
 //
+// A lighter follow sits beside the watch: **the task list alone** (`follow`), for the session screen's time-limit notice (DESIGN
+// §6.17, @shared/agents/backgroundLimit), which needs each background command's start, status and stop reason but no activity. It
+// seeds once with `conversations.backgroundTasks` and then keeps the `session.background` events the Mac already streams to the
+// focused conversation (§2.4 step 1) — no `watchAgents`, no `sub.agents`, no previews. Reference-counted like the watch; a new
+// connection re-seeds it; and once neither a follower nor a watcher is left the list is let go.
+//
 // Pure TypeScript over an injected API: no React, no React Native.
 
 import type { AgentActivity } from '@shared/transcript/agentActivity';
@@ -56,6 +62,11 @@ export interface AgentWatches {
   view(conversationId: string): AgentsView;
   /** Follow a session's agents. Returns a release; safe to call more than once for one session (reference-counted). */
   watch(conversationId: string): () => void;
+  /**
+   * Follow only a session's task list: one `backgroundTasks` seed, then `session.background`. Returns a release; reference-counted.
+   * A session also watched needs no seed of its own (the watch brings the list).
+   */
+  follow(conversationId: string): () => void;
   /** A `session.background` or `session.agentActivity` event. Returns whether a view changed. */
   event(e: { type: string; conversationId?: unknown; tasks?: unknown; agents?: unknown }): boolean;
   /** A new connection: re-seed everything being watched. */
@@ -68,6 +79,10 @@ const EMPTY: AgentsView = Object.freeze({ loading: false, live: false });
 
 interface Entry {
   watchers: number;
+  /** Screens following the task list alone (`follow`). */
+  followers: number;
+  /** A `session.background` arrived since the follow's seed was asked for: the seed must not overwrite it. */
+  tasksFresh: boolean;
   tasks?: readonly BackgroundTask[];
   activity?: readonly AgentActivity[];
   loading: boolean;
@@ -93,7 +108,7 @@ export function createAgentWatches(deps: AgentWatchDeps): AgentWatches {
   const entryFor = (id: string): Entry => {
     let e = entries.get(id);
     if (!e) {
-      e = { watchers: 0, loading: false, holding: false, stale: false, fresh: false, chain: Promise.resolve(), view: EMPTY };
+      e = { watchers: 0, followers: 0, tasksFresh: false, loading: false, holding: false, stale: false, fresh: false, chain: Promise.resolve(), view: EMPTY };
       entries.set(id, e);
     }
     return e;
@@ -149,6 +164,21 @@ export function createAgentWatches(deps: AgentWatchDeps): AgentWatches {
     if (e.watchers === 0 && e.holding) await stopNow(id, e);
   });
 
+  /** The follow's seed: the task list alone, unless a watch is bringing it or an event already did. */
+  const seedTasks = (id: string, e: Entry) => queue(e, async () => {
+    const api = deps.api();
+    if (!api || e.followers === 0 || e.watchers > 0) return;
+    e.tasksFresh = false;
+    try {
+      const tasks = await api.conversations.backgroundTasks(id);
+      if (e.followers === 0 || e.tasksFresh) return;
+      e.tasks = asTasks(tasks);
+      if (refresh(e)) deps.changed();
+    } catch {
+      // Nothing to show is what the notice shows: the next `session.background` brings the list anyway.
+    }
+  });
+
   /** Give the ref back. Without a connection it cannot be, and it stays owed until the next one (`welcome`). */
   const stopNow = async (id: string, e: Entry) => {
     const api = deps.api();
@@ -191,12 +221,29 @@ export function createAgentWatches(deps: AgentWatchDeps): AgentWatches {
         queue(e, () => (e.watchers === 0 ? stopNow(id, e) : Promise.resolve()));
       };
     },
+    follow(id) {
+      const e = entryFor(id);
+      e.followers += 1;
+      if (e.followers === 1) seedTasks(id, e);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        e.followers -= 1;
+        if (e.followers > 0 || e.watchers > 0 || e.tasks === undefined) return;
+        // The screen went and nothing else reads the list: let it go, rather than keep a stale one for the next screen to flash.
+        e.tasks = undefined;
+        if (refresh(e)) deps.changed();
+      };
+    },
     event(ev) {
       const id = typeof ev.conversationId === 'string' ? ev.conversationId : undefined;
       const e = id ? entries.get(id) : undefined;
-      if (!e || e.watchers === 0) return false;
-      if (ev.type === 'session.background') e.tasks = asTasks(ev.tasks);
-      else if (ev.type === 'session.agentActivity') {
+      if (!e || (e.watchers === 0 && e.followers === 0)) return false;
+      if (ev.type === 'session.background') {
+        e.tasks = asTasks(ev.tasks);
+        e.tasksFresh = true;
+      } else if (ev.type === 'session.agentActivity' && e.watchers > 0) {
         e.activity = asActivity(ev.agents);
         e.fresh = true;
       } else return false;
@@ -205,7 +252,10 @@ export function createAgentWatches(deps: AgentWatchDeps): AgentWatches {
     welcome() {
       for (const [id, e] of entries) {
         if (e.watchers > 0) start(id, e);
-        else if (e.stale) queue(e, () => (e.watchers === 0 ? stopNow(id, e) : Promise.resolve()));
+        else {
+          if (e.stale) queue(e, () => (e.watchers === 0 ? stopNow(id, e) : Promise.resolve()));
+          if (e.followers > 0) seedTasks(id, e);
+        }
       }
     },
     closed() {

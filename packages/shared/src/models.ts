@@ -577,6 +577,36 @@ export interface SessionSummary {
   activity?: SessionActivity;
   changes?: { files: number; additions: number; deletions: number };   // uncommitted changes in cwd
   backgroundTasks?: { running: number; total: number };   // running/total sub-agents & workflows (backgroundCounts; src/shared/transcript/background.ts)
+  backgroundLimit?: SessionBackgroundLimit;   // a background command near or at its time limit (summaryLimit; src/shared/agents/backgroundLimit.ts)
+}
+
+/**
+ * The background time limit a session summary carries (ARCHITECTURE §2 · §5.8; TF 5.8): the notice main would show above the composer
+ * (`pickLimitNotice` with no window's dismissals, less a command handed to a terminal on the Mac), worded for a client that has neither
+ * the task list nor the Bash calls — the phone's Inbox deck — and the verdict the phone's session notice defers to (docs/REMOTE.md
+ * §7.1). Every time in it but `at` of a stop is an ESTIMATE. Optional, and read leniently (`readSummaryLimit`): an older client ignores
+ * it, a newer Mac may add to it.
+ */
+export interface SessionBackgroundLimit {
+  state: 'soon' | 'stopped' | 'several';
+  /** The command's task; for several the first: the soonest to stop, else the latest stopped. */
+  taskId: string;
+  /** How the command is named (`limitName`): "The dev server", or the command in mono. For several, the first's. */
+  name: { title: string; phrase: string; mono: boolean };
+  /** The Bash call's command, when known and at most TYPE_IN_MAX_CHARS long: what the restart message names. */
+  command?: string;
+  /** soon, and several while one is soon: the estimated stop (epoch ms). Absent once only stops remain. */
+  stopAt?: number;
+  /** With stopAt: the rest of that estimate (`LimitEstimate`), for the card's time bar and its sentence. */
+  startAt?: number;
+  timeoutMs?: number;
+  fromCall?: boolean;
+  moved?: boolean;
+  /** When it began to need the owner (epoch ms): the soon edge (stopAt − LIMIT_SOON_MS), or the stop itself (the task's endedAt). */
+  at: number;
+  /** several: every command it counts, soonest first, then the latest stopped; and how many of them already stopped. */
+  taskIds?: string[];
+  stoppedCount?: number;
 }
 
 export type ActivityKind =

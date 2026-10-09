@@ -69,9 +69,14 @@ export interface RemoveWorktreeOptions {
 /**
  * terminal.open options. `initialInput` (kind 'shell' only): a command typed into the new shell once its line editor asks for a line, and
  * never run: no newline is ever written, and one holding a line break or any other control character is refused (§5.9; DESIGN §6.1).
- * `terminal.typedIn` says when it was typed in, or that the shell never got ready and nothing was.
+ * `terminal.typedIn` says when it was typed in, or that the shell never got ready and nothing was. `limitTaskId` (with `initialInput`):
+ * the session's background command it was typed in for (Run it / Move it to a terminal): while that terminal lives, main's session
+ * summary leaves the command's time limit out (`SessionSummary.backgroundLimit`, §5.8 summaries), so a phone does not offer to start a
+ * second copy.
  */
-export interface TerminalOpenOptions { cols: number; rows: number; kind?: TerminalKind /* default 'shell' */; initialInput?: string }
+export interface TerminalOpenOptions {
+  cols: number; rows: number; kind?: TerminalKind /* default 'shell' */; initialInput?: string; limitTaskId?: string;
+}
 
 export type ProjectPatch = Partial<Pick<Project, 'name' | 'defaultAccountId' | 'allowedAccountIds' | 'lastOpenedAt'>>;
 

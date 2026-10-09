@@ -114,7 +114,9 @@ describe('a command typed in, not run', () => {
 
   it("only that tab: another tab's ↵ is never held, and a Reopen starts a plain shell", async () => {
     const beforeRun = vi.fn();
-    const typed = await store().open(CONV, 'shell', { typed: { input: 'npm run dev', note: NOTE, beforeRun } });
+    const typed = await store().open(CONV, 'shell', { typed: { input: 'npm run dev', note: NOTE, beforeRun, limitTaskId: 'bdevsrv01' } });
+    // The task it was typed in for goes with the command (main's summary leaves its time limit out, §5.8 summaries).
+    expect(openSpy).toHaveBeenLastCalledWith(CONV, { cols: 80, rows: 24, kind: 'shell', initialInput: 'npm run dev', limitTaskId: 'bdevsrv01' });
     typedIn('pty-1');
     const plain = await store().open(CONV, 'shell');
     expect(openSpy).toHaveBeenLastCalledWith(CONV, { cols: 80, rows: 24, kind: 'shell' });

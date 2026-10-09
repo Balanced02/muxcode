@@ -8,9 +8,17 @@
 //
 // The deck holds Needs you and Ready to review. Running and idle sessions stay on the Sessions tab; the queue sheet says how many.
 //
+// One kind is the phone's alone: a background command near or at its time limit ("Time limit", after errors), from the summary's
+// `backgroundLimit` — the deck turns the model's `timeLimitCards` on, Mission Control on the Mac leaves it off (it says so on the
+// Agents List row and above the composer instead). Its words are `@shared/agents/backgroundLimit`'s, the Mac's notice's own.
+//
 // Pure TypeScript: no React, no React Native. Every string is what the tests assert.
 
 import { accountAvailability, accountMonogram, signInLossLine } from '@shared/accounts';
+import {
+  LIMIT_NOT_REPORTED, indexBashCalls, limitBarTip, limitLeftText, limitTimeoutText, restartMessage, summaryEstimate, summaryLimitTaskIds,
+  summaryLimitTitle,
+} from '@shared/agents/backgroundLimit';
 import type { ChatItem } from '@shared/chat';
 import type { ClearedEntry, ClearedVerb } from '@shared/inbox/cleared';
 import { digestTools, latestAssistantText } from '@shared/inbox/digest';
@@ -41,6 +49,8 @@ export interface DeckInput {
   answered: Readonly<Record<string, readonly string[] | undefined>>;
   /** Errors dismissed on this phone (`InboxItem.errorKey`): main keeps no "seen" flag, so this is local, as on the desktop. */
   dismissedErrors: ReadonlySet<string>;
+  /** Time limits put away on this phone (`limitKey`): Let it stop, Leave it stopped, asked Claude — here or on the session's notice. */
+  dismissedLimits?: ReadonlySet<string>;
   /**
    * Cards acted on here whose change the Mac has not sent yet (`cardIdentity`): a limit continued or scheduled, a review committed or
    * archived. Held out of the deck for a few seconds (memory.ts `SETTLE_MS`), so the card just acted on does not flash back before the
@@ -84,7 +94,7 @@ export function buildDeck(i: DeckInput): Deck {
   }
   const model = buildInbox({
     summaries: i.summaries, liveOverrides, answered: i.answered, usage: usageById(i.usage), accounts: i.accounts,
-    dismissedErrors: i.dismissedErrors, now: i.now,
+    dismissedErrors: i.dismissedErrors, timeLimitCards: true, ...(i.dismissedLimits ? { dismissedLimits: i.dismissedLimits } : {}), now: i.now,
   });
   const settling = i.settling;
   const shown = (items: InboxItem[]) => (settling?.size ? items.filter((item) => !settling.has(cardIdentity(item))) : items);
@@ -178,8 +188,25 @@ export function kicker(item: InboxItem): { text: string; tone: 'warning' | 'erro
   return { text: `Needs you · ${KIND_LABEL[item.kind]}`, tone: item.kind === 'error' ? 'error' : 'warning' };
 }
 
-/** "Waiting 6m", "Waiting just now", or nothing when the start is unknown (never "Waiting 0m"); "Finished 18m ago" for a review. */
+/**
+ * A time limit still ahead — soon, or several with none stopped yet: the kicker counts down to its estimated stop ("≈ 5 min left", with
+ * a timer in `warning-text`) rather than up from when it began.
+ */
+export function isCountdown(item: InboxItem): boolean {
+  const l = item.timeLimit;
+  return item.kind === 'timeLimit' && !!l && l.stopAt !== undefined && (l.state === 'soon' || (l.state === 'several' && !l.stoppedCount));
+}
+
+/**
+ * "Waiting 6m", "Waiting just now", or nothing when the start is unknown (never "Waiting 0m"); "Finished 18m ago" for a review; "≈ 5 min
+ * left" (or "May stop any moment") for a time limit still ahead.
+ */
 export function waitedText(item: InboxItem, now: number): string | undefined {
+  if (isCountdown(item)) {
+    const left = item.timeLimit!.stopAt! - now;
+    const text = limitLeftText({ phase: left <= 0 ? 'due' : 'soon', leftMs: Math.max(0, left), fraction: 0 });
+    return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  }
   if (item.section === 'review') {
     const ago = timeAgo(item.summary.conversation.updatedAt, now, 'short');
     return ago === 'now' ? 'Finished just now' : `Finished ${/^\d/.test(ago) ? `${ago} ago` : ago}`;
@@ -245,6 +272,8 @@ export type FooterAction = { kind: 'agents'; label: string } | { kind: 'open'; l
  * it lands, or when it cannot, the count reads "Background work".
  */
 export function footerAction(item: InboxItem, tasks?: readonly BackgroundTask[]): FooterAction {
+  // A time limit's session counts its command as running work, and a command is not an agent: the wall would draw nothing.
+  if (!tasks && item.kind === 'timeLimit') return { kind: 'open', label: 'Open session' };
   if (tasks) {
     const n = liveAgentCount(tasks);
     return n > 0 ? { kind: 'agents', label: `${plural(n, 'agent')} · Watch` } : { kind: 'open', label: 'Open session' };
@@ -408,6 +437,87 @@ export function reviewCard(item: InboxItem, status?: { files: readonly { path: s
   return out;
 }
 
+// ---- the time-limit card ------------------------------------------------------------------------------------------------------
+
+export interface TimeLimitCardModel {
+  state: 'soon' | 'stopped' | 'several';
+  /** `warning` while a command is still ahead of its stop; neutral once all of them stopped, as the Mac's stopped notice. */
+  tone: 'warning' | 'neutral';
+  /** The heading: "The dev server stops in about 5 min", "The dev server stopped at its time limit", "2 background commands …". */
+  title: string;
+  /** soon: the command, in mono, beside its limit — absent when the name already is the command. */
+  command?: string;
+  /** soon: "≈ 30 min limit". */
+  limitText?: string;
+  /** soon: the 4 pt bar — how far along the estimate is, "started 2:02 PM" and "stops ≈ 2:32 PM". */
+  bar?: { fraction: number; start: string; stop: string };
+  /** soon: why every time on the card is an estimate (the Mac's List bar tooltip, as a sentence). */
+  why?: string;
+  /** stopped: what "Ask Claude to start it again" sends, word for word (restartMessage). */
+  message?: string;
+  /** Under the buttons, in meta: the terminal is on the Mac. */
+  macLine: string;
+  /** "Let it stop" (soon), "Leave it stopped" (stopped), "Dismiss" (several). */
+  dismissLabel: string;
+  /** What putting it away records in this phone's cleared list. */
+  dismissVerb: 'Left stopped' | 'Dismissed';
+  /** Every task the card is about: what putting it away, or asking, puts away on this phone. */
+  taskIds: string[];
+}
+
+/** The command a task's Bash call ran, from the card's opened transcript: the full one, where the summary may carry none. */
+export function commandFor(items: readonly ChatItem[] | undefined, taskId: string): string | undefined {
+  if (!items?.length) return undefined;
+  const command = indexBashCalls(items).byTaskId.get(taskId)?.command.trim();
+  return command ? command : undefined;
+}
+
+const firstLineOf = (command: string | undefined) => (command ?? '').trim().split(/\r?\n/, 1)[0]?.trim() || undefined;
+
+/**
+ * The time-limit card (P3; the Mac's notice above the composer, DESIGN §6.1, in the deck's own parts): a heads-up about 5 minutes
+ * before the estimated stop, then the stop in the same slot. Every time on it is an estimate, in the phone's clock format. The terminal
+ * is named, never offered: a phone does not open one (`terminal:open` needs `shell`, and the phone has no terminal screen).
+ */
+export function timeLimitCard(item: InboxItem, o: { now: number; command?: string; clock?: (ms: number) => string }): TimeLimitCardModel | undefined {
+  const limit = item.timeLimit;
+  if (item.kind !== 'timeLimit' || !limit) return undefined;
+  const clock = o.clock ?? formatClock;
+  const title = summaryLimitTitle(limit, o.now);
+  const taskIds = summaryLimitTaskIds(limit);
+  if (limit.state === 'several') {
+    return {
+      state: 'several', tone: (limit.stoppedCount ?? 0) >= taskIds.length ? 'neutral' : 'warning', title, taskIds, dismissLabel: 'Dismiss', dismissVerb: 'Dismissed',
+      macLine: limit.stoppedCount ? 'Terminals have no limit: run them in one on your Mac.' : 'To keep them running, move them to a terminal on your Mac.',
+    };
+  }
+  const command = limit.command ?? o.command;
+  if (limit.state === 'stopped') {
+    return {
+      state: 'stopped', tone: 'neutral', title, taskIds, message: restartMessage(limit.name, command), dismissLabel: 'Leave it stopped', dismissVerb: 'Left stopped',
+      macLine: 'Terminals have no limit: run it in one on your Mac.',
+    };
+  }
+  const estimate = summaryEstimate(limit);
+  const shown = limit.name.mono ? undefined : firstLineOf(command);
+  return {
+    state: 'soon', tone: 'warning', title, taskIds, dismissLabel: 'Let it stop', dismissVerb: 'Left stopped',
+    macLine: 'To keep it running, move it to a terminal on your Mac.',
+    ...(shown ? { command: shown } : {}),
+    ...(estimate
+      ? {
+          limitText: limitTimeoutText(estimate),
+          bar: {
+            fraction: Math.min(1, Math.max(0, (o.now - estimate.startAt) / estimate.timeoutMs)),
+            start: `${estimate.moved ? 'moved to the background' : 'started'} ${clock(estimate.startAt)}`,
+            stop: `stops ≈ ${clock(estimate.stopAt)}`,
+          },
+          why: `${limitBarTip(estimate, clock).text} ${LIMIT_NOT_REPORTED}`,
+        }
+      : {}),
+  };
+}
+
 // ---- the queue sheet ---------------------------------------------------------------------------------------------------------
 
 export type TileTone = 'warning' | 'error' | 'purple';
@@ -423,6 +533,10 @@ export interface QueueRow {
   time: string;
   current: boolean;
   accountId?: string;
+  /** A time limit's state, for its tile: a timer while it is still ahead, a timer struck through once something stopped. */
+  limitState?: 'soon' | 'stopped' | 'several';
+  /** several: whether any of them has stopped yet. */
+  limitStopped?: boolean;
 }
 
 export interface QueueModel {
@@ -452,6 +566,7 @@ export function queueModel(deck: Deck, currentId: string | undefined, o: {
       time: current ? 'On screen' : rowTime(item, o.now),
       current,
       ...(item.accountId ? { accountId: item.accountId } : {}),
+      ...(item.timeLimit ? { limitState: item.timeLimit.state, limitStopped: item.timeLimit.state === 'stopped' || !!item.timeLimit.stoppedCount } : {}),
     };
   };
   const needs = deck.cards.slice(0, deck.needs).map(row);
@@ -521,12 +636,17 @@ export function decisionRecord(item: InboxItem, decision: PermissionDecision, de
   return r ? { ...base, verb, tool: requestVerb(r), target: requestTarget(r, item.summary.conversation.cwd) } : { ...base, verb };
 }
 
-/** What an action that is not a request answer records: continued, scheduled, dismissed, committed, archived. */
-export function actionRecord(item: InboxItem, verb: Extract<ClearedVerb, 'Continued' | 'Resume scheduled' | 'Dismissed' | 'Committed' | 'Archived'>, target?: string): ClearedRecord {
+/** What an action that is not a request answer records: continued, scheduled, dismissed, committed, archived, asked, left stopped. */
+export function actionRecord(
+  item: InboxItem,
+  verb: Extract<ClearedVerb, 'Continued' | 'Resume scheduled' | 'Dismissed' | 'Committed' | 'Archived' | 'Asked Claude' | 'Left stopped'>,
+  target?: string,
+): ClearedRecord {
   return { conversationId: item.conversationId, title: item.summary.conversation.title, verb, ...(target ? { target } : {}) };
 }
 
-/** The confirmation over the next card: "Allowed · Carer home layout pass", and the Mac has it. */
+/** The confirmation over the next card: "Allowed · Carer home layout pass", and the Mac has it — or, for what stays here, this phone. */
 export function confirmation(record: Pick<ClearedRecord, 'verb' | 'title'>): { verb: string; title: string; note: string } {
-  return { verb: record.verb, title: record.title, note: record.verb === 'Dismissed' ? 'On this phone only' : 'Your Mac has it' };
+  const local = record.verb === 'Dismissed' || record.verb === 'Left stopped';
+  return { verb: record.verb, title: record.title, note: local ? 'On this phone only' : 'Your Mac has it' };
 }

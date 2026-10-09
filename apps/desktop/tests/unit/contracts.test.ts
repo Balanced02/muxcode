@@ -11,7 +11,7 @@ import type {
   AuthStatus, BinaryInfo, Conversation, DiscoveredSession, FileEntry, FilePreview, GitBranches, GitCommitResult, GitDiff,
   GitInstallInfo, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, HandoffSections, LimitBlock, LimitWarning,
   LiveSessionState, McpServerInfo, MissionStatus, PermissionMode, PermissionRequest, Project, RankedCandidate, RecentRepo, ScanResult, Segment,
-  SegmentEndReason, SessionActivity, SessionSummary, ShellAliasInfo, SwitchPreview, TaskItem, UsageSnapshot, UsageWindow,
+  SegmentEndReason, SessionActivity, SessionBackgroundLimit, SessionSummary, ShellAliasInfo, SwitchPreview, TaskItem, UsageSnapshot, UsageWindow,
   RemovalObstacle, RemoveConversationOptions, RemoveConversationPreview, RemoveConversationResult, ReviewedWorktreeLists,
   WorktreeInfo, WorktreeRemovalPreview,
   ArchivedSession, RemoveStaleResult, ReviewedStaleSessions, StalePath, StaleReason, StaleScan,
@@ -237,7 +237,13 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
       conversation: Conversation; live?: LiveSessionState; status: MissionStatus; accountId?: AccountId; branch?: string;
       activity?: { kind: 'tool' | 'question' | 'finished' | 'error' | 'limited'; text: string; at: number };
       backgroundTasks?: { running: number; total: number };
-      changes?: { files: number; additions: number; deletions: number } }>();
+      changes?: { files: number; additions: number; deletions: number };
+      backgroundLimit?: SessionBackgroundLimit }>();
+    // A background command near or at its time limit, as main words it for a client without the task list (§2, §5.8 summaries; TF 5.8)
+    expectTypeOf<SessionBackgroundLimit>().toEqualTypeOf<{
+      state: 'soon' | 'stopped' | 'several'; taskId: string; name: { title: string; phrase: string; mono: boolean }; command?: string;
+      stopAt?: number; startAt?: number; timeoutMs?: number; fromCall?: boolean; moved?: boolean; at: number; taskIds?: string[];
+      stoppedCount?: number }>();
     expectTypeOf<ActivityEntry>().toEqualTypeOf<{
       id: string; ts: number;
       kind: 'account_switched' | 'handoff_summarised' | 'committed' | 'account_connected' | 'workspace_created' | 'session_created' | 'limit_hit' | 'account_disconnected' | 'routine_ran'
@@ -485,7 +491,7 @@ describe('ARCHITECTURE §4 IPC', () => {
       (routine: Pick<Routine, 'schedule' | 'enabled' | 'createdAt' | 'lastSlotAt'>, now: number) => SharedRoutines.DueDecision>();
     expectTypeOf<SharedRoutines.DueDecision>().toEqualTypeOf<
       { kind: 'wait' } | { kind: 'run'; slot: number; trigger: 'schedule' | 'catchup' } | { kind: 'drop'; slot: number }>();
-    expectTypeOf<TerminalOpenOptions>().toEqualTypeOf<{ cols: number; rows: number; kind?: 'shell' | 'claude'; initialInput?: string }>();
+    expectTypeOf<TerminalOpenOptions>().toEqualTypeOf<{ cols: number; rows: number; kind?: 'shell' | 'claude'; initialInput?: string; limitTaskId?: string }>();
     expectTypeOf<MuxApi['terminal']['open']>().toEqualTypeOf<(conversationId: string, opts?: TerminalOpenOptions) => Promise<{ terminalId: string; moved?: true }>>();
     expectTypeOf<Extract<MuxEvent, { type: 'activity.added' }>>().toEqualTypeOf<{ type: 'activity.added'; entry: ActivityEntry }>();
     expectTypeOf<Extract<MuxEvent, { type: 'git.changed' }>>().toEqualTypeOf<{ type: 'git.changed'; cwd: string }>();

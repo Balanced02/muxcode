@@ -826,6 +826,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     // the tombstone ages out ('dropped'); any other is forgotten now.
     send(e);
     if (e.type === 'terminal.exit' && !terminals.tombstone(e.terminalId)) forgetTerminal(e.terminalId);
+    // A background command handed to this terminal (terminal.open limitTaskId) is the summary's again (§5.8 summaries).
+    if (e.type === 'terminal.exit') sessions.endLimitHandoffs(e.terminalId);
   });
   terminals.on('dropped', (terminalId: string) => forgetTerminal(terminalId));
   /** §5.19a, §5.10: the windows whose browser.watch of a session still stands (a released window's scope is gone from `scopes`). */

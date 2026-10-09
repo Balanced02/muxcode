@@ -18,6 +18,7 @@ import { useMissionStore } from '../../state/missionStore';
 import { useProject, useSummary } from '../../state/projectsStore';
 import { useSessionStore } from '../../state/sessionStore';
 import { useUsageStore } from '../../state/usageStore';
+import { MISSION_TIME_LIMIT_CARDS } from '../mission/inbox/inboxLayout';
 import { useNowTick } from '../mission/inbox/useInboxModel';
 import { requestTitle } from '../session/permissionDecisions';
 import { AccountMonogram } from '../ui/Account';
@@ -92,7 +93,7 @@ function usePoppedItem(conversationId: string): InboxItem | undefined {
   const now = useNowTick(15_000);
   return useMemo(() => {
     if (!summary) return undefined;
-    const item = classify(summary, live ?? summary.live, { accounts, usage, dismissedErrors: new Set(dismissed), now });
+    const item = classify(summary, live ?? summary.live, { accounts, usage, dismissedErrors: new Set(dismissed), timeLimitCards: MISSION_TIME_LIMIT_CARDS, now });
     return { ...item, since: sinceOf(item, usage) };
   }, [summary, live, accounts, usage, dismissed, now]);
 }

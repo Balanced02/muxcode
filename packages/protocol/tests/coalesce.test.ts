@@ -87,6 +87,20 @@ describe('filterEvent', () => {
     expect(filterEvent({ type: 'git.changed', cwd: '/Users/alex/Projects/tempo' }, sub)).toBeUndefined();
   });
 
+  it("sends a summary's background time limit to every device, in low-data mode too: it is the deck's heads-up (REMOTE.md §7.1)", () => {
+    const summaries = [{
+      conversation: { id: 'conv-9', projectId: 'p', title: 'Harbor dev', cwd: '/Users/alex/Projects/harbor', createdAt: 1, updatedAt: 2, permissionMode: 'default', segments: [], origin: 'app' },
+      status: 'running', backgroundLimit: { state: 'stopped', taskId: 'bdevsrv01', name: { title: 'The dev server', phrase: 'the dev server', mono: false }, at: 5 },
+    }] as unknown as Extract<MuxEvent, { type: 'summaries.changed' }>['summaries'];
+    const e: MuxEvent = { type: 'summaries.changed', summaries };
+    expect(filterEvent(e, { focus: null })).toEqual(e);
+    expect(filterEvent(e, { focus: null, lowData: true })).toEqual(e);
+    const c = new EventCoalescer();
+    c.add({ type: 'summaries.changed', summaries: [] });
+    c.add(e);
+    expect(c.flush()).toEqual([e]);
+  });
+
   it('always sends session state and notices, whatever the subscription', () => {
     const none: Subscription = { focus: null };
     expect(filterEvent(live('conv-1', 'requires_action'), none)).toBeDefined();
