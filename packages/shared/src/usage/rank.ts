@@ -2,6 +2,7 @@
 
 import type { Account, AccountUsageState, LimitBlock, RankedCandidate, UsageWindow, WindowKey } from '../models';
 import { signInLossLine } from '../accounts';
+import { grokSessionsUnavailable } from '../providers';
 import { effectiveUsedPct, windowLabel } from './classify';
 import { formatResetTime, type UsageFormatOptions } from './format';
 
@@ -98,7 +99,7 @@ const STATUS_REASONS: Record<Exclude<Account['status'], 'ready'>, string> = {
 };
 
 /** Ineligible accounts sort by category (eligible first); a refresh can make NeedsRefresh eligible. */
-const Category = { Eligible: 0, NeedsRefresh: 1, Limited: 2, Status: 3, NotAllowed: 4, Current: 5 } as const;
+const Category = { Eligible: 0, NeedsRefresh: 1, Limited: 2, Status: 3, NotAllowed: 4, Provider: 5, Current: 6 } as const;
 type Category = (typeof Category)[keyof typeof Category];
 
 interface Row {
@@ -111,7 +112,7 @@ interface Row {
   extraUsageEnabled: boolean;
 }
 
-function evaluate(a: Account, index: number, state: AccountUsageState | undefined, i: RankInput, o: UsageFormatOptions): Row {
+function evaluate(a: Account, index: number, state: AccountUsageState | undefined, i: RankInput, o: UsageFormatOptions, current: Account | undefined): Row {
   const { now, sessionModel } = i;
   const snapshot = state?.snapshot;
   const weight = Number.isFinite(a.tierWeight) && a.tierWeight >= 0 ? a.tierWeight : 1;
@@ -146,6 +147,9 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
   const reject = (category: Category, reason: string) => { row.category = category; row.c.reason = reason; return row; };
 
   if (a.id === i.currentAccountId) return reject(Category.Current, 'current account');
+  // Same provider only, and no Grok on either side until Grok sessions land (§2e): a move to or from a Grok account is refused.
+  const provider = grokSessionsUnavailable(a, current);
+  if (provider) return reject(Category.Provider, provider);
   if (i.allowedAccountIds && !i.allowedAccountIds.includes(a.id)) return reject(Category.NotAllowed, 'not allowed for this workspace');
   // A lost sign-in (§5.6 signInLost) says which: "sign-in was revoked", "sign-in expired", "sign-in failed".
   if (a.status !== 'ready') return reject(Category.Status, signInLossLine(a)?.toLowerCase() ?? STATUS_REASONS[a.status] ?? a.status);
@@ -188,7 +192,8 @@ const tieBreak = (a: Row, b: Row) =>
 export function rankAccountsWith(i: RankInput, o: UsageFormatOptions): RankedCandidate[] {
   const states = new Map<string, AccountUsageState>();
   for (const s of i.states) if (!states.has(s.accountId)) states.set(s.accountId, s);
-  const rows = i.accounts.map((a, index) => evaluate(a, index, states.get(a.id), i, o));
+  const current = i.accounts.find((a) => a.id === i.currentAccountId);
+  const rows = i.accounts.map((a, index) => evaluate(a, index, states.get(a.id), i, o, current));
 
   // Eligible: score desc; each run of scores within TIE_POINTS of its leader is re-ordered by the tie-breaks.
   const eligible = rows.filter((r) => r.category === Category.Eligible).sort((a, b) => asc(b.c.score, a.c.score) || a.index - b.index);
@@ -223,13 +228,14 @@ export function rankAccountsWith(i: RankInput, o: UsageFormatOptions): RankedCan
  * TF 4.6. One candidate per account, eligible ones first (best first), then the ineligible ones with a reason.
  * - relevant windows: five_hour, seven_day, plus the model windows of the session's model family (windowAppliesToModel); a window
  *   whose reset has passed counts as 0 %, unknown usage is skipped; headroomPct = min(100 − used), clamped to 0–100, null with no data
- * - eligible: not the current account, allowed by `allowedAccountIds`, status `ready`, no unexpired applicable block, headroom ≥ 5 on
- *   every relevant window, data age ≤ 15 min
+ * - eligible: not the current account, neither it nor the current one a Grok account, allowed by `allowedAccountIds`, status `ready`, no
+ *   unexpired applicable block, headroom ≥ 5 on every relevant window, data age ≤ 15 min
  * - score = headroomPct × tierWeight; scores within 3 points tie and are ordered by sooner seven_day reset, then fresher data, then
  *   extra usage disabled
  * - reasons: "most weekly headroom" (best), "54% weekly headroom"; ineligible "limited until 3:45 PM" / "Opus limited until Thu 9:00 PM"
  *   / "billing limit" (with `availableAt`, null when unknown), "no usage data — refresh", "usage data stale — refresh",
- *   "needs sign-in", "not allowed for this workspace", "current account" (sorted last)
+ *   "needs sign-in", "not allowed for this workspace", GROK_SESSIONS_UNAVAILABLE (a Grok account, or any account for a session on a Grok
+ *   one: §2e), "current account" (sorted last)
  */
 export function rankAccounts(i: { accounts: Account[]; states: AccountUsageState[]; currentAccountId: string;
   sessionModel?: string; now: number; allowedAccountIds?: string[] }): RankedCandidate[] {

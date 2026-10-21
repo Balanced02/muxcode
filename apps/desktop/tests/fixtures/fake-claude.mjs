@@ -177,7 +177,8 @@
 //     tengu_polished_quill_killswitch is on (TF 5.6); unset, it goes to the model like any prompt),
 //   FAKE_CLAUDE_AI_TITLE (after the first ok reply of a process, append an `ai-title` record with this title),
 //   FAKE_CLAUDE_LOG (append one JSON line per invocation: argv, cwd, CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENTRYPOINT, hasUser,
-//     hasHome, leakedKeys = CLAUDE*/ANTHROPIC_* minus the recipe's own keys, plus AI_AGENT/NODE_OPTIONS/DEBUG; pid),
+//     hasHome, leakedKeys = CLAUDE*/ANTHROPIC_* minus the recipe's own keys, plus GROK_*/XAI_*/GROVE_* and AI_AGENT/NODE_OPTIONS/DEBUG/
+//     CODEX_HOME; pid),
 //     plus effort = the --effort value or null, permissionMode = the --permission-mode value or null,
 //     allowBypass = true when --allow-dangerously-skip-permissions (the bypass availability GATE) is present, and envKeys = the names
 //     (never the values) of every variable in the child's env, sorted,
@@ -393,12 +394,12 @@ function argValue(argv, flag) {
 function logInvocation() {
   const file = env.FAKE_CLAUDE_LOG;
   if (!file) return;
-  // Keys the child env recipe may SET (TF 1.5); every other CLAUDE*/ANTHROPIC_* key, and the other keys
-  // ARCHITECTURE §0 rule 3 drops (AI_AGENT, NODE_OPTIONS, DEBUG), counts as leaked.
+  // Keys the child env recipe may SET (TF 1.5); every other CLAUDE*/ANTHROPIC_* key, every GROK_*/XAI_*/GROVE_* key (a Claude child
+  // gets none, TF 10.2), and the other keys ARCHITECTURE §0 rule 3 drops (AI_AGENT, NODE_OPTIONS, DEBUG, CODEX_HOME), counts as leaked.
   const allowed = new Set(['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_AGENT_SDK_CLIENT_APP', 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS']);
-  const dropped = new Set(['AI_AGENT', 'NODE_OPTIONS', 'DEBUG']);
+  const dropped = new Set(['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'CODEX_HOME']);
   const leakedKeys = Object.keys(env)
-    .filter((k) => ((/^CLAUDE|^ANTHROPIC_/.test(k) && !allowed.has(k)) || dropped.has(k)))
+    .filter((k) => ((/^CLAUDE|^ANTHROPIC_/.test(k) && !allowed.has(k)) || /^(GROK_|XAI_|GROVE_)/.test(k) || dropped.has(k)))
     .sort();
   const line = {
     argv: ARGV,

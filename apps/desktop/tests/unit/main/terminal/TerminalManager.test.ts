@@ -5,12 +5,15 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import type { Account, AccountUsageState, AppSettings, Conversation, LimitBlock } from '@shared/models';
 import type { MuxEvent } from '@shared/ipc';
+import { GROK_NO_TERMINAL } from '@shared/providers';
 import { ConversationStore } from '../../../../src/main/sessions/ConversationStore';
 import { LiveLock } from '../../../../src/main/sessions/liveLock';
 import type { SessionManager } from '../../../../src/main/sessions/SessionManager';
 import {
-  INITIAL_INPUT_QUIET_MS, INITIAL_INPUT_WAIT_MS, TERMINAL_TOMBSTONE_MS, TerminalManager, crossesOrgBoundary, endReasonForBlock, type PtySpawn, type TerminalManagerOptions,
+  INITIAL_INPUT_QUIET_MS, INITIAL_INPUT_WAIT_MS, TERMINAL_TOMBSTONE_MS, TerminalManager, buildTerminalEnv, crossesOrgBoundary, endReasonForBlock, type PtySpawn,
+  type TerminalManagerOptions,
 } from '../../../../src/main/terminal/TerminalManager';
+import { GROK_COMPAT_OFF } from '../../../../src/main/env/childEnv';
 import {
   FAKE_CLAUDE_BIN, addProfile, fakeClaudeEnv, makeTempHome, projectSlug, readInvocationLog, readJsonl, setScenario, setUsage,
   writeDefaultProfile, writeTranscript, type TempHome,
@@ -1501,5 +1504,92 @@ describe('TerminalManager initialInput: a command typed in, never run', () => {
     pty.output('\x1b[?2004h');
     expect(pty.spawned()).toBe(1);
     expect(pty.writes).toEqual([]);
+  });
+});
+
+describe('TerminalManager and Grok accounts (§5.9, ARCHITECTURE §2e): a shell, but no Claude TUI and no fork onto one', () => {
+  // Short: a temp HOME's real path is long already, and <GROK_HOME>/leader.sock must stay under 104 bytes (TF 10.2).
+  const grokDir = () => path.join(home, '.gk');
+  const GROK_ID = 'acc-grok';
+  const withGrok = (): Account[] => [
+    ...accounts(),
+    account({ id: GROK_ID, alias: 'grok-team', configDir: grokDir(), provider: 'grok' }),
+    account({ id: 'acc-grok-default', alias: 'grok', configDir: null, provider: 'grok' }),
+  ];
+  const grokBait = { GROK_HOME: '/Users/alex/.grok-leak', XAI_API_KEY: 'fake-not-a-key', GROVE_AUTH_TOKEN: 'fake', CODEX_HOME: '/Users/alex/.codex',
+    OTEL_EXPORTER_OTLP_HEADERS: 'authorization=fake' };
+  const grokSegment = (sid: string, accountId: string) => ({
+    provider: 'grok' as const, accountId, configDir: grokDir(), claudeSessionId: sid, grokCwd: harbor, startedAt: 1,
+    transcriptPath: path.join(grokDir(), 'sessions', encodeURIComponent(harbor), sid, 'updates.jsonl'),
+  });
+
+  it("buildTerminalEnv: a Grok account's shell gets GROK_HOME (non-default only) instead of CLAUDE_CONFIG_DIR, and none of the ACP child's keys", () => {
+    const base = { ...baseEnv(grokBait), HOME: home };
+    const team = buildTerminalEnv(base, { configDir: grokDir(), provider: 'grok' }, 'c1');
+    expect(team.GROK_HOME).toBe(grokDir());
+    const dflt = buildTerminalEnv(base, { configDir: null, provider: 'grok' }, 'c1');
+    expect(dflt).not.toHaveProperty('GROK_HOME');   // ~/.grok: unset, and the inherited one is dropped
+    for (const env of [team, dflt]) {
+      for (const key of ['CLAUDE_CONFIG_DIR', 'XAI_API_KEY', 'GROVE_AUTH_TOKEN', 'CODEX_HOME', 'GROK_DISABLE_AUTOUPDATER', ...GROK_COMPAT_OFF, ...BAIT_KEYS]) {
+        expect(env, key).not.toHaveProperty(key);
+      }
+      expect(env.OTEL_EXPORTER_OTLP_HEADERS).toBe('authorization=fake');   // the owner's shell keeps its own telemetry settings
+      expect(env).toMatchObject({ TERM: 'xterm-256color', COLORTERM: 'truecolor', MUXCODE_SESSION_ID: 'c1' });
+    }
+    // The same shell for a Claude account, with the bait gone too.
+    const claude = buildTerminalEnv(base, { configDir: workDir }, 'c1');
+    expect(claude.CLAUDE_CONFIG_DIR).toBe(workDir);
+    for (const key of ['GROK_HOME', 'XAI_API_KEY', 'GROVE_AUTH_TOKEN', 'CODEX_HOME']) expect(claude, key).not.toHaveProperty(key);
+    expect({ ...claude, CLAUDE_CONFIG_DIR: undefined }).toEqual({ ...team, GROK_HOME: undefined });
+    // An invalid home is refused before anything opens.
+    expect(() => buildTerminalEnv(base, { configDir: path.join(home, '.grok'), provider: 'grok' }, 'c1')).toThrow(/configDir null/);
+  });
+
+  it('a shell on a Grok account opens with its GROK_HOME', async () => {
+    const x = await setup({ accountId: GROK_ID, env: grokBait, tm: { accounts: withGrok } });
+    const { terminalId } = await x.tm.open(x.conv.id);
+    const call = x.factory.calls[0];
+    expect(call.env.GROK_HOME).toBe(grokDir());
+    expect(call.env).not.toHaveProperty('CLAUDE_CONFIG_DIR');
+    expect(call.env).not.toHaveProperty('XAI_API_KEY');
+    expect(x.release).not.toHaveBeenCalled();
+    await x.tm.close(terminalId);
+  });
+
+  it('claude kind: a Grok account, or a session whose latest segment is Grok, is refused before the chat is released; nothing spawns', async () => {
+    const onAccount = await setup({ accountId: GROK_ID, tm: { accounts: withGrok } });
+    await expect(onAccount.tm.open(onAccount.conv.id, claudeKind)).rejects.toThrow(GROK_NO_TERMINAL);
+    const onSegment = await setup({ tm: { accounts: withGrok } });
+    onSegment.store.appendSegment(onSegment.conv.id, grokSegment(id(77), GROK_ID));
+    await expect(onSegment.tm.open(onSegment.conv.id, claudeKind)).rejects.toThrow(GROK_NO_TERMINAL);
+    for (const r of [onAccount, onSegment]) {
+      expect(r.release).not.toHaveBeenCalled();   // a Grok chat would keep running
+      expect(r.factory.calls).toHaveLength(0);
+      expect(r.tm.claudeTerminalFor(r.conv.id)).toBeUndefined();
+      expect(r.lock.holder(id(77))).toBeUndefined();
+    }
+    expect(onAccount.store.getConversation(onAccount.conv.id)!.segments).toEqual([]);
+    expect(onSegment.store.getConversation(onSegment.conv.id)!.segments).toHaveLength(1);
+  });
+
+  it('switchAccount refuses a Grok target before the TUI stops: the TUI keeps running on its account', async () => {
+    const x = await setup({ tm: { accounts: withGrok, settings: () => ({ confirmCrossOrgSwitch: false }) as AppSettings } });
+    const { terminalId } = await x.tm.open(x.conv.id, claudeKind);
+    x.tm.write(terminalId, 'the codeword is lighthouse\n');
+    await waitFor(() => dataOf(x, terminalId).includes('Echo: the codeword is lighthouse'), 'first reply');
+    for (const target of [GROK_ID, 'acc-grok-default']) {
+      await expect(x.tm.switchAccount(terminalId, target, { acknowledgeCrossOrg: true })).rejects.toThrow(/Only a Claude account can continue/);
+    }
+    await sleep(60);
+    expect(x.factory.calls).toHaveLength(1);
+    expect(x.factory.calls[0].pty.signals).toEqual([]);
+    expect(isGone(x, 0)).toBe(false);
+    expect(exitsOf(x, terminalId)).toEqual([]);
+    expect(x.tm.info(terminalId)).toMatchObject({ kind: 'claude', accountId: 'acc-claude' });
+    expect(x.store.getConversation(x.conv.id)!.segments).toHaveLength(1);
+    expect(x.store.latestSegment(x.conv.id)!.endReason).toBeUndefined();
+    x.tm.write(terminalId, 'still here?\n');
+    await waitFor(() => dataOf(x, terminalId).includes('Echo: still here?'), 'the TUI still answers');
+    await x.tm.close(terminalId);
   });
 });

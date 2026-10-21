@@ -5,6 +5,7 @@
 import { create } from 'zustand';
 import type { Account, AccountAvailabilityInfo, AccountUsageState } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
+import { grokSessionsUnavailable } from '@shared/providers';
 import { fuzzyScoreFields } from '../components/palette/fuzzy';
 
 /** "This session" (-> handoff route) · "Project default" (projects.update) · "All new sessions" (accounts.setDefault). */
@@ -37,7 +38,8 @@ export interface SwitcherRowsInput {
  * Rows in display order, filtered by the query (alias, email, organisation, MCP server names).
  * Selectable: for "This session", limited, disconnected, disallowed-by-project and the current account are not (DESIGN §6.2);
  * for the defaults every account is (a limited account can still be the default for later), except the one already set and, for
- * "Project default", accounts the project's policy doesn't allow (ARCHITECTURE §0 rule 7).
+ * "Project default", accounts the project's policy doesn't allow (ARCHITECTURE §0 rule 7). A Grok account is not, in any scope, until
+ * Grok sessions land (ARCHITECTURE §2e): main refuses a session, a handoff and a default on one.
  */
 export function switcherRows(i: SwitcherRowsInput): SwitcherRow[] {
   const q = (i.query ?? '').trim();
@@ -46,7 +48,9 @@ export function switcherRows(i: SwitcherRowsInput): SwitcherRow[] {
     const availability = accountAvailability(account, i.usage[account.id], i.scope === 'session' ? i.currentAccountId ?? '' : undefined, i.now);
     const disallowed = !!i.allowedAccountIds && !i.allowedAccountIds.includes(account.id);
     let disabledReason: string | undefined;
+    const grok = grokSessionsUnavailable(account);
     if (isCurrent) disabledReason = i.scope === 'session' ? `${account.alias} already runs this session` : `${account.alias} is already the default`;
+    else if (grok) disabledReason = grok;
     else if (i.scope === 'session') {
       if (availability.kind === 'disconnected') disabledReason = `${account.alias} needs to be connected again`;
       else if (availability.kind === 'limited') disabledReason = `${account.alias} isn't available for new requests`;
@@ -76,7 +80,8 @@ export function accountMatchScore(query: string, a: Account): number {
 /**
  * The account to suggest for continuing a session (palette meta, the switcher's initial highlight, the local fallback of "Continue
  * session with another account"): one the "This session" scope can pick (not the current one, not limited or disconnected, allowed by
- * the project), available before near-limit, then the lowest weekly usage (unknown counts as 50 %). undefined when none is.
+ * the project, and — until Grok sessions land — no Grok account on either side), available before near-limit, then the lowest weekly
+ * usage (unknown counts as 50 %). undefined when none is.
  */
 export function bestSwitchTarget(i: {
   accounts: readonly Account[];
@@ -86,8 +91,9 @@ export function bestSwitchTarget(i: {
   now?: number;
 }): Account | undefined {
   const allowed = i.allowedAccountIds;
+  const current = i.accounts.find((a) => a.id === i.currentAccountId);
   const candidates = i.accounts
-    .filter((a) => a.id !== i.currentAccountId && (!allowed || allowed.includes(a.id)))
+    .filter((a) => a.id !== i.currentAccountId && (!allowed || allowed.includes(a.id)) && !grokSessionsUnavailable(a, current))
     .map((a) => ({ a, av: accountAvailability(a, i.usage[a.id], i.currentAccountId ?? '', i.now) }))
     .filter((x) => x.av.kind === 'available' || x.av.kind === 'near_limit');
   const week = (a: Account) => i.usage[a.id]?.snapshot?.windows.find((w) => w.key === 'seven_day')?.usedPct ?? 50;

@@ -52,13 +52,13 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
   }, [conversationId, toAccountId]);
 
   const backToSession = () => navigate({ name: 'session', conversationId, tab: 'chat' });
-  const blocker = draft ? continueBlocker(draft, { target, targetUsage, settings, project }) : 'Loading the handoff preview…';
+  const blocker = draft ? continueBlocker(draft, { target, source: from, targetUsage, settings, project }) : 'Loading the handoff preview…';
   const submitting = draft?.submit === 'submitting';
   const alias = target?.alias ?? 'another account';
   const showBlocker = !!blocker && !submitting && draft?.status === 'ready';
   // Only the acknowledgement is missing: the blocker points at the organisation notice.
   const ackBlocker = !!draft && showBlocker && !draft.acknowledgeCrossOrg && requiresCrossOrgAck(draft.preview, settings)
-    && continueBlocker({ ...draft, acknowledgeCrossOrg: true }, { target, targetUsage, settings, project }) === null;
+    && continueBlocker({ ...draft, acknowledgeCrossOrg: true }, { target, source: from, targetUsage, settings, project }) === null;
 
   function revealCrossOrgNotice() {
     const notice = rootRef.current?.querySelector<HTMLElement>('[data-testid="handoff-cross-org"]');
@@ -70,7 +70,7 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
     const s = useHandoffStore.getState();
     const d = s.draft;
     if (!d || d.conversationId !== conversationId || d.toAccountId !== toAccountId) return;
-    if (continueBlocker(d, { target, targetUsage, settings, project }) || d.submit === 'submitting') return;
+    if (continueBlocker(d, { target, source: from, targetUsage, settings, project }) || d.submit === 'submitting') return;
     const ok = await s.submit();
     if (ok) {
       useAppStore.getState().pushNotice({
@@ -170,7 +170,7 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
                 preview={preview}
                 targetAlias={target.alias}
                 regenerateBlocked={regenerateBlocker(target, targetUsage, undefined, {
-                  crossOrg: requiresCrossOrgAck(preview, settings), acknowledged: draft.acknowledgeCrossOrg,
+                  crossOrg: requiresCrossOrgAck(preview, settings), acknowledged: draft.acknowledgeCrossOrg, ...(from ? { source: from } : {}),
                 })}
               />
             ) : (

@@ -130,3 +130,78 @@ export interface InvocationLogLine {
 }
 export declare function readInvocationLog(file: string): InvocationLogLine[];
 export declare function stripOsc8(s: string): string;
+
+// ---- Grok (fake-grok.mjs, docs/ARCHITECTURE.md §7b) ----
+
+export declare const FAKE_GROK_BIN: string;
+export declare const FAKE_GROK_VERSION: string;
+export declare const GROK_COMPAT_CELLS: string[];
+export declare function grokHomeOf(home: string, configDir: string | null): string;
+
+export type FakeGrokScenario = 'ok' | 'long' | 'think' | 'write' | 'edit' | 'bash' | 'cancelled_outcome' | 'slow' | 'limit' | 'overload'
+  | 'auth_lost' | 'crash' | 'title' | 'fs_request' | 'subagent_ask' | 'yolo_flip' | 'resume_unsupported' | 'background' | 'no_access';
+export interface FakeGrokIdentity {
+  email?: string;
+  firstName?: string;
+  lastName?: string;
+  principalId?: string;
+  teamId?: string | null;
+  teamName?: string | null;
+  teamRole?: string | null;
+  isTeamPrincipal?: boolean;
+  tier?: string;
+}
+export interface FakeGrokBilling {
+  pct?: number;
+  periodType?: string;
+  startMs?: number;
+  endMs?: number;
+  prepaidBalance?: number;
+  error?: 'meter_unavailable';
+}
+export interface GrokHomeSpec {
+  signedIn?: boolean;
+  loggedOut?: boolean;
+  identity?: FakeGrokIdentity;
+  scenario?: FakeGrokScenario;
+  billing?: FakeGrokBilling;
+  models?: { modelId: string; name?: string; description?: string }[];
+  model?: string;
+  effort?: string;
+}
+export declare function addGrokHome(home: string, name?: string | null, spec?: GrokHomeSpec): { configDir: string | null; dir: string };
+export declare function setGrokScenario(grokHome: string, scenario: FakeGrokScenario | null): void;
+export declare function setGrokBilling(grokHome: string, billing: FakeGrokBilling | null): void;
+export declare function setGrokLoggedOut(grokHome: string, loggedOut: boolean): void;
+export declare function setGrokIdentity(grokHome: string, identity: FakeGrokIdentity | null): void;
+export declare function setGrokLoginIdentity(grokHome: string, identity: FakeGrokIdentity | null): void;
+export declare function approveGrokLogin(grokHome: string): void;
+export declare function fakeGrokEnv(home: string, o?: { grokHome?: string | null; extra?: Record<string, string>; delayMs?: number }): Record<string, string>;
+export declare function grokCwdDirName(cwd: string): string;
+export declare function grokSessionDirOf(grokHome: string, sessionId: string): string | undefined;
+export declare function readGrokUpdates(grokHome: string, sessionId: string): any[];
+export interface GrokLogLine {
+  event: 'start' | 'rule_break' | 'not_emulated' | 'real_profile';
+  pid: number;
+  // event 'start'
+  argv?: string[];
+  cwd?: string;
+  grokHome?: string | null;
+  /** CLAUDE*, ANTHROPIC_*, XAI_*, GROK_*, GROVE_*, OTEL_*, CODEX_HOME, AI_AGENT, NODE_OPTIONS, DEBUG, DISABLE_TELEMETRY,
+   *  DISABLE_ERROR_REPORTING, minus GROK_HOME, GROK_DISABLE_AUTOUPDATER and the compat cells (D23). */
+  leakedKeys?: string[];
+  autoUpdaterOff?: boolean;
+  compatOff?: boolean;
+  envKeys?: string[];
+  // the other events
+  exit?: 3 | 64 | 97;
+  rule?: string;
+}
+export declare function readGrokLog(file: string): GrokLogLine[];
+export declare function readGrokWire(file: string): any[];
+export declare function readGrokStarts(grokHome: string): {
+  starts: { pid: number; cmd: string; at: number }[];
+  ends: { pid: number; at: number }[];
+  overlaps: { pid: number; with: number[] }[];
+};
+export declare function readGrokOutcomes(grokHome: string): { requestId: number; toolCallId: string; response: any }[];

@@ -1033,3 +1033,32 @@ describe('helpers', () => {
       .toEqual({ accountId: 'claude', windows: [], observedAt: T0, source: 'cache', subscriptionType: 'pro' });
   });
 });
+
+describe('Grok accounts (ARCHITECTURE §2e, §5.7): listed, never probed until Grok usage lands', () => {
+  it('a Grok account keeps an entry and takes blocks, but is never cache-read, probed, refreshed or boosted', async () => {
+    const grok = account('grok-team', { provider: 'grok' });
+    const grokDefault = account('grok', { provider: 'grok', configDir: null });
+    const h = setup({ accounts: [account('claude'), grok, grokDefault] });
+    h.m.start();
+    await advance(0);
+    expect(h.readCached.mock.calls.map(([a]) => a.id)).toEqual(['claude']);
+    expect(lastEmit(h)!.map((s) => s.accountId)).toEqual(['claude', 'grok-team', 'grok']);
+    expect(h.state('grok-team')).toEqual({ accountId: 'grok-team', probing: false });   // no nextProbeAt: nothing scheduled
+
+    await advance(HOUR);
+    expect(h.calls('claude')).toBeGreaterThan(0);
+    expect([h.calls('grok-team'), h.calls('grok')]).toEqual([0, 0]);
+
+    await h.m.refresh('grok-team');
+    await h.m.refresh();
+    h.m.boostCandidates(['grok-team', 'grok']);
+    await advance(HOUR);
+    expect([h.calls('grok-team'), h.calls('grok')]).toEqual([0, 0]);
+    expect(h.readCached.mock.calls.map(([a]) => a.id)).toEqual(['claude']);
+
+    const block: LimitBlock = { accountId: 'grok-team', kind: 'seven_day', scope: 'account', resetsAt: Date.now() + DAY, observedAt: Date.now() };
+    h.m.ingestBlock(block);
+    expect(h.state('grok-team')!.block).toEqual(block);
+    expect(h.calls('grok-team')).toBe(0);
+  });
+});

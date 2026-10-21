@@ -23,10 +23,15 @@ import {
 } from '../../fixtures/home.mjs';
 import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
 
-/** Env a developer shell could leak into the app: every one of these must be dropped from the child env. */
+/**
+ * Env a developer shell could leak into the app: every one of these must be dropped from the child env. The Grok, xAI and Grove keys
+ * (TF 10.2) are dropped for a Claude child too, so the goldens' envKeys stay what they were before Grok (ARCHITECTURE §0 rule 3).
+ */
 export const LEAK_BAIT: Record<string, string> = {
   CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SESSION_ID: 'parent-session', ANTHROPIC_API_KEY: 'fake-not-a-key',
   CLAUDE_CONFIG_DIR: '/Users/alex/.claude-other', CLAUDE_CODE_RETRY_WATCHDOG: '1', AI_AGENT: 'claude', NODE_OPTIONS: '--max-old-space-size=4096', DEBUG: '1',
+  XAI_API_KEY: 'fake-not-a-key', GROK_AUTH: '/Users/alex/fake-auth.json', GROK_HOME: '/Users/alex/.grok-other', GROK_LEADER_SOCKET: '/Users/alex/fake.sock',
+  GROK_CONFIG: '{"models":{"default":"fake"}}', GROVE_AUTH_TOKEN: 'fake-not-a-token', CODEX_HOME: '/Users/alex/.codex-other',
 };
 
 export interface Harness {

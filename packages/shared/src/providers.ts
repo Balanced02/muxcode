@@ -26,6 +26,25 @@ export const GROK_BYPASS_VERIFIED = true;
 /** What a build without Grok sign-in says to `accounts.beginLogin({ provider: 'grok' })`; main and the renderer mock say the same. */
 export const GROK_SIGN_IN_UNAVAILABLE = "Adding a Grok account isn't available in this build yet";
 
+/**
+ * What a build without Grok sessions says wherever a session would start, run or move on a Grok account or segment: a new session, a
+ * send, a handoff to or from one, the default account, a routine, a terminal. Main refuses with it; clients show it on the choice they
+ * disable. Each refusal goes as the Grok phase that builds its path lands.
+ */
+export const GROK_SESSIONS_UNAVAILABLE = 'Grok sessions arrive in a later build';
+
+/**
+ * Why a Grok session has no Claude TUI, no copyable resume command and never hands over to a terminal (grok design D18): grok keeps no
+ * registry of its live processes, so a `grok` the owner ran on the session could not be detected (§0 rule 6, TF 10.11 q9), and
+ * `claude --resume` cannot open a Grok session. Outlives the Grok phases, unlike GROK_SESSIONS_UNAVAILABLE.
+ */
+export const GROK_NO_TERMINAL = "A Grok session doesn't run in a terminal: a second Grok process on it could not be detected";
+
+/** GROK_SESSIONS_UNAVAILABLE when any of these (an account, a segment, a session's state) is Grok, else undefined. */
+export function grokSessionsUnavailable(...tagged: readonly (ProviderTagged | null | undefined)[]): string | undefined {
+  return tagged.some((x) => providerOf(x) === 'grok') ? GROK_SESSIONS_UNAVAILABLE : undefined;
+}
+
 /** How a provider takes a permission mode: switched in the running process, by a restart at the next idle boundary, or not at all. */
 export type ModeSupport = 'live' | 'restart' | 'unsupported';
 

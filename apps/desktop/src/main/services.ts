@@ -25,6 +25,7 @@ import { systemKeychain, type KeychainProbe } from './claude/keychain';
 import { accountFromInitialize, modelsForInitialize, probeAccount, probeCommands, ProbeTracker } from './claude/probe';
 import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
+import { grokExperimentOn, resolveGrokBinary } from './grok/binary';
 import { AttachmentStore } from './files/AttachmentStore';
 import { ComputerAudit } from './computer/audit';
 import { ComputerService } from './computer/ComputerService';
@@ -185,6 +186,8 @@ export interface CreateServicesOptions {
   baseEnv?: Env;
   keychain?: KeychainProbe;                            // default systemKeychain (attribute-only)
   resolveBinary?: (settings: AppSettings) => Promise<BinaryInfo>;   // default resolveClaudeBinary
+  /** The grok CLI (§5.3b); default grok/binary.ts resolveGrokBinary. Called only with MUXCODE_EXPERIMENTAL_GROK=1 (§2e). */
+  resolveGrokBinary?: (settings: AppSettings) => Promise<BinaryInfo>;
   /** Absolute git binary. Default: resolveGitBinary(baseEnv.PATH) (first git that is not Apple's /usr/bin/git stub). */
   gitBinary?: string;
   /**
@@ -241,6 +244,8 @@ export interface Services {
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
   baseEnv(): Env;
   binary(): BinaryInfo;
+  /** The grok CLI found (§5.3b): undefined unless MUXCODE_EXPERIMENTAL_GROK=1 (§2e); `path: ''` when there is none to run. */
+  grokBinary(): BinaryInfo | undefined;
   readonly gitBinary: string;
   readonly git: GitService;
   readonly files: FileService;
@@ -457,10 +462,22 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   }
   const baseEnvFn = () => baseEnv;
 
-  // 4. claude binary
+  // 4. claude binary, and (4b) the grok binary beside it: only behind the experiment flag until Grok sessions exist (§5.3b, grok design D28).
+  //    Its `--version` runs with GROK_HOME at an app-owned scratch folder, never an account's home (grok design D15).
+  const grokEnabled = grokExperimentOn(process.env);
+  const resolveGrok = o.resolveGrokBinary
+    ?? ((s: AppSettings) => resolveGrokBinary(s, { baseEnv: baseEnvFn(), home, scratchHome: path.join(userData, 'grok-version-home') }));
+  const grokResolving = grokEnabled
+    ? resolveGrok(settings()).catch((err: unknown) => {
+      console.error('[muxcode] resolving the grok binary failed', err);
+      return undefined;
+    })
+    : Promise.resolve(undefined);
   const resolveBinary = o.resolveBinary ?? resolveClaudeBinary;
   let binaryInfo = await resolveBinary(settings());
   const binary = () => binaryInfo;
+  let grokBinaryInfo: BinaryInfo | undefined = await grokResolving;
+  const grokBinary = () => grokBinaryInfo;
   let binaryNoticeText: string | undefined;
   const binaryNotice = (info: BinaryInfo) => {
     // A notice about an earlier binary no longer applies once a binary resolves (e.g. after a Settings change).
@@ -498,6 +515,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     if (next.claudeBinary !== current.claudeBinary || next.customBinaryPath !== current.customBinaryPath) {
       binaryInfo = await resolveBinary(next);
       binaryNotice(binaryInfo);
+    }
+    if (grokEnabled && (next.grokBinary !== current.grokBinary || next.customGrokBinaryPath !== current.customGrokBinaryPath)) {
+      grokBinaryInfo = await resolveGrok(next).catch(() => grokBinaryInfo);
     }
     usage?.syncAccounts();
     computerRef?.settingsChanged(current, next);   // §5.21: the state again; turning it off stops every session using the Mac
@@ -857,7 +877,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     return entry.scope === parking.scope ? null : entry.scope.owner;
   };
   const handlerDeps: HandlerDeps = {
-    home, userData, electron: o.electron, settings, updateSettings, binary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
+    home, userData, electron: o.electron, settings, updateSettings, binary, grokBinary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
     sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
     parking, windowsList, browserWatchers,
   };
@@ -909,7 +929,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
 
   let disposing: Promise<void> | undefined;
   const services: Services = {
-    home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, gitBinary, git, files, repos, activity, login,
+    home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, grokBinary, gitBinary, git, files, repos, activity, login,
     accounts, usage: monitor, store, index, stale, sessions, agentActivity, toolImages, attachments, browserProfiles, agentBrowser, terminals, routines,
     prompts, remote, computer, ...(notifications ? { notifications } : {}), ...(pageSnapshots ? { pageSnapshots } : {}),
     electron: o.electron,

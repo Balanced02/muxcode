@@ -4,11 +4,12 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HandoffPreview } from '@shared/models';
+import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
 import { HandoffView, handoffWarnings } from '../../../../src/renderer/src/components/handoff/HandoffView';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { api } from '../../../../src/renderer/src/lib/api';
 import {
-  continueBlocker, continueOptions, countWords, draftPackage, requiresCrossOrgAck, useHandoffStore, type HandoffDraft,
+  continueBlocker, continueOptions, countWords, draftPackage, regenerateBlocker, requiresCrossOrgAck, useHandoffStore, type HandoffDraft,
 } from '../../../../src/renderer/src/state/handoffStore';
 import { useUsageStore } from '../../../../src/renderer/src/state/usageStore';
 import { account, flush, installDomPolyfills, limitedUsage, loadMockStores } from './helpers';
@@ -78,6 +79,19 @@ describe('handoff draft helpers (pure)', () => {
     expect(continueBlocker(base(), { target, settings })).toBe('Confirm the organisation notice to continue');
     expect(continueBlocker(base({ acknowledgeCrossOrg: true }), { target, settings })).toBeNull();
     expect(continueBlocker(base(), { target, settings: { confirmCrossOrgSwitch: false } })).toBeNull();
+  });
+
+  it('a Grok target or source blocks Continue and Regenerate until Grok sessions land (ARCHITECTURE §2e), before the acknowledgement', () => {
+    const settings = { confirmCrossOrgSwitch: true };
+    const grok = account('acc-claude', 'grok-team', { provider: 'grok' });
+    const claude = account('acc-claude', 'claude');
+    const source = account('acc-claude-work', 'claude-work');
+    expect(continueBlocker(base({ acknowledgeCrossOrg: true }), { target: grok, settings })).toBe(GROK_SESSIONS_UNAVAILABLE);
+    expect(continueBlocker(base(), { target: claude, source: { ...source, provider: 'grok' }, settings })).toBe(GROK_SESSIONS_UNAVAILABLE);
+    expect(continueBlocker(base({ acknowledgeCrossOrg: true }), { target: claude, source, settings })).toBeNull();
+    expect(regenerateBlocker(grok, undefined)).toBe(GROK_SESSIONS_UNAVAILABLE);
+    expect(regenerateBlocker(claude, undefined, undefined, { source: { ...source, provider: 'grok' } })).toBe(GROK_SESSIONS_UNAVAILABLE);
+    expect(regenerateBlocker(claude, undefined, undefined, { source })).toBeNull();
   });
 });
 

@@ -16,6 +16,8 @@ const SCRIPT = fileURLToPath(new URL('../../../../../scripts/check-privacy.mjs',
 const TERM = 'quaggamire'; // stands in for a real denylist entry
 const REAL_KEY = ['sk', 'ant', 'api03', 'W'.repeat(28)].join('-');
 const FAKE_KEY = ['sk', 'ant', 'api03', 'FakeKeyValue', 'W'.repeat(12)].join('-');
+const REAL_XAI_KEY = ['xai', 'Q'.repeat(30) + 'r7'.repeat(10)].join('-');
+const FAKE_XAI_KEY = ['xai', `FakeKeyValue${'Q'.repeat(20)}`].join('-');
 const REAL_UUID = ['7f3c9a12', 'b4d5', '4e6f', '9a2b', 'c1d2e3f40506'].join('-');
 const FIXTURE_UUID = ['00000000', '0000', '4000', '8000', '000000000001'].join('-');
 const CLIENT_ID = ['9d1c250a', 'e61b', '44d9', '88ed', '5944d1962f5e'].join('-'); // public OAuth client id
@@ -154,6 +156,17 @@ describe('the rules', () => {
     expect(status).toBe(1);
     expect(out).toContain('[secret] anthropic key');
     expect(out).not.toContain(REAL_KEY);
+  });
+
+  it('fails a real-shaped xAI key, passes a self-labelled fake one and the package name', async () => {
+    const ok = await fixture({ 'tests/fake.ts': `const key = '${FAKE_XAI_KEY}';\nconst pkg = '@xai-official/grok';\n` });
+    expect(run(ok).status).toBe(0);
+
+    const bad = await fixture({ 'src/config.ts': `const key = '${REAL_XAI_KEY}';\n` });
+    const { status, out } = run(bad);
+    expect(status).toBe(1);
+    expect(out).toContain('[secret] xai key');
+    expect(out).not.toContain(REAL_XAI_KEY);
   });
 
   it('catches a real-looking UUID but allows the fixtures and the public client id', async () => {

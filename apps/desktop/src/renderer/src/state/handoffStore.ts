@@ -9,6 +9,7 @@ import type {
 import type { ContinueOnOptions } from '@shared/ipc';
 import type { HandoffDraftCarry } from '@shared/sessionWindows';
 import { accountAvailability } from '@shared/accounts';
+import { grokSessionsUnavailable } from '@shared/providers';
 import { api, errorMessage } from '../lib/api';
 import { useAccountsStore } from './accountsStore';
 import { useAppStore, type LoadStatus } from './appStore';
@@ -98,6 +99,8 @@ export function continueOptions(d: Pick<HandoffDraft, 'mode' | 'acknowledgeCross
 
 export interface BlockerContext {
   target?: Account;
+  /** The account the session runs on now (the preview's `fromAccountId`), when known: a Grok one blocks, like a Grok target. */
+  source?: Account;
   targetUsage?: AccountUsageState;
   settings?: Pick<AppSettings, 'confirmCrossOrgSwitch'>;
   /** The session's project: its current `allowedAccountIds` are checked too (the preview can predate a policy change). */
@@ -105,7 +108,10 @@ export interface BlockerContext {
   now?: number;
 }
 
-/** Why Continue is disabled, or null. Order: loading, target gone, already continued, same account, policy, target state, acknowledgement. */
+/**
+ * Why Continue is disabled, or null. Order: loading, target gone, already continued, same account, a Grok side (no handoff to or from
+ * Grok until Grok sessions land, ARCHITECTURE §2e — main refuses it too), policy, target state, acknowledgement.
+ */
 export function continueBlocker(d: Pick<HandoffDraft, 'status' | 'preview' | 'acknowledgeCrossOrg' | 'submit'>, o: BlockerContext): string | null {
   const p = d.preview;
   if (d.status !== 'ready' || !p) return 'Loading the handoff preview…';
@@ -113,6 +119,8 @@ export function continueBlocker(d: Pick<HandoffDraft, 'status' | 'preview' | 'ac
   if (!o.target) return 'This account is no longer connected to MuxCode';
   if (d.submit === 'done') return `This session already continues on ${alias}`;
   if (p.fromAccountId === p.toAccountId) return `This session already runs on ${alias}`;
+  const grok = grokSessionsUnavailable(o.target, o.source);
+  if (grok) return grok;
   const allowed = o.project?.allowedAccountIds;
   if (p.blockedByProjectPolicy || (allowed && !allowed.includes(p.toAccountId))) return `${alias} isn't allowed in this project`;
   const availability = accountAvailability(o.target, o.targetUsage, undefined, o.now);
@@ -150,12 +158,14 @@ export interface HandoffState {
 const sameDraft = (d: HandoffDraft | null, conversationId: string, toAccountId: string) =>
   !!d && d.conversationId === conversationId && d.toAccountId === toAccountId;
 
-/** The current target account, its usage, settings and the session's project, from the other stores (client-side enforcement). */
-export function handoffContext(d: Pick<HandoffDraft, 'conversationId' | 'toAccountId'>): BlockerContext {
+/** The current target and source accounts, the target's usage, settings and the session's project, from the other stores (client-side enforcement). */
+export function handoffContext(d: Pick<HandoffDraft, 'conversationId' | 'toAccountId' | 'preview'>): BlockerContext {
   const projects = useProjectsStore.getState();
   const projectId = projects.summaries.find((s) => s.conversation.id === d.conversationId)?.conversation.projectId;
+  const accounts = useAccountsStore.getState().accounts;
   return {
-    target: useAccountsStore.getState().accounts.find((a) => a.id === d.toAccountId),
+    target: accounts.find((a) => a.id === d.toAccountId),
+    source: d.preview ? accounts.find((a) => a.id === d.preview!.fromAccountId) : undefined,
     targetUsage: useUsageStore.getState().states[d.toAccountId],
     settings: useAppStore.getState().settings,
     project: projectId ? projects.projects.find((p) => p.id === projectId) : undefined,
@@ -167,9 +177,11 @@ export function handoffContext(d: Pick<HandoffDraft, 'conversationId' | 'toAccou
  * carries a conversation excerpt, so an organisation crossing needs the acknowledgement first (`crossOrg` = requiresCrossOrgAck).
  */
 export function regenerateBlocker(
-  target: Account | undefined, usage: AccountUsageState | undefined, now?: number, o?: { crossOrg?: boolean; acknowledged?: boolean },
+  target: Account | undefined, usage: AccountUsageState | undefined, now?: number, o?: { crossOrg?: boolean; acknowledged?: boolean; source?: Account },
 ): string | null {
   if (!target) return 'This account is no longer connected to MuxCode';
+  const grok = grokSessionsUnavailable(target, o?.source);   // the regenerate turn runs `claude` on the target (ARCHITECTURE §5.16)
+  if (grok) return grok;
   const a = accountAvailability(target, usage, undefined, now);
   if (a.kind === 'disconnected') return `${target.alias} needs to be connected again before it can regenerate the summary`;
   if (a.kind === 'limited') return `${target.alias} is limited; regenerating needs a request on it`;
@@ -297,7 +309,7 @@ export const useHandoffStore = create<HandoffState>()((set, get) => {
       const { conversationId, toAccountId } = d;
       const ctx = handoffContext(d);
       const crossOrg = requiresCrossOrgAck(d.preview, ctx.settings);
-      const blocked = regenerateBlocker(ctx.target, ctx.targetUsage, undefined, { crossOrg, acknowledged: d.acknowledgeCrossOrg });
+      const blocked = regenerateBlocker(ctx.target, ctx.targetUsage, undefined, { crossOrg, acknowledged: d.acknowledgeCrossOrg, source: ctx.source });
       if (blocked) {
         set({ draft: { ...d, regenerateError: blocked } });
         return;

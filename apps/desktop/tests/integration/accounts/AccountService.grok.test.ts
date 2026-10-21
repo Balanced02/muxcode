@@ -7,7 +7,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, AccountIdentity, AccountOrigin, AccountStatus, AppSettings, McpServerInfo } from '@shared/models';
 import { accountMonogram } from '@shared/accounts';
-import { GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
+import { GROK_SESSIONS_UNAVAILABLE, GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
 import { AccountService, GROK_ACCOUNTS_FILE, type AccountsFile } from '../../../src/main/accounts/AccountService';
 import { LoginRunner } from '../../../src/main/accounts/LoginRunner';
 import { accountKind, colorForIndex } from '../../../src/main/accounts/naming';
@@ -300,6 +300,13 @@ describe('a Grok account never reaches a Claude path', () => {
   it('a Claude refresh still runs as before', async () => {
     await service.refresh('acc-1');
     expect(claudeCalls[0]).toBe('auth status null');
+  });
+
+  it('it cannot be the default for new sessions until Grok sessions land; a Claude account still can', async () => {
+    await expect(service.setDefault('grok-1')).rejects.toThrow(`grok is a Grok account. ${GROK_SESSIONS_UNAVAILABLE}.`);
+    expect(settings.defaultAccountId).toBeUndefined();
+    expect((await service.setDefault('acc-1')).defaultAccountId).toBe('acc-1');
+    expect((await service.setDefault(null)).defaultAccountId).toBeUndefined();
   });
 });
 

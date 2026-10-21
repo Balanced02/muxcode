@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Account, AccountUsageState, LimitBlock, RankedCandidate, SignInLoss, UsageWindow } from '@shared/models';
 import { ACCOUNT_COLORS } from '@shared/accounts';
+import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
 import {
   MIN_HEADROOM_PCT, STALE_USAGE_MS, TIE_POINTS, activeBlockFor, blockAppliesToModel, modelFamily, modelOffered, rankAccounts, rankAccountsWith,
   windowAppliesToModel,
@@ -313,6 +314,21 @@ describe('rankAccounts (TF 4.6)', () => {
         expect(r.some((c) => c.eligible)).toBe(false);
       },
     );
+
+    it('a Grok account is never a target, and a session on one has none, until Grok sessions land (§2e); it sorts before current', () => {
+      const GROK = account('acc-grok', 'grok', { configDir: null, provider: 'grok' });
+      const GROK_STATE = state(GROK.id, [w('seven_day', 0, at(19, 1))]);   // all the headroom there is: still not offered
+      const r = rank({ accounts: [CLAUDE, WORK, GROK, CLIENT], states: [CLAUDE_STATE, WORK_STATE, GROK_STATE] });
+      expect(ids(r)).toEqual([WORK.id, CLAUDE.id, GROK.id, CLIENT.id]);
+      expect(byId(r, GROK.id)).toMatchObject({ eligible: false, reason: GROK_SESSIONS_UNAVAILABLE, headroomPct: 100 });
+      // A Grok source (a hand-made Grok segment): nothing is offered, not even a Claude account.
+      const fromGrok = rank({ accounts: [CLAUDE, WORK, GROK], states: [CLAUDE_STATE, WORK_STATE, GROK_STATE], currentAccountId: GROK.id });
+      expect(fromGrok.map((c) => [c.accountId, c.eligible, c.reason])).toEqual([
+        [CLAUDE.id, false, GROK_SESSIONS_UNAVAILABLE], [WORK.id, false, GROK_SESSIONS_UNAVAILABLE], [GROK.id, false, 'current account'],
+      ]);
+      // The provider check comes before the workspace policy, so the reason names what can never change in this build.
+      expect(byId(rank({ accounts: [CLAUDE, GROK], allowedAccountIds: [CLAUDE.id] }), GROK.id).reason).toBe(GROK_SESSIONS_UNAVAILABLE);
+    });
 
     it('sorts ineligible accounts: refreshable, limited (soonest first), status, not allowed, current', () => {
       const accounts = [

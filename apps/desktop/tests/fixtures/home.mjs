@@ -465,3 +465,169 @@ export function readInvocationLog(file) {
 export function stripOsc8(s) {
   return s.replace(/\x1b\]8;;[^\x07]*\x07/g, '');
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Grok (fake-grok.mjs, docs/ARCHITECTURE.md §7b)
+//
+//   grokHome    a Grok home on disk: <home>/.grok for configDir null (GROK_HOME unset), else the exact GROK_HOME string
+
+export const FAKE_GROK_BIN = path.join(FIXTURES_DIR, 'fake-grok.mjs');
+export const FAKE_GROK_VERSION = '1.0.62';   // what fake-grok.mjs reports: the version TF §10 was verified on
+/** Every Claude and Cursor compat cell (TF 10.2); a Grok child gets each one `false` (D22). */
+export const GROK_COMPAT_CELLS = ['CLAUDE', 'CURSOR'].flatMap((v) => ['AGENTS', 'HOOKS', 'MCPS', 'RULES', 'SKILLS'].map((c) => `GROK_${v}_${c}_ENABLED`));
+
+export function grokHomeOf(home, configDir) {
+  return configDir == null ? path.join(home, '.grok') : configDir;
+}
+
+export function setGrokScenario(grokHome, scenario) {
+  setOrRemove(path.join(grokHome, '.fake-scenario'), scenario == null ? null : `${scenario}\n`);
+}
+/** `.fake-billing.json`: { pct, periodType, startMs, endMs, prepaidBalance, error: 'meter_unavailable' }; null removes it. */
+export function setGrokBilling(grokHome, billing) {
+  setOrRemove(path.join(grokHome, '.fake-billing.json'), billing == null ? null : `${JSON.stringify(billing, null, 2)}\n`);
+}
+export function setGrokLoggedOut(grokHome, loggedOut) {
+  setOrRemove(path.join(grokHome, '.fake-logged-out'), loggedOut ? '' : null);
+}
+/** `.fake-identity.json` (see fake-grok.mjs's header); null goes back to the default (alex@example.com, SuperGrok). */
+export function setGrokIdentity(grokHome, identity) {
+  setOrRemove(path.join(grokHome, '.fake-identity.json'), identity == null ? null : `${JSON.stringify(identity, null, 2)}\n`);
+}
+/** What the next successful `grok login` signs in as. */
+export function setGrokLoginIdentity(grokHome, identity) {
+  setOrRemove(path.join(grokHome, '.fake-login-identity.json'), identity == null ? null : `${JSON.stringify(identity, null, 2)}\n`);
+}
+/** Approves a waiting `grok login --device-auth` (the person confirming the code). */
+export function approveGrokLogin(grokHome) {
+  fs.mkdirSync(grokHome, { recursive: true });
+  fs.writeFileSync(path.join(grokHome, '.fake-approve'), '');
+}
+
+/**
+ * Creates a Grok home: `name` null -> <home>/.grok (configDir null), else <home>/.grok-<name>. spec (all optional):
+ *   signedIn (default true: a placeholder auth.json, "{}", 0600 — never a real credential), loggedOut, identity, scenario, billing,
+ *   models ([{ modelId, name, description }]), model / effort (as if a set_config_option had persisted them)
+ * Returns { configDir, dir }.
+ */
+export function addGrokHome(home, name = null, spec = {}) {
+  const configDir = name == null ? null : path.join(home, `.grok-${name}`);
+  const dir = grokHomeOf(home, configDir);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (spec.signedIn !== false) writeJson(path.join(dir, 'auth.json'), {});
+  if (spec.loggedOut) setGrokLoggedOut(dir, true);
+  if (spec.identity) setGrokIdentity(dir, spec.identity);
+  if (spec.scenario) setGrokScenario(dir, spec.scenario);
+  if (spec.billing) setGrokBilling(dir, spec.billing);
+  if (spec.models) fs.writeFileSync(path.join(dir, '.fake-models.json'), `${JSON.stringify(spec.models, null, 2)}\n`);
+  if (spec.model) fs.writeFileSync(path.join(dir, '.fake-model'), `${spec.model}\n`);
+  if (spec.effort) fs.writeFileSync(path.join(dir, '.fake-effort'), `${spec.effort}\n`);
+  return { configDir, dir };
+}
+
+/**
+ * A minimal, explicit env for spawning fake-grok directly (the app itself must use buildChildEnv()): the auto-updater and every compat
+ * cell off, GROK_HOME only for a non-null `grokHome`.
+ * o: { grokHome?: string|null, extra?: Record<string,string>, delayMs?: number (default 0) }
+ */
+export function fakeGrokEnv(home, o = {}) {
+  const e = {
+    HOME: home,
+    USER: process.env.USER ?? 'tester',
+    LOGNAME: process.env.LOGNAME ?? process.env.USER ?? 'tester',
+    PATH: `/usr/bin:/bin:/usr/sbin:/sbin:${path.dirname(process.execPath)}`,
+    TMPDIR: os.tmpdir(),
+    LANG: 'en_US.UTF-8',
+    GROK_DISABLE_AUTOUPDATER: '1',
+    FAKE_GROK_DELAY_MS: String(o.delayMs ?? 0),
+  };
+  for (const cell of GROK_COMPAT_CELLS) e[cell] = 'false';
+  if (o.grokHome != null) e.GROK_HOME = o.grokHome;
+  return { ...e, ...(o.extra ?? {}) };
+}
+
+/** The folder fake-grok keeps a cwd's sessions in: encodeURIComponent(cwd), or past 255 bytes its slug plus a hash. */
+export function grokCwdDirName(cwd) {
+  const enc = encodeURIComponent(cwd);
+  if (enc.length <= 255) return enc;
+  const slug = enc.replace(/%[0-9A-F]{2}/g, '-').replace(/[^A-Za-z0-9._-]/g, '-').replace(/-+/g, '-').slice(-160);
+  return `${slug}-${crypto.createHash('sha256').update(cwd).digest('hex').slice(0, 16)}`;
+}
+
+/** <grokHome>/sessions/<any>/<sessionId> when it exists, else undefined. */
+export function grokSessionDirOf(grokHome, sessionId) {
+  const root = path.join(grokHome, 'sessions');
+  let names = [];
+  try {
+    names = fs.readdirSync(root).sort();
+  } catch {
+    return undefined;
+  }
+  for (const n of names) {
+    const dir = path.join(root, n, sessionId);
+    try {
+      if (fs.statSync(dir).isDirectory()) return dir;
+    } catch {
+      /* not here */
+    }
+  }
+  return undefined;
+}
+
+/** The session's updates.jsonl lines, parsed ([] when it has none). */
+export function readGrokUpdates(grokHome, sessionId) {
+  const dir = grokSessionDirOf(grokHome, sessionId);
+  if (!dir) return [];
+  try {
+    return readJsonl(path.join(dir, 'updates.jsonl'));
+  } catch {
+    return [];
+  }
+}
+
+/** FAKE_GROK_LOG: {event:'start', argv, cwd, grokHome, leakedKeys, autoUpdaterOff, compatOff, pid, envKeys} and {event, exit, rule, pid}. */
+export function readGrokLog(file) {
+  try {
+    return readJsonl(file);
+  } catch {
+    return [];
+  }
+}
+
+/** FAKE_GROK_WIRE_LOG, the JSON lines parsed (anything else skipped). */
+export function readGrokWire(file) {
+  try {
+    return readJsonl(file);
+  } catch {
+    return [];
+  }
+}
+
+/** `.fake-starts`: every agent/login/logout start in this home, and the overlaps (one started while another still ran). */
+export function readGrokStarts(grokHome) {
+  let text = '';
+  try {
+    text = fs.readFileSync(path.join(grokHome, '.fake-starts'), 'utf8');
+  } catch {
+    return { starts: [], ends: [], overlaps: [] };
+  }
+  const starts = [];
+  const ends = [];
+  const overlaps = [];
+  for (const line of text.split('\n')) {
+    let m;
+    if ((m = /^\+(\d+) (\S+) (\d+)$/.exec(line))) starts.push({ pid: Number(m[1]), cmd: m[2], at: Number(m[3]) });
+    else if ((m = /^-(\d+) (\d+)$/.exec(line))) ends.push({ pid: Number(m[1]), at: Number(m[2]) });
+    else if ((m = /^!overlap (\d+) (\S+)$/.exec(line))) overlaps.push({ pid: Number(m[1]), with: m[2].split(',').map(Number) });
+  }
+  return { starts, ends, overlaps };
+}
+
+/** `.fake-outcomes.jsonl`: every permission answer fake-grok received ({ requestId, toolCallId, response }). */
+export function readGrokOutcomes(grokHome) {
+  try {
+    return readJsonl(path.join(grokHome, '.fake-outcomes.jsonl'));
+  } catch {
+    return [];
+  }
+}

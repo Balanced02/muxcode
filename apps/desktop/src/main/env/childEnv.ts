@@ -1,19 +1,49 @@
-// buildChildEnv(): the env for every `claude` process MuxCode spawns (docs/ARCHITECTURE.md §0 rules 2-3, §5.2, TF 1.5).
+// buildChildEnv(): the env for every process MuxCode spawns — `claude`, `grok`, git, the helper, a terminal's shell (docs/ARCHITECTURE.md
+// §0 rules 2-3, §5.2, TF 1.5, TF 10.2).
 //
-// Recipe (TF 1.5): start from the captured login-shell env, drop every ^CLAUDE / ^ANTHROPIC_ key plus AI_AGENT, NODE_OPTIONS
-// and DEBUG (and the OSC-8 hyperlink triggers for `auth login`, TF 1.8), keep the normal user vars, guarantee HOME and USER,
-// put /usr/bin first on PATH (the CLI runs `security` through PATH), set CLAUDE_CONFIG_DIR only for non-default accounts
-// (exact string, validated), then CLAUDE_CODE_ENTRYPOINT / CLAUDE_AGENT_SDK_CLIENT_APP / CLAUDE_CODE_STARTUP_FAILURE_RESULTS, BROWSER,
-// and caller extras last.
+// Recipe (TF 1.5): start from the captured login-shell env, drop every ^CLAUDE / ^ANTHROPIC_ key, every ^GROK_ / ^XAI_ / ^GROVE_ key
+// (TF 10.2: Grok's credential fallback, auth and home overrides, Grove's token) plus AI_AGENT, NODE_OPTIONS, DEBUG and CODEX_HOME (and
+// the OSC-8 hyperlink triggers for `auth login`, TF 1.8), keep the normal user vars, guarantee HOME and USER, put /usr/bin first on PATH
+// (the CLI runs `security` through PATH), then per provider:
+//   - claude: CLAUDE_CONFIG_DIR only for non-default accounts (exact string, validated), then CLAUDE_CODE_ENTRYPOINT /
+//     CLAUDE_AGENT_SDK_CLIENT_APP / CLAUDE_CODE_STARTUP_FAILURE_RESULTS;
+//   - grok (TF 10.2): OTEL_*, DISABLE_TELEMETRY and DISABLE_ERROR_REPORTING dropped too; GROK_HOME only for non-default accounts (exact
+//     string, validated), GROK_DISABLE_AUTOUPDATER=1 and the ten Claude/Cursor compat cells `false`; never a CLAUDE_* key;
+// then BROWSER, and caller extras last.
 
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { AgentProvider } from '@shared/providers';
 import { version as APP_VERSION } from '../../../package.json';
 
-/** Keys matching this are never inherited (TF 1.5: auth overrides, parent-session leakage, behaviour breakers). */
-export const DROPPED_KEY_RE = /^(CLAUDE|ANTHROPIC_)/;
-/** Dropped for every child (ARCHITECTURE §0 rule 3). */
-export const DROPPED_KEYS: readonly string[] = ['AI_AGENT', 'NODE_OPTIONS', 'DEBUG'];
+/**
+ * Keys matching this are never inherited, by any child (TF 1.5: auth overrides, parent-session leakage, behaviour breakers; TF 10.2:
+ * `XAI_API_KEY` is Grok's credential fallback, `GROK_AUTH*` / `GROK_HOME` / `GROK_CONFIG*` / `GROK_LEADER_SOCKET` re-point its sign-in,
+ * home and leader, `GROVE_AUTH_TOKEN` is Grove's token). A Claude child, a shell and git lose them too: one rule for every child.
+ */
+export const DROPPED_KEY_RE = /^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_)/;
+/** Dropped for every child (ARCHITECTURE §0 rule 3). CODEX_HOME: grok's foreign-session scanners read it (TF 10.2). */
+export const DROPPED_KEYS: readonly string[] = ['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'CODEX_HOME'];
+/**
+ * Also dropped for a Grok child (TF 10.2): telemetry sinks (`OTEL_EXPORTER_OTLP_HEADERS` can carry a token) and the switches that change
+ * what grok reports. Only a Grok child: a Claude child and a shell keep the owner's own telemetry settings.
+ */
+export const GROK_ONLY_DROPPED_RE = /^OTEL_/;
+export const GROK_ONLY_DROPPED: readonly string[] = ['DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING'];
+/**
+ * Grok's Claude and Cursor compatibility cells (TF 10.2), every one set `false` for a Grok child. Each defaults to on and reads the
+ * DEFAULT Claude account's (`~/.claude`) agents, hooks, MCP servers, rules and skills, or Cursor's: a Grok session would cross the
+ * one-profile boundary MuxCode exists to keep. Env beats config.toml, so nothing is written into the home (grok design D22).
+ */
+export const GROK_COMPAT_OFF: readonly string[] = [
+  'GROK_CLAUDE_AGENTS_ENABLED', 'GROK_CLAUDE_HOOKS_ENABLED', 'GROK_CLAUDE_MCPS_ENABLED', 'GROK_CLAUDE_RULES_ENABLED', 'GROK_CLAUDE_SKILLS_ENABLED',
+  'GROK_CURSOR_AGENTS_ENABLED', 'GROK_CURSOR_HOOKS_ENABLED', 'GROK_CURSOR_MCPS_ENABLED', 'GROK_CURSOR_RULES_ENABLED', 'GROK_CURSOR_SKILLS_ENABLED',
+];
+/** TF 10.1: a Grok child never updates itself; MuxCode pins the binary it runs (§5.3). */
+export const GROK_AUTOUPDATER_ENV = 'GROK_DISABLE_AUTOUPDATER';
+/** TF 10.2: macOS's `sun_path` is 104 bytes with its NUL, so `<GROK_HOME>/leader.sock` must be at most 103. */
+export const GROK_SOCKET_PATH_MAX_BYTES = 104;
 /** Also dropped for `claude auth login`: they make the CLI wrap the sign-in URL in OSC-8 even on a pipe (TF 1.8 step 5). */
 export const LOGIN_DROPPED_KEYS: readonly string[] = ['TERM_PROGRAM', 'LC_TERMINAL', 'WT_SESSION', 'TERMINAL_EMULATOR', 'FORCE_HYPERLINK'];
 
@@ -82,6 +112,63 @@ export function assertValidConfigDir(configDir: string, home: string): void {
   }
 }
 
+/**
+ * Throws a descriptive error unless `dir` is a usable exact GROK_HOME string (TF 10.2), the Grok counterpart of assertValidConfigDir:
+ * non-empty, no NUL, no `~` path segment, absolute, no trailing slash; not `<home>/.grok` in any spelling (that is the default home,
+ * configDir null, and a second account on it would race the first's sign-in file, TF 10.3) — compared case-insensitively as well, as an
+ * APFS volume is by default; neither HOME itself nor `<home>/.claude` or a folder inside it, in any spelling (TF 10.2: config.toml,
+ * auth.json, sessions/, skills/ and rules/ all move with GROK_HOME, so grok would write its home tree into the default Claude profile,
+ * §0 rule 4, and load that profile's skills and rules as its own past the compat cells, grok design D22); short enough that
+ * `<dir>/leader.sock` fits macOS's socket path (TF 10.2: a longer one times out); and its own real path — grok refuses a symlinked
+ * GROK_HOME (TF 10.2), and another spelling of a dir (`//`, `/./`) would be another account on the same home. A dir that does not exist
+ * yet is checked through its nearest existing parent: grok creates it.
+ */
+export function assertValidGrokHome(dir: string, home: string): void {
+  const show = JSON.stringify(dir);
+  if (typeof dir !== 'string' || dir === '') {
+    throw new Error('GROK_HOME must not be empty: use configDir null for the default Grok home (TF 10.2)');
+  }
+  if (dir.includes('\0')) throw new Error(`GROK_HOME ${show} contains a NUL byte`);
+  if (dir.split('/').some((seg) => seg.startsWith('~'))) {
+    throw new Error(`GROK_HOME ${show} contains '~': pass the expanded absolute path, byte for byte (TF 10.2)`);
+  }
+  if (!dir.startsWith('/')) throw new Error(`GROK_HOME ${show} must be an absolute path (TF 10.2)`);
+  if (dir.length > 1 && dir.endsWith('/')) throw new Error(`GROK_HOME ${show} must not end with '/' (TF 10.2)`);
+  const canonical = (p: string) => path.posix.normalize(p.normalize('NFC')).replace(/(.)\/+$/, '$1').toLowerCase();
+  const homeDir = home.replace(/(.)\/+$/, '$1');
+  if (canonical(dir) === canonical(`${homeDir}/.grok`)) {
+    throw new Error(`GROK_HOME ${show} is <home>/.grok: use configDir null for the default Grok home (TF 10.2)`);
+  }
+  if (canonical(dir) === canonical(homeDir)) throw new Error(`GROK_HOME ${show} is HOME itself: grok would write its home tree there (TF 10.2)`);
+  // The default Claude profile, by name and by its real path (a ~/.claude that is a link elsewhere).
+  const claudeDir = `${homeDir}/.claude`;
+  for (const c of new Set([canonical(claudeDir), canonical(realPathOf(claudeDir) ?? claudeDir)])) {
+    if (canonical(dir) === c || canonical(dir).startsWith(`${c}/`)) {
+      throw new Error(`GROK_HOME ${show} is <home>/.claude or inside it: never a Grok home in the default Claude profile (TF 10.2)`);
+    }
+  }
+  if (Buffer.byteLength(`${dir}/leader.sock`) >= GROK_SOCKET_PATH_MAX_BYTES) {
+    throw new Error(`GROK_HOME ${show} is too long: <GROK_HOME>/leader.sock must stay under ${GROK_SOCKET_PATH_MAX_BYTES} bytes (TF 10.2)`);
+  }
+  const real = realPathOf(dir);
+  if (real !== undefined && real !== dir) {
+    throw new Error(`GROK_HOME ${show} is not its own real path (${JSON.stringify(real)}): grok refuses a symlinked home (TF 10.2)`);
+  }
+}
+
+/** `p`'s real path: realpath of `p`, else of its nearest existing parent joined with the rest as given; undefined when nothing resolves. */
+function realPathOf(p: string): string | undefined {
+  const rest: string[] = [];
+  for (let at = p; ; at = path.posix.dirname(at)) {
+    try {
+      return path.posix.join(fs.realpathSync.native(at), ...rest.reverse());
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT' || at === '/') return undefined;
+      rest.push(path.posix.basename(at));
+    }
+  }
+}
+
 function normalizeDir(dir: string, home: string): string | undefined {
   let d = dir;
   if (d === '~') d = home;
@@ -115,13 +202,19 @@ export function sanitizePath(path: string | undefined): string {   // ensure /us
   return sanitizePathFor(path, nonEmpty(process.env.MUXCODE_HOME) ?? os.homedir());
 }
 
-export function buildChildEnv(base: Record<string, string | undefined>, account: { configDir: string | null },
+/**
+ * The env of one child. `account.provider` 'grok' builds a Grok child's (TF 10.2); anything else a Claude child's, which is also the base
+ * of every child that is neither (git, the helper, a terminal's shell drop CLI_ONLY_KEYS after it).
+ */
+export function buildChildEnv(base: Record<string, string | undefined>, account: { configDir: string | null; provider?: AgentProvider },
   opts?: { forLogin?: boolean; browserHelper?: string; extra?: Record<string, string>; home?: string; user?: string }): Record<string, string> {
   const o = opts ?? {};
+  const grok = account.provider === 'grok';
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {
     if (typeof value !== 'string') continue;
     if (DROPPED_KEY_RE.test(key) || DROPPED_KEYS.includes(key)) continue;
+    if (grok && (GROK_ONLY_DROPPED_RE.test(key) || GROK_ONLY_DROPPED.includes(key))) continue;
     if (o.forLogin && LOGIN_DROPPED_KEYS.includes(key)) continue;
     env[key] = value;
   }
@@ -131,18 +224,30 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
   env.USER = nonEmpty(o.user) ?? defaultUser(base);
   env.PATH = sanitizePathFor(base.PATH, home);
 
-  if (account.configDir !== null) {
-    assertValidConfigDir(account.configDir, home);
-    env.CLAUDE_CONFIG_DIR = account.configDir;
+  if (grok) {
+    // TF 10.2: GROK_HOME only for a non-default home (unset = ~/.grok), byte for byte; never CLAUDE_CONFIG_DIR or a CLI_ONLY_KEYS key.
+    if (account.configDir !== null) {
+      assertValidGrokHome(account.configDir, home);
+      env.GROK_HOME = account.configDir;
+    }
+    env[GROK_AUTOUPDATER_ENV] = '1';
+    for (const key of GROK_COMPAT_OFF) env[key] = 'false';
+  } else {
+    if (account.configDir !== null) {
+      assertValidConfigDir(account.configDir, home);
+      env.CLAUDE_CONFIG_DIR = account.configDir;
+    }
+    env.CLAUDE_CODE_ENTRYPOINT = 'sdk-ts';
+    env.CLAUDE_AGENT_SDK_CLIENT_APP = CLIENT_APP;
+    env[STARTUP_FAILURE_RESULTS_ENV] = '1';
   }
-  env.CLAUDE_CODE_ENTRYPOINT = 'sdk-ts';
-  env.CLAUDE_AGENT_SDK_CLIENT_APP = CLIENT_APP;
-  env[STARTUP_FAILURE_RESULTS_ENV] = '1';
   if (o.browserHelper !== undefined) env.BROWSER = o.browserHelper;
 
   if (o.extra) {
-    if (Object.prototype.hasOwnProperty.call(o.extra, 'CLAUDE_CONFIG_DIR')) {
-      throw new Error('buildChildEnv: set CLAUDE_CONFIG_DIR through account.configDir, not extra (ARCHITECTURE §0 rule 2)');
+    for (const key of ['CLAUDE_CONFIG_DIR', 'GROK_HOME']) {
+      if (Object.prototype.hasOwnProperty.call(o.extra, key)) {
+        throw new Error(`buildChildEnv: set ${key} through account.configDir, not extra (ARCHITECTURE §0 rule 2)`);
+      }
     }
     for (const [key, value] of Object.entries(o.extra)) {
       if (typeof value === 'string') env[key] = value;

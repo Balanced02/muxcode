@@ -23,6 +23,16 @@ describe('isSecretPath', () => {
     }
   });
 
+  it("flags a Grok home's sign-in, MCP credentials and log, wherever the home is (TF 10.3)", () => {
+    for (const p of ['/Users/alex/.grok/auth.json', '/Users/alex/.grok-team/AUTH.json', '/Users/alex/.grok/mcp_credentials.json',
+      '/Users/alex/.grok/logs/unified.jsonl', `${ROOT}/auth.json`]) {
+      expect(isSecretPath(p), p).toBe(true);
+    }
+    for (const p of ['/Users/alex/.grok/auth.json.lock', '/Users/alex/.grok/config.toml', '/Users/alex/.grok/sessions/x/updates.jsonl', `${ROOT}/oauth.ts`]) {
+      expect(isSecretPath(p), p).toBe(false);
+    }
+  });
+
   it('flags everything inside a credentials directory', () => {
     for (const p of [
       `${ROOT}/.ssh/config`, 'a/.SSH/config', '/Users/alex/.gnupg/pubring.kbx', '/Users/alex/.aws/config', '/Users/alex/.azure/profile.json',
@@ -50,6 +60,7 @@ describe('containsSecret (check-privacy SECRET_RULES, no exemptions)', () => {
   it('finds every kind of credential', () => {
     const samples = [
       `const key = "${'sk-' + 'ant-'}${x(20)}"`,
+      `XAI_API_KEY=${'xa' + 'i-'}${'K'.repeat(40)}`,
       `token: ${'gh' + 'p_'}${'A'.repeat(36)}`,
       `${'github' + '_pat_'}${'B'.repeat(30)}`,
       `aws_access_key_id = ${'AK' + 'IA'}${'Q'.repeat(16)}`,
@@ -69,6 +80,7 @@ describe('containsSecret (check-privacy SECRET_RULES, no exemptions)', () => {
 
   it('passes ordinary code', () => {
     expect(containsSecret('export function freeBerths(harbor: Harbor): number {\n  return harbor.berths.filter((b) => !b.taken).length;\n}')).toBe(false);
+    expect(containsSecret('npm i -g @xai-official/grok && export XAI_API_KEY=$KEY')).toBe(false);
     expect(containsSecret('const bearer = token;')).toBe(false);
     expect(containsSecret('')).toBe(false);
   });

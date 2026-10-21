@@ -4,6 +4,7 @@
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { Account, DiscoveredSession } from '@shared/models';
+import { providerOf } from '@shared/providers';
 import { extractFirstPrompt, extractTitle, projectSlug, readHeadTail } from './jsonl';
 
 /** scanProject returns at most this many sessions (newest first). */
@@ -56,7 +57,8 @@ export class TranscriptIndex {
   }
 
   /**
-   * One entry per distinct profile dir on disk (the default profile is <home>/.claude). The first account wins.
+   * One entry per distinct profile dir on disk (the default profile is <home>/.claude). The first account wins. Claude accounts only: a
+   * Grok account's configDir is a Grok home, and its null is ~/.grok, so read as a Claude one it would claim ~/.claude (§2e).
    *
    * Public as `profileRoots()` because a storage sweep has to enumerate profiles the same way a scan does: two accounts can point at one
    * dir, and counting it twice would report every transcript in it twice and offer it for deletion twice.
@@ -69,6 +71,7 @@ export class TranscriptIndex {
     const seen = new Set<string>();
     const out: Profile[] = [];
     for (const a of this.accounts()) {
+      if (providerOf(a) !== 'claude') continue;
       const dir = path.resolve(a.configDir ?? path.join(this.home, '.claude'));
       if (seen.has(dir)) continue;
       seen.add(dir);

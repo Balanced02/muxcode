@@ -992,6 +992,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - Status is "Current", "Available", "Limited · resets 3:45 PM" (warning) or "Disconnected" (warning).
   - Also shows compact usage in mono text-3: `5h 12% · wk 40%` (MuxCode addition, same style as the MCP chip).
   - Limited or disconnected rows are dimmed and not selectable for "This session" (still selectable for defaults).
+  - A Grok account's row (MuxCode addition, until Grok sessions land) is dimmed and not selectable in any scope, its reason "Grok sessions
+    arrive in a later build"; it is never the suggested account.
 - **ACCOUNT ACTIONS:** Connect another account…, Rename alias for <current>, Set default account for this workspace.
 - **Info footer:** an ⓘ line explaining what stays and what changes, e.g. "Use claude for this session only. Repository, branch, files and local transcript stay here. claude connects its own MCP servers (linear, github). Other sessions in Harbor keep the account they already use."
 - **Footer hints:** ↑↓ Navigate · ↵ Select · esc Close.
@@ -1009,6 +1011,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - Right: **Handoff summary** marked "editable", with a Regenerate button. It's a mono-labelled sectioned editor: PROJECT / OBJECTIVE / DECISIONS / NEXT.
   - The card only shows for the summary option; for full history, show a compact line instead.
 - **Cross-organisation notice**, when moving between a personal and an organisation account: a warning-tinted row with a checkbox, "I understand this conversation's history is sent to <organisation>". It is required before continuing.
+- **A Grok side** (MuxCode addition, until Grok sessions land): Continue and Regenerate are disabled, and the blocker line reads "Grok sessions arrive in a later build".
 - **Footer bar:** 🛡 "Accounts stay separate. Credentials are never shared or displayed." on the left; **Cancel** and **Continue as claude ↵** (primary) on the right.
 - **Session windows (§6.20):** a handoff in progress goes with its session to a window of its own and back — the mode, the checklist,
   the edited or regenerated summary, the acknowledgement — and the window it lands in asks for no new preview (a regenerate costs a
@@ -1031,7 +1034,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - Title "New session in Harbor · ~/Projects/harbor" and a Session name input.
   - **Worktree:** checkbox "Create git worktree", then a mono branch input `session/<slug>` with "from main" on the right.
   - **Account for this session:** a select showing monogram, alias and "2 MCP servers · linear, github". A disconnected account is listed
-    but not selectable, with "Disconnected" (or "Disconnected · Sign-in was revoked") in place of the servers.
+    but not selectable, with "Disconnected" (or "Disconnected · Sign-in was revoked") in place of the servers. So is a Grok account, with
+    "Grok sessions arrive in a later build", and it is never preselected; the Settings and project default-account selects list it the
+    same way.
   - **Model**, then **Effort** — the same seven-stop dragger the session picker uses (Default · Low · Medium · High · Extra high · Max ·
     Ultracode, §4), the field's own label row naming the current choice in full on the right ("Effort" · "Extra high") and only the two ends
     named under the track. The whole control is dimmed and inert until an account is picked. Under it, the same one-line note: what ultracode
@@ -1765,6 +1770,9 @@ full-width call to action and 44 pt in a row of them.
   Sign-in was revoked" on the New session sheet ("Sign-in expired", "Sign-in failed"); the switch sheet keeps "Disconnected" on the right
   and puts the Mac's ranking reason, "sign-in was revoked", under the address in `warning`; and a failed turn's card says "claude-ops's sign-in
   was revoked. Reconnect it on your Mac, then reply." Signing in again happens on the Mac.
+- **A Grok account is listed, not offered** (ARCHITECTURE §2e, until Grok sessions land). On the switch sheet its row says "Grok sessions
+  arrive in a later build" under the address in `warning` and does nothing when tapped; on the New session sheet it is an unavailable
+  row with the same reason, and the sheet never opens on it.
 
 ### 6.18 Settings › Storage (MuxCode addition; ARCHITECTURE §5.8c · §6)
 A section in Settings, in the design language (no .pen artboard), between Remote control and Appearance. It exists because the app used to keep two

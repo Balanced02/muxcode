@@ -41,6 +41,8 @@ export interface HandlerDeps {
   settings: () => AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   binary: () => BinaryInfo;
+  /** The grok CLI (§5.3b): set only with MUXCODE_EXPERIMENTAL_GROK=1 and a resolve that did not fail, so app.getInfo carries it then only. */
+  grokBinary?: () => BinaryInfo | undefined;
   git: GitService;
   files: FileService;
   repos: RecentRepos;
@@ -239,9 +241,10 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
   const handlers = {
     app: {
       async getInfo() {
+        const grokBinary = d.grokBinary?.();
         return {
           name: 'MuxCode' as const, version: d.electron.appVersion, platform: d.electron.platform, home: d.home, userDataDir: d.userData,
-          binary: d.binary(), settings: d.settings(), git: await git.info(),
+          binary: d.binary(), ...(grokBinary ? { grokBinary } : {}), settings: d.settings(), git: await git.info(),
         };
       },
       async updateSettings(patch) {
@@ -434,6 +437,9 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       handoffPreview: (id, toAccountId) => sessions.handoffPreview(id, toAccountId),
       regenerateHandoffSummary: (id, toAccountId, opts) => sessions.regenerateHandoffSummary(id, toAccountId, opts),
       async continueOn(id, toAccountId, opts) {
+        // Every check the chat path makes, first and for every mode, before a terminal is switched or closed: a refused handoff (a Grok
+        // side, a limited target, a missing org acknowledgement, …) never touches running work (grok design D17).
+        sessions.assertCanContinueOn(id, toAccountId, opts);
         const terminalId = terminals.claudeTerminalFor(id);
         if (!terminalId) return sessions.continueOn(id, toAccountId, opts);
         if (opts?.mode === 'full_history') {
@@ -449,9 +455,8 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
           });
           return;
         }
-        // Summary / clean: the new session cannot share the session with the TUI. Every check runs before the TUI is closed, so a refused
-        // handoff (limited target, missing org acknowledgement, …) never kills running work; dock shells stay (same cwd).
-        sessions.assertCanContinueOn(id, toAccountId, opts);
+        // Summary / clean: the new session cannot share the session with the TUI. Every check ran above, before the TUI is closed, so a
+        // refused handoff never kills running work; dock shells stay (same cwd).
         await terminals.close(terminalId);
         terminalOwners.get(terminalId)?.scope.terminals.delete(terminalId);
         terminalOwners.delete(terminalId);

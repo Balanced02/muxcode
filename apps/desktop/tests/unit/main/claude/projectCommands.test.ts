@@ -163,6 +163,18 @@ describe('ProjectCommands', () => {
     expect((await c.list(personal, repo))![1]).toEqual({ name: 'compact', aliases: ['summarise'] });   // callers get copies
   });
 
+  it('never probes for a Grok account (its null is ~/.grok, not the default Claude profile, ARCHITECTURE §2e)', async () => {
+    const repo = mk(home, 'Projects', 'harbor');
+    mk(repo, '.git');
+    write(path.join(repo, '.claude', 'commands', 'berth-report.md'), '# Berth report for a week\n');
+    const c = catalog();
+    expect(await c.list({ configDir: null, provider: 'grok' }, repo)).toBeUndefined();
+    expect(await c.list({ configDir: path.join(home, '.grok-team'), provider: 'grok' }, repo)).toBeUndefined();
+    expect(calls).toEqual([]);
+    expect(await c.list({ configDir: null }, repo)).toEqual(LIST);
+    expect(calls).toHaveLength(1);
+  });
+
   it("probes again once a command, a skill or the profile's commands change; concurrent calls share one probe", async () => {
     const repo = mk(home, 'Projects', 'harbor');
     mk(repo, '.git');

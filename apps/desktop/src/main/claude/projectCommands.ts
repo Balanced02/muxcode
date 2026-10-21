@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { Account, SlashCommandInfo } from '@shared/models';
+import { providerOf } from '@shared/providers';
 import { probeCommands } from './probe';
 
 export interface CommandFolders {
@@ -132,7 +133,9 @@ export class ProjectCommands {
    * per profile and set of project folders, shared by concurrent calls; a later call probes again only once something that decides the
    * list changed (contentSignature), or COMMANDS_RETRY_MS after a failure.
    */
-  async list(account: Pick<Account, 'configDir'>, cwd: string): Promise<SlashCommandInfo[] | undefined> {
+  async list(account: Pick<Account, 'configDir' | 'provider'>, cwd: string): Promise<SlashCommandInfo[] | undefined> {
+    // The probe runs `claude` in the account's profile: never for a Grok account, whose null would be read as ~/.claude (§2e).
+    if (providerOf(account) !== 'claude') return undefined;
     try {
       const folders = await commandFolders(cwd, this.o.home);
       const profile = account.configDir ?? path.join(this.o.home, '.claude');

@@ -75,6 +75,13 @@ import type * as Binary from '../../src/main/claude/binary';
 import type * as Keychain from '../../src/main/claude/keychain';
 import type * as Args from '../../src/main/claude/args';
 import type * as Proc from '../../src/main/claude/ClaudeProcess';
+import type * as Acp from '../../src/main/acp/AcpProcess';
+import type * as GrokBinary from '../../src/main/grok/binary';
+import type * as GrokMainPaths from '../../src/main/grok/paths';
+import type * as GrokIds from '../../src/main/grok/ids';
+import type * as GrokMutex from '../../src/main/grok/homeMutex';
+import type * as AcpTypes from '@shared/acp/types';
+import type * as GrokWire from '@shared/grok/wire';
 import type * as CliReg from '../../src/main/claude/cliRegistry';
 import type * as Probe from '../../src/main/claude/probe';
 import type * as Routines from '../../src/main/routines/RoutineService';
@@ -690,8 +697,10 @@ describe('ARCHITECTURE §5.2 env / §5.3 binary, keychain, args', () => {
     expectTypeOf<typeof ShellEnv.captureLoginShellEnv>().toEqualTypeOf<
       (opts?: { shell?: string; timeoutMs?: number }) => Promise<Record<string, string>>>();
     expectTypeOf<typeof ChildEnv.buildChildEnv>().toEqualTypeOf<
-      (base: Env, account: { configDir: string | null },
+      (base: Env, account: { configDir: string | null; provider?: AgentProvider },
         opts?: { forLogin?: boolean; browserHelper?: string; extra?: Record<string, string>; home?: string; user?: string }) => Record<string, string>>();
+    expectTypeOf<typeof ChildEnv.assertValidConfigDir>().toEqualTypeOf<(configDir: string, home: string) => void>();
+    expectTypeOf<typeof ChildEnv.assertValidGrokHome>().toEqualTypeOf<(dir: string, home: string) => void>();
     expectTypeOf<typeof ChildEnv.sanitizePath>().toEqualTypeOf<(path: string | undefined) => string>();
 
     expectTypeOf<typeof Binary.resolveClaudeBinary>().toEqualTypeOf<(settings: AppSettings) => Promise<BinaryInfo>>();
@@ -782,7 +791,58 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
       binary: () => string; baseEnv: () => Env; home: string; probeCwd: string; linksDir: string;
       probe?: typeof Probe.probeCommands; now?: () => number }>();
     expectTypeOf<ProjectCmds.ProjectCommands['list']>().toEqualTypeOf<
-      (account: Pick<Account, 'configDir'>, cwd: string) => Promise<SlashCommandInfo[] | undefined>>();
+      (account: Pick<Account, 'configDir' | 'provider'>, cwd: string) => Promise<SlashCommandInfo[] | undefined>>();
+  });
+});
+
+describe('ARCHITECTURE §5.3b Grok binary, paths, ids, home mutex / §5.4b AcpProcess', () => {
+  it('matches', () => {
+    expectTypeOf<GrokBinary.ResolveGrokBinaryOptions>().toEqualTypeOf<{ baseEnv: Env; home: string; scratchHome: string }>();
+    expectTypeOf<typeof GrokBinary.resolveGrokBinary>().toEqualTypeOf<
+      (settings: AppSettings, o: GrokBinary.ResolveGrokBinaryOptions) => Promise<BinaryInfo>>();
+    expectTypeOf<typeof GrokBinary.resolveGrokBinaryWith>().toEqualTypeOf<(settings: AppSettings, d: GrokBinary.GrokBinaryDeps) => Promise<BinaryInfo>>();
+    expectTypeOf<typeof GrokBinary.parseGrokVersion>().toEqualTypeOf<(stdout: string) => string | null>();
+    expectTypeOf<typeof GrokBinary.GROK_TESTED_VERSION>().toEqualTypeOf<'1.0.62'>();
+    expectTypeOf<typeof GrokBinary.GROK_AGENT_ARGS>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<typeof GrokBinary.grokExperimentOn>().toEqualTypeOf<(env?: Env) => boolean>();
+    expectTypeOf<typeof GrokBinary.grokVersionEnv>().toEqualTypeOf<(base: Env, home: string, scratchHome: string) => Record<string, string>>();
+
+    expectTypeOf<typeof GrokMainPaths.grokHomeDir>().toEqualTypeOf<(configDir: string | null, home: string) => string>();
+    expectTypeOf<typeof GrokMainPaths.grokUpdatesPath>().toEqualTypeOf<(grokHome: string, cwd: string, sessionId: string) => string | undefined>();
+    expectTypeOf<typeof GrokMainPaths.locateGrokSessionDir>().toEqualTypeOf<(grokHome: string, sessionId: string, cwd?: string) => Promise<string | undefined>>();
+    expectTypeOf<typeof GrokMainPaths.grokSessionDirExists>().toEqualTypeOf<(grokHome: string, sessionId: string) => Promise<boolean>>();
+    expectTypeOf<typeof GrokMainPaths.grokAuthFileExists>().toEqualTypeOf<(grokHome: string) => Promise<boolean>>();
+    expectTypeOf<typeof GrokMainPaths.isGrokTranscriptPath>().toEqualTypeOf<typeof GrokPaths.isGrokTranscriptPath>();
+    expectTypeOf<typeof GrokIds.newGrokSessionId>().toEqualTypeOf<(now?: number, random?: (n: number) => Uint8Array) => string>();
+    expectTypeOf<typeof GrokMutex.withHome>().toEqualTypeOf<<T>(configDir: string | null, fn: () => T | Promise<T>) => Promise<T>>();
+    expectTypeOf<GrokMutex.HomeMutex['held']>().toEqualTypeOf<(configDir: string | null) => boolean>();
+
+    expectTypeOf<AcpTypes.JsonRpcId>().toEqualTypeOf<number | string>();
+    expectTypeOf<Acp.AcpProcessOptions>().toEqualTypeOf<{
+      binary: string; args: string[]; cwd: string; env: Record<string, string>;
+      name?: string;
+      onNotification?: (method: string, params: unknown) => void;
+      onRequest?: (method: string, id: AcpTypes.JsonRpcId, params: unknown) => 'handled' | 'unhandled';
+      onStderr?: (text: string) => void;
+      onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+      registry?: Proc.CliRegistrar }>();
+    type A = Acp.AcpProcess;
+    expectTypeOf<typeof Acp.AcpProcess.spawn>().toEqualTypeOf<(o: Acp.AcpProcessOptions) => A>();
+    expectTypeOf<A['request']>().toEqualTypeOf<<T = unknown>(method: string, params?: object, timeoutMs?: number) => Promise<T>>();
+    expectTypeOf<A['notify']>().toEqualTypeOf<(method: string, params?: object) => boolean>();
+    expectTypeOf<A['respond']>().toEqualTypeOf<(id: AcpTypes.JsonRpcId, result: unknown) => boolean>();
+    expectTypeOf<A['respondError']>().toEqualTypeOf<(id: AcpTypes.JsonRpcId, code: number, message: string, data?: unknown) => boolean>();
+    expectTypeOf<A['pendingIncoming']>().toEqualTypeOf<() => { id: AcpTypes.JsonRpcId; method: string }[]>();
+    expectTypeOf<A['stop']>().toEqualTypeOf<(o?: { graceMs?: number }) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>>();
+    expectTypeOf<A['waitForExit']>().toEqualTypeOf<(timeoutMs?: number) => Promise<{ code: number | null; signal: NodeJS.Signals | null }>>();
+    expectTypeOf<Acp.AcpRequestError['kind']>().toEqualTypeOf<'error' | 'timeout' | 'exit' | 'not_sent'>();
+    expectTypeOf<typeof Acp.acpRefusal>().toEqualTypeOf<(method: string, params: unknown) => string | undefined>();
+
+    expectTypeOf<typeof GrokWire.decodeCheckSubscription>().toEqualTypeOf<(raw: unknown) => GrokWire.GrokSubscription | undefined>();
+    expectTypeOf<typeof GrokWire.decodeAuthInfo>().toEqualTypeOf<(raw: unknown) => GrokWire.GrokAuthInfo | undefined>();
+    expectTypeOf<typeof GrokWire.decodeBilling>().toEqualTypeOf<(raw: unknown) => GrokWire.GrokBillingInfo | undefined>();
+    expectTypeOf<typeof GrokWire.decodeSessionsChanged>().toEqualTypeOf<(raw: unknown) => GrokWire.GrokSessionsChanged>();
+    expectTypeOf<typeof GrokWire.xaiUpdateOf>().toEqualTypeOf<(params: unknown) => GrokWire.XaiUpdate | undefined>();
   });
 });
 

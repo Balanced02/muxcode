@@ -8,7 +8,8 @@ import { api } from '../../../../src/renderer/src/lib/api';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
-import { nextSelectable, switcherRows, useSwitcherStore } from '../../../../src/renderer/src/state/switcherStore';
+import { bestSwitchTarget, nextSelectable, switcherRows, useSwitcherStore } from '../../../../src/renderer/src/state/switcherStore';
+import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { resetWindowsStoreForTests, useWindowsStore } from '../../../../src/renderer/src/state/windowsStore';
 import { account, flush, installDomPolyfills, limitedUsage, loadMockStores } from './helpers';
@@ -50,6 +51,19 @@ describe('switcherRows (pure)', () => {
     const rows = switcherRows({ accounts, usage: {}, scope: 'session', currentAccountId: 'a-work', allowedAccountIds: ['a-work', 'a-claude'], now: NOW });
     expect(rows.find((r) => r.account.id === 'a-client')).toMatchObject({ selectable: false, disabledReason: "claude-client isn't allowed in this project" });
     expect(rows.find((r) => r.account.id === 'a-claude')?.selectable).toBe(true);
+  });
+
+  it('a Grok account is selectable in no scope until Grok sessions land (ARCHITECTURE §2e); bestSwitchTarget never suggests one', () => {
+    const grok = account('a-grok', 'grok-team', { provider: 'grok' });
+    const all = [...accounts, grok];
+    for (const scope of ['session', 'project', 'global'] as const) {
+      const row = switcherRows({ accounts: all, usage: {}, scope, currentAccountId: 'a-work', now: NOW }).find((r) => r.account.id === 'a-grok')!;
+      expect(row, scope).toMatchObject({ selectable: false, disabledReason: GROK_SESSIONS_UNAVAILABLE });
+    }
+    // Listed, with all the headroom there is, and still not suggested; nor anything at all for a session on one.
+    expect(bestSwitchTarget({ accounts: [grok, accounts[2]!], usage: {}, currentAccountId: 'a-work', now: NOW })?.id).toBe('a-client');
+    expect(bestSwitchTarget({ accounts: [grok], usage: {}, currentAccountId: 'a-work', now: NOW })).toBeUndefined();
+    expect(bestSwitchTarget({ accounts: all, usage: {}, currentAccountId: 'a-grok', now: NOW })).toBeUndefined();
   });
 
   it('searches alias, email, organisation and MCP server names', () => {

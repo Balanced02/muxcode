@@ -10,6 +10,7 @@ import type { Account, AccountUsageState, Conversation, LiveSessionState, Projec
 import { accountAvailability, notConnectedText } from '@shared/accounts';
 import { isEffortLevel } from '@shared/effort';
 import { isPermissionMode } from '@shared/permissionModes';
+import { grokSessionsUnavailable } from '@shared/providers';
 import {
   ROUTINE_RUNS_KEPT, dueDecision, nextRunAfter, scheduleError, type Routine, type RoutineInput, type RoutineRun, type RoutineSchedule,
   type RoutineView,
@@ -248,6 +249,8 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
     if (!project) return 'Its project was removed from MuxCode';
     const account = this.o.accounts().find((a) => a.id === routine.accountId);
     if (!account) return 'Its account was removed from MuxCode';
+    const grok = grokSessionsUnavailable(account);   // a routine's run is a session (§5.17): none on a Grok account yet (§5.8 Grok fences)
+    if (grok) return grok;
     if (project.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) return `${account.alias} is not allowed in ${project.name}`;
     const availability = accountAvailability(account, this.o.usage().find((u) => u.accountId === account.id), undefined, this.now());
     if (availability.kind === 'disconnected') return notConnectedText(account);
@@ -277,7 +280,10 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
     if (!name) throw new Error('A routine needs a name');
     if (!prompt) throw new Error('A routine needs instructions');
     if (!this.o.projects().some((p) => p.id === input.projectId)) throw new Error('Pick a project for the routine');
-    if (!this.o.accounts().some((a) => a.id === input.accountId)) throw new Error('Pick an account for the routine');
+    const account = this.o.accounts().find((a) => a.id === input.accountId);
+    if (!account) throw new Error('Pick an account for the routine');
+    const grok = grokSessionsUnavailable(account);
+    if (grok) throw new Error(grok);
     if (!isSchedule(input.schedule)) throw new Error('Pick a schedule');
     const bad = scheduleError(input.schedule);
     if (bad) throw new Error(bad);

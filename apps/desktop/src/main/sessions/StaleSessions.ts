@@ -18,6 +18,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fsp } from 'node:fs';
 import type { Account, RemoveStaleResult, ReviewedStaleSessions, StaleScan, StaleSession, StalePath } from '@shared/models';
+import { providerOf } from '@shared/providers';
 import type { ConversationStore } from './ConversationStore';
 import type { TranscriptIndex } from './TranscriptIndex';
 import { orphanFootprint, sessionFootprint, tmpMirrorRoot, type Footprint } from './history';
@@ -98,8 +99,8 @@ export class StaleSessions {
   }
 
   private async runScan(): Promise<StaleScan> {
-    const profiles = this.o.index.profileRoots();
-    const accounts = this.o.accounts();
+    const profiles = this.o.index.profileRoots();   // Claude profiles only (TranscriptIndex)
+    const accounts = this.o.accounts().filter((a) => providerOf(a) === 'claude');   // a Grok `null` is ~/.grok, not this default profile
     const aliasFor = (configDir: string | null): string =>
       accounts.find((a) => a.configDir === configDir)?.alias ?? (configDir ? path.basename(configDir) : 'default');
     const claimed = await this.claimedKeys();

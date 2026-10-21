@@ -14,6 +14,7 @@ import { StyleSheet } from 'react-native';
 
 import { accountAvailability, withSignInLoss } from '@shared/accounts';
 import type { Account, AccountUsageState, Project } from '@shared/models';
+import { grokSessionsUnavailable } from '@shared/providers';
 
 import { useTheme } from '../../theme';
 import { Text } from '../Text';
@@ -52,7 +53,8 @@ export function NewSessionSheet({
     const recent = [...projects].sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt))[0];
     setProjectId(recent?.id);
     const project = recent;
-    setAccountId(project?.defaultAccountId ?? defaultAccountId ?? accounts.find((a) => a.status === 'ready')?.id);
+    setAccountId(startable(accounts, project?.defaultAccountId) ?? startable(accounts, defaultAccountId)
+      ?? accounts.find((a) => a.status === 'ready' && !grokSessionsUnavailable(a))?.id);
   }, [open, projects, accounts, defaultAccountId]);
 
   const project = projects.find((p) => p.id === projectId);
@@ -107,8 +109,7 @@ export function NewSessionSheet({
             onPress={() => {
               setProjectId(p.id);
               // A project may restrict its accounts; the current pick can become invalid the moment the project changes.
-              const next = accounts.find((a) => a.id === (p.defaultAccountId ?? accountId));
-              setAccountId(next?.id ?? p.defaultAccountId ?? defaultAccountId);
+              setAccountId(startable(accounts, p.defaultAccountId ?? accountId) ?? startable(accounts, defaultAccountId));
             }}
           />
         ))
@@ -117,22 +118,33 @@ export function NewSessionSheet({
       <Text variant="section" style={styles.heading}>
         Account
       </Text>
-      {candidates.map((a) => (
-        <OptionRow
-          key={a.id}
-          title={a.alias}
-          // "Disconnected · Sign-in was revoked" when a turn on the Mac found the sign-in dead (ARCHITECTURE §5.6).
-          description={withSignInLoss(a, accountAvailability(a, usage.find((u) => u.accountId === a.id), accountId, now).label)}
-          selected={a.id === accountId}
-          leading={<AccountBadge account={a} size="md" />}
-          onPress={() => setAccountId(a.id)}
-        />
-      ))}
+      {candidates.map((a) => {
+        // Listed, with why, but no choice: the Mac starts no session on a Grok account until Grok sessions land (ARCHITECTURE §2e).
+        const grok = grokSessionsUnavailable(a);
+        return (
+          <OptionRow
+            key={a.id}
+            title={a.alias}
+            // "Disconnected · Sign-in was revoked" when a turn on the Mac found the sign-in dead (ARCHITECTURE §5.6).
+            description={withSignInLoss(a, accountAvailability(a, usage.find((u) => u.accountId === a.id), accountId, now).label)}
+            selected={a.id === accountId}
+            leading={<AccountBadge account={a} size="md" />}
+            {...(grok ? { unavailable: grok } : {})}
+            onPress={() => setAccountId(a.id)}
+          />
+        );
+      })}
       {allowed && allowed.length < accounts.length ? (
         <Text variant="meta">{`${project?.name ?? 'This project'} only allows some accounts.`}</Text>
       ) : null}
     </Sheet>
   );
+}
+
+/** `id` when it names an account a session can start on from here (not a Grok one, ARCHITECTURE §2e), else undefined. */
+function startable(accounts: readonly Account[], id: string | undefined): string | undefined {
+  const a = id ? accounts.find((x) => x.id === id) : undefined;
+  return a && !grokSessionsUnavailable(a) ? a.id : undefined;
 }
 
 const styles = StyleSheet.create({

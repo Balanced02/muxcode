@@ -13,12 +13,29 @@ conversation hits a usage limit, the user picks another account and the conversa
 1. **Never read, copy, store, log or refresh OAuth tokens or API keys.** The unmodified `claude` binary does every sign-in
    (`claude auth login`) and owns every credential. Keychain access is attribute-only
    (`/usr/bin/security find-generic-password -a $USER -s <service>` with no `-w`/`-g`, and `security dump-keychain` with no `-d`). (TF 1.3, 8.2)
+   A Grok account has no keychain item: its credentials are files in its home (TF 10.3) — `<GROK_HOME>/auth.json`,
+   `mcp_credentials.json`, and `logs/unified.jsonl`, which holds token prefixes. MuxCode may stat them and never opens, copies or logs
+   them, and a Read monitor never shows them (§5.8f).
 2. **An account is an exact config-dir string.** The default account is `configDir: null`, which means `CLAUDE_CONFIG_DIR` is **unset** in the
    child env. Other accounts use the exact absolute string, byte for byte: never `""`, never `~`, no trailing slash, and never
    `$HOME/.claude` (that is a different identity). (TF 1.3)
-3. **Build every child env explicitly** with `buildChildEnv()` (TF 1.5). Drop inherited `CLAUDE*`, `ANTHROPIC_*`, `AI_AGENT`,
-   `NODE_OPTIONS` and `DEBUG`. Keep `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`/`LC_*`, `SSH_AUTH_SOCK` and `PATH` (with `/usr/bin` ahead of any other
+   A Grok account is an exact `GROK_HOME` string the same way (`assertValidGrokHome`, TF 10.2): `configDir: null` means `GROK_HOME` is
+   **unset** (`~/.grok`); never `""`, `~`, a trailing slash, `$HOME/.grok` in any spelling, `$HOME` itself or `$HOME/.claude` or a folder
+   inside it (grok would write its home into the default Claude profile), a path that is not its own real path (grok refuses a
+   symlinked home), or one whose `<GROK_HOME>/leader.sock` is 104 bytes or more. Since `null` names another home per provider,
+   every lookup by `configDir` names the provider too (§2e), and nothing that reads a Claude profile takes a Grok account's `null` for
+   `~/.claude`.
+3. **Build every child env explicitly** with `buildChildEnv()` (TF 1.5). Drop inherited `CLAUDE*`, `ANTHROPIC_*`, `GROK_*`, `XAI_*`,
+   `GROVE_*`, `CODEX_HOME`, `AI_AGENT`, `NODE_OPTIONS` and `DEBUG`, for every child — Claude ones, git, the helper and shells included
+   (TF 10.2: `XAI_API_KEY` is Grok's credential fallback, `GROK_AUTH*`/`GROK_HOME`/`GROK_CONFIG*`/`GROK_LEADER_SOCKET` re-point its sign-in,
+   home and leader). Keep `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`/`LC_*`, `SSH_AUTH_SOCK` and `PATH` (with `/usr/bin` ahead of any other
    `security`). Set `CLAUDE_CONFIG_DIR` only for non-default accounts.
+   - **A Grok child** (`buildChildEnv(base, { configDir, provider: 'grok' })`, TF 10.1, 10.2) also drops `OTEL_*`, `DISABLE_TELEMETRY`
+     and `DISABLE_ERROR_REPORTING`; sets `GROK_HOME` only for a non-default home, `GROK_DISABLE_AUTOUPDATER=1`, and all ten
+     `GROK_{CLAUDE,CURSOR}_{AGENTS,HOOKS,MCPS,RULES,SKILLS}_ENABLED=false` (each defaults to on and would load the default Claude
+     account's hooks, MCP servers, rules, skills and agents, or Cursor's, into the session; env beats `config.toml`, so nothing is
+     written into the home); and never sets `CLAUDE_CONFIG_DIR` or a `CLI_ONLY_KEYS` key. `extra` may set neither `CLAUDE_CONFIG_DIR`
+     nor `GROK_HOME`.
 4. **Never modify imported profiles** (the default `~/.claude`, `~/.claude-work`, etc.). The only writes allowed are the ones the CLI makes itself during
    sessions and login. The app never deletes or logs out a dir it did not create.
 5. **Talk to the CLI over the stream-json control protocol directly** (TF 5.6). Do not use the Agent SDK's `query()` or its session
@@ -41,12 +58,17 @@ conversation hits a usage limit, the user picks another account and the conversa
    decision it runs in the default `~/.grok` (`GROK_HOME` unset, as for a Grok account with `configDir: null`), on the cheapest listed
    model at its lowest effort through a `GROK_CONFIG` overlay (never `session/set_config_option`, which persists in the home), in
    scratch cwds; it deletes only the sessions it created (`grok sessions delete <id>`) and the scratch cwds' session folders that hold
-   nothing else.
+   nothing else. The unit and integration setup (`tests/setup/scrubEnv.ts`) and the E2E launch env (`scrubbedEnv`) drop inherited
+   `GROK_*`, `XAI_*`, `GROVE_*`, `FAKE_GROK_*` and `CODEX_HOME` as they drop `CLAUDE*`, and `MUXCODE_EXPERIMENTAL_GROK` and
+   `MUXCODE_GROK_BIN` (the E2E one every `MUXCODE_*`), so a developer's own Grok home, key or binary never reaches a test. Grok tests
+   run the fake Grok CLI (`MUXCODE_GROK_BIN=tests/fixtures/fake-grok.mjs`, §7b), which exits 3 before it touches a `.grok*` folder of
+   the real home and 97 when a test's `HOME` or `GROK_HOME` is outside the temp dir.
 
 9. **Public repo, no personal data.** Code, mocks, fixtures, tests, docs, screenshots and design files must never contain real names, emails,
    organisation names, account or org UUIDs, machine paths (`/Users/<real name>`), keychain hashes of real paths, or real project names.
    Use placeholders: `alex@example.com`, `Acme Ltd`, `/Users/alex`, workspaces `Harbor`/`Tempo`/`Lumen Studio`/`Nimbus API`, accounts `claude`/`claude-work`/`claude-client`/`claude-ops`.
-   `npm run check:privacy` (`scripts/check-privacy.mjs`) must pass. It checks a local gitignored `.personal-denylist` plus generic patterns.
+   `npm run check:privacy` (`scripts/check-privacy.mjs`) must pass. It checks a local gitignored `.personal-denylist` plus generic patterns
+   (credential shapes among them: Anthropic and xAI keys, GitHub, AWS and Slack tokens, …, a self-labelled fake excepted).
    At runtime the app shows the user's own data (their accounts, git name) and never sends it anywhere.
 10. **MuxCode.app itself never holds Screen Recording or Accessibility; only MuxCode Computer Helper does, launched through
    LaunchServices** (§5.21, TF 5.17). MuxCode is the responsible process of every CLI, shell and Bash command its sessions start, so a grant
@@ -79,6 +101,8 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     protocol.ts               wire frame types (subset) + GetUsageResponse (§4b)
     accounts.ts               accountMonogram, accountAvailability, crossesOrgBoundary, ALIAS_RE, ACCOUNT_COLORS (pure) (§2b)
     diff.ts                   unified-patch parsing for a diff view (pure; the renderer's lib/diff.ts adds `diffStrings`)
+    acp/types.ts              ACP's JSON-RPC 2.0 wire types and predicates (isRequest / isNotification / isResponse; id 0 is an id) (pure) (§5.4b)
+    grok/wire.ts              the Grok CLI's `_x.ai` shapes: check_subscription, auth/info, billing, sessions/changed, xaiUpdateOf (pure) (§5.3b)
     transcript/reducer.ts     stream frames / JSONL records -> ChatItem[] (pure)
     transcript/items.ts       upsertItems / removeItems / applyItemsEvent: one conversation's item list (pure) (§4 session.items)
     transcript/tasks.ts       tasksFromItems: latest TodoWrite / Task* state (pure) (§3)
@@ -150,6 +174,11 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     claude/ClaudeProcess.ts   spawn + NDJSON framing + control request correlation
     claude/cliRegistry.ts     the crash registry: the chat CLIs MuxCode started (<userData>/cli-processes.json), stopped at the next start (§5.4)
     claude/probe.ts           initialize + get_usage probe (no model call)
+    acp/AcpProcess.ts         ACP transport: spawn + JSON-RPC 2.0 over NDJSON + request correlation + lifecycle, the local refusals (§5.4b)
+    grok/binary.ts            resolve the grok binary (MUXCODE_GROK_BIN / custom / the PATH's grok-native, never a home's bin/) + version (§5.3b)
+    grok/paths.ts             Grok homes and session folders, stat only (§5.3b)
+    grok/ids.ts               newGrokSessionId: the UUIDv7 MuxCode sends as session/new _meta.sessionId (§5.3b)
+    grok/homeMutex.ts         one grok start at a time per Grok home (§5.3b)
     accounts/rcParser.ts      shell rc CLAUDE_CONFIG_DIR discovery (TF 2)
     accounts/globalConfig.ts  read .claude.json / .config.json (oauthAccount, cachedUsageUtilization, mcpServers)
     accounts/authStatus.ts    `claude auth status` runner
@@ -234,10 +263,14 @@ build/fuses.cjs               the Electron fuses MuxCode ships with, flipped by 
 tests/                        (apps/desktop/tests)
   fixtures/fake-claude.mjs    protocol-speaking fake CLI (§7)
   fixtures/fake-claude.smoke.mjs  plain-node self-test of the fake: `node tests/fixtures/fake-claude.smoke.mjs [filter]`
+  fixtures/fake-grok.mjs      the fake Grok CLI: ACP over stdio, and a strict judge of how MuxCode runs grok (exits 3 / 64 / 97, §7b)
+  fixtures/fake-grok.smoke.mjs  its plain-node self-test (`node tests/fixtures/fake-grok.smoke.mjs [filter]`; npm test runs it through
+                              tests/integration/grok/fakeGrokSmoke.test.ts)
   fixtures/fake-computer-helper.mjs  the computer helper's wire with no Swift, no signature and no TCC (§5.21)
   fixtures/fake-helper-payload.mjs   a fake helper payload (a real ditto zip; a test-double signature) for the install step (§5.21)
-  fixtures/home.mjs (+ .d.mts) helpers to build temp HOME trees, profiles, transcripts, BROWSER capture, invocation log
-  setup/scrubEnv.ts           vitest setupFile: deletes inherited CLAUDE*/ANTHROPIC_* env vars
+  fixtures/home.mjs (+ .d.mts) helpers to build temp HOME trees, profiles, transcripts, BROWSER capture, invocation log, Grok homes (§7b)
+  setup/scrubEnv.ts           vitest setupFile: deletes inherited CLAUDE*/ANTHROPIC_*/GROK_*/XAI_*/GROVE_*/FAKE_GROK_*/CODEX_HOME env vars,
+                              MUXCODE_EXPERIMENTAL_GROK/MUXCODE_GROK_BIN (and git's repo-selecting ones)
   unit/contracts.test.ts      type-level transcription of §2–§5 signatures; update it with any contract change
   unit/shared/*.test.ts       pure shared helpers (accounts.ts, …)
   unit/**/*.test.ts           typechecked by tsconfig.node.json
@@ -763,7 +796,7 @@ export interface AppSettings {
   defaultEffort?: EffortLevel | null;     // reasoning effort for new sessions; undefined/null = the model's default. Clamped to the chosen model at create (§5.8)
   claudeInChrome?: boolean;               // default false: new sessions start with Conversation.chrome (Claude in Chrome, TF 5.13)
   defaultBrowserProfileId?: string;       // default undefined: new sessions drive this agent browser profile (Conversation.browserProfileId, §5.19)
-  defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault); undefined = first ready account
+  defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault, never a Grok account yet); undefined = first ready Claude account
   worktreesRoot: string;           // default "<home>/.muxcode/worktrees"
   reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src
   rightPanelOpen: boolean;         // default true
@@ -1015,9 +1048,20 @@ means Claude, and only `'grok'` is ever stored, so every Claude record and paylo
 that already exists always loads.
 
 **Built so far:** the data model, the two account files and the conversation store's migrations and invariant (this section, §5.6,
-§5.8). Grok sessions, sign-in, probes and usage are not built yet; until they are, every AccountService path that would run `claude`
-against a Grok account or read a Claude profile for it refuses it (§5.6), and `beginLogin({ provider: 'grok' })` says
-`GROK_SIGN_IN_UNAVAILABLE`.
+§5.8); the Grok child env and `assertValidGrokHome` (§0 rules 2-3, §5.2); and the fences. Grok sessions, sign-in, probes and usage are
+not built yet; until they are, a Grok account or a Grok segment that exists (hand-made, or written by a later build) never reaches a
+Claude path:
+- every AccountService path that would run `claude` against a Grok account or read a Claude profile for it refuses it (§5.6), and
+  `beginLogin({ provider: 'grok' })` says `GROK_SIGN_IN_UNAVAILABLE`; `setDefault` refuses one too;
+- every session path refuses one with `GROK_SESSIONS_UNAVAILABLE` — `create`, `send` and the spawn behind it, `/clear`, a handoff to or
+  from one in any mode (and the IPC glue checks that before it touches a terminal), the handoff regenerate, a routine — and the terminal
+  paths with `GROK_NO_TERMINAL` (the Claude TUI, the copyable resume command, a terminal release, a TUI fork onto one) (§5.8 Grok fences,
+  §5.9, §5.10, §5.17);
+- what reads Claude profiles goes by Claude accounts only: TranscriptIndex, StaleSessions, the removal plan (a Grok session dir is kept),
+  the import match, the project commands probe, the switch preview's config diff; UsageMonitor never probes, cache-reads or boosts a
+  Grok account (§5.5, §5.7, §5.8, §5.8c);
+- ranking and every picker leave a Grok account out with the same reason: `rankAccounts`, the switcher, the handoff screen, the new
+  session popover, the default-account selects, and the phone's switch and new-session sheets (§5.7, §6).
 ```ts
 export type AgentProvider = 'claude' | 'grok';
 export interface ProviderTagged { provider?: 'grok' }   // Account, ScanCandidate, UsageSnapshot, Segment, LiveSessionState
@@ -1050,6 +1094,9 @@ export const GROK_REFUSED_SLASH: ReadonlySet<string>;   // always-approve, yolo,
 export const GROK_REFUSED_SLASH_RE: RegExp;             // /approve|yolo|auth|login|logout|permission/i on the command name
 export function refusedGrokSlash(text: string): string | undefined;   // the refused command `text` opens with (lowercase, no "/"), else undefined
 export const GROK_SIGN_IN_UNAVAILABLE: string;          // what accounts.beginLogin({ provider: 'grok' }) says until Grok sign-in exists
+export const GROK_SESSIONS_UNAVAILABLE: string;         // 'Grok sessions arrive in a later build': main's refusal and the pickers' reason
+export function grokSessionsUnavailable(...tagged: (ProviderTagged | null | undefined)[]): string | undefined;   // it, when any is Grok
+export const GROK_NO_TERMINAL: string;                  // why a Grok session has no Claude TUI, resume command or terminal handoff (D18)
 
 // src/shared/grok/paths.ts
 export const GROK_TRANSCRIPT_RE: RegExp;   // /\/sessions\/[^/]+\/<uuid>\/updates\.jsonl$/i
@@ -1799,12 +1846,15 @@ pages on its own, and a phone never shows the pictures.
 ```ts
 export async function captureLoginShellEnv(opts?: { shell?: string; timeoutMs?: number }): Promise<Record<string, string>>;
 // runs `$SHELL -lic` printing a delimiter + `env -0`; parses NUL-separated; caches; falls back to process.env on failure/timeout
-export function buildChildEnv(base: Record<string, string | undefined>, account: { configDir: string | null },
+export function buildChildEnv(base: Record<string, string | undefined>, account: { configDir: string | null; provider?: AgentProvider },
   opts?: { forLogin?: boolean; browserHelper?: string; extra?: Record<string, string>; home?: string; user?: string }): Record<string, string>;
 export function sanitizePath(path: string | undefined): string;   // ensure /usr/bin before others; add ~/.local/bin, /opt/homebrew/bin
+export function assertValidConfigDir(configDir: string, home: string): void;   // a Claude account's CLAUDE_CONFIG_DIR (TF 1.3)
+export function assertValidGrokHome(dir: string, home: string): void;          // a Grok account's GROK_HOME (TF 10.2)
 ```
-Implemented behaviour (additive exports: `assertValidConfigDir(configDir, home)`, `sanitizePathFor(path, home)`, `DROPPED_KEY_RE`,
-`DROPPED_KEYS`, `LOGIN_DROPPED_KEYS`, `CLIENT_APP`, `STARTUP_FAILURE_RESULTS_ENV`, `CLI_ONLY_KEYS`; `runShellEnvCapture({ shell?, timeoutMs?, env? })`, `parseMarkedEnv`,
+Implemented behaviour (additive exports: `sanitizePathFor(path, home)`, `DROPPED_KEY_RE`, `DROPPED_KEYS`, `LOGIN_DROPPED_KEYS`,
+`CLIENT_APP`, `STARTUP_FAILURE_RESULTS_ENV`, `CLI_ONLY_KEYS`, `GROK_ONLY_DROPPED_RE`, `GROK_ONLY_DROPPED`, `GROK_COMPAT_OFF`,
+`GROK_AUTOUPDATER_ENV`, `GROK_SOCKET_PATH_MAX_BYTES`; `runShellEnvCapture({ shell?, timeoutMs?, env? })`, `parseMarkedEnv`,
 `resetLoginShellEnvCache`):
 - **shellEnv:** `$SHELL` (else the user-database shell, else `/bin/zsh`) `-lic` in its own process group; the start/end markers are random
   and assembled by `printf` at run time; only the bytes between them are parsed; it finishes as soon as the end marker arrives (a background
@@ -1821,7 +1871,31 @@ Implemented behaviour (additive exports: `assertValidConfigDir(configDir, home)`
   terminal kinds drop them.
   `configDir` validation throws for `""`, a NUL byte, any path segment starting with `~` (so `com~apple~CloudDocs` stays valid), a relative
   path, a trailing `/`, and `<HOME>/.claude` (compared as given, and NFC + `//`, `/./`, `/../` normalised, so `<HOME>//.claude` is rejected
-  too). `extra` is applied last but may not contain `CLAUDE_CONFIG_DIR` (throws).
+  too). `extra` is applied last but may contain neither `CLAUDE_CONFIG_DIR` nor `GROK_HOME` (throws).
+- **Dropped for every child** (`DROPPED_KEY_RE` `^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_)`, `DROPPED_KEYS` `AI_AGENT`, `NODE_OPTIONS`,
+  `DEBUG`, `CODEX_HOME`): a Claude child, git, the helper and a shell lose the Grok, xAI and Grove keys too (TF 10.2: `XAI_API_KEY` is
+  Grok's credential fallback; `CODEX_HOME` is read by grok's foreign-session scanners). A Claude child built from a shell without them is
+  byte for byte what it was before Grok.
+- **A Grok child** (`account.provider === 'grok'`; any other value, or none, builds a Claude child): the common drops, then
+  `GROK_ONLY_DROPPED_RE` (`^OTEL_`, whose OTLP headers can carry a token) and `GROK_ONLY_DROPPED` (`DISABLE_TELEMETRY`,
+  `DISABLE_ERROR_REPORTING`) — a Claude child and a shell keep those, the owner's own settings; `HOME`, `USER` and `PATH` as above;
+  `GROK_HOME` = the exact `configDir` only when it is not null (validated by `assertValidGrokHome` against the child's HOME), never
+  `CLAUDE_CONFIG_DIR`; `GROK_DISABLE_AUTOUPDATER=1` (TF 10.1: MuxCode pins the binary it runs); every `GROK_COMPAT_OFF` cell
+  (`GROK_{CLAUDE,CURSOR}_{AGENTS,HOOKS,MCPS,RULES,SKILLS}_ENABLED`) `false`, whatever the shell said (env beats `config.toml`, TF 10.2:
+  each defaults to on and reads the default Claude account's, or Cursor's, agents, hooks, MCP servers, rules and skills); none of
+  `CLI_ONLY_KEYS`; then `BROWSER` and `extra` as for Claude.
+- **`assertValidGrokHome(dir, home)`** throws for `""`, a NUL byte, a `~` path segment, a relative path, a trailing `/`; `<home>/.grok` in
+  any spelling (NFC, `//`, `/./`, `/../` normalised and compared case-insensitively, as an APFS volume is by default: that is the
+  default home, `configDir: null`, and a second account on it would race the first's sign-in file, TF 10.3); HOME itself, and
+  `<home>/.claude` or any folder inside it, in the same spellings and also by `<home>/.claude`'s real path (TF 10.2: config.toml, auth.json,
+  sessions/, skills/ and rules/ all move with GROK_HOME, so grok would write its home tree into the default Claude profile, §0 rule 4, and
+  load that profile's skills and rules as its own past the compat cells); a `dir` whose `<dir>/leader.sock` is
+  `GROK_SOCKET_PATH_MAX_BYTES` (104) bytes or more (macOS's socket path limit, counted in bytes, TF 10.2); and a `dir` that is not its
+  own real path (grok refuses a symlinked GROK_HOME, TF 10.2; another spelling of a dir would be a second account on it) — realpath of
+  the dir, or for one not made yet of its nearest existing parent, joined with the rest as given. It and the `.claude` real path are the
+  only checks that touch the disk; a test home under `os.tmpdir()` must be its real path and short (a temp dir's real path is about 70
+  bytes already). A Grok home equal to another Claude account's `configDir` is AccountService's to refuse when Grok accounts can be added
+  (grok design P4).
 - **sanitizePath:** `/usr/bin` first, then the input order; empty and relative entries are dropped (they resolve against the child's cwd),
   `~`/`~/…` entries are expanded, trailing slashes trimmed, duplicates removed; `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` are
   appended when missing; an unset/empty PATH, or one with no usable entry (`:`, `.`), starts from launchd's `/usr/bin:/bin:/usr/sbin:/sbin`. `sanitizePath` expands `~` with
@@ -1907,6 +1981,123 @@ Implemented behaviour:
   'bypassPermissions' && allowBypass`**. `allowBypass` is `settings.allowBypassPermissions`, threaded through every spawn (send / resume /
   continueOn / terminal `claude`). Any other mode, or `allowBypass` false, omits the flag. A session that never got the flag cannot enter
   bypass mid-session (§5.8).
+
+### 5.3b Grok: `grok/binary.ts`, `grok/paths.ts`, `grok/ids.ts`, `grok/homeMutex.ts`, `shared/grok/wire.ts`
+The Grok Build CLI 1.0.62 (TF §10; §2e). These modules and AcpProcess (§5.4b) are built; nothing starts a Grok session or probe yet.
+The only one the app runs is the binary resolution, behind `MUXCODE_EXPERIMENTAL_GROK=1` (§5.10 `Services.grokBinary`, sent as
+`AppInfo.grokBinary` by `app.getInfo`).
+```ts
+// grok/binary.ts
+export const GROK_TESTED_VERSION = '1.0.62';                       // the version TF §10 was verified on
+export const GROK_NATIVE_NAME = 'grok-native';                    // the npm package's Mach-O binary (TF 10.1)
+export const GROK_AGENT_ARGS: readonly string[];                  // exactly ['agent', '--no-leader', 'stdio'], frozen: no TUI, -p, -r or leader
+export const GROK_EXPERIMENT_ENV = 'MUXCODE_EXPERIMENTAL_GROK';
+export function grokExperimentOn(env?: Env): boolean;             // env.MUXCODE_EXPERIMENTAL_GROK === '1' (default process.env)
+export function parseGrokVersion(stdout: string): string | null;  // /^grok (\d+\.\d+\.\d+)/ after leading whitespace: `grok 1.0.62 (…)` -> 1.0.62
+export function isGrokHomeBin(p: string, grokHomes?: readonly string[]): boolean;   // <a `.grok*` dir or one of grokHomes>/bin/<x>, lexical
+export interface GrokBinaryDeps {
+  env: Env; pathEnv: string | undefined; home: string; grokHomes?: readonly string[];
+  isExecutable: (p: string) => boolean; realpath: (p: string) => string | null; version: (bin: string) => Promise<string | null>; cwd?: string;
+}
+export function findSystemGrok(d: Pick<GrokBinaryDeps, 'pathEnv' | 'home' | 'grokHomes' | 'isExecutable' | 'realpath'>): { path?: string; skipped: string[] };
+export function resolveGrokBinaryWith(settings: AppSettings, d: GrokBinaryDeps): Promise<BinaryInfo>;   // never throws
+export interface ResolveGrokBinaryOptions { baseEnv: Env; home: string; scratchHome: string }
+export function resolveGrokBinary(settings: AppSettings, o: ResolveGrokBinaryOptions): Promise<BinaryInfo>;
+export function grokVersionEnv(base: Env, home: string, scratchHome: string): Record<string, string>;
+export function runGrokVersion(bin: string, baseEnv: Env, home: string, scratchHome: string): Promise<string | null>;   // 10 s
+
+// grok/paths.ts — stat only: nothing here opens a file inside a Grok home (auth.json is the credential, TF 10.3)
+export { GROK_TRANSCRIPT_RE, isGrokTranscriptPath } from '@shared/grok/paths';
+export const GROK_DEFAULT_HOME_NAME = '.grok'; export const GROK_MAX_CWD_DIR_BYTES = 255; export const GROK_SESSIONS_DIR = 'sessions';
+export const GROK_UPDATES_FILE = 'updates.jsonl'; export const GROK_SUMMARY_FILE = 'summary.json'; export const GROK_AUTH_FILE = 'auth.json';
+export function grokHomeDir(configDir: string | null, home: string): string;         // the exact string, or <home>/.grok for null
+export function grokSessionsDir(grokHome: string): string;
+export function grokCwdDirName(cwd: string): string | undefined;                      // encodeURIComponent(cwd) when ≤ 255 bytes
+export function grokSessionDir(grokHome: string, cwd: string, sessionId: string): string | undefined;
+export function grokUpdatesPath(grokHome: string, cwd: string, sessionId: string): string | undefined;   // lexical
+export function locateGrokSessionDir(grokHome: string, sessionId: string, cwd?: string): Promise<string | undefined>;
+export function locateGrokUpdatesPath(grokHome: string, sessionId: string, cwd?: string): Promise<string | undefined>;
+export function grokSessionDirExists(grokHome: string, sessionId: string): Promise<boolean>;   // sessions/<any>/<sid>/summary.json is a file
+export function grokAuthFileExists(grokHome: string): Promise<boolean>;               // <home>/auth.json is a file (stat)
+
+// grok/ids.ts
+export const GROK_SESSION_ID_RE: RegExp;                          // any UUID (`_meta.sessionId` must be one, TF 10.4)
+export const UUID_V7_RE: RegExp;
+export function isGrokSessionId(v: unknown): v is string;
+export function newGrokSessionId(now?: number, random?: (n: number) => Uint8Array): string;   // RFC 9562 UUIDv7, lower case
+export function uuidV7Time(id: string): number | undefined;
+
+// grok/homeMutex.ts
+export const GROK_DEFAULT_HOME_KEY = '<grok-default>';
+export function grokHomeKey(configDir: string | null): string;   // configDir ?? GROK_DEFAULT_HOME_KEY
+export class HomeMutex {
+  withHome<T>(configDir: string | null, fn: () => T | Promise<T>): Promise<T>;
+  held(configDir: string | null): boolean;                       // a caller for this home runs or waits
+}
+export const homeMutex: HomeMutex;                                // main's one
+export function withHome<T>(configDir: string | null, fn: () => T | Promise<T>): Promise<T>;
+
+// shared/grok/wire.ts (pure)
+export interface GrokSubscription { authenticated: boolean; email?; authMode?; teamId?; teamName?; teamRole?; isTeamPrincipal?: boolean;
+  subscriptionTier?; gate?: unknown; isZdr?: boolean; backendBilled?: boolean }
+export function decodeCheckSubscription(raw: unknown): GrokSubscription | undefined;   // _x.ai/auth/check_subscription {}
+export interface GrokAuthInfo { methodId?; email?; firstName?; lastName?; teamId?; teamName?; teamRole?; organizationId?; organizationName?;
+  organizationRole?; principalType?; principalId?; userBlockedReason?; teamBlockedReasons: string[] }
+export function decodeAuthInfo(raw: unknown): GrokAuthInfo | undefined;                 // _x.ai/auth/info {}
+export const GROK_WEEKLY_PERIOD = 'USAGE_PERIOD_TYPE_WEEKLY'; export const GROK_BILLING_SIGNED_OUT_CODE = -32000;
+export interface GrokBillingInfo { creditUsagePercent: number | null; periodType?: string; periodStart: number | null; periodEnd: number | null;
+  prepaidBalance?: number; isUnifiedBillingUser?: boolean; subscriptionTier?: string }   // epoch ms
+export function decodeBilling(raw: unknown): GrokBillingInfo | undefined;               // _x.ai/billing {}
+export function billingErrorKind(code: number | undefined): 'signed_out' | 'unavailable';
+export interface GrokSessionEntry { sessionId: string; title?; cwd?; modelId?; reasoningEffort?; yolo?: boolean; activity?; lastChangeUnixMs?: number;
+  isWorktree?: boolean; resident?: boolean; origin? }
+export interface GrokSessionsChanged { upserted: GrokSessionEntry[]; removed: string[] }
+export function decodeSessionsChanged(raw: unknown): GrokSessionsChanged;             // _x.ai/sessions/changed
+export const GROK_SESSION_UPDATE_METHODS: ReadonlySet<string>;   // session/update, _x.ai/session_notification, _x.ai/session/update
+export type XaiUpdate = { sessionUpdate: string } & Record<string, unknown>;
+export function xaiUpdateOf(params: unknown): XaiUpdate | undefined;
+export function xaiUpdateMeta(params: unknown): Record<string, unknown>;
+export function isReplayUpdate(params: unknown): boolean;
+```
+Implemented behaviour:
+- **Binary** (TF 10.1). Order: `MUXCODE_GROK_BIN` (source `env`, relative to `process.cwd()`), then `settings.grokBinary === 'custom'` with an
+  absolute `customGrokBinaryPath` (source `custom`), then the first `grok` on the login-shell `PATH` (§5.2; empty and relative entries
+  skipped) that is executable and whose realpath is named `grok-native` (source `system`; the realpath is what runs). No grok ships inside
+  MuxCode, so there is no `bundled`. A Grok home's `bin/` — `<a .grok* dir>/bin/<x>` or an exported `GROK_HOME`'s (the login shell's or
+  the app's) — is refused lexically and by realpath, whichever source names it: it holds the managed copy, the one install the stdio agent
+  updates itself from. A refused `MUXCODE_GROK_BIN` gives `path: ''` with no fallback, so a test never reaches a real grok, and with it set
+  the `PATH` is not even searched. A refused or missing custom path falls back to the `PATH` with a `warning`; nothing found is `path: ''`,
+  `version: null` and a warning naming `npm i -g @xai-official/grok`. `systemPath`/`systemVersion` report the `PATH` grok as for Claude.
+  The version comes only from `<bin> --version`, the one invocation that writes nothing into its home (TF 10.12), run with
+  `grokVersionEnv`: `buildChildEnv(base, { configDir: null, provider: 'grok' }, { home })` (§5.2), then `GROK_HOME` pointed at
+  `<userData>/grok-version-home`, a folder no account owns (it need not exist). A version other than `GROK_TESTED_VERSION` warns and runs
+  (owner decision): "MuxCode was tested with Grok 1.0.62; this grok is <v>. Sessions still run, but what it sends may differ." A
+  `--version` that fails warns too. App code never runs grok with any argv but `GROK_AGENT_ARGS`, `--version`, and (later phases) the
+  visible `login --device-auth` and `logout`.
+- **Paths** (TF 10.4). A session folder is `<GROK_HOME|~/.grok>/sessions/<encodeURIComponent(cwd)>/<sessionId>/`, the cwd encoded exactly as
+  given to `session/new` (no realpath: `/tmp/x` and `/private/tmp/x` are two folders). Past 255 encoded bytes Grok uses "a slug plus a
+  hash" with the cwd in a `.cwd` file, a form only documented, whose hash is unknown: `grokCwdDirName`/`grokUpdatesPath` return undefined
+  there rather than guess, and `locateGrokSessionDir` finds the folder by its id (unique per home): the encoded folder first when `cwd` is
+  given, else every `sessions/<folder>/<sessionId>/` in name order. That also covers a character JavaScript's `encodeURIComponent` leaves
+  alone and Grok might not (`!'()*`, unchecked). readdir and lstat only; a symlinked session folder is never followed; an id that is not a
+  UUID is never joined into a path. `grokSessionDirExists` is the resume precondition: an id the home lacks is looked up on xAI's server and
+  can start a sign-in by itself (TF 10.3). `isGrokTranscriptPath` is §2e's.
+- **Ids** (TF 10.4, TF 10.12). MuxCode picks a UUIDv7 and sends it as `session/new` `_meta.sessionId`, so the app lock holds the id before
+  the process starts; 1.0.62 accepted a client v7 and v4 alike. `newGrokSessionId` puts `now` (ms) in the first 48 bits, then version 7,
+  12 random bits, the RFC 9562 variant and 62 random bits.
+- **Home mutex.** Every grok start rewrites the home's `auth.json` (TF 10.3), and whether two processes refreshing one home race is
+  unknown (TF 10.11 q9): the probe, `grok login`/`logout` and a session engine's start run one at a time per home, keyed on `configDir`
+  byte for byte (null as `<grok-default>`); other homes run at once. A caller that throws never blocks the next, and `held` is already
+  false when the last caller resumes. A session holds the home only while its engine starts; skipping a probe while an engine runs is
+  the prober's business.
+- **Wire decoders** (pure, lenient): a missing or mistyped field reads as absent, unknown fields are ignored, and only a value that is
+  not an object at all decodes to undefined (`decodeSessionsChanged` gives empty lists). `decodeCheckSubscription`: `authenticated` is a
+  literal `true` only; signed out is `{ authenticated: false }`; a non-null `meta.gate` is kept as given. `decodeAuthInfo`: signed out
+  (every key null) is `{ teamBlockedReasons: [] }`. `decodeBilling`: ISO `+00:00` times to epoch ms (null when unreadable), a numeric
+  string percentage read as a number, nothing clamped. `billingErrorKind`: -32000 is a signed-out home, any other error the meter being
+  unavailable for a while (TF 10.12: keep the last good window). `decodeSessionsChanged`: a `yolo` that is not a boolean is absent, so
+  the yolo watch never reads a string as a mode. `xaiUpdateOf`: `params.update` when it holds a string `sessionUpdate` (every frame
+  TF 10.12 captured), else a flat `params` (never seen); `isReplayUpdate` is `_meta.isReplay === true`.
 
 ### 5.4 `claude/ClaudeProcess.ts`
 ```ts
@@ -2012,6 +2203,96 @@ Implemented behaviour (additive: `trySend(frame): boolean`, `stderrTail(): strin
     refusal (§5.9) does not consult the registry. The CLIs another MuxCode (another userData) started are not in this registry.
 - Exceptions thrown by `onFrame`/`onStderr`/`onExit` are caught and logged with `console.error`; the stream keeps going.
 
+### 5.4b `acp/AcpProcess.ts`, `shared/acp/types.ts`
+ACP is JSON-RPC 2.0 over NDJSON on the agent's stdio (TF 10.5). AcpProcess is the transport and the lifecycle; it knows no agent but for
+the local refusals below, so a later ACP agent reuses it. Grok's `_x.ai` extensions, sign-in, billing and turns live in `grok/*`.
+```ts
+export const ACP_DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const ACP_EXIT_GRACE_MS = 4_000;                           // stop()'s default grace between EOF and SIGTERM
+export interface AcpProcessOptions {
+  binary: string; args: string[]; cwd: string; env: Record<string, string>;   // env built by buildChildEnv; argv GROK_AGENT_ARGS for Grok
+  name?: string;                                                  // names the process in messages ("the grok process exited"); default 'agent'
+  onNotification?: (method: string, params: unknown) => void;
+  onRequest?: (method: string, id: JsonRpcId, params: unknown) => 'handled' | 'unhandled';   // 'unhandled' (or none) = -32601 at once
+  onStderr?: (text: string) => void;
+  onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+  registry?: CliRegistrar;                                        // §5.4's crash registry, for a chat agent
+}
+export type AcpRequestFailure = 'error' | 'timeout' | 'exit' | 'not_sent';
+export class AcpRequestError extends Error {
+  readonly method: string; readonly kind: AcpRequestFailure; readonly code?: number; readonly data?: unknown; readonly requestId?: number }
+export const ACP_REFUSED_METHODS: ReadonlySet<string>;            // authenticate, _x.ai/auth/get_url, _x.ai/auth/submit_code (+ the unprefixed spellings)
+export const ACP_REFUSED_META_KEYS: readonly string[];            // systemPromptOverride, rules, agentProfile, pluginDirs
+export const ACP_SESSION_OPEN_METHODS: ReadonlySet<string>;        // session/new, session/load, session/resume
+export function acpRefusal(method: string, params: unknown): string | undefined;   // pure: why it is never sent, else undefined
+export class AcpProcess {
+  static spawn(o: AcpProcessOptions): AcpProcess;                 // never throws
+  constructor(child: ChildProcess, o: …);                         // tests
+  readonly pid?: number; spawnError?: Error; get exited(): boolean;
+  stderrTail(): string;                                           // last 64 KB: stderr, stdout that was not JSON-RPC, dropped answers
+  request<T = unknown>(method: string, params?: object /* {} */, timeoutMs?: number): Promise<T>;
+  notify(method: string, params?: object): boolean;
+  respond(id: JsonRpcId, result: unknown): boolean;               // answers an outstanding agent request, once
+  respondError(id: JsonRpcId, code: number, message: string, data?: unknown): boolean;
+  pendingIncoming(): { id: JsonRpcId; method: string }[];         // agent requests not answered yet
+  closeInput(): void;
+  kill(signal?: NodeJS.Signals): void;
+  waitForExit(timeoutMs?: number): Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  stop(o?: { graceMs?: number }): Promise<{ code: number | null; signal: NodeJS.Signals | null }>;   // EOF → grace → SIGTERM → SIGKILL
+}
+
+// shared/acp/types.ts (pure)
+export type JsonRpcId = number | string;
+export interface JsonRpcRequest { jsonrpc?: string; id: JsonRpcId; method: string; params?: unknown }
+export interface JsonRpcNotification { jsonrpc?: string; method: string; params?: unknown }
+export interface JsonRpcErrorObject { code: number; message: string; data?: unknown }
+export type JsonRpcResponse = { jsonrpc?: string; id: JsonRpcId; result: unknown } | { jsonrpc?: string; id: JsonRpcId | null; error: JsonRpcErrorObject };
+export const JSONRPC_PARSE_ERROR = -32700, JSONRPC_INVALID_REQUEST = -32600, JSONRPC_METHOD_NOT_FOUND = -32601, JSONRPC_INVALID_PARAMS = -32602,
+  JSONRPC_INTERNAL_ERROR = -32603, ACP_AUTH_REQUIRED = -32000;
+export function isJsonRpcId(v: unknown): v is JsonRpcId;         // a finite number (0 included) or a string ('' included)
+export function isRequest(m: unknown): m is JsonRpcRequest;       // a string method and a JsonRpcId id
+export function isNotification(m: unknown): m is JsonRpcNotification;   // a string method and no id (or id null)
+export function isResponse(m: unknown): m is JsonRpcResponse;     // no method, an id (null for a parse error), and result or error
+export function responseError(m: JsonRpcResponse): JsonRpcErrorObject | undefined;   // undefined for a success; `result` + `error: null` is one
+export interface AcpPermissionOption { optionId: string; name: string; kind: string }
+export type AcpPermissionOutcome = { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' };
+export interface AcpSessionUpdateParams { sessionId: string; update: { sessionUpdate: string } & Record<string, unknown>; _meta?: Record<string, unknown> }
+export function permissionOptionsOf(params: unknown): AcpPermissionOption[];
+export function sessionIdOf(params: unknown): string | undefined;
+```
+Implemented behaviour:
+- **Framing.** ClaudeProcess's `NdjsonDecoder` (§5.4): split multi-byte UTF-8, CRLF, blank lines and lines of many MB are safe. A line
+  that is not JSON goes to the ring as `[stdout, not JSON] …`, JSON that is not a JSON-RPC message (an array — ACP has no batches —, a
+  scalar, an object with neither a method nor an answer, a method with an id that is neither a number nor a string) as
+  `[stdout, not JSON-RPC] …` (both cut at 8 KB). `jsonrpc` other than "2.0" is tolerated; unknown fields are ignored.
+- **Our requests.** Ids are 1, 2, 3, … per process (a refusal takes none); every request goes as `{"jsonrpc":"2.0","id":n,"method","params"}`
+  with params `{}` by default. A response settles a request only when its id is a number still pending: `result` resolves as sent (`null`
+  included, and with an `error: null` beside it, JSON-RPC 1.0's shape), `error` rejects `error` with its code, message and data verbatim. A timeout (default 30 s; a non-finite, ≤ 0 or above
+  2^31-1 ms one is none, which is what `session/prompt` passes) sends nothing — ACP has no cancel for an ordinary request — and its late
+  answer is dropped and noted (`[acp] dropped a late answer to request <n>`), as is an answer to an id never sent (a string `"1"` included).
+  Answers settle in any order.
+- **The agent's requests.** The agent numbers its own from 0 (TF 10.5): no id is ever tested for truthiness, and `0` and `'0'` are
+  different ids. `onRequest` gets each; 'unhandled', no handler, or a handler that throws answers at once with -32601
+  `MuxCode does not handle <method>` (fs/*, terminal/*, x.ai/ask_user_question, anything new) or -32603 `MuxCode failed to handle
+  <method>`. `respond`/`respondError` answer an outstanding id once: a second answer, an id never asked, or one after exit writes nothing
+  and returns false. TF 10.5's permission request, `"id":0`, answered `respond(0, {outcome:{outcome:'selected', optionId:'reject-once'}})`,
+  goes out as exactly `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"reject-once"}}}`.
+- **Local refusals** (`not_sent`, nothing written, `console.error`; `notify` returns false): `authenticate`, `_x.ai/auth/get_url`,
+  `_x.ai/auth/submit_code` and their unprefixed spellings — every Grok sign-in is the visible `grok login --device-auth` (TF 10.3);
+  `session/new|load|resume` whose `_meta.yoloMode` and `_meta.autoMode` are not both booleans — the ACP form of "always pass
+  `--permission-mode`" (TF 10.7); and any message whose `_meta` holds `systemPromptOverride`, `rules`, `agentProfile` or `pluginDirs`
+  (the key alone, whatever its value) — the ACP form of "never send `systemPrompt`" (TF 10.5). Params that cannot be serialised reject
+  `not_sent` too and leave nothing pending.
+- **Lifecycle**, ClaudeProcess's copied, not shared (CP is unchanged; it only exports `CLOSE_GRACE_MS`, `MAX_FORWARDED_LINE_CHARS` and
+  `describeSpawnError` besides what it exported): spawned `detached` as its group's leader; recorded in the crash registry while it runs;
+  counted as exited on `close`, or 2 s after `exit` while a grandchild holds the pipes; then the output left is delivered, every pending
+  request rejects `exit` ("ACP request <m> failed: the grok process exited (code n)"), outstanding agent requests are forgotten, `onExit`
+  runs once and `waitForExit` resolves. A binary or cwd that cannot start gives `spawnError`, no pid and exit `{ code: null, signal: null }`
+  on the next tick. After exit or `closeInput` nothing is written (`request` rejects `exit`/`not_sent`). `stop()` is EOF, then `graceMs`
+  (default 4 s), then SIGTERM to the pid, then SIGKILL to the group 2 s later: Grok exits by itself 2.2–2.9 s after an idle EOF and about
+  3.2 s after one with a permission pending (0 after EOF, 143 after SIGTERM, TF 10.12); the session/cancel and session/close before it are
+  the driver's. Exceptions thrown by the callbacks are caught and logged; the stream goes on.
+
 ### 5.5 `claude/probe.ts`
 ```ts
 export interface ProbeResult {
@@ -2088,7 +2369,7 @@ export interface ProjectCommandsOptions {
 }
 export class ProjectCommands {
   constructor(o: ProjectCommandsOptions);
-  list(account: Pick<Account, 'configDir'>, cwd: string): Promise<SlashCommandInfo[] | undefined>;
+  list(account: Pick<Account, 'configDir' | 'provider'>, cwd: string): Promise<SlashCommandInfo[] | undefined>;
 }
 ```
 - `commandFolders` mirrors CLI 2.1.273 (TF 5.6): from the cwd's real path up to the nearest folder holding `.git` (inclusive); outside a
@@ -2102,7 +2383,8 @@ export class ProjectCommands {
   of every `dirs` folder's `.claude/commands` and `.claude/skills`, `mainCommands`, and the profile's `commands`, `skills`, `settings.json` and
   `plugins/installed_plugins.json` (profile = `configDir ?? <home>/.claude`). A call with an unchanged signature returns the cached list, joins
   the running probe, or — within `COMMANDS_RETRY_MS` of a failure — returns undefined; otherwise it probes again. Folders without project
-  commands share one profile-only list. A failed probe or any error resolves undefined (never throws); callers get copies.
+  commands share one profile-only list. A failed probe or any error resolves undefined (never throws); callers get copies. A Grok
+  account (§2e) resolves undefined without a probe: the probe runs `claude` in a Claude profile, and a Grok `null` is `~/.grok`.
 
 ### 5.6 Accounts
 ```ts
@@ -2188,7 +2470,7 @@ export class AccountService extends EventEmitter {     // emits 'changed' (Accou
   openLoginUrl(attemptId: string): Promise<void>;                         // accounts.openLoginUrl (openExternal)
   submitLoginCode(attemptId: string, code: string): Promise<void>;        // accounts.submitLoginCode
   cancelLogin(attemptId: string): Promise<void>;                          // accounts.cancelLogin
-  setDefault(accountId: AccountId | null): Promise<AppSettings>;          // accounts.setDefault: settings.defaultAccountId (null clears; unknown id rejects)
+  setDefault(accountId: AccountId | null): Promise<AppSettings>;          // accounts.setDefault: settings.defaultAccountId (null clears; unknown id or a Grok account rejects)
   previewShellAlias(accountId: AccountId, aliasName?: string): Promise<ShellAliasPreview | null>;  // null for the default profile
   installShellAlias(accountId: AccountId): Promise<ShellAliasInfo>;       // stores Account.shellAlias; emits 'changed'; rejects for the default profile
   mcpServers(accountId: AccountId, cwd?: string): Promise<McpServerInfo[]>;   // listMcpServers; caches the cwd-less list in Account.mcpServers (AccountsView requests it per account)
@@ -2278,8 +2560,9 @@ Implemented behaviour (accounts):
     `previewShellAlias` and `installShellAlias` refuse a Grok account ("grok-work is a Grok account, and this build can't check a Grok
     account yet") before anything runs; `mcpServers` gives `[]` for it and caches nothing (`listMcpServers` reads Claude profiles, and a
     Grok `null` would read `~/.claude`'s); `beginLogin({ provider: 'grok' })` refuses with `GROK_SIGN_IN_UNAVAILABLE` before a dir is
-    created, any other `provider` with "Unknown provider", and `importCandidates` refuses a Grok candidate. `forget` works as for any
-    account (the app only).
+    created, any other `provider` with "Unknown provider", and `importCandidates` refuses a Grok candidate. `setDefault` refuses one
+    ("grok is a Grok account. Grok sessions arrive in a later build."): the default is where a new session starts, and no session starts
+    on Grok yet (§5.8 Grok fences). `forget` works as for any account (the app only).
   - `importCandidates` validates the whole selection first (known keys, no key twice, `ALIAS_RE`, `#RRGGBB`, `assertValidConfigDir`, unique
     final aliases) and resolves with **every** account. New accounts: `appOwned: false`, colour `ACCOUNT_COLORS[count % 6]`, `statusDetail`
     = first warning when not ready, `shellAlias` from the alias origin in the `$SHELL` rc file (else the first), `installedByApp` when that
@@ -2350,6 +2633,8 @@ export function limitKindFromText(text: string): WindowKey | 'unknown';
 // shared/usage/rank.ts (pure; TF 4.6)
 export function rankAccounts(i: { accounts: Account[]; states: AccountUsageState[]; currentAccountId: string;
   sessionModel?: string; now: number; allowedAccountIds?: string[] }): RankedCandidate[];
+// A Grok account is never eligible, nor any account when the current one is Grok (no handoff to or from Grok yet, §2e): reason
+// GROK_SESSIONS_UNAVAILABLE, checked right after "current account", sorted after "not allowed for this workspace" and before the current one.
 // helpers (additive): rankAccountsWith(i, o: UsageFormatOptions) (fixed zone/locale for the reason text),
 // modelFamily(model): 'opus'|'sonnet'|'haiku'|'fable'|undefined, windowAppliesToModel(key, sessionModel): boolean,
 // MIN_HEADROOM_PCT = 5, STALE_USAGE_MS = 15 min, TIE_POINTS = 3
@@ -2420,6 +2705,10 @@ UsageMonitor rules (implemented):
   load their cache and probe after 2 s, even when that cache is fresh (only a probe fills `Account.models` and identity; found by the live
   check: right after onboarding the model pickers stayed empty for up to 10 min). A removed account's running probe is kept: if the same id comes back, it joins that probe and the
   3 min spacing still holds. `getAll()` follows `accounts()` order. Unknown ids are ignored everywhere.
+- **Grok accounts** (§2e) keep an entry, in order, and take blocks (`ingestBlock`), but are never cache-read, probed (automatically,
+  by `refresh`, with or without an id) or boosted, and get no `nextProbeAt`: `probe` and `readCached` run `claude` and read a Claude
+  profile, and every grok start rotates the home's sign-in file (TF 10.3). Their state is `{ accountId, probing: false }` until a block
+  arrives. Grok's own probe comes with Grok usage.
 - **start()** asks `readCached` once per account. Only a cached snapshot newer than the one held is kept. The first automatic probes run at
   2 s + 1 s × index, or later when a cached snapshot is fresh. `stop()` clears every poll and emit timer. A probe still running keeps its
   60 s watchdog (cleared when it settles), so a `refresh()` waiting on it still resolves; it updates the state without emitting.
@@ -2482,6 +2771,7 @@ export class TranscriptIndex {
   scanProject(projectPath: string): Promise<DiscoveredSession[]>;   // every account's projects/<slug(path)>/*.jsonl + worktree/child slugs with prefix
   findLiveHolders(sessionId: string): Promise<{ configDir: string | null; pid: number }[]>;   // sessions/*.json + kill(pid,0)
 }
+// Claude accounts only, in every method and profileRoots(): a Grok account's configDir is a Grok home, and its null is ~/.grok (§2e).
 
 // sessions/backgroundDisk.ts (NEW, §5.8 · TF 5.8): disk-sourced background tasks for one session, all profiles.
 export function readBackgroundDisk(o: {
@@ -2690,6 +2980,23 @@ and the renderer starts it with the session's title wherever that session is not
 - `ActivityLog.load` drops malformed entries, sorts by ts and trims to `max`; `add` keeps ts order (an explicit older `ts` is inserted in
   place; a non-finite `ts` becomes now).
 
+**Grok fences** (§2e; each goes as the Grok phase that builds its path lands). A Grok account or a Grok segment that exists — hand-made,
+or written by a later build — never reaches a path that runs `claude` or reads a Claude profile for it. `assertNoGrok(...)` throws
+`GROK_SESSIONS_UNAVAILABLE` when any account or segment it is given is Grok; `assertClaudeSession(conv, message?)` gives it the latest
+segment and the account the session runs on (the latest segment's, else `accountIdFor`).
+- **Refused with `GROK_SESSIONS_UNAVAILABLE`:** `create` on a Grok account (before anything is stored); `send` on a Grok session (before
+  it loads or queues anything), and `startForSend` again after its awaits, so `claude` never spawns with a Grok home as
+  `CLAUDE_CONFIG_DIR` or `--resume`s a Grok session id; `clearContext` (`assertCanClearContext`); `assertCanContinueOn` — so
+  `continueOn`, the IPC glue (§5.10) and the phone — for a Grok source (the latest segment or the account it runs on) or target, in every
+  mode, before anything stops; `regenerateHandoffSummary` likewise (it runs `claude` on the target).
+- **Refused with `GROK_NO_TERMINAL`:** `terminalCommand` (no `claude --resume <grok id>` to copy) and `releaseForTerminal` (checked before
+  anything stops, so a Grok chat keeps running; TerminalManager refuses the Claude TUI first anyway, §5.9).
+- **Claude accounts only:** `accountIdFor`'s last fallback is the first ready **Claude** account; `importDiscovered` matches a Claude
+  account only (a Grok `null` is not the default profile); `removalPlan`'s managed profiles (above); `switchPreview`'s `configDiffs` is `[]`
+  when either side is Grok (`diffProfiles` reads Claude profiles); `boostCandidates` boosts accounts of the session's own provider only.
+  TranscriptIndex and StaleSessions list Claude profiles only (§5.8c); ProjectCommands never probes for a Grok account (§5.5); UsageMonitor
+  never probes one (§5.7); a routine never runs on one (§5.17).
+
 **create.** `permissionMode` defaults to `settings.defaultPermissionMode`. With `worktree`, `GitService.addWorktree({ repo: project.path,
 branch, baseBranch: baseBranch ?? current branch, root: settings.worktreesRoot })` runs first and the result is stored on the conversation;
 `cwd = worktree.path`. `initialAccountId = opts.accountId`. Logs `session_created`. No process starts until the first send.
@@ -2806,7 +3113,11 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     `store.everyConversation()`, not `listAllConversations`, which hides a record whose project row is missing: a protective check must
     not be narrower than the records the app can still act on;
   - any **symlinked** entry — never followed, never unlinked, which is also what the CLI's own sweep does under `projects/`;
-  - a file that is already gone, and a path outside every managed or recorded profile's `projects/`.
+  - a file that is already gone, and a path outside every managed or recorded **Claude** profile's `projects/` (a Grok account's
+    `configDir: null` is `~/.grok`, so it never makes `~/.claude` a managed profile, and a removed Grok account's segment never adds a
+    recorded root);
+  - a **Grok segment's** session dir (`<home>/sessions/<cwd>/<id>/`, TF 10.4), as one `blocked` entry with `GROK_SESSION_FILES_KEPT`
+    ("Grok session files stay in their Grok home; MuxCode does not delete them yet."): MuxCode deletes nothing in a Grok home yet.
   Two segments of the *same* conversation that reach one file are deleted once.
 - **`opts.worktree`** means "including uncommitted changes and ignored files", which is what the confirmation said, so it reuses
   `removeWorktree` with `force` — and `expected` is the list **the owner reviewed**, carried in the option itself. It is compared once
@@ -3599,7 +3910,8 @@ desktop only.
 - **Read windows** (`readWindow({ file, root, startLine?, maxBytes? })`, never throws), in this order, each step final: a secret-looking
   name (`isSecretPath`, case-insensitive: `.env*` and `*.env`, `.envrc`, `.dev.vars`, `kubeconfig`, `.s3cfg`, `.boto`, keys and certificates `*.pem .key .p12 .pfx .jks .keystore .kdbx .p8 .ppk`,
   `*.tfvars`, `*.tfstate`, keychains, `id_rsa*`-style keys, anything named `*credential*` or `*secret*`, `.npmrc`, `.netrc`, `.pypirc`,
-  `.pgpass`, `.htpasswd`, `.dockercfg`, `.git-credentials`, `.claude.json`, `service-account*.json`, token files, and anything under
+  `.pgpass`, `.htpasswd`, `.dockercfg`, `.git-credentials`, `.claude.json`, a Grok home's `auth.json` and `logs/unified.jsonl` (TF 10.3;
+  its `mcp_credentials.json` is `*credential*`), `service-account*.json`, token files, and anything under
   `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`, `.password-store` or `keychains`) is `secret` and never opened; the path must
   resolve inside the root after realpath (`FileService.resolveInside`: `..`, an absolute path elsewhere and a symlink out are `outside`;
   missing or unreadable is `unreadable`); the real path is checked for a secret name again (an innocent symlink to `.env`); it is opened
@@ -3608,7 +3920,7 @@ desktop only.
   (shared, pure): from `READ_CONTEXT_BEFORE` (3) lines above the range, `READ_WINDOW_LINES` (40) lines, each clipped to
   `READ_LINE_CHARS` (160); near the end of the file it starts higher so that it is still 40 lines (a short file is read whole), so an
   editor is never half empty only because the range was the file's last lines. Lines that hold anything that looks like a credential (`containsSecret`: check-privacy's SECRET_RULES —
-  Anthropic, GitHub, AWS and Slack tokens, private keys, JWTs, bearer headers, npm auth tokens — with no exemptions) make it `secret`.
+  Anthropic and xAI keys, GitHub, AWS and Slack tokens, private keys, JWTs, bearer headers, npm auth tokens — with no exemptions) make it `secret`.
   **Known limits:** a hard link inside the project to a secret file outside it passes the path checks (it has no "real" path elsewhere;
   the content check still hides key material); a parent directory swapped for a symlink between the check and the open is not caught
   (the one who could do that is the agent itself, which can read the file anyway); and the lines are read when MuxCode gets to them, so
@@ -3760,8 +4072,9 @@ readable and deletable, which is the whole point of having a list of them. `stor
 session appears in, and therefore the only route back to one. It is cheap by contract: the records, their project names, and one `stat` per
 segment transcript. The exact footprint is a directory walk and belongs to `previewRemove`.
 
-**The census (`storage.scan`).** Every Claude session on disk, under every profile MuxCode manages, that no record claims and nothing is
-writing. Three rules decide what it may offer:
+**The census (`storage.scan`).** Every Claude session on disk, under every Claude profile MuxCode manages (`index.profileRoots()`, which
+leaves Grok accounts out: a Grok `configDir: null` is `~/.grok`, never `~/.claude`), that no record claims and nothing is writing. A row's
+`accountAlias` is a Claude account's. Three rules decide what it may offer:
 - **"Stale" means unreachable, never old.** A row is offered because nothing leads back to it, tested by all three keys a record can hold:
   the resolved path, the file's `dev:ino` (two profiles can reach one file through a shared or symlinked `projects/`, TF 3.7), and
   `sid:<claudeSessionId>`. The keys come from `store.everyConversation()`, not `listAllConversations` — for the same reason `removalPlan`
@@ -4021,8 +4334,14 @@ export function createTerminalParking(o: { terminals: Pick<TerminalManager, 'isC
   `TERMINAL_EMULATOR`, `INSIDE_EMACS`, `VTE_VERSION`, `ELECTRON_*`, `ITERM_*`, `KITTY_*`, `WEZTERM_*`, `ALACRITTY_*`, `GHOSTTY_*`, `VSCODE_*`),
   plus `TERM=xterm-256color`, `COLORTERM=truecolor`, `MUXCODE_SESSION_ID=<conversationId>` and `LANG=en_US.UTF-8` when no locale is set.
   `$SHELL` is used only when absolute. The account is `store.currentAccountId`; an account that is no longer connected rejects.
+  `buildTerminalEnv(base, account: { configDir } & ProviderTagged, conversationId)`: a **Grok account's shell** (§2e; it never gets a
+  claude terminal) is the same shell — `buildChildEnv(base, { configDir: null })`, so no `CLAUDE_CONFIG_DIR` and every Grok, xAI and
+  Grove key dropped — plus `GROK_HOME` = its exact `configDir` when that is not null (`assertValidGrokHome`, TF 10.2), so a `grok` typed
+  there runs on that account. A Grok child's own keys (the compat cells, the updater, the telemetry drops, §5.2) are MuxCode's ACP
+  child's, not the owner's shell's.
 - **open (claude):** at most one claude terminal per conversation (a second `open` rejects; a shell beside it is fine). Order:
-  session/cwd/account/project policy (`allowedAccountIds`, same message as a chat send)/account needing sign-in (`needs_signin` or
+  session/a Grok session (its latest segment, then its account: `GROK_NO_TERMINAL`, §2e — so a Grok chat is never released to a TUI
+  that would `claude --resume` its id with its home as `CLAUDE_CONFIG_DIR`)/cwd/account/project policy (`allowedAccountIds`, same message as a chat send)/account needing sign-in (`needs_signin` or
   `error`: "<alias> needs sign-in", plus ": its sign-in was revoked" for a lost sign-in, §5.6)/config-dir/binary checks (a failing open
   never stops the chat) → `releaseForTerminal` → the same checks again → for an existing latest segment `findLiveHolders(sid)` must be
   empty → `lock.acquire(sid, 'terminal:<id>')` (rejects when the chat or another terminal holds it) → tail started → spawn → Segment `{
@@ -4112,11 +4431,13 @@ export function createTerminalParking(o: { terminals: Pick<TerminalManager, 'isC
   or `limit_model` for scope `model`) → `onBlock`. The `kind + resetsAt` memory is per segment (cleared by a switch) and forgets blocks
   recorded before a later main-chain reply from a real model (not sidechain, not `<synthetic>`), so a new hit after a reset is reported
   even when `resetsAt` is null (Fable variant).
-- **switchAccount** rejects (terminal untouched) when: not a running claude terminal, already switching, unknown target, same account,
-  `allowedAccountIds` excludes it, target `needs_signin`/`error`, or an org crossing (different `kind` or `organizationUuid`; kind
+- **switchAccount** rejects (terminal untouched) when: not a running claude terminal, already switching, unknown target, a target that is
+  not a Claude account ("Only a Claude account can continue a Claude terminal session, and <alias> is a Grok account": a fork runs
+  `claude` in the target's profile; grok design D17), same account, `allowedAccountIds` excludes it, target `needs_signin`/`error`, or an org crossing (different `kind` or `organizationUuid`; kind
   `unknown` or a missing `organizationUuid` on either side also counts as crossing) without `acknowledgeCrossOrg` while
   `settings().confirmCrossOrgSwitch` (default true); when `usage` holds an unexpired block for the target that applies to the session's model
-  (`activeBlockFor`; message "<alias> is limited · resets in …", checked before and again after the holder check); also when
+  (`activeBlockFor`; message "<alias> is limited · resets in …", checked before and again after the holder check); a source segment
+  or account that is Grok (`GROK_NO_TERMINAL`; defence in depth, a TUI never runs on one); also when
   `findLiveHolders(source sid)` shows another process (checked whether or not the transcript exists). The session's model is
   `conversation.model`, else the newest real assistant model in the source transcript's tail (read again after the kill when the transcript
   only appeared then); a model the target's `Account.models` lacks (`modelOffered` false) is not passed and is cleared from the conversation
@@ -4190,6 +4511,7 @@ export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
   baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
   keychain?: KeychainProbe /* systemKeychain */; resolveBinary?: (s: AppSettings) => Promise<BinaryInfo> /* resolveClaudeBinary */;
+  resolveGrokBinary?: (s: AppSettings) => Promise<BinaryInfo> /* §5.3b resolveGrokBinary; called only with MUXCODE_EXPERIMENTAL_GROK=1 */;
   gitBinary?: string /* resolveGitBinary(baseEnv.PATH) */; notificationHost?: NotificationHost /* §5.8b */; probeDir?: string; loginDir?: string;
   pageCapturer?: PageCapturer /* §5.8f createOffscreenCapturer; none: no page pictures */; snapshotAllowLocal?: boolean /* §5.8f E2E override */;
   // test seams, never passed by index.ts:
@@ -4200,6 +4522,7 @@ export interface CreateServicesOptions {
 export interface Services {
   home; userData; settingsStore: JsonStore<AppSettings>; settings(): AppSettings; updateSettings(patch): Promise<AppSettings>;
   baseEnv(): Env; binary(): BinaryInfo; gitBinary: string;
+  grokBinary(): BinaryInfo | undefined;   // §5.3b: undefined unless MUXCODE_EXPERIMENTAL_GROK=1 (§2e); `path: ''` = none to run
   git; files; repos; activity; login; accounts; usage; store; index; sessions; toolImages; attachments /* AttachmentStore, §5.12b */;
   browserProfiles; agentBrowser; terminals; routines; prompts; remote /* RemoteService, §5.20 */; notifications? /* NotificationService, §5.8b */; electron;
   pageSnapshots? /* PageSnapshots, §5.8f: only with a pageCapturer */;
@@ -4277,6 +4600,8 @@ cliRegistry = CliRegistry{ <userData>/cli-processes.json } → reapPrevious() st
 settings JsonStore (<userData>/settings.json, defaultSettings + migrateSettings)
 baseEnv  = login-shell capture (runShellEnvCapture, 5 s) ─ fallback? → background retry (20 s) replaces baseEnv for later spawns
 binary   = resolveBinary(settings)                        (re-resolved when claudeBinary / customBinaryPath change)
+grok     = resolveGrokBinary(settings), beside it         (§5.3b; only with MUXCODE_EXPERIMENTAL_GROK=1; re-resolved when grokBinary /
+                                                            customGrokBinaryPath change; `--version` with GROK_HOME=<userData>/grok-version-home)
 git      = GitService{ baseEnv, gitBinary = resolveGitBinary(baseEnv.PATH) }  → files = FileService{git}, repos = RecentRepos{roots, git}
 activity = ActivityLog{ JsonStore activity.json }
 probes   = ProbeTracker   (§5.5: handed to every probe below — accounts', usage's, projectCommands' — and close()d in dispose())
@@ -4398,7 +4723,7 @@ walks `IPC_CHANNELS`):
 
 | IPC | served by |
 |---|---|
-| `app.getInfo` | `{ name: 'MuxCode', version: app.getVersion(), platform, home, userDataDir, binary (incl. warning, systemPath/systemVersion), settings, git: await git.info() }` |
+| `app.getInfo` | `{ name: 'MuxCode', version: app.getVersion(), platform, home, userDataDir, binary (incl. warning, systemPath/systemVersion), settings, git: await git.info() }`, plus `grokBinary` (`HandlerDeps.grokBinary`, §5.3b) only with `MUXCODE_EXPERIMENTAL_GROK=1` and a resolve that did not throw |
 | `app.updateSettings(patch)` | `migrateSettings({ ...current, ...patch }, defaults)` → store; re-resolve the binary when `claudeBinary`/`customBinaryPath` changed; `usage.syncAccounts()`; then `settings.changed { settings }` to every window |
 | `app.openExternal/pickDirectory/revealPath/copyText` | Electron `shell.openExternal` (scheme-checked) / `dialog.showOpenDialog(the calling window, openDirectory + createDirectory)` → first path or null (`electron.pickDirectory(scope.owner)`: a sheet on the window whose page asked, standing alone only if that window has gone) / `shell.showItemInFolder` (absolute) / `clipboard.writeText` |
 | `setup.scan/importCandidates`, `accounts.*` (13) | AccountService (scan gets `gitInfo` = GitService.info, `discoverRepos` = RecentRepos.discover); `mcpServers` cwd-guarded |
@@ -4421,7 +4746,7 @@ walks `IPC_CHANNELS`):
 | `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`, `electron.windows?.closeFor(id)` (as archive); with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content — `activity.forgetConversation(id)`, the entries that name it, and `attachments.removeConversation(id)`, the files dropped or pasted into it (§5.12b; a failure is logged, never thrown: the removal already happened). Its screenshots went inside `sessions.remove` (§5.8 "Removing a session"). Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), and a routine's runs are the routine's record |
 | `conversations.setBrowserProfile` | `sessions.setBrowserProfile(id, a string profile id or null)` |
 | `conversations.saveAttachment` | `conversationOrThrow(id)` (unknown → "Unknown session: <id>"), then `attachments.save(conversation.id, file)` (§5.12b) |
-| `conversations.continueOn` | `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` + activity `account_switched`; other modes → `sessions.assertCanContinueOn` first (a refused handoff closes nothing), then close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
+| `conversations.continueOn` | `sessions.assertCanContinueOn` **first, for every mode** (a refused handoff — a Grok source or target, a limited target, a missing org acknowledgement, … — switches and closes nothing; grok design D17: `full_history` used to reach `switchAccount` unchecked by the chat rules), then `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` (which refuses a non-Claude target itself, §5.9) + activity `account_switched`; other modes → close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
 | every other `conversations.*` | SessionManager method of the same name (sync `scheduleResumeAtReset`, `cancelScheduledResume`, `terminalCommand` wrapped) |
 | `git.status/diff/branches/watch/unwatch` | GitService (cwd guard; per-window watch refs); `git.status` also passes its answer to `sessions.noteGitStatus(cwd, status)` |
 | `git.commit` | `git.status` first (branch, file count), `git.commit(cwd, message, paths, { staged })`; on `ok` activity `committed` "Committed N files on <branch>" (N = the staged files in that status for `opts.staged`, else `paths.length` or the files in that status) |
@@ -5408,15 +5733,15 @@ export class RoutineService extends EventEmitter {   // emits 'changed' (Routine
 ```
 MuxCode watches the clock itself, like Claude Code Desktop's local scheduled tasks (TF 5.11): routines run only while the app runs.
 - **Validation** (`create`, `update` on the merged routine): trimmed name ("A routine needs a name") and instructions ("A routine needs
-  instructions"), an existing project ("Pick a project for the routine") and account ("Pick an account for the routine"), a well-formed
-  schedule (`scheduleError`); an unknown permission mode becomes `default`; a blank model is left out (`update` with `model: ''` clears it).
+  instructions"), an existing project ("Pick a project for the routine") and account ("Pick an account for the routine") that is not a
+  Grok account (`GROK_SESSIONS_UNAVAILABLE`: a run is a session, and none runs on Grok yet, §2e), a well-formed schedule (`scheduleError`); an unknown permission mode becomes `default`; a blank model is left out (`update` with `model: ''` clears it).
 - **Edits:** a changed schedule, or resuming a paused routine, sets `lastSlotAt = now`, so slots that passed meanwhile are never caught up.
   Every change emits `'changed'` and runs `check()`.
 - **`check()`** (not re-entrant; nothing after `stop()`): for each routine `dueDecision(routine, now)`. The slot is stored as `lastSlotAt`
   BEFORE anything awaits, so a slow start never fires it twice. `drop` records a skipped `catchup` run "Missed while MuxCode was closed or
   asleep (more than 7 days ago)"; `run` starts it. Starts are serialised with Run now (one at a time).
 - **A start:** skipped with a reason when its project was removed ("Its project was removed from MuxCode"), its account was removed ("Its
-  account was removed from MuxCode"), the project doesn't allow the account ("<alias> is not allowed in <project>"), the account is
+  account was removed from MuxCode"), the account is a Grok one (`GROK_SESSIONS_UNAVAILABLE`), the project doesn't allow the account ("<alias> is not allowed in <project>"), the account is
   disconnected ("<alias> needs to be connected again", plus ": its sign-in was revoked" / "expired" / "failed" for a lost sign-in,
   `notConnectedText`, §2b · §5.6) or limited ("<alias> is limited · resets …", `accountAvailability`), or — for a
   scheduled or catch-up run, not Run now — the previous started run's session is still `starting` / `running` / `requires_action` ("The
@@ -8744,7 +9069,14 @@ empty), `beginLogin` rejects an unusable email hint, and `installShellAlias` rej
 Like AccountService, a mock sign-in creates its account with `needsNaming`, which `accounts.update` (alias), `accounts.confirmNaming` and a
 re-import clear.
 The renderer's handoff store blocks Regenerate until the org notice is acknowledged (`regenerateBlocker(target, usage, now?, { crossOrg,
-acknowledged })`) and passes `{ acknowledgeCrossOrg: true }`. The sidebar's row menu ends in "Delete session and transcripts…", which opens
+acknowledged, source? })`) and passes `{ acknowledgeCrossOrg: true }`.
+Grok accounts in the pickers (§2e, until Grok sessions land): every client choice main would refuse is shown disabled with
+`GROK_SESSIONS_UNAVAILABLE` as its reason, never hidden — the switcher's rows in every scope (`switcherRows`; `bestSwitchTarget` never
+suggests one, nor anything for a session on one), the handoff screen's Continue and Regenerate (`continueBlocker` and `regenerateBlocker`
+take the session's `source` account beside the target; `handoffContext` reads it from the preview's `fromAccountId`), the new session
+popover (`accountSelectable`; `defaultAccountFor` never preselects one), and the Settings and project default-account selects. The phone
+does the same in its switch sheet (the row is not pressable and says why) and its new session sheet (the row is `unavailable`, and the
+sheet never preselects one). The sidebar's row menu ends in "Delete session and transcripts…", which opens
 `sidebar/RemoveSessionDialog`: it loads `conversations.previewRemove` first and the confirm button stays disabled until that preview is on
 screen, names every transcript with its account and size, `file-history/<sid>/` as copies of the owner's own files, the app-created worktree
 and everything under "Left behind", then calls `conversations.remove(id, { transcripts: true, worktree: { expected: preview.worktree } })` —
@@ -9152,7 +9484,8 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
   effort, permissionMode, allowBypass, envKeys}` (`effort` and `permissionMode`: the flags' values or null; `allowBypass`: the bypass gate
   flag was passed; `envKeys`: the names, never the values, of the child's env, sorted).
   `leakedKeys` lists every `CLAUDE*`/`ANTHROPIC_*` key except the ones the TF 1.5 recipe sets (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_ENTRYPOINT`,
-  `CLAUDE_AGENT_SDK_CLIENT_APP`, `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`), plus `AI_AGENT`, `NODE_OPTIONS` and `DEBUG` (§0 rule 3). Integration tests should assert it is `[]` and that `CLAUDE_CODE_ENTRYPOINT` is `sdk-ts`.
+  `CLAUDE_AGENT_SDK_CLIENT_APP`, `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`), every `GROK_*`/`XAI_*`/`GROVE_*` key, plus `AI_AGENT`,
+  `NODE_OPTIONS`, `DEBUG` and `CODEX_HOME` (§0 rule 3). Integration tests should assert it is `[]` and that `CLAUDE_CODE_ENTRYPOINT` is `sdk-ts`.
 - **`FAKE_CLAUDE_STDIN_LOG=<file>`:** every line a stream-json session reads from stdin, appended verbatim in arrival order (blank and
   unparsable lines too). Nothing is added — no pid, no framing — so the processes of one test share the file and each one's lines start
   at its `initialize`. The Claude golden traces are built from it: `tests/integration/sessions/goldens.test.ts` keeps, per scenario, the
@@ -9274,6 +9607,76 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
 
 ---
 
+## 7b. Fake Grok CLI for tests (`tests/fixtures/fake-grok.mjs`)
+
+An executable, dependency-free Node script that emulates the parts of the Grok Build CLI 1.0.62 MuxCode uses (TF §10; where the live
+capture, TF 10.12, differs from TF 10.5 it follows the capture), and that judges how MuxCode runs it: every way MuxCode could break a
+Grok rule ends the process with exit 97, so a test sees the break instead of a quiet success. Its header comment is the full
+reference (every env var, control file and scenario); `tests/fixtures/fake-grok.smoke.mjs` checks each rule fires
+(`tests/integration/grok/fakeGrokSmoke.test.ts` runs it inside `npm test`). Summary:
+- **Surface.** `--version` → `grok 1.0.62 (fake)`, writing nothing; `version [--json]` (creates `<home>/docs` like the real one);
+  `login --device-auth` (TF 10.12's device-code text on stderr; it waits for `<home>/.fake-approve` or `FAKE_GROK_LOGIN_AUTO_MS`, then writes
+  a placeholder `auth.json`, `{}` in 0600, never a credential); `logout`; `agent --no-leader stdio`, the ACP server.
+- **Exit 3, the real-profile guard** (fake-claude's, for Grok): `GROK_HOME`, else `$HOME/.grok`, that is a `.grok*` folder directly under
+  the real home (`os.userInfo().homedir`, whatever `HOME` says), lexically and then by realpath; nothing is stat'ed before the lexical check.
+- **Exit 97, a rule break:** `HOME` or a set `GROK_HOME` outside `realpath(os.tmpdir())` (or `FAKE_GROK_ALLOWED_ROOT`);
+  `GROK_DISABLE_AUTOUPDATER` not `1`; any of the ten Claude/Cursor compat cells missing or not `false`, or any other
+  `GROK_*_*_ENABLED` cell not `false`; an `agent` argv other than exactly `agent --no-leader stdio` (`--leader`, `--leader-socket`, `-m`,
+  `--always-approve`, any flag, another order); `login` without `--device-auth`; on the wire, any request before `initialize`,
+  `authenticate` / `_x.ai/auth/get_url` / `_x.ai/auth/submit_code` (and the unprefixed spellings), a `session/new|load|resume` without
+  boolean `_meta.yoloMode` and `_meta.autoMode`, any `_meta.systemPromptOverride|rules|agentProfile|pluginDirs`, a `session/load|resume` of
+  an id the home does not have (a real grok looks it up on xAI's server and can start a sign-in, TF 10.3), a permission answer that is not
+  `{outcome:{outcome:'selected', optionId:<one offered>}}` or `{outcome:{outcome:'cancelled'}}`, and in scenario `fs_request` any answer to
+  `fs/read_text_file` but -32601.
+- **Exit 64:** anything else not emulated — the TUI, `-p`, `-r`, `-c`, `agent` without `stdio`, `models`, `sessions …`, `inspect`, ….
+- **Logs.** `FAKE_GROK_LOG` gets `{event:'start', argv, cwd, grokHome, leakedKeys, autoUpdaterOff, compatOff, pid, envKeys}` per invocation
+  (names, never values; `leakedKeys` = `CLAUDE*`, `ANTHROPIC_*`, `XAI_*`, `GROK_*`, `GROVE_*`, `OTEL_*`, `CODEX_HOME`, `AI_AGENT`,
+  `NODE_OPTIONS`, `DEBUG`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, minus `GROK_HOME`, `GROK_DISABLE_AUTOUPDATER` and the cells)
+  and `{event, exit, rule, pid}` for every 3, 64 and 97. `FAKE_GROK_WIRE_LOG` gets every stdin line verbatim.
+- **Home control files** (re-read on every use): `auth.json` (signed in when present; rewritten at every agent start, the rotation of
+  TF 10.3), `.fake-logged-out`, `.fake-scenario`, `.fake-identity.json` (default `alex@example.com`, SuperGrok), `.fake-login-identity.json`,
+  `.fake-billing.json` (`{pct, periodType, startMs, endMs, prepaidBalance, error: 'meter_unavailable'}`), `.fake-models.json`, `.fake-model` /
+  `.fake-effort` (what a `set_config_option` persisted, TF 10.5), `.fake-approve` / `.fake-login-deny`, `.fake-starts` (one line per
+  agent/login/logout start and exit, and `!overlap` when another one still ran in the home: the home mutex's witness),
+  `.fake-outcomes.jsonl` (every permission answer received). An always-option picked for a shell or a fetch is written into
+  `sessions/<cwd>/permission.toml`, as Grok writes its grants (TF 10.7).
+- **ACP** (one JSON-RPC 2.0 object per line; the agent's own request ids start at 0). `initialize` follows the home (`authMethods`,
+  `_meta.defaultAuthMethodId` `cached_token` or null, the signed-in or signed-out model list, the commands with `/always-approve`, `/login`,
+  `/logout`, `/import-claude` and `/settings`, `promptCapabilities.image:false`); `_x.ai/auth/check_subscription`, `_x.ai/auth/info` and
+  `_x.ai/billing` have TF 10.3 / 10.8's shapes (billing -32000 signed out, -32603 "meter unavailable" on request). `session/new` honours
+  `_meta.sessionId` (any UUID, -32602 otherwise; `FAKE_GROK_OTHER_ID` answers another id), is -32000 signed out while still leaving a
+  `summary.json`, and writes `sessions/<encodeURIComponent(cwd)>/<id>/{summary.json, updates.jsonl}` (epoch-second timestamps; past 255
+  bytes the folder is `<slug>-<sha256 16 hex>`, the fake's own form, with the cwd in `.cwd`); setup phases arrive before and after the
+  reply, then `mcp_initialized`, `available_commands_update` and `model_changed`. `session/resume` and `session/load` need the same cwd
+  string (-32603 "Path not found."); `load` replays `updates.jsonl` with `_meta.isReplay` (a tool call as one `tool_call` with its final
+  status, user chunks with `promptIndex`); both push and persist `background_tasks`. `session/prompt` is one at a time per session (text
+  blocks; an image is -32602) in TF 10.5's order: `sessions/changed` (working, with `yolo`), `queue/changed` ×2, `models/update`,
+  `settings/update`, `announcements/update`, the scenario's frames, `response_completed`, `turn_completed` (live as
+  `_x.ai/session_notification`, persisted as `_x.ai/session/update`), `prompt_complete`, `sessions/changed` (idle), then the result.
+  `session/cancel` ends the turn `cancelled`/`MidTurnAbort`. `session/set_config_option` takes a bare string (an object is -32602) and
+  persists it in the home; `set_model`, `set_mode` (plan → `current_mode_update`), `close` (the `sessions/changed` removal, then the reply)
+  and `list` answer; anything else is -32601. Stdin EOF exits 0 after `FAKE_GROK_EOF_EXIT_MS` (300); with a permission pending the call is
+  persisted as failed and nothing more is written (TF 10.12); SIGTERM does the same and exits 143 (`FAKE_GROK_IGNORE_TERM=1` ignores it).
+  Every session update is nested as `params.update.sessionUpdate`; `FAKE_GROK_NESTING=flat` sends the shape TF 10.12 never saw, for
+  decoder tests only.
+- **Scenarios** (`.fake-scenario` beats `FAKE_GROK_SCENARIO`): `ok` ("Echo: <prompt>"), `long`, `think` (`agent_thought_chunk`s first),
+  `write` (a `write` call asking `allow-edits-session` / `allow-once` / `reject-once`; allow writes the file and sends the diff; reject
+  fails it `toolNotRun:'rejected'` and ends the turn `cancelled`/`PermissionRejected`; `cancelled` → `PermissionCancelled`;
+  `allow-edits-session` is a session grant; with `yoloMode:true` nothing asks), `edit` (`search_replace` on `FAKE_GROK_EDIT_FILE`), `bash`
+  (`run_terminal_command` with TF 10.12's four options; runs nothing), `cancelled_outcome` (a `web_fetch` asking as TF 10.12's), `slow`,
+  `limit` (`retry_state.is_rate_limited`, the U+2019 rate-limit text, `prompt_complete.errorKind:'rate_limited'`, billing at 100), `overload`
+  (the same candidate, the overload text, billing at 40; `FAKE_GROK_LIMIT_AS=error` makes either a JSON-RPC error), `auth_lost` (-32000 on
+  the prompt), `crash` (exit 1 mid-turn), `title` (`session_info_update`), `fs_request`, `subagent_ask` (another
+  `x.ai/requestingSessionId`), `yolo_flip` (`sessions/changed` reports the other `yolo`), `resume_unsupported` (`session/resume` -32601),
+  `background` (a non-empty `background_tasks`), `no_access` (`settings/update` `allow_access:false`).
+- **home.mjs helpers** (`home.d.mts`): `FAKE_GROK_BIN`, `FAKE_GROK_VERSION`, `GROK_COMPAT_CELLS`, `grokHomeOf`, `addGrokHome(home, name | null,
+  spec)` (`<home>/.grok` or `<home>/.grok-<name>`, a placeholder `auth.json` unless `signedIn: false`), `setGrokScenario`, `setGrokBilling`,
+  `setGrokLoggedOut`, `setGrokIdentity`, `setGrokLoginIdentity`, `approveGrokLogin`, `fakeGrokEnv(home, { grokHome?, extra?, delayMs? })` (a
+  direct env with the auto-updater and every cell off; the app itself builds its env with `buildChildEnv`), `grokCwdDirName`,
+  `grokSessionDirOf`, `readGrokUpdates(grokHome, sessionId)`, `readGrokLog`, `readGrokWire`, `readGrokStarts`, `readGrokOutcomes`.
+
+---
+
 ## 8. Build & scripts
 
 ```text
@@ -9299,6 +9702,7 @@ npm run check:native ELECTRON_RUN_AS_NODE=1 electron scripts/check-native.cjs   
 npm run check:terminal ELECTRON_RUN_AS_NODE=1 electron scripts/check-terminal.cjs   (fake claude TUI through real node-pty, resume + fork)
 npm run bench:terminal vitest run --config vitest.bench.config.ts   (the terminal mirror's budget, §5.9; not part of npm test)
 node tests/fixtures/fake-claude.smoke.mjs   self-test of the fake CLI (plain node, temp HOMEs only)
+node tests/fixtures/fake-grok.smoke.mjs     self-test of the fake Grok CLI, every exit 3 / 64 / 97 rule included (also inside npm test)
 pretest:e2e, predist electron-vite build   (so e2e and dist always use a fresh out/; predist also runs build:helper)
 postinstall          electron-builder install-app-deps   (rebuild node-pty for Electron)
 ```

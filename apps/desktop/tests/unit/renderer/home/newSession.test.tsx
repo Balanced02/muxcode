@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { useState } from 'react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, AccountUsageState, Conversation } from '@shared/models';
+import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
 import { NewSessionPopover } from '../../../../src/renderer/src/components/home/NewSessionPopover';
 import {
   accountSelectable, branchNameError, defaultAccountFor, defaultBranchFor, mcpSummary, slugifySessionName,
@@ -88,6 +89,16 @@ describe('accounts for a new session', () => {
     expect(defaultAccountFor(accounts, all, { ...project, defaultAccountId: undefined }, { defaultAccountId: 'claude' }, now)).toBe('claude');
     // A limited account stays selectable (it can still be picked by hand).
     expect(accountSelectable(accounts[1]!, workLimited['claude-work'], project)).toEqual({ ok: true });
+  });
+
+  it('a Grok account starts no session until Grok sessions land (ARCHITECTURE §2e): never the default, never selectable, with why', () => {
+    const accounts = [account('grok-team', { provider: 'grok' }), account('claude'), account('claude-work')];
+    const project = { id: 'p', name: 'Harbor', path: '/Users/alex/Projects/harbor', addedAt: 0 };
+    expect(accountSelectable(accounts[0]!, undefined, project)).toEqual({ ok: false, reason: GROK_SESSIONS_UNAVAILABLE });
+    expect(accountSelectable(accounts[0]!, undefined, { id: 'p', allowedAccountIds: ['claude'] })).toEqual({ ok: false, reason: GROK_SESSIONS_UNAVAILABLE });
+    expect(defaultAccountFor(accounts, usage, { ...project, defaultAccountId: 'grok-team' }, { defaultAccountId: 'grok-team' })).toBe('claude');
+    expect(defaultAccountFor(accounts, usage, project, undefined)).toBe('claude');   // first selectable: past the Grok one
+    expect(defaultAccountFor([accounts[0]!], usage, project, { defaultAccountId: 'grok-team' })).toBeUndefined();
   });
 
   it('summarises MCP servers like the design', () => {

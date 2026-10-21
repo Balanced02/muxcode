@@ -24,7 +24,7 @@
 //   - home directories of real users: /Users/<name>, /home/<name>, C:\Users\<name>
 //   - email addresses outside the placeholder domains
 //   - UUIDs that are not one of this repo's fixtures (CLAUDE.md bans real ones: they identify sessions and accounts)
-//   - credentials: sk-ant-…, GitHub tokens, AWS key ids, Slack tokens, private keys, JWTs, bearer headers, npm _authToken
+//   - credentials: sk-ant-…, xAI keys (xai-…), GitHub tokens, AWS key ids, Slack tokens, private keys, JWTs, bearer headers, npm _authToken
 //
 // Findings are printed masked: a log that echoed the matched value (in a terminal scrollback, a CI job or a pasted bug report)
 // would publish the very string the check exists to keep private; the location is enough to fix it.
@@ -132,6 +132,7 @@ const isFixtureUuid = (value) => {
 
 const SECRET_RULES = [
   { kind: 'anthropic key', re: /\bsk-ant-[A-Za-z0-9_-]{8,}/g },
+  { kind: 'xai key', re: /\bxai-[A-Za-z0-9]{20,}/g },
   { kind: 'github token', re: /\bgh[pousr]_[A-Za-z0-9]{16,}\b/g },
   { kind: 'github fine-grained token', re: /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g },
   { kind: 'aws access key id', re: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },

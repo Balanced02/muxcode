@@ -3,6 +3,7 @@
 
 import type { Account, AccountUsageState, AppSettings, McpServerInfo, Project } from '@shared/models';
 import { accountAvailability, withSignInLoss } from '@shared/accounts';
+import { grokSessionsUnavailable } from '@shared/providers';
 
 export const BRANCH_PREFIX = 'session/';
 const MAX_SLUG = 48;
@@ -53,8 +54,13 @@ export function branchNameError(branch: string, existing: readonly string[] = []
   return undefined;
 }
 
-/** Whether a session may start on this account in this project (not disconnected, allowed by the project's policy). */
+/**
+ * Whether a session may start on this account in this project (not disconnected, allowed by the project's policy, and not a Grok account
+ * until Grok sessions land: main refuses one, ARCHITECTURE §2e).
+ */
 export function accountSelectable(a: Account, usage: AccountUsageState | undefined, project: Pick<Project, 'id' | 'allowedAccountIds'> | undefined): { ok: boolean; reason?: string } {
+  const grok = grokSessionsUnavailable(a);
+  if (grok) return { ok: false, reason: grok };
   if (project?.allowedAccountIds && !project.allowedAccountIds.includes(a.id)) return { ok: false, reason: 'Not allowed in this project' };
   // A lost sign-in says which (§5.6): "Disconnected · Sign-in was revoked".
   if (accountAvailability(a, usage).kind === 'disconnected') return { ok: false, reason: withSignInLoss(a, 'Disconnected') };

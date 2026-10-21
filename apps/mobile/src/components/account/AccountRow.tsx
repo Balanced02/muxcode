@@ -9,7 +9,8 @@
 //   - **A reason.** When `usage.rankFor` says a candidate is not eligible, its sentence goes under the address rather than the
 //     row quietly going missing (docs/REMOTE.md §9).
 //   - **A row that is not a choice is not pressable.** The account the session already runs on is announced as selected and
-//     does nothing when tapped, instead of opening a preview whose only answer would be "this session already runs here".
+//     does nothing when tapped, instead of opening a preview whose only answer would be "this session already runs here". So is an
+//     `unavailable` one (a Grok account until Grok sessions land, ARCHITECTURE §2e), whose reason is the line under it.
 
 import Check from 'lucide-react-native/icons/check';
 import { Pressable, StyleSheet, View } from 'react-native';
@@ -28,19 +29,21 @@ export interface AccountRowProps {
   current?: boolean;
   /** Why the Mac would not rank this one as ready, in its own words. Shown, never used to hide the row. */
   reason?: string;
+  /** Not a choice at all (the Mac would refuse it): not pressable, and `reason` says why. */
+  unavailable?: boolean;
   onPress(): void;
 }
 
-export function AccountRow({ account, status, current, reason, onPress }: AccountRowProps) {
+export function AccountRow({ account, status, current, reason, unavailable, onPress }: AccountRowProps) {
   const theme = useTheme();
   const email = account.identity?.email;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={{ selected: !!current, disabled: !!current }}
+      accessibilityState={{ selected: !!current, disabled: !!current || !!unavailable }}
       accessibilityLabel={`${account.alias}${email ? `, ${email}` : ''}, ${status}`}
       {...(reason ? { accessibilityHint: reason } : {})}
-      disabled={current}
+      disabled={current || unavailable}
       onPress={onPress}
       style={({ pressed }) => [
         styles.row,

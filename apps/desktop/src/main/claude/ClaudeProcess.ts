@@ -23,8 +23,8 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const KILL_ESCALATION_MS = 2_000;
 export const STDERR_RING_BYTES = 64 * 1024;
 /** Grace between 'exit' and a missing 'close' (a grandchild holding the pipes open) before the process counts as exited. */
-const CLOSE_GRACE_MS = 2_000;
-const MAX_FORWARDED_LINE_CHARS = 8 * 1024;
+export const CLOSE_GRACE_MS = 2_000;
+export const MAX_FORWARDED_LINE_CHARS = 8 * 1024;
 /** setTimeout turns anything above 2^31-1 ms (about 24.8 days) into 1 ms: longer timeouts mean "no timeout" here. */
 export const MAX_TIMER_MS = 2_147_483_647;
 
@@ -132,7 +132,7 @@ function isDirectory(p: string): boolean {
 }
 
 /** Node reports a missing cwd as `spawn <binary> ENOENT` (and a file as cwd as ENOTDIR): say which one it was. */
-function describeSpawnError(err: Error, cwd: string | undefined): Error {
+export function describeSpawnError(err: Error, cwd: string | undefined): Error {
   const code = (err as NodeJS.ErrnoException).code;
   if (code === 'ENOENT' && cwd !== undefined && !existsSync(cwd)) return new Error(`working directory ${cwd} does not exist`);
   if (code === 'ENOTDIR' && cwd !== undefined && !isDirectory(cwd)) return new Error(`working directory ${cwd} is not a directory`);

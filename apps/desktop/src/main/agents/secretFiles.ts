@@ -20,6 +20,8 @@ const SECRET_NAMES: readonly RegExp[] = [
   /secret/,
   /^\.(npmrc|netrc|pypirc|pgpass|htpasswd|dockercfg|git-credentials)$/,
   /^\.claude\.json$/,
+  /^auth\.json$/,                                             // a Grok home's sign-in (TF 10.3); mcp_credentials.json is /credential/
+  /^unified\.jsonl$/,                                         // a Grok home's log: token prefixes and the user id (TF 10.3)
   /^service[-_]?account.*\.json$/,
   /^(\.?tokens?|access[-_]?tokens?|auth[-_]?tokens?)\.(json|txt|ya?ml)$/,
 ];
@@ -41,6 +43,7 @@ export function isSecretPath(p: string): boolean {
 // lets the repo's own self-labelled fakes through, but a file on an agent's monitor is somebody's real project.
 const SECRET_TEXT: readonly RegExp[] = [
   /\bsk-ant-[A-Za-z0-9_-]{8,}/,                                              // anthropic key
+  /\bxai-[A-Za-z0-9]{20,}/,                                                  // xai key
   /\bgh[pousr]_[A-Za-z0-9]{16,}\b/,                                          // github token
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,                                        // github fine-grained token
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,                                           // aws access key id

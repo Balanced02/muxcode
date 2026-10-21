@@ -18,6 +18,7 @@ import { StyleSheet, View } from 'react-native';
 
 import type { MuxHandlers } from '@protocol/channels';
 import { accountAvailability } from '@shared/accounts';
+import { grokSessionsUnavailable } from '@shared/providers';
 import type {
   Account, AccountUsageState, HandoffMode, HandoffPreview, RankedCandidate, SwitchPreview,
 } from '@shared/models';
@@ -157,6 +158,8 @@ export function SwitchSheet({
             const availability = accountAvailability(a, usage.find((u) => u.accountId === a.id), fromAccountId, now);
             const rank = ranked.find((r) => r.accountId === a.id);
             const current = a.id === fromAccountId;
+            // No handoff to or from a Grok account until Grok sessions land (ARCHITECTURE §2e): the Mac refuses it, so it is no choice.
+            const grok = current ? undefined : grokSessionsUnavailable(a, from);
             return (
               <AccountRow
                 key={a.id}
@@ -164,7 +167,7 @@ export function SwitchSheet({
                 status={availability.label}
                 current={current}
                 // Only a refusal is worth a line of its own; a good candidate's reason is the row's accessibility hint.
-                {...(!current && rank?.eligible === false && rank.reason ? { reason: rank.reason } : {})}
+                {...(grok ? { reason: grok, unavailable: true } : !current && rank?.eligible === false && rank.reason ? { reason: rank.reason } : {})}
                 onPress={() => void choose(a.id)}
               />
             );

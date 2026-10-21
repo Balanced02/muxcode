@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { AgentsViewKind, AppSettings, GraphMouseWheel, PermissionMode } from '@shared/models';
 import { CHROME_EXTENSION_URL } from '@shared/chrome';
 import { ALL_MODES, DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
+import { grokSessionsUnavailable } from '@shared/providers';
 import { DEFAULT_UI_SCALE, ZOOM_STEPS, zoomPercent } from '@shared/zoom';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
@@ -468,12 +469,17 @@ function DefaultsSection({ settings, home }: { settings: AppSettings; home?: str
           onValueChange={(v) => void setDefault(v === FIRST_AVAILABLE ? null : v)}
           options={[
             { value: FIRST_AVAILABLE, label: 'First available account' },
-            ...accounts.map((a) => ({
-              value: a.id,
-              label: <span className="font-mono text-[12.5px]">{a.alias}</span>,
-              textValue: a.alias,
-              leading: <AccountMonogram account={a} size={20} decorative />,
-            })),
+            ...accounts.map((a) => {
+              // A Grok account can't be the default until Grok sessions land (main refuses it, ARCHITECTURE §2e): listed, with why.
+              const grok = grokSessionsUnavailable(a);
+              return {
+                value: a.id,
+                label: <span className="font-mono text-[12.5px]">{a.alias}</span>,
+                textValue: a.alias,
+                leading: <AccountMonogram account={a} size={20} decorative />,
+                ...(grok ? { disabled: true, description: grok } : {}),
+              };
+            }),
           ]}
         />
       </Row>

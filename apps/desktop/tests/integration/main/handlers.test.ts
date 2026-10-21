@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, splitChannel, type CreateConversationOptions, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import type { AccountUsageState, LiveSessionState } from '@shared/models';
 import { modelLabel } from '@shared/modelNames';
+import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
 import { commandsProbeArgs, probeArgs } from '../../../src/main/claude/args';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
@@ -32,7 +33,12 @@ const TEAM_MODELS = [
   { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks' },
   { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
 ];
-const LEAK_BAIT = { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_API_KEY: 'fake-not-a-key', AI_AGENT: 'claude' };
+const LEAK_BAIT = {
+  CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_API_KEY: 'fake-not-a-key', AI_AGENT: 'claude',
+  // TF 10.2: dropped for every child, Claude ones and shells included (ARCHITECTURE §0 rule 3).
+  XAI_API_KEY: 'fake-not-a-key', GROK_AUTH: '/Users/alex/fake-auth.json', GROK_HOME: '/Users/alex/.grok-other', GROVE_AUTH_TOKEN: 'fake-not-a-token',
+  CODEX_HOME: '/Users/alex/.codex-other',
+};
 
 let h: TempHome;
 let outside: string;
@@ -203,6 +209,8 @@ describe('handlers', () => {
     const info = await api.app.getInfo();
     expect(info).toMatchObject({ name: 'MuxCode', version: '0.1.0-test', platform: 'darwin', home: h.home, userDataDir: userData });
     expect(info.binary).toMatchObject({ path: FAKE_CLAUDE_BIN, version: '2.1.273' });
+    // §4: only with MUXCODE_EXPERIMENTAL_GROK=1, which the vitest setup drops from a developer's shell (tests/setup/scrubEnv.ts).
+    expect(info).not.toHaveProperty('grokBinary');
     expect(info.settings.onboardingComplete).toBe(false);
     expect(info.git?.installed).toBe(true);
     expect(info.git?.userName).toBe('Alex');
@@ -552,6 +560,42 @@ describe('handlers', () => {
     expect(s.terminals.info(shell.terminalId)).toMatchObject({ kind: 'shell' });
     expect(s.store.latestSegment(conv.id)).toMatchObject({ accountId: team.id, handoffMode: 'summary' });
     await api.terminal.close(shell.terminalId);
+  });
+
+  it('conversations.continueOn to a Grok account with a Claude TUI open: refused in every mode before the TUI stops, and it keeps running (grok design D17)', async () => {
+    const { personal } = await onboard();
+    // A Grok account as grok-accounts.json holds one (a later build, or hand-made), loaded at start (§5.6). Its home is never used here.
+    await s.dispose();
+    fs.writeFileSync(path.join(userData, 'grok-accounts.json'), `${JSON.stringify({ version: 1, accounts: [{
+      id: 'acc-grok', alias: 'grok', color: '#4E9F72', configDir: null, origins: [{ kind: 'default' }], appOwned: false,
+      identity: { email: 'alex@example.com' }, kind: 'personal', status: 'ready', flags: {}, tierWeight: 1, addedAt: 1,
+    }] })}\n`);
+    events = [];
+    await startServices();
+    expect((await api.accounts.list()).find((a) => a.id === 'acc-grok')).toMatchObject({ provider: 'grok', configDir: null });
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });
+    const claude = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'claude' });
+    const output = () => events.filter((e) => e.type === 'terminal.data' && e.terminalId === claude.terminalId).map((e) => (e as { data: string }).data).join('');
+    await api.terminal.write(claude.terminalId, 'remember the lighthouse\n');
+    await waitFor(() => output().includes('Echo: remember the lighthouse'), 'the TUI reply');
+    const exited = () => events.some((e) => e.type === 'terminal.exit' && e.terminalId === claude.terminalId);
+
+    // full_history is the mode that went straight to TerminalManager.switchAccount before: refused first, as summary and clean are.
+    for (const mode of ['full_history', 'summary', 'clean'] as const) {
+      await expect(api.conversations.continueOn(conv.id, 'acc-grok', { mode, acknowledgeCrossOrg: true })).rejects.toThrow(GROK_SESSIONS_UNAVAILABLE);
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    expect(exited()).toBe(false);
+    expect(s.terminals.info(claude.terminalId)).toMatchObject({ kind: 'claude', accountId: personal.id });
+    expect(s.terminals.claudeTerminalFor(conv.id)).toBe(claude.terminalId);
+    expect(s.store.getConversation(conv.id)!.segments).toHaveLength(1);
+    expect(pty.calls).toHaveLength(1);
+    await api.terminal.write(claude.terminalId, 'still there?\n');
+    await waitFor(() => output().includes('Echo: still there?'), 'the TUI still answers');
+    // Nothing ran `claude` against the Grok account's home: a Grok null is ~/.grok, never the default Claude profile.
+    expect((await api.usage.getAll()).find((u) => u.accountId === 'acc-grok')).toEqual({ accountId: 'acc-grok', probing: false });
+    await api.terminal.close(claude.terminalId);
   });
 
   it('projects + conversations: add logs activity, sessions lists discovered transcripts, a chat turn runs on the fake CLI', async () => {

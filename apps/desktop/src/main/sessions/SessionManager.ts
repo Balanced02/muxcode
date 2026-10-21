@@ -48,6 +48,7 @@ import {
 import { McpServerSession, type McpTool, type McpToolResult } from '../browser/mcpServer';
 import { deleteFootprintEntries } from './footprintDelete';
 import { isPermissionMode, modeLabel } from '@shared/permissionModes';
+import { GROK_NO_TERMINAL, grokSessionsUnavailable, providerOf, type ProviderTagged } from '@shared/providers';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
 import { HISTORY_PAGE_ITEMS, historyWindow } from '@shared/transcript/window';
@@ -200,6 +201,8 @@ const LIMIT_EDGE_SLACK_MS = 50;
 /** The CLI's own rejection text: the reducer recognises it as a denial (§3). */
 /** Why a continueOn stopped by `stop` (archive, project removal, Stop) rejects. */
 export const SWITCH_CANCELLED_MESSAGE = 'The account switch was cancelled because the session was stopped';
+/** Why removing a conversation keeps a Grok segment's session dir (§5.8 Grok fences): MuxCode deletes nothing in a Grok home yet. */
+export const GROK_SESSION_FILES_KEPT = 'Grok session files stay in their Grok home; MuxCode does not delete them yet.';
 /**
  * Whether a session launches with Claude in Chrome (`--chrome`, TF 5.13). An agent browser profile supersedes it (§5.19). Both hand the
  * model a browser, and with both it picks whichever it likes — but Claude in Chrome's is the owner's OWN Chrome, driven through its
@@ -657,6 +660,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const project = this.o.store.getProject(projectId);
     if (!project) throw new Error(`Unknown project: ${projectId}`);
     const account = this.requireAccount(opts?.accountId);
+    this.assertNoGrok(account);   // its first send would run `claude` in the Grok home (§5.8 Grok fences)
     if (project.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) {
       throw new Error(`${account.alias} is not allowed in ${project.name}`);
     }
@@ -781,7 +785,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!session) throw new Error(`This session was not found in ${project.name}`);
     const linked = this.o.store.findBySessionId(session.sessionId);
     if (linked) return linked.conversation;
-    const accounts = this.o.accounts();
+    // A Claude transcript belongs to a Claude account only: a Grok account's configDir null is ~/.grok, not this profile (§2e).
+    const accounts = this.o.accounts().filter((a) => providerOf(a) === 'claude');
     const account = accounts.find((a) => a.id === session.accountId) ?? accounts.find((a) => a.configDir === session.configDir);
     if (!account) throw new Error('The account of this session is not connected to MuxCode');
     const { head, tail } = await readHeadTail(session.transcriptPath, 40, TAIL_BYTES);
@@ -816,7 +821,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   async send(conversationId: string, text: string, opts: SendOptions = {}, internal: { generated?: boolean } = {}): Promise<void> {   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
     if (typeof text !== 'string' || !text.trim()) throw new Error('A message is required');
     this.assertNotDisposed();
-    this.assertNotArchived(conversationId);
+    this.assertClaudeSession(this.assertNotArchived(conversationId));
     const live = this.getLive(conversationId);
     await this.ensureLoaded(live);
     await this.waitStarting(live);
@@ -1993,6 +1998,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (project?.allowedAccountIds && !project.allowedAccountIds.includes(to.id)) throw new Error(`${to.alias} is not allowed in ${project.name}`);
     const fromId = this.accountIdFor(conv);
     const from = fromId ? this.o.accounts().find((a) => a.id === fromId) : undefined;
+    // regenerateWithClaude runs `claude` on the target: never in a Grok home, and never for a Grok session's handoff (§5.8 Grok fences).
+    this.assertNoGrok(this.o.store.latestSegment(conversationId), from, to);
     if (fromId !== to.id && this.o.settings().confirmCrossOrgSwitch !== false && o?.acknowledgeCrossOrg !== true && crossesOrgBoundary(from, to)) {
       throw new Error(`Regenerating on ${to.alias} sends this conversation to ${orgLabel(to)}. Confirm the organization change first.`);
     }
@@ -2034,6 +2041,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (live?.switching) throw new Error('This session is already switching accounts');
     const fromId = this.accountIdFor(conv);
     const from = fromId ? this.o.accounts().find((a) => a.id === fromId) : undefined;
+    // No handoff to or from Grok yet, in any mode (§5.8 Grok fences): the target would run `claude` in a Grok home, or `claude --resume`
+    // a Grok session id.
+    this.assertNoGrok(this.o.store.latestSegment(conversationId), from, to);
     const project = this.o.store.getProject(conv.projectId);
     if (fromId === to.id) throw new Error(`This session already uses ${to.alias}`);
     this.assertConnected(to);
@@ -2200,7 +2210,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   private assertCanClearContext(conversationId: string): void {
     this.assertNotDisposed();
-    this.assertNotArchived(conversationId);
+    this.assertClaudeSession(this.assertNotArchived(conversationId));   // the fresh context is a new `claude` on the same account
     const live = this.lives.get(conversationId);
     if (live?.switching) throw new Error('This session is switching accounts');
     // A clear would interrupt the turn and then hand the queue an emptied context: the messages were written for what is on screen
@@ -2354,9 +2364,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
   }
 
-  /** Copyable `cd <cwd> && CLAUDE_CONFIG_DIR=<dir> claude --resume <sid>` (no CLAUDE_CONFIG_DIR for the default profile). */
+  /**
+   * Copyable `cd <cwd> && CLAUDE_CONFIG_DIR=<dir> claude --resume <sid>` (no CLAUDE_CONFIG_DIR for the default profile). A Grok session
+   * has none (GROK_NO_TERMINAL): `claude --resume` cannot open it, and a `grok` the owner ran on it could not be detected (§0 rule 6).
+   */
   terminalCommand(conversationId: string): string {
     const conv = this.conv(conversationId);
+    this.assertClaudeSession(conv, GROK_NO_TERMINAL);
     const latest = this.o.store.latestSegment(conversationId);
     const accountId = latest?.accountId ?? this.accountIdFor(conv);
     const configDir = latest ? latest.configDir : this.o.accounts().find((a) => a.id === accountId)?.configDir ?? null;
@@ -2878,12 +2892,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   private async removalPlan(conv: Conversation): Promise<RemovalPlan> {
     const accounts = this.o.accounts();
-    const profiles = accounts.map((a) => ({ root: profileDirFor(a.configDir, this.o.home) }));
+    // Claude profiles only: a Grok account's configDir null is ~/.grok, and read as a Claude one it would claim ~/.claude (§2e).
+    const profiles = accounts.filter((a) => providerOf(a) === 'claude').map((a) => ({ root: profileDirFor(a.configDir, this.o.home) }));
     // A segment of an account that has since been removed from MuxCode (accounts.forget keeps its profile on disk): MuxCode's own
     // process wrote that session into the config dir the segment recorded, so its copy goes with the rest of the conversation. Only that
-    // recorded dir becomes a root, and only once it passes the same check as any config dir (TF 1.3).
+    // recorded dir becomes a root, and only once it passes the same check as any config dir (TF 1.3). Never a Grok segment's: its
+    // configDir is a Grok home, and its null is ~/.grok, not ~/.claude (§2e).
     for (const seg of conv.segments) {
-      if (accounts.some((a) => a.id === seg.accountId)) continue;
+      if (providerOf(seg) === 'grok' || accounts.some((a) => a.id === seg.accountId)) continue;
       const root = this.segmentProfileRoot(seg);
       if (root && !profiles.some((r) => r.root === root)) profiles.push({ root });
     }
@@ -2901,6 +2917,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
     };
     for (const seg of [...conv.segments].sort((a, b) => a.index - b.index)) {
+      if (providerOf(seg) === 'grok') {
+        // A Grok session's files are its home's (`sessions/<cwd>/<id>/`, TF 10.4), and MuxCode deletes none of them yet (§5.8 Grok fences).
+        if (seg.transcriptPath) out.blocked.push({ what: path.dirname(seg.transcriptPath), kind: 'transcript', reason: GROK_SESSION_FILES_KEPT });
+        continue;
+      }
       const alias = accounts.find((a) => a.id === seg.accountId)?.alias ?? 'a removed account';
       // A recorded path the transcript is no longer at: the session id finds it again in the segment's own profile, as locateTranscript
       // does for a resume, so a copy is never reported "already gone" while it sits under another slug.
@@ -2985,7 +3006,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   async releaseForTerminal(conversationId: string): Promise<void> {          // stop chat process so the terminal becomes the single writer
-    this.conv(conversationId);
+    // A Grok session never hands over to a terminal (GROK_NO_TERMINAL): refused before anything stops, so its chat keeps running.
+    this.assertClaudeSession(this.conv(conversationId), GROK_NO_TERMINAL);
     const live = this.lives.get(conversationId);
     if (!live) return;
     // During a switch the process being started belongs to the NEW segment: the terminal would pick the wrong session id.
@@ -3089,10 +3111,32 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (this.disposed) throw new Error('MuxCode is shutting down');
   }
 
-  /** Latest segment's account, else initialAccountId / project default, else the settings default, else the first ready account. */
+  /**
+   * Latest segment's account, else initialAccountId / project default, else the settings default, else the first ready Claude account
+   * (a Grok one is never picked for a session that named none, §5.8 Grok fences).
+   */
   private accountIdFor(conv: Conversation): string | undefined {
     return this.o.store.currentAccountId(conv.id) ?? this.o.settings().defaultAccountId
-      ?? this.o.accounts().find((a) => a.status === 'ready')?.id;
+      ?? this.o.accounts().find((a) => a.status === 'ready' && providerOf(a) === 'claude')?.id;
+  }
+
+  /**
+   * Until Grok sessions land (§2e, §5.8 Grok fences), nothing that runs `claude` for a session, or moves one, takes a Grok account or a
+   * Grok segment: the Grok home would become CLAUDE_CONFIG_DIR, its session id `claude --resume`'s. Throws `message`
+   * (GROK_SESSIONS_UNAVAILABLE by default) when any of `tagged` is Grok.
+   */
+  private assertNoGrok(...tagged: (ProviderTagged | null | undefined)[]): void {
+    const refusal = grokSessionsUnavailable(...tagged);
+    if (refusal) throw new Error(refusal);
+  }
+
+  /** assertNoGrok for a session: its latest segment, and the account it runs on (the latest segment's, else accountIdFor's). */
+  private assertClaudeSession(conv: Conversation, message?: string): void {
+    const latest = this.o.store.latestSegment(conv.id);
+    const accountId = latest?.accountId ?? this.accountIdFor(conv);
+    const account = accountId ? this.o.accounts().find((a) => a.id === accountId) : undefined;
+    const refusal = grokSessionsUnavailable(latest, account);
+    if (refusal) throw new Error(message ?? refusal);
   }
 
   private requireAccount(id: string | undefined): Account {
@@ -3732,6 +3776,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const real = await realCwd(conv.cwd);
     const latest = this.o.store.latestSegment(live.id);
     const account = this.requireAccount(latest?.accountId ?? this.accountIdFor(conv));
+    this.assertNoGrok(latest, account);   // checked again here, after the awaits: `claude` never spawns for a Grok session (§5.8 Grok fences)
     this.assertConnected(account);
     if (project?.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) {
       throw new Error(`${account.alias} is not allowed in ${project.name}`);
@@ -4730,8 +4775,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       accounts, states: this.o.usage.getAll(), currentAccountId: accountId, sessionModel: live.state.model, now: this.now(),
       allowedAccountIds: project?.allowedAccountIds,
     });
+    const provider = providerOf(accounts.find((a) => a.id === accountId));
     const ids = ranked
-      .filter((c) => c.accountId !== accountId && accounts.find((a) => a.id === c.accountId)?.status === 'ready')
+      .filter((c) => {
+        const a = accounts.find((x) => x.id === c.accountId);
+        // Same provider only: a near-limit Claude session never polls a Grok account, whose probes rotate its sign-in (TF 10.3).
+        return c.accountId !== accountId && a?.status === 'ready' && providerOf(a) === provider;
+      })
       .slice(0, 2)
       .map((c) => c.accountId);
     if (ids.length) this.o.usage.boostCandidates(ids);
@@ -5100,8 +5150,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const model = live.state.model ?? conv.model;
     const modelAvailable = modelOffered(to, model);
     const contextTokens = await this.contextTokens(live, conv);
-    const fromDir = this.o.store.latestSegment(conversationId)?.configDir ?? from?.configDir ?? null;
-    const configDiffs = await diffProfiles({ configDir: fromDir }, { configDir: to.configDir }, this.o.home).catch(() => [] as string[]);
+    const latest = this.o.store.latestSegment(conversationId);
+    const fromDir = latest?.configDir ?? from?.configDir ?? null;
+    // Claude profiles only: a Grok side's configDir is a Grok home, and its null is ~/.grok, not ~/.claude (§5.8 Grok fences).
+    const configDiffs = grokSessionsUnavailable(latest, from, to)
+      ? []
+      : await diffProfiles({ configDir: fromDir }, { configDir: to.configDir }, this.o.home).catch(() => [] as string[]);
     const targetState = this.o.usage.getAll().find((s) => s.accountId === to.id);
     const crosses = crossesOrgBoundary(from, to);
     const blockedByProjectPolicy = !!project?.allowedAccountIds && !project.allowedAccountIds.includes(to.id);

@@ -28,6 +28,9 @@ const LEAK_BAIT = {
   CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CODE_SESSION_ID: 'parent-session', ANTHROPIC_API_KEY: 'fake-not-a-key',
   ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', CLAUDE_CONFIG_DIR: '/Users/alex/.claude-other', CLAUDE_CODE_OAUTH_TOKEN: 'fake-not-a-token',
   CLAUDE_CODE_RETRY_WATCHDOG: '1', AI_AGENT: 'claude', NODE_OPTIONS: '--max-old-space-size=4096', DEBUG: '1',
+  // TF 10.2: Grok's credential fallback, auth, home and leader overrides, Grove's token and CODEX_HOME reach no child either.
+  XAI_API_KEY: 'fake-not-a-key', GROK_AUTH: '/Users/alex/fake-auth.json', GROK_HOME: '/Users/alex/.grok-other', GROK_LEADER_SOCKET: '/Users/alex/fake.sock',
+  GROK_CONFIG: '{"models":{"default":"fake"}}', GROVE_AUTH_TOKEN: 'fake-not-a-token', CODEX_HOME: '/Users/alex/.codex-other',
 };
 
 function baseEnv(extra: Record<string, string> = {}): Record<string, string> {

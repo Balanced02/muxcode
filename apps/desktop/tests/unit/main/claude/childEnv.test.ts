@@ -45,7 +45,13 @@ describe('buildChildEnv: dropped keys (TF 1.5)', () => {
       'CLAUDE_CONFIG_DIR',
     ],
     'future variants (prefix match)': ['CLAUDE_SOMETHING_NEW', 'CLAUDEX', 'ANTHROPIC_FUTURE_FLAG'],
-    'other dropped keys': ['AI_AGENT', 'NODE_OPTIONS', 'DEBUG'],
+    // TF 10.2: Grok's credential fallback, auth / home / config / leader overrides, a compat cell, Grove's token and socket, CODEX_HOME.
+    'grok, xai and grove keys (TF 10.2)': [
+      'XAI_API_KEY', 'XAI_API_KEYS', 'GROK_CODE_XAI_API_KEY', 'GROK_AUTH', 'GROK_AUTH_PATH', 'GROK_AUTH_PROVIDER_ACCESS_TOKEN', 'GROK_HOME',
+      'GROK_CONFIG', 'GROK_CONFIG_PATH', 'GROK_LEADER_SOCKET', 'GROK_CLAUDE_HOOKS_ENABLED', 'GROK_DISABLE_AUTOUPDATER', 'GROVE_AUTH_TOKEN',
+      'GROVE_CONTROL_SOCK',
+    ],
+    'other dropped keys': ['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'CODEX_HOME'],
   };
 
   for (const [category, keys] of Object.entries(categories)) {
@@ -64,8 +70,9 @@ describe('buildChildEnv: dropped keys (TF 1.5)', () => {
   }
 
   it('keeps look-alike keys that do not match the prefixes', () => {
-    const env = buildChildEnv(base({ MY_CLAUDE_DIR: 'x', ANTHROPIC: 'x', anthropic_api_key: 'x', NODE_ENV: 'production', DEBUGGER: 'x' }), { configDir: null });
-    expect(env).toMatchObject({ MY_CLAUDE_DIR: 'x', ANTHROPIC: 'x', anthropic_api_key: 'x', NODE_ENV: 'production', DEBUGGER: 'x' });
+    const lookAlikes = { MY_CLAUDE_DIR: 'x', ANTHROPIC: 'x', anthropic_api_key: 'x', NODE_ENV: 'production', DEBUGGER: 'x', GROK: 'x', MY_GROK_HOME: 'x',
+      xai_api_key: 'x', XAI: 'x', GROVE: 'x', CODEX_HOME_X: 'x' };
+    expect(buildChildEnv(base(lookAlikes), { configDir: null })).toMatchObject(lookAlikes);
   });
 
   it('drops the OSC-8 hyperlink triggers only for login (TF 1.8)', () => {

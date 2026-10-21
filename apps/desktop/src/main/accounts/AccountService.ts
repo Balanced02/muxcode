@@ -25,7 +25,7 @@ import type {
 } from '@shared/models';
 import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
 import { ALIAS_RE, accountMonogram, signInLossLine } from '@shared/accounts';
-import { GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS, providerOf, type AgentProvider } from '@shared/providers';
+import { GROK_SESSIONS_UNAVAILABLE, GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS, providerOf, type AgentProvider } from '@shared/providers';
 import { JsonStore } from '../store/jsonStore';
 import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
 import { commandsFromList, probeAccount, type ProbeResult } from '../claude/probe';
@@ -945,10 +945,14 @@ export class AccountService extends EventEmitter {
 
   // ---- v2 ----
 
-  /** accounts.setDefault: settings.defaultAccountId = accountId (null clears). Rejects for an unknown id. */
+  /**
+   * accounts.setDefault: settings.defaultAccountId = accountId (null clears). Rejects for an unknown id, and for a Grok account until Grok
+   * sessions land: the default is where a new session starts (§5.8 Grok fences).
+   */
   async setDefault(accountId: AccountId | null): Promise<AppSettings> {
     if (accountId === null) return this.o.updateSettings({ defaultAccountId: undefined });
-    this.find(accountId);
+    const a = this.find(accountId);
+    if (providerOf(a) === 'grok') throw new Error(`${a.alias} is a Grok account. ${GROK_SESSIONS_UNAVAILABLE}.`);
     return this.o.updateSettings({ defaultAccountId: accountId });
   }
 
