@@ -124,6 +124,9 @@ export interface InvocationLogLine {
   leakedKeys: string[];
   pid: number;
   effort: string | null;             // the --effort value, else null
+  permissionMode: string | null;     // the --permission-mode value, else null
+  allowBypass: boolean;              // --allow-dangerously-skip-permissions (the bypass gate) was passed
+  envKeys: string[];                 // the names (never the values) of the child's env, sorted
 }
 export declare function readInvocationLog(file: string): InvocationLogLine[];
 export declare function stripOsc8(s: string): string;

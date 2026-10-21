@@ -178,8 +178,9 @@
 //   FAKE_CLAUDE_AI_TITLE (after the first ok reply of a process, append an `ai-title` record with this title),
 //   FAKE_CLAUDE_LOG (append one JSON line per invocation: argv, cwd, CLAUDE_CONFIG_DIR, CLAUDE_CODE_ENTRYPOINT, hasUser,
 //     hasHome, leakedKeys = CLAUDE*/ANTHROPIC_* minus the recipe's own keys, plus AI_AGENT/NODE_OPTIONS/DEBUG; pid),
-//     plus effort = the --effort value or null, permissionMode = the --permission-mode value or null, and
-//     allowBypass = true when --allow-dangerously-skip-permissions (the bypass availability GATE) is present,
+//     plus effort = the --effort value or null, permissionMode = the --permission-mode value or null,
+//     allowBypass = true when --allow-dangerously-skip-permissions (the bypass availability GATE) is present, and envKeys = the names
+//     (never the values) of every variable in the child's env, sorted,
 //   FAKE_CLAUDE_SET_MODE_ERROR (when non-empty, every control set_permission_mode returns a control_response error with this exact
 //     text — used to exercise the host's revert-on-rejection path; the real §2 strings match /cannot set permission mode/i etc.),
 //   FAKE_CLAUDE_ULTRACODE_UNAVAILABLE (when non-empty, ultracode cannot run on the session: get_settings reports ultracodeAvailable false
@@ -191,6 +192,12 @@
 //     pid } per permission answer of the permission scenario's Write ask and of an SDK server tool ask, as the host sent it),
 //   FAKE_CLAUDE_MCP_LOG (append one JSON line { server, handshake: 'none' | 'tools/list' | 'full', tools, failed?, pid } per SDK MCP
 //     server connected: what went over mcp_message, and its tools verbatim, `_meta` included — e.g. a manifest replayed with no handshake),
+//   FAKE_CLAUDE_STDIN_LOG (append every line a stream-json session reads from stdin, verbatim and in arrival order, blank and
+//     unparsable lines included; no pid or framing is added, so the processes of one test share the file and each starts at its
+//     `initialize`. The golden traces of tests/integration/sessions/goldens.test.ts are built from it),
+//   FAKE_CLAUDE_HOLD_TURNS (a file path: while that file exists a queued turn waits to start, polled every 10 ms; control requests are
+//     still answered at once and a "now" message still ends a running turn. A test holds the turn a spawn's first message starts, lets
+//     the host's own start-up requests finish, then removes the file: what the turn emits never races them),
 //   FAKE_USAGE_JSON, FAKE_MODELS_JSON, FAKE_CLAUDE_MAX_EFFORT, FAKE_CLAUDE_HOOKS (see .fake-hooks.json),
 //   FAKE_LOGIN_AUTO_COMPLETE_MS (alias FAKE_LOGIN_DELAY_MS), FAKE_LOGIN_EMAIL, FAKE_LOGIN_ORG, FAKE_LOGIN_ORG_TYPE,
 //   FAKE_LOGIN_ACCOUNT_UUID, FAKE_LOGIN_ORG_UUID, FAKE_LOGIN_DISPLAY_NAME, FAKE_LOGIN_RESULT (success|fail)
@@ -407,6 +414,8 @@ function logInvocation() {
     // Permission mode + the bypass availability GATE (research §Bypass): the flag is `--allow-dangerously-skip-permissions`, a boolean.
     permissionMode: argValue(ARGV, '--permission-mode') ?? null,
     allowBypass: ARGV.includes('--allow-dangerously-skip-permissions'),
+    // Names only: the env MuxCode built (§0 rule 3), pinned by the golden traces without any value in it.
+    envKeys: Object.keys(env).sort(),
   };
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -423,6 +432,18 @@ function recordFlagSettings(settings) {
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.appendFileSync(file, `${JSON.stringify({ settings, pid: process.pid })}\n`);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** FAKE_CLAUDE_STDIN_LOG: one stdin line of a stream-json session, appended verbatim as it arrives (the golden traces). */
+function recordStdinLine(line) {
+  const file = env.FAKE_CLAUDE_STDIN_LOG;
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, `${line}\n`);
   } catch {
     /* ignore */
   }
@@ -3801,11 +3822,19 @@ function streamJsonMode(args) {
     finish(0);
   }
 
+  /** FAKE_CLAUDE_HOLD_TURNS: a turn waits to start while the hold file exists (the golden traces; control requests are not held). */
+  const turnsHeld = () => !!env.FAKE_CLAUDE_HOLD_TURNS && fs.existsSync(env.FAKE_CLAUDE_HOLD_TURNS);
+
   async function pump() {
     if (running) return;
     running = true;
     try {
-      while (queue.length) await engine.runTurn(queue.shift());
+      while (queue.length) {
+        // Checked synchronously: with no hold the turn starts in the same tick as before, so a control request read with it (an
+        // interrupt in the same chunk) still finds it running.
+        while (turnsHeld()) await new Promise((resolve) => setTimeout(resolve, 10));
+        await engine.runTurn(queue.shift());
+      }
     } catch (e) {
       err(`fake-claude: turn failed: ${e?.stack || e}\n`);
     } finally {
@@ -4039,6 +4068,7 @@ function streamJsonMode(args) {
   }
 
   function handleLine(line) {
+    recordStdinLine(line);
     if (!line.trim()) return;
     let msg;
     try {

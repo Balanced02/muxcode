@@ -1,0 +1,431 @@
+{
+  "scenario": "permission-always",
+  "spawns": [
+    {
+      "argv": [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        "default",
+        "--session-id",
+        "<uuid-1>",
+        "--include-partial-messages"
+      ],
+      "cwd": "<git>/harbor",
+      "CLAUDE_CONFIG_DIR": null,
+      "CLAUDE_CODE_ENTRYPOINT": "sdk-ts",
+      "hasUser": true,
+      "hasHome": true,
+      "leakedKeys": [],
+      "effort": null,
+      "permissionMode": "default",
+      "allowBypass": false,
+      "envKeys": [
+        "CLAUDE_AGENT_SDK_CLIENT_APP",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_STARTUP_FAILURE_RESULTS",
+        "HOME",
+        "LANG",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "USER"
+      ]
+    }
+  ],
+  "stdin": [
+    {
+      "type": "control_request",
+      "request_id": "mux-1",
+      "request": {
+        "perTaskStopAffordance": true,
+        "subtype": "initialize"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-2",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": "Create the output file"
+      },
+      "parent_tool_use_id": null,
+      "session_id": "",
+      "uuid": "<uuid-2>",
+      "priority": "later",
+      "origin": {
+        "kind": "human"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-3",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "control_response",
+      "response": {
+        "subtype": "success",
+        "request_id": "<uuid-3>",
+        "response": {
+          "behavior": "allow",
+          "toolUseID": "<toolu-1>",
+          "updatedInput": {
+            "file_path": "<git>/harbor/fake-output.txt",
+            "content": "Written for: Create the output file\n"
+          },
+          "updatedPermissions": [
+            {
+              "type": "setMode",
+              "mode": "acceptEdits",
+              "destination": "session"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-4",
+      "request": {
+        "detail": "summary",
+        "subtype": "get_context_usage"
+      }
+    }
+  ],
+  "events": [
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "state": {
+        "conversationId": "<uuid-4>",
+        "phase": "starting",
+        "mode": "chat",
+        "accountId": "acc-personal",
+        "permissionMode": "default",
+        "pendingPermissions": []
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "idle",
+        "pid": "<pid>",
+        "effort": {
+          "requested": null
+        },
+        "ultracode": {
+          "requested": false
+        }
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "user",
+        "id": "<uuid-2>",
+        "text": "Create the output file",
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "running"
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "mcpServers": [
+          {
+            "name": "linear",
+            "source": "user"
+          }
+        ]
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "effort": {
+          "requested": null,
+          "applied": "medium"
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "ultracode": {
+          "requested": false,
+          "applied": false
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "model": "claude-opus-5-5"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "assistant_text",
+        "id": "<msg-1>:0",
+        "text": "I'll create fake-output.txt.",
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "parentToolUseId": null,
+        "messageId": "<msg-1>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "tool_use",
+        "id": "<msg-1>:1",
+        "toolUseId": "<toolu-1>",
+        "name": "Write",
+        "input": {},
+        "status": "running",
+        "parentToolUseId": null,
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "tool_use",
+        "id": "<msg-1>:1",
+        "toolUseId": "<toolu-1>",
+        "name": "Write",
+        "input": {
+          "file_path": "<git>/harbor/fake-output.txt",
+          "content": "Written for: Create the output file\n"
+        },
+        "status": "running",
+        "parentToolUseId": null,
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "requires_action",
+        "pendingPermissions": [
+          {
+            "requestId": "<uuid-3>",
+            "toolName": "Write",
+            "input": {
+              "file_path": "<git>/harbor/fake-output.txt",
+              "content": "Written for: Create the output file\n"
+            },
+            "toolUseId": "<toolu-1>",
+            "displayName": "Write",
+            "title": "Claude wants to create fake-output.txt",
+            "description": "Write fake-output.txt",
+            "blockedPath": "<git>/harbor/fake-output.txt",
+            "suggestions": [
+              {
+                "type": "setMode",
+                "mode": "acceptEdits",
+                "destination": "session"
+              }
+            ],
+            "createdAt": "<ts>"
+          }
+        ],
+        "contextTokens": 13651
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "running",
+        "permissionMode": "acceptEdits",
+        "pendingPermissions": []
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "tool_use",
+        "id": "<msg-1>:1",
+        "toolUseId": "<toolu-1>",
+        "name": "Write",
+        "input": {
+          "file_path": "<git>/harbor/fake-output.txt",
+          "content": "Written for: Create the output file\n"
+        },
+        "status": "done",
+        "parentToolUseId": null,
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "result": {
+          "text": "File created successfully at: <git>/harbor/fake-output.txt",
+          "isError": false,
+          "structured": {
+            "type": "create",
+            "filePath": "<git>/harbor/fake-output.txt",
+            "content": "Written for: Create the output file\n",
+            "structuredPatch": []
+          }
+        }
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "assistant_text",
+        "id": "<msg-2>:0",
+        "text": "Created fake-output.txt.",
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "parentToolUseId": null,
+        "messageId": "<msg-2>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "turn_result",
+        "id": "<uuid-5>",
+        "isError": false,
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "durationMs": "<ms>",
+        "costUsd": 0.021625
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "idle",
+        "contextTokens": 13619,
+        "costUsd": 0.021625
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "contextWindow": 1000000,
+        "autoCompactPct": 97
+      }
+    }
+  ],
+  "conversations": [
+    {
+      "id": "<uuid-4>",
+      "projectId": "<uuid-6>",
+      "title": "New session",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [],
+      "origin": "app",
+      "initialAccountId": "acc-personal"
+    },
+    {
+      "id": "<uuid-4>",
+      "projectId": "<uuid-6>",
+      "title": "New session",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-7>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-personal"
+    },
+    {
+      "id": "<uuid-4>",
+      "projectId": "<uuid-6>",
+      "title": "Create the output file",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-7>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-personal"
+    },
+    {
+      "id": "<uuid-4>",
+      "projectId": "<uuid-6>",
+      "title": "Create the output file",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "acceptEdits",
+      "segments": [
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-7>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-personal"
+    }
+  ]
+}

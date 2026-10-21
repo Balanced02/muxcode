@@ -1,0 +1,618 @@
+{
+  "scenario": "continue-clean",
+  "spawns": [
+    {
+      "argv": [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        "default",
+        "--session-id",
+        "<uuid-1>",
+        "--include-partial-messages"
+      ],
+      "cwd": "<git>/harbor",
+      "CLAUDE_CONFIG_DIR": "<home>/.claude-work",
+      "CLAUDE_CODE_ENTRYPOINT": "sdk-ts",
+      "hasUser": true,
+      "hasHome": true,
+      "leakedKeys": [],
+      "effort": null,
+      "permissionMode": "default",
+      "allowBypass": false,
+      "envKeys": [
+        "CLAUDE_AGENT_SDK_CLIENT_APP",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_STARTUP_FAILURE_RESULTS",
+        "CLAUDE_CONFIG_DIR",
+        "HOME",
+        "LANG",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "USER"
+      ]
+    },
+    {
+      "argv": [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        "default",
+        "--model",
+        "claude-opus-5-5",
+        "--session-id",
+        "<uuid-2>",
+        "--include-partial-messages"
+      ],
+      "cwd": "<git>/harbor",
+      "CLAUDE_CONFIG_DIR": null,
+      "CLAUDE_CODE_ENTRYPOINT": "sdk-ts",
+      "hasUser": true,
+      "hasHome": true,
+      "leakedKeys": [],
+      "effort": null,
+      "permissionMode": "default",
+      "allowBypass": false,
+      "envKeys": [
+        "CLAUDE_AGENT_SDK_CLIENT_APP",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_STARTUP_FAILURE_RESULTS",
+        "HOME",
+        "LANG",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "USER"
+      ]
+    }
+  ],
+  "stdin": [
+    {
+      "type": "control_request",
+      "request_id": "mux-1",
+      "request": {
+        "perTaskStopAffordance": true,
+        "subtype": "initialize"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-2",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": "Remember the codeword PAPAYA-42"
+      },
+      "parent_tool_use_id": null,
+      "session_id": "",
+      "uuid": "<uuid-3>",
+      "priority": "later",
+      "origin": {
+        "kind": "human"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-3",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-4",
+      "request": {
+        "detail": "summary",
+        "subtype": "get_context_usage"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-1",
+      "request": {
+        "perTaskStopAffordance": true,
+        "subtype": "initialize"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-2",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-3",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": "Fix the header overlap"
+      },
+      "parent_tool_use_id": null,
+      "session_id": "",
+      "uuid": "<uuid-4>",
+      "priority": "later",
+      "origin": {
+        "kind": "human"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-4",
+      "request": {
+        "detail": "summary",
+        "subtype": "get_context_usage"
+      }
+    }
+  ],
+  "events": [
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "state": {
+        "conversationId": "<uuid-5>",
+        "phase": "starting",
+        "mode": "chat",
+        "accountId": "acc-work",
+        "permissionMode": "default",
+        "pendingPermissions": []
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "phase": "idle",
+        "pid": "<pid>",
+        "effort": {
+          "requested": null
+        },
+        "ultracode": {
+          "requested": false
+        }
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-5>",
+      "item": {
+        "kind": "user",
+        "id": "<uuid-3>",
+        "text": "Remember the codeword PAPAYA-42",
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "phase": "running"
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "mcpServers": [
+          {
+            "name": "github",
+            "source": "user"
+          }
+        ]
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "effort": {
+          "requested": null,
+          "applied": "medium"
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "ultracode": {
+          "requested": false,
+          "applied": false
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "model": "claude-opus-5-5"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-5>",
+      "item": {
+        "kind": "assistant_text",
+        "id": "<msg-1>:0",
+        "text": "Echo: Remember the codeword PAPAYA-42",
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "parentToolUseId": null,
+        "messageId": "<msg-1>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-5>",
+      "item": {
+        "kind": "turn_result",
+        "id": "<uuid-6>",
+        "isError": false,
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "durationMs": "<ms>",
+        "costUsd": 0.010602
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "phase": "idle",
+        "contextTokens": 13621,
+        "costUsd": 0.010602
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "contextWindow": 1000000,
+        "autoCompactPct": 97
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "phase": "switching"
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "unset": [
+        "pid"
+      ]
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "accountId": "acc-personal",
+        "effort": {
+          "requested": null
+        },
+        "ultracode": {
+          "requested": false
+        },
+        "pid": "<pid>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-5>",
+      "item": {
+        "kind": "account_switch",
+        "id": "switch:<uuid-7>",
+        "fromAccountId": "acc-work",
+        "toAccountId": "acc-personal",
+        "ts": "<ts>",
+        "segmentIndex": 1,
+        "handoffMode": "clean"
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "phase": "idle"
+      },
+      "unset": [
+        "contextTokens",
+        "costUsd",
+        "contextWindow",
+        "autoCompactPct"
+      ]
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "mcpServers": [
+          {
+            "name": "linear",
+            "source": "user"
+          }
+        ]
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "effort": {
+          "requested": null,
+          "applied": "medium"
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "ultracode": {
+          "requested": false,
+          "applied": false
+        }
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-5>",
+      "item": {
+        "kind": "user",
+        "id": "<uuid-4>",
+        "text": "Fix the header overlap",
+        "ts": "<ts>",
+        "segmentIndex": 1
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "phase": "running"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-5>",
+      "item": {
+        "kind": "assistant_text",
+        "id": "<msg-2>:0",
+        "text": "Echo: Fix the header overlap",
+        "ts": "<ts>",
+        "segmentIndex": 1,
+        "parentToolUseId": null,
+        "messageId": "<msg-2>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-5>",
+      "item": {
+        "kind": "turn_result",
+        "id": "<uuid-8>",
+        "isError": false,
+        "ts": "<ts>",
+        "segmentIndex": 1,
+        "durationMs": "<ms>",
+        "costUsd": 0.010557
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-5>",
+      "item": {
+        "kind": "account_switch",
+        "id": "switch:<uuid-7>",
+        "fromAccountId": "acc-work",
+        "toAccountId": "acc-personal",
+        "ts": "<ts>",
+        "segmentIndex": 1,
+        "handoffMode": "clean",
+        "cacheCreationTokens": 1843
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "phase": "idle",
+        "contextTokens": 13618,
+        "costUsd": 0.010557
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-5>",
+      "set": {
+        "contextWindow": 1000000,
+        "autoCompactPct": 97
+      }
+    }
+  ],
+  "conversations": [
+    {
+      "id": "<uuid-5>",
+      "projectId": "<uuid-9>",
+      "title": "New session",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-5>",
+      "projectId": "<uuid-9>",
+      "title": "New session",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-10>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-5>",
+      "projectId": "<uuid-9>",
+      "title": "Remember the codeword PAPAYA-42",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-10>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-5>",
+      "projectId": "<uuid-9>",
+      "title": "Remember the codeword PAPAYA-42",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-10>",
+          "index": 0
+        },
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-2>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-2>.jsonl",
+          "startedAt": "<ts>",
+          "handoffMode": "clean",
+          "id": "<uuid-7>",
+          "index": 1
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-5>",
+      "projectId": "<uuid-9>",
+      "title": "Remember the codeword PAPAYA-42",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-10>",
+          "index": 0,
+          "endedAt": "<ts>",
+          "endReason": "manual"
+        },
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-2>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-2>.jsonl",
+          "startedAt": "<ts>",
+          "handoffMode": "clean",
+          "id": "<uuid-7>",
+          "index": 1
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-5>",
+      "projectId": "<uuid-9>",
+      "title": "Remember the codeword PAPAYA-42",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-10>",
+          "index": 0,
+          "endedAt": "<ts>",
+          "endReason": "manual"
+        },
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-2>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-2>.jsonl",
+          "startedAt": "<ts>",
+          "handoffMode": "clean",
+          "id": "<uuid-7>",
+          "index": 1,
+          "firstTurnCacheCreationTokens": 1843
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    }
+  ]
+}

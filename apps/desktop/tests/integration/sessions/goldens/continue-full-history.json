@@ -1,0 +1,714 @@
+{
+  "scenario": "continue-full-history",
+  "spawns": [
+    {
+      "argv": [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        "default",
+        "--session-id",
+        "<uuid-1>",
+        "--include-partial-messages"
+      ],
+      "cwd": "<git>/harbor",
+      "CLAUDE_CONFIG_DIR": "<home>/.claude-work",
+      "CLAUDE_CODE_ENTRYPOINT": "sdk-ts",
+      "hasUser": true,
+      "hasHome": true,
+      "leakedKeys": [],
+      "effort": null,
+      "permissionMode": "default",
+      "allowBypass": false,
+      "envKeys": [
+        "CLAUDE_AGENT_SDK_CLIENT_APP",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_STARTUP_FAILURE_RESULTS",
+        "CLAUDE_CONFIG_DIR",
+        "HOME",
+        "LANG",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "USER"
+      ]
+    },
+    {
+      "argv": [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        "default",
+        "--model",
+        "claude-opus-5-5",
+        "--resume",
+        "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+        "--fork-session",
+        "--session-id",
+        "<uuid-2>",
+        "--include-partial-messages"
+      ],
+      "cwd": "<git>/harbor",
+      "CLAUDE_CONFIG_DIR": null,
+      "CLAUDE_CODE_ENTRYPOINT": "sdk-ts",
+      "hasUser": true,
+      "hasHome": true,
+      "leakedKeys": [],
+      "effort": null,
+      "permissionMode": "default",
+      "allowBypass": false,
+      "envKeys": [
+        "CLAUDE_AGENT_SDK_CLIENT_APP",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_STARTUP_FAILURE_RESULTS",
+        "HOME",
+        "LANG",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "USER"
+      ]
+    }
+  ],
+  "stdin": [
+    {
+      "type": "control_request",
+      "request_id": "mux-1",
+      "request": {
+        "perTaskStopAffordance": true,
+        "subtype": "initialize"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-2",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": "Remember the codeword PAPAYA-42"
+      },
+      "parent_tool_use_id": null,
+      "session_id": "",
+      "uuid": "<uuid-3>",
+      "priority": "later",
+      "origin": {
+        "kind": "human"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-3",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-4",
+      "request": {
+        "detail": "summary",
+        "subtype": "get_context_usage"
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": "Keep refactoring the header"
+      },
+      "parent_tool_use_id": null,
+      "session_id": "",
+      "uuid": "<uuid-4>",
+      "priority": "later",
+      "origin": {
+        "kind": "human"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-5",
+      "request": {
+        "detail": "summary",
+        "subtype": "get_context_usage"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-1",
+      "request": {
+        "perTaskStopAffordance": true,
+        "subtype": "initialize"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-2",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": "What was the codeword?"
+      },
+      "parent_tool_use_id": null,
+      "session_id": "",
+      "uuid": "<uuid-5>",
+      "priority": "later",
+      "origin": {
+        "kind": "human"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-3",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-4",
+      "request": {
+        "detail": "summary",
+        "subtype": "get_context_usage"
+      }
+    }
+  ],
+  "events": [
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "state": {
+        "conversationId": "<uuid-6>",
+        "phase": "starting",
+        "mode": "chat",
+        "accountId": "acc-work",
+        "permissionMode": "default",
+        "pendingPermissions": []
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "phase": "idle",
+        "pid": "<pid>",
+        "effort": {
+          "requested": null
+        },
+        "ultracode": {
+          "requested": false
+        }
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "user",
+        "id": "<uuid-3>",
+        "text": "Remember the codeword PAPAYA-42",
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "phase": "running"
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "mcpServers": [
+          {
+            "name": "github",
+            "source": "user"
+          }
+        ]
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "effort": {
+          "requested": null,
+          "applied": "medium"
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "ultracode": {
+          "requested": false,
+          "applied": false
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "model": "claude-opus-5-5"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "assistant_text",
+        "id": "<msg-1>:0",
+        "text": "Echo: Remember the codeword PAPAYA-42",
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "parentToolUseId": null,
+        "messageId": "<msg-1>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "turn_result",
+        "id": "<uuid-7>",
+        "isError": false,
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "durationMs": "<ms>",
+        "costUsd": 0.010602
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "phase": "idle",
+        "contextTokens": 13621,
+        "costUsd": 0.010602
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "contextWindow": 1000000,
+        "autoCompactPct": 97
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "user",
+        "id": "<uuid-4>",
+        "text": "Keep refactoring the header",
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "phase": "running"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "system_note",
+        "id": "<uuid-8>:0",
+        "level": "error",
+        "text": "You've hit your session limit · resets 3pm (UTC)",
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "turn_result",
+        "id": "<uuid-9>",
+        "isError": true,
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "durationMs": "<ms>",
+        "costUsd": 0.010602
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "limit",
+        "id": "limit:<uuid-10>",
+        "block": {
+          "accountId": "acc-work",
+          "kind": "five_hour",
+          "scope": "account",
+          "resetsAt": "<ts>",
+          "observedAt": "<ts>",
+          "message": "You've hit your session limit · resets 3pm (UTC)"
+        },
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "phase": "limited",
+        "limit": {
+          "accountId": "acc-work",
+          "kind": "five_hour",
+          "scope": "account",
+          "resetsAt": "<ts>",
+          "observedAt": "<ts>",
+          "message": "You've hit your session limit · resets 3pm (UTC)"
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "phase": "switching"
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "unset": [
+        "pid"
+      ]
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "accountId": "acc-personal",
+        "effort": {
+          "requested": null
+        },
+        "ultracode": {
+          "requested": false
+        },
+        "pid": "<pid>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "account_switch",
+        "id": "switch:<uuid-11>",
+        "fromAccountId": "acc-work",
+        "toAccountId": "acc-personal",
+        "ts": "<ts>",
+        "segmentIndex": 1,
+        "handoffMode": "full_history"
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "phase": "idle"
+      },
+      "unset": [
+        "contextTokens",
+        "costUsd",
+        "contextWindow",
+        "autoCompactPct",
+        "limit"
+      ]
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "user",
+        "id": "<uuid-5>",
+        "text": "What was the codeword?",
+        "ts": "<ts>",
+        "segmentIndex": 1
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "phase": "running"
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "mcpServers": [
+          {
+            "name": "linear",
+            "source": "user"
+          }
+        ]
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "effort": {
+          "requested": null,
+          "applied": "medium"
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "ultracode": {
+          "requested": false,
+          "applied": false
+        }
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "assistant_text",
+        "id": "<msg-2>:0",
+        "text": "The codeword is PAPAYA-42.",
+        "ts": "<ts>",
+        "segmentIndex": 1,
+        "parentToolUseId": null,
+        "messageId": "<msg-2>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "turn_result",
+        "id": "<uuid-12>",
+        "isError": false,
+        "ts": "<ts>",
+        "segmentIndex": 1,
+        "durationMs": "<ms>",
+        "costUsd": 0.039768
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-6>",
+      "item": {
+        "kind": "account_switch",
+        "id": "switch:<uuid-11>",
+        "fromAccountId": "acc-work",
+        "toAccountId": "acc-personal",
+        "ts": "<ts>",
+        "segmentIndex": 1,
+        "handoffMode": "full_history",
+        "cacheCreationTokens": 9485
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "phase": "idle",
+        "contextTokens": 23103,
+        "costUsd": 0.039768
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-6>",
+      "set": {
+        "contextWindow": 1000000,
+        "autoCompactPct": 97
+      }
+    }
+  ],
+  "conversations": [
+    {
+      "id": "<uuid-6>",
+      "projectId": "<uuid-13>",
+      "title": "New session",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-6>",
+      "projectId": "<uuid-13>",
+      "title": "New session",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-14>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-6>",
+      "projectId": "<uuid-13>",
+      "title": "Remember the codeword PAPAYA-42",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-14>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-6>",
+      "projectId": "<uuid-13>",
+      "title": "Remember the codeword PAPAYA-42",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-14>",
+          "index": 0,
+          "endedAt": "<ts>",
+          "endReason": "limit_5h"
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-6>",
+      "projectId": "<uuid-13>",
+      "title": "Remember the codeword PAPAYA-42",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-14>",
+          "index": 0,
+          "endedAt": "<ts>",
+          "endReason": "limit_5h"
+        },
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-2>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-2>.jsonl",
+          "startedAt": "<ts>",
+          "handoffMode": "full_history",
+          "forkedFromSegmentId": "<uuid-14>",
+          "id": "<uuid-11>",
+          "index": 1
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    },
+    {
+      "id": "<uuid-6>",
+      "projectId": "<uuid-13>",
+      "title": "Remember the codeword PAPAYA-42",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "default",
+      "segments": [
+        {
+          "accountId": "acc-work",
+          "configDir": "<home>/.claude-work",
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude-work/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-14>",
+          "index": 0,
+          "endedAt": "<ts>",
+          "endReason": "limit_5h"
+        },
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-2>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-2>.jsonl",
+          "startedAt": "<ts>",
+          "handoffMode": "full_history",
+          "forkedFromSegmentId": "<uuid-14>",
+          "id": "<uuid-11>",
+          "index": 1,
+          "firstTurnCacheCreationTokens": 9485
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-work"
+    }
+  ]
+}

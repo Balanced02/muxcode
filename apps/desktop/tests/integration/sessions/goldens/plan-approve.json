@@ -1,0 +1,402 @@
+{
+  "scenario": "plan-approve",
+  "spawns": [
+    {
+      "argv": [
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--permission-prompt-tool",
+        "stdio",
+        "--permission-mode",
+        "plan",
+        "--session-id",
+        "<uuid-1>",
+        "--include-partial-messages"
+      ],
+      "cwd": "<git>/harbor",
+      "CLAUDE_CONFIG_DIR": null,
+      "CLAUDE_CODE_ENTRYPOINT": "sdk-ts",
+      "hasUser": true,
+      "hasHome": true,
+      "leakedKeys": [],
+      "effort": null,
+      "permissionMode": "plan",
+      "allowBypass": false,
+      "envKeys": [
+        "CLAUDE_AGENT_SDK_CLIENT_APP",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_STARTUP_FAILURE_RESULTS",
+        "HOME",
+        "LANG",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "USER"
+      ]
+    }
+  ],
+  "stdin": [
+    {
+      "type": "control_request",
+      "request_id": "mux-1",
+      "request": {
+        "perTaskStopAffordance": true,
+        "subtype": "initialize"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-2",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": "Plan the header work"
+      },
+      "parent_tool_use_id": null,
+      "session_id": "",
+      "uuid": "<uuid-2>",
+      "priority": "later",
+      "origin": {
+        "kind": "human"
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-3",
+      "request": {
+        "subtype": "get_settings"
+      }
+    },
+    {
+      "type": "control_response",
+      "response": {
+        "subtype": "success",
+        "request_id": "<uuid-3>",
+        "response": {
+          "behavior": "allow",
+          "toolUseID": "<toolu-1>",
+          "updatedInput": {},
+          "updatedPermissions": [
+            {
+              "type": "setMode",
+              "mode": "acceptEdits",
+              "destination": "session"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "mux-4",
+      "request": {
+        "detail": "summary",
+        "subtype": "get_context_usage"
+      }
+    }
+  ],
+  "events": [
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "state": {
+        "conversationId": "<uuid-4>",
+        "phase": "starting",
+        "mode": "chat",
+        "accountId": "acc-personal",
+        "permissionMode": "plan",
+        "pendingPermissions": []
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "idle",
+        "pid": "<pid>",
+        "effort": {
+          "requested": null
+        },
+        "ultracode": {
+          "requested": false
+        }
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "user",
+        "id": "<uuid-2>",
+        "text": "Plan the header work",
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "running"
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "mcpServers": [
+          {
+            "name": "linear",
+            "source": "user"
+          }
+        ]
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "effort": {
+          "requested": null,
+          "applied": "medium"
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "ultracode": {
+          "requested": false,
+          "applied": false
+        }
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "model": "claude-opus-5-5"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "assistant_text",
+        "id": "<msg-1>:0",
+        "text": "Here's my plan:\n\n1. Read the berth schedule and the availability model.\n2. Add the availability check to the scheduler.\n3. Update the README and add a unit test.",
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "parentToolUseId": null,
+        "messageId": "<msg-1>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "tool_use",
+        "id": "<msg-1>:1",
+        "toolUseId": "<toolu-1>",
+        "name": "ExitPlanMode",
+        "input": {},
+        "status": "running",
+        "parentToolUseId": null,
+        "ts": "<ts>",
+        "segmentIndex": 0
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "requires_action",
+        "pendingPermissions": [
+          {
+            "requestId": "<uuid-3>",
+            "toolName": "ExitPlanMode",
+            "input": {},
+            "toolUseId": "<toolu-1>",
+            "displayName": "Exit plan mode",
+            "title": "Claude is ready to start",
+            "description": "Exit plan mode and start on the plan",
+            "suggestions": [
+              {
+                "type": "setMode",
+                "mode": "acceptEdits",
+                "destination": "session"
+              },
+              {
+                "type": "setMode",
+                "mode": "default",
+                "destination": "session"
+              }
+            ],
+            "createdAt": "<ts>"
+          }
+        ],
+        "contextTokens": 13651
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "running",
+        "permissionMode": "acceptEdits",
+        "pendingPermissions": []
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "tool_use",
+        "id": "<msg-1>:1",
+        "toolUseId": "<toolu-1>",
+        "name": "ExitPlanMode",
+        "input": {},
+        "status": "done",
+        "parentToolUseId": null,
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "result": {
+          "text": "[Plan Approved] The user approved your plan. You can now start coding.",
+          "isError": false
+        }
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "assistant_text",
+        "id": "<msg-2>:0",
+        "text": "Plan approved. Starting the work in acceptEdits mode.",
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "parentToolUseId": null,
+        "messageId": "<msg-2>"
+      }
+    },
+    {
+      "type": "session.items",
+      "conversationId": "<uuid-4>",
+      "item": {
+        "kind": "turn_result",
+        "id": "<uuid-5>",
+        "isError": false,
+        "ts": "<ts>",
+        "segmentIndex": 0,
+        "durationMs": "<ms>",
+        "costUsd": 0.021685
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "phase": "idle",
+        "contextTokens": 13623,
+        "costUsd": 0.021685
+      }
+    },
+    {
+      "type": "session.state",
+      "conversationId": "<uuid-4>",
+      "set": {
+        "contextWindow": 1000000,
+        "autoCompactPct": 97
+      }
+    }
+  ],
+  "conversations": [
+    {
+      "id": "<uuid-4>",
+      "projectId": "<uuid-6>",
+      "title": "New session",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "plan",
+      "segments": [],
+      "origin": "app",
+      "initialAccountId": "acc-personal"
+    },
+    {
+      "id": "<uuid-4>",
+      "projectId": "<uuid-6>",
+      "title": "New session",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "plan",
+      "segments": [
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-7>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-personal"
+    },
+    {
+      "id": "<uuid-4>",
+      "projectId": "<uuid-6>",
+      "title": "Plan the header work",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "plan",
+      "segments": [
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-7>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-personal"
+    },
+    {
+      "id": "<uuid-4>",
+      "projectId": "<uuid-6>",
+      "title": "Plan the header work",
+      "cwd": "<git>/harbor",
+      "createdAt": "<ts>",
+      "updatedAt": "<ts>",
+      "permissionMode": "acceptEdits",
+      "segments": [
+        {
+          "accountId": "acc-personal",
+          "configDir": null,
+          "claudeSessionId": "<uuid-1>",
+          "transcriptPath": "<home>/.claude/projects/<slug:git>-harbor/<uuid-1>.jsonl",
+          "startedAt": "<ts>",
+          "id": "<uuid-7>",
+          "index": 0
+        }
+      ],
+      "origin": "app",
+      "initialAccountId": "acc-personal"
+    }
+  ]
+}

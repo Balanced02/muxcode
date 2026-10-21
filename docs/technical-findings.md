@@ -31,6 +31,7 @@ This is the implementation reference for a macOS app that manages several Claude
   - **The pin most of this document was written against:** claude CLI **2.1.273** (native binary
     `~/.local/share/claude/versions/2.1.273`, sha256 `953e9880dbcb0b70f31c1f508de6a3fd389753d131688557fd992da9184693fb`, 212,228,880 bytes)
     with `@anthropic-ai/claude-agent-sdk` **0.3.273**.
+- **Grok Build CLI:** §10 covers Grok Build CLI **1.0.62** (`@xai-official/grok`), verified 2026-10-21.
 - **Which CLI a fact was verified against.** Unless a section says otherwise, a fact here was verified on **2.1.273** and carried forward.
   Re-verified against the pinned **2.1.280** on 2026-09-22, with real accounts: §1.3 and §1.5 (the keychain rule and the child-env recipe,
   end to end through `buildChildEnv()` on two profiles rather than at the argv level — the fake-`security` matrix of §8.4 item 1 was not
@@ -4187,3 +4188,1150 @@ Operational rules:
 - **Never** read token values.
 - **Never** write into imported profiles, except for what the CLI itself writes.
 - **Keep the pinned CLI within a few releases of the user's auto-updated terminal CLI.** Both write the same transcripts. Older binaries reading newer records is expected to be tolerant (append-only JSONL, unknown types ignored), but that is unverified [I]. Surface a warning when the installed CLI is newer than the pinned one.
+
+---
+
+## 10. Grok Build CLI 1.0.62
+
+Grok Build is xAI's coding CLI, `grok`. This section is what a wrapper needs to drive it next to Claude Code: one `GROK_HOME` per
+Grok account, ACP over stdio, and how sign-in state, sessions and limits look from outside. Verified on 2026-10-21 against 1.0.62.
+
+**Tags.** The tags are those of "How to read this", with these meanings for Grok:
+- **[R]**: a run of 1.0.62 in a home signed in to a real subscription account, with real model calls.
+- **[E]**: a run of 1.0.62 in an empty scratch `GROK_HOME` (no credentials), mostly with `HOME` pointed at an empty dir, or against a
+  fake OpenAI-compatible model with its own key.
+- **[D: NN-file.md]**: the user guide bundled with the CLI, `<GROK_HOME>/docs/user-guide/NN-*.md`.
+- **[S]**: `--help` output, the npm package's source, or text in the native binary. A string proves the text exists, not the behaviour.
+- **[I]**: inferred, not verified.
+
+A run beats the docs. Where they disagree, the text says **Doc ≠ 1.0.62** or **Help ≠ 1.0.62** and states which is true. Everything
+prefixed `_x.ai/` and every frame shape below is undocumented or wrongly documented: re-verify it on every CLI update.
+
+### 10.1 Install, version, binary location
+
+- **Package.** Installed with `npm i -g @xai-official/grok`.
+  - The package's `bin/` holds `grok`, `grok-native`, `grok-bootstrap.js` and `postinstall.js` [S].
+  - `grok` on PATH resolves to `$(npm root -g)/@xai-official/grok/bin/grok`, which links to `grok-native`, the Mach-O binary [S].
+  - `grok-native` is byte-identical to `<GROK_HOME>/bin/grok-1.0.62`, the managed copy, and `<GROK_HOME>/bin/grok` also exists [S].
+- **Where postinstall and bootstrap install.** Into `${GROK_HOME:-~/.grok}/bin` [S] (the npm package's source). So the managed copy
+  lands in whichever home was set at install time.
+- **Version strings** [E]:
+  - `grok --version` prints `grok 1.0.62 (1474f9cbdd91)`.
+  - `grok version --json` prints `{currentVersion, channel}`.
+- **Almost every invocation writes into `<GROK_HOME>`.** Even `--help` and `version` extract `docs/`, and the first run creates
+  `README.md`, `agent_id`, `config.toml` and more (§10.2) [E]. The one exception found is the `--version` flag, which wrote nothing into
+  an empty or missing home (§10.12) [E].
+- **Auto-update:**
+  - `[cli] auto_update` defaults to `true` [D: 05-configuration.md].
+  - `GROK_DISABLE_AUTOUPDATER=1` turns it off [D: 14-headless-mode.md].
+  - `--no-auto-update` is accepted but hidden from `--help` [E].
+  - Updates are suppressed when stderr is not a TTY [D: 14-headless-mode.md].
+  - "the stdio agent skips its background update unless it runs from the managed install (`$GROK_HOME/bin/grok`)"
+    [D: 14-headless-mode.md].
+  - A Terminal-tab TUI has a TTY, so it can self-update [I].
+  - Version bounds can be set with `cli.minimum_version`, `maximum_version` and `required_*` [D: 05-configuration.md].
+- **Wrapper rule:**
+  - Pin an absolute path to the npm `grok-native`, as MuxCode pins the `claude` binary (§5.1).
+  - Set `GROK_DISABLE_AUTOUPDATER=1`.
+  - Don't run `<GROK_HOME>/bin/grok`.
+
+### 10.2 Homes and isolation
+
+**`GROK_HOME` relocates a home's state.** The default is `~/.grok` [D: 26-config-reference.md].
+- **What moves with it** [D: 14-headless-mode.md, 26-config-reference.md, 12-project-rules.md, 22-permissions-and-safety.md][E]:
+  - `config.toml`, `auth.json` (plus `auth.json.lock`), `mcp_credentials.json`
+  - `sessions/`, `logs/unified.jsonl`, `memory/`, `skills/`, `personas/`, `crash/`, `trace-exports/`, `worktrees/`, `worktrees.db`, `rules/`
+  - `agent_id`, `experiments_state.json`, `managed_config.toml`, `requirements.toml`
+  - `installed-plugins/`, `docs/`, `bin/`, `leader.sock`, `leader.lock`
+- **Nothing is written under `$HOME`** [E]. Checked with `HOME=<empty dir>` and `GROK_HOME=<scratch>`, across:
+  - ACP `initialize`, `session/new`, `session/load` and `session/list`
+  - headless `-p`, `-r`, `-c` and `--fork-session`
+  - `sessions list` and `sessions search`
+  - `export`, `usage`, `du`, `inspect`
+  - starting a leader
+- **The home is reported back** [E]:
+  - `grok inspect --json` lists `configSources.layers[{role:"user",path:"<GROK_HOME>/config.toml"}]`.
+  - `grok du --json` returns `{schema_version:3, grok_home:"<GROK_HOME>", …}`.
+- **What a fresh home contains** [E]:
+  - `.config-init.lock`, `.metadata_version`, `README.md`, `agent_id`, `auth.json.lock`
+  - `config.toml` (52 bytes, generated)
+  - `docs/user-guide/*`, `installed-plugins/registry.lock`, `logs/unified.jsonl`, `managed_config.lock`
+  - `sessions/session_search.sqlite`, `worktrees.db`
+  - no `auth.json`
+- **Multiple accounts.** One home per account works but is not documented [E].
+  - Two homes ran side by side with separate sign-ins.
+  - The only documented way to switch accounts is `grok login`, "replacing your cached session" [D: 02-authentication.md].
+- **Each home gets its own `agent_id`**, which is used for experiment bucketing [D: 26-config-reference.md][E]. So two homes can get
+  different default models or features (§10.5, Models).
+- **A symlinked `GROK_HOME` is refused** when the sandbox starts [D: 18-sandbox.md].
+- **Grok writes into `<GROK_HOME>/config.toml` itself:**
+  - On first run it appended `[marketplace] default_skills_installs_purged = true` [E].
+  - `/settings` and dashboard pins also write there [D: 05-configuration.md, 23-dashboard.md].
+  - For settings MuxCode owns, use the JSON overlay `GROK_CONFIG` instead. It accepts only `models`, `features`, a narrowed `toolset`
+    and the `shell_environment_policy` filters [D: 05-configuration.md].
+
+**The leader is per home and off by default.**
+- **Off by default:** it runs only with `--leader`, `[cli] use_leader = true`, or `grok agent leader` [D: 02-authentication.md][S]. No
+  headless or ACP run created `leader.sock` [E].
+- **Help ≠ 1.0.62.**
+  - `--help` gives the default socket as `~/.grok/leader.sock`.
+  - On 1.0.62 it is actually `<GROK_HOME>/leader.sock`, next to `<GROK_HOME>/leader.lock`, which holds the pid [E].
+  - `grok leader list --json` run from the default home did not see a leader running in a scratch home [E].
+  - Its output shape is `[{pid, pidFromLock, pidLive, classification:"Reachable", socketPath, lockPath, wsUrlSuffix}]` [E].
+- **Socket path limit.** A 139-byte socket path, over the macOS limit of 104 bytes, made `grok agent leader` fail with "Timeout waiting
+  for IPC socket to be created". Non-leader runs were unaffected [E].
+- **One lock dir is shared by every home:** `/tmp/grok-file-lock-<uid>/`, which holds slot files such as `leader.lock.<hash>.slot` [E].
+- **Wrapper rule:**
+  - Always launch `grok agent --no-leader stdio` ("Start a new agent even when config enables leader mode") [S].
+  - Strip `GROK_LEADER_SOCKET` [S].
+  - Never pass `--leader-socket`.
+  - Never run `grok leader kill`, which will "Stop all running leader processes" [S].
+
+**State that stays global, outside `GROK_HOME`:**
+- **Claude, Cursor and Codex compatibility sources are read from `HOME` and the project**, and every cell defaults to on
+  [D: 05-configuration.md]:
+  - `~/.claude/skills/`, `~/.claude/rules/`, `~/.claude/` named files (CLAUDE.md and the like), `~/.claude.json` (MCP),
+    `~/.claude/settings.json` hooks
+  - `~/.cursor/...`, and the project's `.claude/` and `.cursor/`
+  - `.mcp.json`, unless the Claude import marker is set [D: 07-mcp-servers.md]
+- **Permission rules and `defaultMode`** come from `~/.claude/settings.json`, `~/.claude/settings.local.json` and the project's
+  `.claude/settings*.json` [D: 22-permissions-and-safety.md]. No compat cell covers them: with all ten cells off, an ACP session still
+  ran with `~/.claude/settings.json` `defaultMode:"acceptEdits"`, in a folder `grok inspect` reported trusted (§10.12) [R]. Whether it
+  applies in an untrusted folder was not tested.
+- **`grok inspect` also checks** `/Library/Application Support/ClaudeCode/managed-settings.json` [E].
+- **The binary references `CLAUDE_CONFIG_DIR` and `CODEX_HOME`** next to code that parses foreign session files [S].
+- **Admin layers:** `/etc/grok/managed_config.toml`, `/etc/grok/requirements.toml`, and the macOS MDM domain `ai.x.grok`
+  [D: 26-config-reference.md].
+- **Grove:** `~/.config/grove/config.toml`, plus the Grove daemon socket (`XDG_RUNTIME_DIR`, `GROVE_CONTROL_SOCK`) [D: 27-grok-clone.md].
+- **tmux:** `~/.tmux.conf`, which only `grok doctor fix` edits [D: 21-terminal-support.md].
+- **Unverified.** The docs write these paths literally as `~/.grok`, and it is not known whether they follow `GROK_HOME`:
+  - `~/.grok/leader.log` [D: 02-authentication.md]
+  - `~/.grok/last-copy.txt` (`GROK_COPY_FILE`) [D: 21-terminal-support.md]
+  - `~/.grok/AGENTS.md` [D: 01-getting-started.md]
+
+**Compat cells.** Resolution order is "env var > config.toml > default (on)" [D: 05-configuration.md]. The keys are
+[D: 26-config-reference.md]:
+
+| Cell | Env var |
+|---|---|
+| `compat.claude.agents` | `GROK_CLAUDE_AGENTS_ENABLED` |
+| `compat.claude.hooks` | `GROK_CLAUDE_HOOKS_ENABLED` |
+| `compat.claude.mcps` | `GROK_CLAUDE_MCPS_ENABLED` |
+| `compat.claude.rules` | `GROK_CLAUDE_RULES_ENABLED` |
+| `compat.claude.skills` | `GROK_CLAUDE_SKILLS_ENABLED` |
+| `compat.claude.sessions` | none ("staged; no scanner consumer yet") |
+| `compat.cursor.*` | `GROK_CURSOR_*_ENABLED` (same pattern) |
+
+- Generic top-level `CLAUDE.md`, `Claude.md` and `CLAUDE.local.md` stay recognised whatever the cells say [D: 05-configuration.md].
+- **Consequence:** by default, a Grok session picks up the hooks, MCP servers, skills, rules, CLAUDE.md files and permission rules of the
+  default Claude account (`~/.claude`).
+
+**Environment for a Grok child process.**
+- MuxCode's `buildChildEnv()` already drops `CLAUDE*` and `ANTHROPIC_*`.
+- For Grok, also drop every `GROK_*`, `XAI_*`, `GROVE_*` and `OTEL_*` variable, plus `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and
+  `CODEX_HOME`. Then set MuxCode's own values explicitly.
+
+| Variable(s) | Why it matters | Source |
+|---|---|---|
+| `XAI_API_KEY`, `GROK_CODE_XAI_API_KEY`, `XAI_API_KEYS` | Fallback credential. A signed-out home would quietly bill an API key. | [D: 02-authentication.md, 11-custom-models.md][S] |
+| `GROK_AUTH`, `GROK_AUTH_PATH` | Override where auth is read from. Both are logged by the AuthManager. | [D: 26-config-reference.md][E] |
+| `GROK_AUTH_PROVIDER_COMMAND`, `_LABEL`, `GROK_AUTH_TOKEN_TTL`, `GROK_AUTH_EXPIRED`, `GROK_AUTH_EARLY_INVALIDATION_SECS` | External auth-provider contract | [D: 02-authentication.md] |
+| `GROK_AUTH_PROVIDER_ACCESS_TOKEN`, `_REFRESH_TOKEN`, `_EXPIRES_AT` | Tokens passed through env | [S] |
+| `GROK_OIDC_*`, `GROK_OAUTH2_*`, `GROK_DISABLE_API_KEY_AUTH`, `GROK_FORCE_LOGIN_TEAM_ID` | Enterprise login policy | [D: 26-config-reference.md] |
+| `GROK_LOGIN_DEVICE_FLOW`, `GROK_LOGIN_ENV` | Login flow; meaning unknown | [S] |
+| `GROK_DEPLOYMENT_KEY`, `GROK_ALPHA_TEST_KEY`, `GROK_AGENT_SECRET` | Keys | [D: 05-configuration.md, 15-agent-mode.md][S] |
+| `GROK_HOME`, `GROK_CONFIG`, `GROK_CONFIG_PATH`, `GROK_AGENT_ID`, `GROK_AGENT`, `GROK_LOG_FILE`, `GROK_COPY_FILE` | Home, config and paths | [D: 05-configuration.md, 26-config-reference.md, 21-terminal-support.md] |
+| `GROK_LEADER_SOCKET`, `GROK_LEADER_LOG`, `GROK_WORKSPACE_HOME` | Leader and workspace | [S] |
+| `GROK_CLI_CHAT_PROXY_BASE_URL`, `GROK_XAI_API_BASE_URL`, `GROK_MODELS_*`, `GROK_WS_URL`, `GROK_WS_ORIGIN`, `GROK_WEB_BASE_URL`, `GROK_CODE_WEB_URL`, `GROK_MANAGED_CONFIG_URL`, `GROK_FEEDBACK_BASE_URL`, `GROK_WEB_FETCH_PROXY`, `GROK_TRACE_UPLOAD_*` | Endpoints | [D: 02-authentication.md, 26-config-reference.md] |
+| `GROK_TELEMETRY_EVENTS_URL`, `GROK_TELEMETRY_EVENTS_API_KEY`, `OTEL_EXPORTER_OTLP_*` (headers can carry tokens) | Telemetry sinks | [D: 05-configuration.md][S] |
+| `GROVE_AUTH_TOKEN`, `GROVE_CONTROL_SOCK` | Grove | [S] |
+| `CLAUDE_CONFIG_DIR`, `CODEX_HOME` | Read by grok's foreign-session scanners | [S] |
+
+What to set:
+- **`GROK_HOME`:** an absolute path with no symlink, short enough that `<GROK_HOME>/leader.sock` stays under 104 bytes. Left unset, it
+  means `~/.grok`.
+- **`GROK_DISABLE_AUTOUPDATER=1`.**
+- **The `GROK_CLAUDE_*_ENABLED` cells MuxCode chooses to turn off.** Env beats `config.toml`, so nothing has to be written into the home.
+- **Leave `HOME` alone.** Tools need it, and isolation comes from `GROK_HOME` plus the compat cells.
+
+### 10.3 Authentication; sign-in status, identity and plan without reading credentials
+
+**Sign-in methods:**
+- **Browser OAuth through `auth.x.ai`.** This is the default: `grok login`, or `--oauth` [D: 02-authentication.md][S].
+- **Device code:** `grok login --device-auth`, alias `--device-code` [S]. It prints the URL and code, **and also opens a browser by
+  itself** through LaunchServices; `BROWSER` is not consulted (§10.12) [E].
+- **API key:** `XAI_API_KEY` [D: 02-authentication.md].
+- **Enterprise:** OIDC, or an external auth-provider command [D: 02-authentication.md].
+- **Priority order:** "Per-model `api_key`/`env_key` → Active session token (`auth.json`) → `XAI_API_KEY`" [D: 02-authentication.md].
+
+**Where credentials are stored:**
+- In `<GROK_HOME>/auth.json`, with `auth.json.lock` next to it, and MCP OAuth tokens in `<GROK_HOME>/mcp_credentials.json`. Both are mode
+  `0600` [D: 02-authentication.md][E] (the path).
+- **No macOS Keychain.** The binary imports only `SecTrust*`, `SecPolicy*` and `SecCertificate*` (TLS), with no `SecItem*` or
+  `SecKeychain*`. Its sandbox profile also denies `com.apple.security.keychaind` to tool commands [S].
+- So the keychain rule in TF 1.3 has no Grok counterpart: a Grok credential is a file inside its home.
+
+**Refresh:**
+- Tokens refresh in the background. "Credentials without a server-provided expiry fall back to a 30-day lifetime." On a 401 grok
+  refreshes and retries, and it picks up changes to `auth.json` [D: 02-authentication.md].
+- **Merely starting `grok agent stdio` in a signed-in home rewrote `auth.json`** (1732 → 1700 bytes) [R].
+- Never copy or share `auth.json` between homes.
+- Whether two processes on one home both refresh, with a lock file between them, is unverified (§10.11).
+
+**Status without reading credentials.**
+- There is no `whoami` or `auth status` command, and `grok login` and `grok logout` have no status flag [S].
+- `grok inspect --json` only has `loginPolicy {disableApiKeyAuth, forceLoginTeamUuid, apiKeyAuthDisabled}` [E].
+
+What does work:
+
+| Probe | Signed in [R] | Signed out, empty home [E] |
+|---|---|---|
+| `grok models`, line 1 (exit 0 both ways) | `You are logged in with grok.com.` | `You are not authenticated.` |
+| ACP `initialize` → `result.authMethods` | `[{"id":"cached_token","name":"cached_token","description":"Cached token from ~/.grok/auth.json"},{"id":"grok.com","name":"Grok","description":"Sign in with Grok"}]` | only the `grok.com` entry |
+| ACP `initialize` → `result._meta.defaultAuthMethodId` | `"cached_token"` | `null` |
+| `_x.ai/auth/check_subscription` with `{}` | `{authenticated:true, meta:{email, auth_mode, team_id, is_team_principal, team_name, is_zdr, team_role, coding_data_retention_opt_out, can_administer_team, show_resolved_model, gate, subscription_tier, feedback_trace_offer, backend_billed}}` | `{authenticated:false, meta:null}` |
+| `_x.ai/auth/info` with `{}` | `{methodId:"cached_token", email, firstName, lastName, profileImageUrl, teamId, teamName, teamRole, organizationId, organizationName, organizationRole, principalType:"User", principalId, userBlockedReason, teamBlockedReasons:[], codingDataRetentionOptOut}` | same keys, all `null` |
+| `_x.ai/billing` with `{}` | see §10.8 | error `-32000 "Authentication required"`, data `"Authentication required to fetch billing data"` |
+
+Notes on these probes:
+- **`auth_mode` was `"Oidc"`** [R].
+- **`subscription_tier` is a human-readable tier name, not an enum code** [R]. The binary's upgrade cards name the tiers `SuperGrok`,
+  `SuperGrok Plus` and `SuperGrok Heavy`, and also mention "free" and "X Basic" [S].
+- **Without the leading underscore these methods don't exist.** `x.ai/auth/info` and `x.ai/billing` return `-32601 Method not found`
+  [R][E].
+- **None of these probes starts a sign-in in an empty home.** That covers `initialize`, `_x.ai/auth/*` and `_x.ai/billing`; the log had
+  no `auth started` and no `auth.json` appeared [E].
+- **The plan also appears in the `_x.ai/settings/update` notification.** It carries `subscription_tier_display`, `gate_message`,
+  `gate_url`, `gate_label`, `allow_access`, `consent_gate` and `subscription_watch_interval_secs:60` [R].
+- **The headless `streaming-messages-json` init line has `apiKeySource:"oauth"`** [R].
+- **Don't use `logs/unified.jsonl` for status.** It records `auth.json load result {found, is_expired, auth_mode}`, but also the
+  token-prefix fields `key_prefix` and `rt_prefix`, and `user_id` [E]. Reading it breaks the credential rule.
+- **`session/new` in a signed-out home** returns `-32000 "Authentication required"` with data `"no auth method id provided"`. It still
+  leaves an empty session dir holding a `summary.json` [E].
+- **`authenticate` exists** [S] but was not exercised. With a cached token, `session/new` works without calling it [R].
+
+**Hazard: Grok can start a sign-in by itself, without `grok login`.**
+1. **Resuming an id the home doesn't have.** In a signed-out home, `grok -p … -r <uuid>` with a UUID the home doesn't hold, run headless
+   with no TTY [E]:
+   - It prints `Session "<id>" not found locally, restoring conversation from remote...`.
+   - It then starts a device-code flow on stderr, printing the URL and code.
+   - Within 90 s it printed `✓ Signed in as <email>` and wrote `auth.json` into that home.
+   - Whether that needed a person to confirm the code is not known.
+2. **The TUI given a prompt argument, with a pty, in an empty home** [E]:
+   - It starts the grok.com sign-in by itself: `auth started {method:"grok.com"}`, `auth: inline auth flow`, `use_oidc:true`.
+   - About 6 s later, with no input, it logged `auth update disk written`, and the home had an `auth.json`.
+   - [I] It reused the default browser's existing grok.com session. If so, a home binds to whichever xAI account the default browser is
+     signed in to.
+3. **The docs describe two more cases** [D: 02-authentication.md]:
+   - "a `grok -p` run that starts with no usable session and no `XAI_API_KEY`" can sign in
+   - leader mode makes one background attempt
+   - The binary also has a ``Not signed in. Run `grok login`…`` message [S]; which path prints it is unverified.
+4. **The TUI without a TTY** fails with `Error: Device not configured (os error 6)` and exit 1 [E].
+5. **No guard is known.** `GROK_AUTH_PROVIDER_COMMAND="exit 1"` only produced a warning [E], and the docs say a non-zero exit "falls back
+   to interactive login" [D: 02-authentication.md].
+
+**Wrapper rule:**
+- Before any `-p`, TUI or `-r` launch, confirm the home is signed in with ACP (`initialize` plus `_x.ai/auth/check_subscription`).
+- Run `grok login` only in a visible Terminal tab.
+- Resume by UUID only when that id exists locally in the same home.
+
+### 10.4 Sessions on disk; ids, resume, fork, cross-home
+
+**Layout.** Sessions live at `<GROK_HOME>/sessions/<encodeURIComponent(cwd)>/<sessionId>/` [D: 17-sessions.md][R].
+- **Long names.** If the encoded name is over 255 bytes, grok uses "a slug plus a hash" and records the path in a `.cwd` file
+  [D: 17-sessions.md].
+- **The cwd is encoded exactly as given** [R][E]:
+  - ACP `session/new` keeps its `cwd` param verbatim and does not resolve symlinks (`/tmp/x` becomes `%2Ftmp%2Fx`).
+  - Headless `-p` records the realpath (`%2Fprivate%2Ftmp%2Fx`).
+  - So the same folder can map to two different session dirs.
+- **`session/load` needs the same cwd string.** A different one fails with `-32603 "Path not found."` `FS_NOT_FOUND` [E].
+- **Per cwd dir:** `prompt_history.jsonl`, one line per prompt: `{"timestamp":"<ISO>Z","session_id","prompt","is_bash":false}` [R].
+- **Per home:** `sessions/session_search.sqlite` [R].
+- **Doc ≠ 1.0.62.** 14-headless-mode.md says `sessions/` holds "Session transcripts (SQLite)". On 1.0.62 the JSONL files are the store, as
+  17-sessions.md says, and the SQLite file is only the search index [R].
+
+**Files in a session dir** [R][D: 17-sessions.md]:
+- **The documented set:** `summary.json`, `updates.jsonl`, `chat_history.jsonl`, `system_prompt.txt` (about 5 KB), `prompt_context.json`,
+  `tool_definitions.json` (about 55 KB), `plan.json`, `rewind_points.jsonl`, `signals.json`, `feedback.jsonl`, `compaction_checkpoints/`,
+  `subagents/`.
+- **Also seen:** `events.jsonl`, `usage.json`, `title_refresh_idx`, `*.lock`.
+- **`updates.jsonl`** is the persisted ACP stream, and the thing `session/load` replays. Each line is:
+  - `{"timestamp":<epoch SECONDS>,"method":"session/update"|"_x.ai/session/update","params":{"sessionId","update":{"sessionUpdate":"user_message_chunk"|"agent_message_chunk"|"turn_completed"|…},"_meta":{"eventId","agentTimestampMs",…}}}`
+  - `timestamp` is in seconds and `agentTimestampMs` is in milliseconds.
+- **`chat_history.jsonl`** is the model transcript. Its `type` is `system`, `user`, `reasoning`, `assistant` or `tool_result`:
+  - `assistant` lines are `{content, tool_calls:[{id,name,arguments}], model_id:"grok-4.7-build", model_fingerprint, reasoning_effort}`.
+  - `reasoning` lines are `{id, summary:[], encrypted_content, status}`.
+  - The first `user` line carries an injected `<user_info>…Workspace Path…` block.
+- **`events.jsonl`:** `{"ts":"<ISO>","type","session_id","turn_number","model_id","yolo_mode",…}`. The types seen were `turn_started`,
+  `loop_started`, `phase_changed`, `first_token`, `turn_ended`, `tool_started`, `permission_requested` and `permission_resolved`.
+- **`summary.json` keys** [R][E]: `info{id,cwd}`, `agent_id`, `attempt_id`, `session_summary`, `created_at`, `updated_at` (ISO),
+  `num_messages`, `num_chat_messages`, `current_model_id`, `chat_format_version:1`, `git_root_dir`, `grok_home`,
+  `agent_name:"grok-build-plan"`, `sandbox_profile:"off"`, `reasoning_effort`, `session_kind:"headless"`, `generated_title`,
+  `title_is_manual`, `last_turn_summary`, `parent_session_id`. An ACP session's `summary.json` has no `session_kind` and adds
+  `last_active_at`, `next_trace_turn` and `request_id` (§10.12).
+- **`rewind_points.jsonl`:** `{"prompt_index":0,"created_at","file_snapshots":{},"after_snapshots":{}}`.
+- **`usage.json`** is what `grok usage` prints (§10.8).
+
+**Ids:**
+- Grok generates UUIDv7 ids [D: 17-sessions.md][R].
+- **A client can choose the id:**
+  - On the CLI, `-s/--session-id <uuid>` works for a new conversation only. With `-r` or `-c` it is valid only together with
+    `--fork-session` [S].
+  - Reusing an id gives `Error: Session ID … is already in use.` (exit 1). A non-UUID gives `Error: --session-id must be a valid UUID`
+    [E].
+  - Over ACP, `session/new` `_meta.sessionId` (a UUID) is honoured [R]. It is undocumented; the binary has
+    `Invalid UUID format for _meta.sessionId ''` [S].
+
+**Titles:**
+- Generated automatically, regenerated "at a couple of early turns and frozen", and `/rename` always wins [D: 17-sessions.md].
+- Generation calls the model [E].
+- Titles arrive as `session/update` `session_info_update {title}`, along with `_x.ai/session_notification` `session_summary_generated`
+  [R].
+
+**Resume and fork from the CLI:**
+- **`-r/--resume [<ID_OR_TITLE>]`** [S][R]:
+  - Title matching is scoped to the cwd, and "UUID-shaped values always mean IDs".
+  - It keeps the same id and appends to the session.
+  - From another cwd in the same home it works: stderr prints `Session <id> found locally (originally in <cwd>)`, and the run uses the
+    original cwd.
+- **`-c/--continue`** picks the most recent session for the cwd and keeps the same id [S][E].
+- **`--fork-session`** creates a new UUIDv7 with `parent_session_id` set [E]. It can't be combined with `-w` [D: 14-headless-mode.md].
+
+**Resume and fork over ACP:**
+- `session/list`, `session/load`, `session/resume` and `session/close` are covered in §10.5.
+- `session/list` works even when signed out [E].
+
+**Commands** [S][E]:
+- **`grok sessions list [-n LIMIT]`:** a text table only, with no `--json`.
+  - The columns are `SESSION ID  CREATED  UPDATED  STATUS  SUMMARY`, with STATUS `local`, grouped by worktree label.
+- **`grok sessions search`:** also queries the server. When signed out it prints `warning: remote session search failed`.
+- **`grok sessions delete <ID>`** [R]:
+  - It doesn't prompt; it prints `Deleted session <id>` and exits 0.
+  - It leaves the cwd dir and its `prompt_history.jsonl` behind.
+- **`grok export <SESSION_ID> [OUTPUT]`:**
+  - It writes Markdown with `## User` and `## Assistant` sections.
+  - The output file must not already exist, and `-c` copies to the clipboard instead.
+
+**Cross-home (cross-account) handoff:**
+- **By a UUID that isn't in the home: no** [E].
+  - Grok prints "not found locally, restoring conversation from remote...". The server lookup needs auth, so in a signed-out home it
+    starts a sign-in (§10.3).
+  - The server returned 404 for a session that was never synced.
+  - So each account has a server-side session registry. The only doc trace is `relay.enabled`, "Enable session relay sync"
+    [D: 26-config-reference.md], whose default is undocumented.
+- **By absolute session-dir path: works, undocumented** [E] (fake model only):
+  - `GROK_HOME=B grok -p … -r <homeA>/sessions/<enc>/<id>` **appends in place to home A's session**. The JSON `sessionId` comes back as
+    the path string.
+  - Adding `--fork-session` instead creates a new UUIDv7 session **in home B** with the copied history. `parent_session_id` is set to the
+    path, and home A is untouched.
+  - This is the only full-history route between Grok accounts. **Use only the `--fork-session` form.** Plain path resume would make two
+    homes write one session, which breaks the one-writer rule (§3.9) and writes into another account's home.
+  - Not tested: real xAI routing (`x-grok-conv-id`, `x-grok-session-id`), and whether the forked conversation is accepted server-side.
+- **Claude → Grok: not usable on 1.0.62.**
+  - `compat.*.sessions` is "staged; no scanner consumer yet". Foreign-session I/O also needs a `resume-claude` skill
+    [D: 05-configuration.md].
+  - `grok inspect` lists `claude sessions on` [E], and a bundled `resume-claude` skill exists [E]; neither was tested.
+  - `/import-claude` imports settings (permissions, env, MCP servers, hooks, paths), not conversations [D: 04-slash-commands.md].
+
+### 10.5 ACP (`grok agent stdio`)
+
+**Transport.**
+- JSON-RPC 2.0, newline-delimited, over stdin and stdout [D: 15-agent-mode.md][R].
+- **`grok agent` flags:** `[--reauth] [-m MODEL] [--reasoning-effort EFFORT] [--always-approve] [--agent-profile PATH] [--plugin-dir DIR] [--leader|--no-leader] [--leader-socket PATH] stdio|serve|headless|leader`
+  [S].
+  - `stdio` itself takes only `--debug`, `--debug-file` and `--leader-socket` [S].
+  - **`grok agent` has no `--permission-mode`** [S].
+  - The docs use `--yolo` as an alias of `--always-approve` (`grok --yolo` [D: 01-getting-started.md]), but `grok agent --help` doesn't
+    list it. Unverified on `agent`.
+- **Request ids.** Each side numbers its own requests, and **the agent's first request had `id:0`** [R]. Never test an id for
+  truthiness.
+- **Exit.** The process exited 0 by itself about 2.9 s after stdin EOF [R].
+
+**Handshake** [R]:
+- **Request:** `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{…}}}`, with fs and
+  terminal declared off. The `clientCapabilities` shape is ACP's standard one [I].
+- **Result:**
+  - `protocolVersion: 1`
+  - `agentCapabilities: {loadSession:true, promptCapabilities:{image:false, audio:false, embeddedContext:true}, mcpCapabilities:{http:true, sse:true}, sessionCapabilities:{list:{}, resume:{}, close:{}}, auth:{}, _meta:{"x.ai/fs_notify":true, "x.ai/hooks":{blockingEvents:["pre_tool_use","stop","subagent_stop"], decisions:["deny","block"], stopSignals:[…]}, "x.ai/capabilities":{toolOverrides:{…}}}}`
+  - `authMethods` (§10.3)
+  - `_meta: {currentWorkingDirectory, agentVersion:"1.0.62", agentId, agentInstanceId, hostname, grokShell:true, defaultAuthMethodId, modelState:{currentModelId, availableModels:[{modelId, name, description, _meta:{totalContextTokens, supportsReasoningEffort, reasoningEffort, reasoningEfforts, contextWindows}}]}, mcpServers:[], availableCommands:[…], cancelRewind:true, sessionRecap:true, voiceMode:true}`
+  - **There is no `agentInfo` field.**
+  - **`image:false` means ACP prompts can't carry images on 1.0.62.**
+- **`initialize` makes no model call** and creates no session.
+
+**Client → agent methods:**
+
+| Method | Params | Result / behaviour | Source |
+|---|---|---|---|
+| `initialize` | above | above | [R] |
+| `authenticate` | ? | Not exercised. With a cached token it isn't needed. | [S] |
+| `session/new` | `{cwd, mcpServers:[] (required), _meta?:{sessionId, rules, systemPromptOverride, agentProfile, yoloMode, autoMode, pluginDirs}}` | `{sessionId, models:{currentModelId, availableModels}, configOptions:[{id:"model", category:"model", type:"select", currentValue, options:[{value,name}]}, {id:"reasoning_effort", category:"thought_level", …}], _meta:{isGitRepo, gitRoot, "x.ai/sessionConfig", "x.ai/sessionDetail":{kind:"build",…}, …}}`. **There is no `modes`.** | [D: 15-agent-mode.md, 09-plugins.md][R] |
+| `session/load` | `{sessionId, cwd, mcpServers:[]}` | Replays history first (see below), then returns `{models, configOptions, _meta}` | [D: 17-sessions.md][R] |
+| `session/resume` | `{sessionId, cwd, mcpServers:[], _meta?:{yoloMode, autoMode}}`, as for load | No replay. Returns `{models, configOptions, _meta}` and pushes `background_tasks` (§10.12). | [R] |
+| `session/list` | `{cwd}` | `{sessions:[{sessionId, cwd, title?, updatedAt, _meta:{"x.ai/session":{kind, facets}}}], _meta:{"x.ai/facets":…}}` | [R][E] |
+| `session/close` | `{sessionId}` | `{"_meta":{"x.ai/closeOutcome":"closed"}}` | [R] |
+| `session/prompt` | `{sessionId, prompt:[{type:"text",text}]}` | `{stopReason, _meta:{sessionId, requestId, promptId, totalTokens, modelId, inputTokens, outputTokens, cachedReadTokens, reasoningTokens, usage:{…same as turn_completed.usage}, cancellationCategory?, cancellationContext?}}` | [R] |
+| `session/cancel` (notification) | `{sessionId}` | `turn_completed` arrived about 1 ms later with `stop_reason:"cancelled"` and `_meta.cancellationCategory:"MidTurnAbort"`, then `prompt_complete`. The result was `{stopReason:"cancelled"}`. | [R] |
+| `session/set_model` | `{sessionId, modelId}` | `{"_meta":{"model":{"Ok":"<modelId>"}}}`, plus `model_changed` and `config_option_update` | [R] |
+| `session/set_config_option` | `{sessionId, configId:"model"\|"reasoning_effort", value:"<string>"}` | Returns the full `configOptions` and emits `config_option_update` (plus `model_changed`). | [R] |
+| `session/set_mode` | `{sessionId, modeId}` | Not advertised. `"plan"` emits `current_mode_update {currentModeId:"plan"}`. Every other id tried (`none`, `bogus`, `agent`, `ask`, `default`, `auto`, `bypassPermissions`) returns `{}` with no update and no error. | [R] |
+
+- **Doc ≠ 1.0.62 for `set_config_option`.** The example in 15-agent-mode.md, `"value": { "value": "high" }`, is rejected with `-32602`
+  and `"data did not match any variant of untagged enum SessionConfigOptionValue"`. A bare string works, which matches the doc's own
+  table text ("Value must be a string id") [R].
+- **Around the `session/new` response, these arrive** [R]:
+  - Up to 13 `_x.ai/session/setup {method:"session/new", phase}` notifications. The phases are `auth`, `resolve_workspace`,
+    `folder_trust`, `plugin_registry`, `mcp_merge`, `persistence_init`, `spawn_session_actor`, `agent_build`, `model_switch`,
+    `git_discovery`, `finalize_response`, `tool_overrides` and `response_ready`.
+  - In the §10.12 capture only `auth` … `agent_build` came before the reply, the last four came just after it, and `model_switch` did
+    not appear. Don't wait for `response_ready`.
+  - Then `_x.ai/mcp/servers_updated`, `_x.ai/mcp_initialized`, `session/update` `available_commands_update`, and
+    `_x.ai/session_notification` `model_changed`.
+- **Leave `systemPromptOverride` unset.** That mirrors MuxCode's rule against sending a system prompt to the CLI (the Claude rule is
+  TF 5.2 and 5.6).
+
+**Extension methods: Doc ≠ 1.0.62.**
+- The docs spell them `x.ai/…`. On the wire every extension, in both directions, carries a leading underscore: `_x.ai/…`. The
+  unprefixed form returns `-32601` [R].
+- **Client requests that worked:** `_x.ai/auth/check_subscription`, `_x.ai/auth/info`, `_x.ai/billing`, `_x.ai/session/usage` [R].
+- **`_x.ai/limit`** returns "unknown ACP extension method" [R].
+- **Documented categories:** `x.ai/fs/*`, `x.ai/git/*`, `x.ai/git/worktree/*`, `x.ai/search/*`, `x.ai/terminal/*`, `x.ai/session/*`
+  (`fork`), `x.ai/*` (`prompt_history`, `rewind/*`, `compact_conversation`), and `x.ai/auth/*` (`get_url`, `submit_code`). The docs call
+  the list "non-exhaustive" [D: 15-agent-mode.md].
+- **More in the binary** [S]:
+  - Billing and limits: `x.ai/auto-topup-rule`, `x.ai/limit_action`, `x.ai/limitevent`
+  - Background work: `x.ai/task/kill`, `x.ai/subagent/cancel`, `x.ai/terminal/background`, `x.ai/scheduler/delete`
+  - Queue and steering: `x.ai/interjectPrompt`, `x.ai/queue/*`
+  - Modes and questions: `x.ai/toggle_plan_mode`, `x.ai/exit_plan_mode`, `x.ai/ask_user_question`
+
+**Agent → client requests.**
+- `session/request_permission` [R].
+- `fs/read_text_file`, `fs/write_text_file`, and `terminal/create|output|kill|release|wait_for_exit` [S].
+- With fs and terminal declared off, Grok used its own tools [R]. Whether it delegates to the client when they are declared on is
+  unknown.
+
+**Agent → client notifications seen** [R]:
+- `session/update`
+- `_x.ai/session_notification` (live), and `_x.ai/session/update` (replay, and in `updates.jsonl`)
+- `_x.ai/session/setup`, `_x.ai/session/prompt_complete`
+- `_x.ai/sessions/changed`, `_x.ai/queue/changed`
+- `_x.ai/models/update`, `_x.ai/settings/update`, `_x.ai/announcements/update`
+- `_x.ai/mcp/servers_updated`, `_x.ai/mcp_initialized`
+
+**`session/update` kinds** (`params.update.sessionUpdate`):
+
+| Kind | Shape | Status |
+|---|---|---|
+| `agent_message_chunk` | `{content:{type:"text",text}}`. Envelope `params._meta`: `{totalTokens, eventId, promptId, agentTimestampMs, turnStartMs, streamStartMs, updateType:"AgentMessageChunk", chunkId}` | [R] |
+| `user_message_chunk` | Replay only, with `_meta.promptIndex` | [R] |
+| `agent_thought_chunk` | `{content:{type:"text",text}}`. **Emitted, persisted and replayed** with `grok-4.5` at `low` (§10.12); never seen in the earlier `grok-4.7` runs, even when `reasoningTokens > 0` | [D: 15-agent-mode.md][R] |
+| `tool_call` | `{toolCallId:"call-…-0", title:"write", rawInput:{file_path, content}, _meta:{"x.ai/tool":{version:1, name:"write", kind:"write", namespace:"grok_build", label:"Write", read_only:false}}}` | [R] |
+| `tool_call_update` (pending) | ``{toolCallId, kind:"edit", title:"Write `<path>`", content:[{type:"diff", path, oldText:"", newText:"hi"}], locations:[{path}], rawInput:{variant:"Write", file_path, content}}`` | [R] |
+| `tool_call_update` (rejected) | ``{toolCallId, status:"failed", content:[{type:"content", content:{type:"text", text:"User rejected the execution for tool `write`"}}], _meta:{toolNotRun:"rejected"}}`` | [R] |
+| `available_commands_update` | `{availableCommands}` | [R] |
+| `config_option_update` | `{configOptions}` | [R] |
+| `current_mode_update` | `{currentModeId:"plan"}` | [R] |
+| `session_info_update` | `{title}` | [R] |
+| `plan` | `{entries}` | [D: 15-agent-mode.md]; not seen |
+| `usage_update` | ? | [S]; not seen |
+
+- **`tool_call` details, Doc ≠ 1.0.62.**
+  - The docs say `tool_call` carries "title, kind, status, input". The live first frame has **no top-level `kind` or `status`**;
+    `Pending` appears only in `_meta.updateParams` [R].
+  - On replay, a call is one `tool_call` carrying its final `status` (e.g. `"failed"`) [R].
+  - Grok's own tool kind (`x.ai/tool.kind:"write"`) differs from the ACP kind (`"edit"`).
+
+**`_x.ai/session_notification` kinds.** The kind is at `params.update.sessionUpdate`, as for `session/update` (§10.12):
+- **Seen** [R]:
+  - `model_changed {model_id, reasoning_effort}`
+  - `tool_call_delta_chunk {tool_call_id, tool_index, name | arguments_delta}`
+  - `response_completed {usage:{input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens, reasoning_tokens}, signature}`
+  - `pending_interaction {tool_call_id, kind:"permission"}`, and `interaction_resolved`
+  - `turn_completed {prompt_id, stop_reason, usage:{inputTokens, outputTokens, totalTokens, cachedReadTokens, cacheCreationTokens, reasoningTokens, modelCalls, apiDurationMs, costUsdTicks, modelUsage:{<model>:{…}}, numTurns}, elapsed_ms}`,
+    plus `_meta.cancellationCategory` and `cancellationContext` when cancelled
+  - `session_summary_generated {session_summary}`, `last_turn_summary {summary, prompt_id}` (§10.12)
+  - `background_tasks {tasks:[]}`
+- **In the binary only** [S]:
+  - `retry_state`, `rate_limit`, `login_refused {remedy}`, `backend_responsive`
+  - `auto_compact_started|completed|failed|cancelled`, `auto_recovery_started|exhausted`
+  - `diff_review`, `memory_*`
+- **The method differs between live and replay.** Live `turn_completed` uses `_x.ai/session_notification`, while replay and
+  `updates.jsonl` use `_x.ai/session/update` [R]. Handle both.
+
+**Other notifications:**
+- **`_x.ai/session/prompt_complete`:** `{sessionId, promptId, stopReason, agentResult, cancellationCategory, cancellationContext}` [R].
+  The payload type also defines `cancelTrigger` and `errorKind` [S]. `errorKind` takes
+  `api | serialization | idle_timeout | rate_limited | empty_response | max_tokens_truncation` [S].
+- **`_x.ai/sessions/changed`:** `{upserted:[{sessionId, title, cwd, isWorktree, modelId, reasoningEffort, yolo, activity:"working", resident, lastChangeUnixMs, origin}], removed:[]}`
+  [R]. `session/close` sends `{upserted:[], removed:["<sessionId>"]}`. A session is upserted only when a prompt starts and ends, never
+  at open time (§10.12).
+
+**Order of a plain turn** [R]:
+1. `_x.ai/sessions/changed`
+2. `_x.ai/queue/changed` (twice)
+3. `_x.ai/models/update`, `_x.ai/settings/update`, `_x.ai/announcements/update`
+4. `agent_message_chunk`, one or more
+5. `response_completed`
+6. `turn_completed`
+7. `_x.ai/session/prompt_complete`
+8. the `session/prompt` result
+
+**Replay (`session/load`)** [R]:
+- **Per turn:** `user_message_chunk`, then `agent_message_chunk`, then `_x.ai/session/update` `turn_completed`.
+  - The live chunks come back merged into one.
+  - Every replayed frame has `_meta.isReplay:true`.
+- **Then:** `mcp_initialized`, `available_commands_update`, `background_tasks`, `model_changed`, and the result.
+
+**Stop reasons and cancellation:**
+- `stopReason` on the wire takes `end_turn | max_tokens | max_turn_requests | refusal | cancelled` [D: 14-headless-mode.md][S]
+  (`EndTurn|MaxTokens|MaxTurnRequests|Refusal|Cancelled`). Only `end_turn` and `cancelled` were seen [R].
+- **`cancellationCategory` values seen:** `PermissionRejected`, `PermissionCancelled` (§10.12) and `MidTurnAbort` [R].
+- **Hook-side categories** [D: 10-hooks.md]:
+  - `permission_rejected`, `permission_cancelled`, `user_interrupt`
+  - `cancelTrigger` is "Omitted for a bare `session/cancel`"
+  - Where a client would name a trigger is undocumented.
+
+**Permission request and response** [R], exact:
+```json
+{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"…","toolCall":{"toolCallId":"call-…-0","kind":"edit","title":"Write `…/probe.txt`","rawInput":{"variant":"Write","file_path":"…/probe.txt","content":"hi"},"_meta":{"x.ai/tool":{"…":"…","input":{"path":"…"}},"x.ai/requestingSessionId":"…"}},"options":[{"optionId":"allow-edits-session","name":"Yes, allow all edits during this session","kind":"allow_always"},{"optionId":"allow-once","name":"Yes","kind":"allow_once"},{"optionId":"reject-once","name":"No, and tell Grok what to do differently","kind":"reject_once"}]}}
+```
+The reply was `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"reject-once"}}}`.
+
+- **Rejecting ends the whole turn** [R]:
+  - `interaction_resolved` arrives, then the failed `tool_call_update`.
+  - Then `turn_completed` with `stop_reason:"cancelled"`, `cancellationCategory:"PermissionRejected"` and
+    `cancellationContext:{tool_name:"write", reason:"User rejected the execution"}`.
+  - The result is `{stopReason:"cancelled"}`.
+- **Shell and web fetch options, and the `{"outcome":"cancelled"}` reply,** are in §10.12 [R].
+- **Unverified:** the options for MCP prompts. The binary's decision names are `allow_always_bash`, `allow_always_bash_glob`,
+  `allow_always_domain`, `allow_always_mcp_tool`, `allow_always_mcp_server`, `reject_always_bash`, `reject_always_mcp_tool` and
+  `reject_always_domain`, which look like telemetry labels [S].
+- **The TUI offers** "Allow once / Reject once / Enable always-approve mode / Allow all edits this session" and per-command "Always allow"
+  [D: 22-permissions-and-safety.md].
+
+**Models:**
+- **Signed in:** `grok-4.7` (default), `grok-4.7-build-fast` ("Fast variant. 2x the price."), `grok-4.6`, `grok-4.5` [R].
+- **Signed out:** `grok-4.6` (default) and `grok-4.5` [E].
+- **Context:** every model reports `totalContextTokens:256000` and `contextWindows:[256000,500000]` [R].
+- **Doc ≠ 1.0.62.** The docs say "new sessions start with `grok-4.5`" [D: 11-custom-models.md]. The live default is `grok-4.7` [R].
+- **`grok agent -m X` is overridden by `session/new`** [R]:
+  - It applies the account's or campaign's default (`grok-4.7-launch`).
+  - A `session/set_model` or `configOptions` `model` choice then **persists across processes** [R]; where it is stored is unknown.
+  - **The `GROK_CONFIG` overlay is honoured instead:** `{"models":{"default":"<id>","default_reasoning_effort":"<level>"}}` opened every
+    `session/new` on that model and effort, and wrote nothing into the home (§10.12) [R].
+- **Usage reports a different id** from the catalog: `grok-4.7` shows up as `grok-4.7-build` in `modelUsage` and `chat_history`, and
+  `grok-4.5` as `grok-4.5-build` [R].
+
+**Reasoning effort:**
+- **The model menus offer** `xhigh | high | medium | low`, default `high` [R].
+- **The docs disagree:**
+  - ACP docs say `minimal, low, medium, high, xhigh` [D: 15-agent-mode.md].
+  - Headless canonical levels are `none, minimal, low, medium, high, xhigh, max` [D: 14-headless-mode.md][S] (the validator).
+  - `/effort` lists `low`–`xhigh` [D: 04-slash-commands.md].
+- **Send only the levels the model's `reasoningEfforts` advertises.** Effort "is dropped with a warning when the model does not
+  advertise `supportsReasoningEffort`" [D: 15-agent-mode.md].
+- **Ways to set it:**
+  - `configOptions` `reasoning_effort` with a bare string [R]
+  - `grok agent --reasoning-effort` [S]
+  - `GROK_CONFIG='{"models":{"default_reasoning_effort":"high"}}'` [D: 05-configuration.md]
+
+### 10.6 Headless output formats (`grok -p`)
+
+- **Formats:** `--output-format plain|json|streaming-json|streaming-messages-json` [S].
+- **These streams are read-only:** "Tool approvals and other bidirectional flows use the ACP interface" [D: 14-headless-mode.md].
+- **`json`** [D: 14-headless-mode.md][R]:
+  - `{text, stopReason, sessionId, requestId, cwd, thought?, usage:{input_tokens, cache_read_input_tokens, cache_creation_input_tokens, output_tokens, reasoning_tokens, total_tokens}, num_turns, total_cost_usd, total_cost_usd_ticks, modelUsage:{<model>:{inputTokens, outputTokens, cacheReadInputTokens, cacheCreationInputTokens, modelCalls, costUSD}}}`
+  - `cost_is_partial` and `usage_is_incomplete` can appear [D: 14-headless-mode.md].
+  - `thought` was present in one run [R].
+- **`total_cost_usd`, Doc ≠ 1.0.62.** The docs say it "appears only when the server reported a complete cost … pool/OAuth paths often
+  omit it". Over OAuth it **was present** in `json`, in the `streaming-json` `end` event and in the `streaming-messages-json` `result`
+  [R].
+- **`streaming-json`, Help ≠ 1.0.62.**
+  - `--help` calls it "one ACP session update per line, the agent's native format". It is not raw ACP: it is `type`-tagged events
+    [R][D: 14-headless-mode.md].
+  - **Documented event types** [D: 14-headless-mode.md]:
+    - `text {data}`, `thought {data}`
+    - `tool_call {toolCallId, title, kind, status, toolName, rawInput, content, locations}`
+    - `tool_call_update {toolCallId, status, rawOutput, content, locations}`
+    - `usage {messageId, stopReason, usage, signature}`, one per model response
+    - `plan {entries}`, `available_commands {tools, commands}`
+    - `end {stopReason, sessionId, requestId, cwd, usage, num_turns, modelUsage, total_cost_usd, total_cost_usd_ticks}`
+    - `error {message, cwd?, spend?}`
+    - plus `max_turns_reached` and `auto_compact_*`
+  - **Seen in a plain turn** [R]: `available_commands` (3 times, with 27 tools and 29 commands), `text`, `usage`, `end`.
+- **`streaming-messages-json`** is shaped like the Claude Code SDK stream [R]:
+  - `{"type":"system","subtype":"init","session_id","apiKeySource":"oauth","model","cwd","permissionMode":"default","tools","slash_commands","mcp_servers","skills","uuid"}`
+  - `assistant` `{message:{id:"msg_0", role, model, content, stop_reason, usage}}` and `user` (tool_result)
+  - `result {subtype:"success", is_error, duration_ms, duration_api_ms, num_turns, result, stop_reason, total_cost_usd, usage:{…, server_tool_use:{web_search_requests}}, modelUsage:{<m>:{…, costUSD, contextWindow:256000}}, session_id, uuid}`
+  - **`--include-partial-messages`** adds
+    `stream_event {event:{type:"message_start"|"content_block_start"|"content_block_delta"|"content_block_stop"|"message_delta"|"message_stop"}, parent_tool_use_id, session_id, uuid}`
+    [R]. Tool input arrives as a single `input_json_delta`, and `citations_delta` never appears [D: 14-headless-mode.md].
+  - **Error subtypes:** `error_max_turns`, `error_during_execution`, `error_max_structured_output_retries`. "`error_max_budget_usd` … is
+    never emitted" [D: 14-headless-mode.md].
+  - **`permissionMode` maps Grok's mode** onto the Messages enum; "Grok-only modes such as `auto` collapse to `default`"
+    [D: 14-headless-mode.md].
+- **No thinking deltas** appeared in either streaming format [R].
+- **Exit codes** [D: 14-headless-mode.md]:
+  - `0`: success
+  - `1`: auth, network or runtime error, an unfinished workflow, a failed follow-up turn, or stopped background work
+  - `130`: SIGINT
+  - `143`: SIGTERM
+  - A failure to start emits `{"type":"error","message":"Couldn't start session: ..."}`.
+- **A tool that needs approval in ask mode** is refused. Stderr shows
+  `permission required: … was not run, as a headless run cannot ask for approval`, and **the exit code stays `0`**
+  [D: 14-headless-mode.md].
+- **Other behaviour** [D: 14-headless-mode.md]:
+  - Piped stdin is not read into the prompt.
+  - A run waits up to 10 minutes for background work it started; `--background-wait-timeout <secs>` and `--no-wait-for-background`
+    change that.
+- **A one-word turn costs about 16k input tokens**, about 14k of them base prompt [R]. So `-p` is never a free status probe.
+
+### 10.7 Permission modes
+
+| Mode | What runs without asking [D: 22-permissions-and-safety.md] |
+|---|---|
+| `default` (ask) | "Read-only tools and built-in read-only shell commands" |
+| `acceptEdits` | "File edits without a prompt" |
+| `plan` | "Accepted for compatibility; use plan mode for gated planning" |
+| `auto` | "Work the safety check allows; other calls are blocked or escalated". In non-interactive sessions the call fails and is reported to the model (`Auto mode blocked this action …`). |
+| `dontAsk` | "Only pre-approved tools and built-in read-only handling (including bare `mkdir` and `touch`)" |
+| `bypassPermissions` (always-approve) | "Tool calls in general (`deny` rules, hooks, and some shell `ask` rules still apply)". Always-approve takes precedence over auto. |
+
+- **Real plan mode** rejects edits other than to `plan.md` "in every permission mode, including always-approve" [D: 19-plan-mode.md].
+- **Where a mode can be set:**
+  - **CLI:** `grok --permission-mode default|acceptEdits|auto|dontAsk|bypassPermissions|plan` [S]. Not available on `grok agent`.
+  - **Flags:** `--always-approve`, alias `--yolo` [D: 22-permissions-and-safety.md, 01-getting-started.md]. `grok agent --always-approve`
+    [S].
+  - **Config:**
+    - `[ui] permission_mode = default|ask|auto|always-approve`, `ui.yolo`, `default_auto_mode`, `features.remember_mode`
+      [D: 26-config-reference.md]
+    - `GROK_DEFAULT_SELECTED_PERMISSION` [D: 05-configuration.md]
+    - an admin lock, `[ui] disable_bypass_permissions_mode = true` in `requirements.toml` [D: 22-permissions-and-safety.md]
+  - **Claude settings:** `defaultMode` and allow, ask and deny rules from `~/.claude/settings*.json` and the project's
+    `.claude/settings*.json` are honoured [D: 22-permissions-and-safety.md]. Over ACP, `~/.claude/settings.json`
+    `defaultMode:"acceptEdits"` applied even with an explicit `yoloMode:false` and every compat cell off, and `sessions/changed.yolo`
+    stayed `false`; that folder was trusted (`projectTrusted:true`). A project's `.claude/settings.json` in an untrusted folder did not
+    apply (§10.12) [R]. User-level settings in an untrusted folder were not tested.
+  - **ACP:** only `_meta.yoloMode` (always-approve) and `_meta.autoMode` (auto, "Superseded when always-approve is already on")
+    [D: 15-agent-mode.md]. `yoloMode` is honoured on `session/new`, `session/resume` and `session/load`, in both directions, and an
+    explicit `yoloMode:false` beat the home's `[ui] permission_mode = "always-approve"` (§10.12) [R].
+    - ACP has no knob for `acceptEdits` or `dontAsk`.
+    - `session/set_mode` does not change permissions [R].
+    - Per session, the `allow-edits-session` answer gives edit auto-approval for that session ([R] for the option; the effect is [I]).
+    - `/always-approve` (hint `on|off`) is in `availableCommands` [R]. `x.ai/yolo_mode_changed` exists [S]. The session's `yolo` flag is
+      reported in `_x.ai/sessions/changed` [R].
+- **Rules:**
+  - The syntax is `ToolPrefix(glob)` with `Bash`, `Edit`, `Write`, `Read`, `Grep`, `WebFetch(… | domain:host)` and
+    `MCPTool(server__tool)`. Claude's `mcp__server__tool` form is accepted too [D: 14-headless-mode.md, 22-permissions-and-safety.md].
+  - Precedence is deny > ask > allow, and an allow rule must match every chained segment [D: 22-permissions-and-safety.md].
+  - Grants are stored in `<GROK_HOME>/sessions/<scope>/permission.toml` [D: 22-permissions-and-safety.md].
+- **Wrapper consequence.** MuxCode's rule "always pass `--permission-mode`" has no ACP equivalent. Always send `yoloMode` and `autoMode`
+  explicitly on `session/new`, `session/resume` and `session/load`. An inherited `~/.claude` `defaultMode` is invisible on the wire, so
+  it has to be checked before the launch (§10.12).
+
+### 10.8 Usage, limits, and how a limit is reported
+
+**`_x.ai/billing` with `{}`** [R], values replaced by placeholders:
+```json
+{"config":{"creditUsagePercent":<number>,
+  "currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"<ISO-8601 +00:00>","end":"<ISO-8601 +00:00>"},
+  "prepaidBalance":{"val":<number>},"isUnifiedBillingUser":true,
+  "billingPeriodStart":"<ISO-8601>","billingPeriodEnd":"<ISO-8601>"},
+ "subscription_tier":"<tier display name>"}
+```
+- **The window is a weekly credit period.**
+  - `currentPeriod.end` is the reset time, and the only reset time found anywhere.
+  - `creditUsagePercent` was integer-valued (`1` / `1.0`) after light use [R]. It is probably 0–100 [I].
+  - **The call can fail transiently** with `-32603 "Internal error"`, data `"Billing service error: cursor billing: meter unavailable"`
+    or `"… snapshot failed"`, and answer normally minutes later (§10.12) [R]. That is not the signed-out error (`-32000`).
+- **More fields in the binary** [S]:
+  - `BillingConfig` has `monthlyLimit`, `onDemandCap`, `onDemandUsed` and `history[{billingCycle{month}, includedUsed, totalUsed}]`.
+  - The response has `on_demand_enabled`.
+  - `AutoTopupRule` has `minBeforeHittingSl…`, `topupAmount` and `maxAmountPerMonth`.
+  - The `/usage` modal labels include `WEEKLY`, `MONTHLY`, `Weekly limit`, `Monthly limit`, `Next reset: `, `Credits left: `,
+    `Pay-as-you-go limit left: ` and `Usage limits are managed by your team.`
+
+**Per-turn usage** [R]:
+- It arrives in `turn_completed.usage`, in the `session/prompt` result's `_meta.usage`, and per model call in
+  `response_completed.usage`.
+- **`costUsdTicks` is in units of 1e-10 USD** [D: 17-sessions.md][R] (638960000 ticks = $0.063896). It is reported even on a
+  subscription.
+
+**Per-session usage:**
+- `_x.ai/session/usage {sessionId}` returns
+  `{usage:{inputTokens, outputTokens, totalTokens, cachedReadTokens, cacheCreationTokens, reasoningTokens, modelCalls, apiDurationMs, numTurns}}`.
+  It only works for a session loaded in the same process: it read all zeros right after `session/load`, and returned `-32002` "session
+  not found" otherwise [R].
+- `grok usage <id> [turn]` prints `usage.json`:
+  `{sessionId, updatedAt, session:{…, costUsdTicks, turnCount, primaryModelId, modelUsage}, turns:[{turnNumber, endedAt, …}]}`. On 1.0.62
+  the `turn` argument is ignored and the whole document prints [R].
+
+**Subscription watch:** `_x.ai/settings/update` carries `allow_access`, `gate_message`, `gate_url`, `gate_label`, `consent_gate` and
+`subscription_watch_interval_secs:60` [R]. That suggests the agent re-checks the subscription every 60 s [I].
+
+**How a limit surfaces: NOT OBSERVED.** No limit has been hit on 1.0.62, so these are only the candidates:
+- **Messages from the sampling path,** which is what an ACP or headless client would see [S]:
+  - `You’ve hit the rate limit for your plan. Upgrade your account or try again later.`
+  - `You’ve hit your team’s API rate limit. …`
+  - `You’ve reached your free Grok Build usage limit for now. …`
+  - `Rate limited`
+  - `Model is temporarily overloaded. Try again in a moment.`
+  - `Grok is temporarily overloaded. Please try again in a moment. (HTTP …).`
+  - `http client init failed: requires a Grok subscription`
+  - `subscription:free-usage-exhausted`
+- **TUI cards** [S]:
+  - `You hit your weekly limit.`
+  - `You’ve hit the credit limit for your plan.`
+  - `You’ve hit your spending cap.`
+  - `You hit your free usage limit.`
+  - from compaction: `out of credits or over your spending limit. Add credits and retry.`
+- **Classifier keywords** [S]: `spending-limit`, `out of credits`, `usage balance exhausted`, `usage limit reached`, `insufficient_quota`,
+  `status 402`, `status 403`, `status 429`, `too many requests`.
+- **Enums** [S]:
+  - `prompt_complete.errorKind` includes `rate_limited`.
+  - Tool error kinds are `rate_limited, usage_pool_exhausted, usage_limit_reached, global_rate_limit, concurrency_limit, service_unavailable, network_error`.
+  - `RetryState` is sent as the `retry_state` session notification: `Retrying{attempt, max_retries, reason, error_type, is_rate_limited}`,
+    `Exhausted`, `Failed`.
+  - There is also a `rate_limit` session-notification kind.
+  - `x.ai/auth/check_subscription` takes reasons `verify | generic | paywall_poll | credit_limit` and `timeout_secs`.
+  - `x.ai/limit_action` returns `{action, account, succeeded, openUrl}`.
+- **Hooks** [D: 10-hooks.md][S]:
+  - `StopFailure.error` is one of `rate_limit | authentication_failed | invalid_request | server_error | max_output_tokens | unknown`.
+  - "Capacity errors (503/529) classify as `rate_limit`", so a limit-shaped error can be server overload, not account exhaustion.
+- **Retries** [D: 11-custom-models.md, 26-config-reference.md]:
+  - `max_retries` defaults to 8, and `rate_limit_retry_threshold` is configurable.
+  - Subagents have a 429 wait loop with a 150-second cumulative budget.
+- **What the docs don't cover:**
+  - They never describe SuperGrok quotas or windows, and "X Premium" appears in neither the docs nor the binary.
+  - The status line has no rate-limit data [D: 25-status-line.md].
+  - OTEL never exports the subscription tier [D: 24-monitoring-usage.md].
+- **None of the limit messages carries a reset time.** Use `currentPeriod.end`.
+- **Suggested detector** [I], unverified:
+  1. Treat any one of these as a candidate: `retry_state.is_rate_limited`, `prompt_complete.errorKind:"rate_limited"`, or the error text
+     matching the strings above.
+  2. Confirm with `_x.ai/billing` (`creditUsagePercent >= 100`) before calling it account exhaustion.
+  3. Take the reset time from `currentPeriod.end`.
+
+### 10.9 Background tasks and subagents as a client sees them
+
+- **Mechanics** [D: 20-background-tasks.md]:
+  - `run_terminal_command` with `block_until_ms: 0` returns a task id.
+  - `get_command_or_subagent_output` takes `task_ids` (up to 20), with `timeout_ms` clamped to 1 h.
+  - `kill_command_or_subagent(task_id)` sends SIGTERM then SIGKILL to shells, and Cancel then Shutdown to subagents.
+  - Also available: `/loop` (minimum 60 s, expires after 7 days, at most 50), `monitor` (`persistent: true`), and
+    `scheduler_create|list|delete`.
+- **Subagents** [D: 16-subagents.md]:
+  - `spawn_subagent` defaults to `run_in_background: true`.
+  - "Only the top-level session spawns subagents … maximum nesting depth is one."
+  - `send_subagent_message` is off by default.
+- **Over ACP** [R]:
+  - After `session/load` or `session/resume` the agent sends `_x.ai/session_notification` `{sessionUpdate:"background_tasks", tasks:[]}`.
+  - The shape of a non-empty `tasks[]` entry was never seen.
+- **In the binary** [S]:
+  - Notifications: `x.ai/task_backgrounded`, `x.ai/task_completed`, `x.ai/scheduled_task_created|fired|deleted`, `x.ai/monitor_event`
+  - Control: `x.ai/task/kill`, `x.ai/subagent/cancel` ("Cancelling subagent via ext method"), `x.ai/terminal/background`,
+    `x.ai/scheduler/delete`
+  - The setting `cancel_subagents_on_turn_cancel`
+- **Permission requests carry `_meta["x.ai/requestingSessionId"]`** [R]. That suggests subagent prompts arrive tagged with the child
+  session's id [I].
+- **Subagent transcripts** live in the `subagents/` folder of the session dir [D: 17-sessions.md].
+- **The docs don't describe** how tasks or subagents appear over ACP.
+
+### 10.10 Differences from Claude Code that matter to a wrapper
+
+- **Protocol.** Grok speaks ACP JSON-RPC 2.0 (`grok agent --no-leader stdio`), not stream-json control frames. Both sides send requests,
+  each with its own id space starting at `0`.
+- **Credentials.** The token is a file, `<GROK_HOME>/auth.json`, with no Keychain item. The home variable is `GROK_HOME` (default
+  `~/.grok`), not `CLAUDE_CONFIG_DIR`.
+- **Sign-in status.** There is no `auth status` command. Sign-in state, identity and plan come from the ACP extensions
+  `_x.ai/auth/check_subscription`, `_x.ai/auth/info` and `_x.ai/billing`.
+- **Grok starts sign-ins itself.** It can begin and finish one on its own (TUI, `-p`, `-r <unknown id>`), and starting the agent in a
+  signed-in home rewrites `auth.json`.
+- **Grok reads `~/.claude`.** By default it loads hooks, MCP, skills, rules, CLAUDE.md and permission rules from the default Claude
+  account's config, so MuxCode must decide the `GROK_CLAUDE_*_ENABLED` cells.
+- **Session store.** It is keyed by `encodeURIComponent(cwd)` as given (ACP doesn't resolve symlinks; `-p` does), not by Claude's slug
+  rule (TF 3.2). `session/load` needs the same cwd string.
+- **Session ids.** They are UUIDv7, and a client can set one (`_meta.sessionId` on ACP, `-s` on the CLI).
+- **Resume.** `session/load` replays the history as `isReplay` updates, while `session/resume` reattaches silently. A UUID unknown to the
+  home goes to xAI's server instead of failing locally.
+- **Cross-account full history.** It works only as `-r <absolute session dir> --fork-session`, and was tested only against a fake model.
+  Claude ↔ Grok full history is not possible on 1.0.62.
+- **Rejecting a permission ends the whole turn** (`stopReason:"cancelled"`, `PermissionRejected`), and so does answering `cancelled`
+  (`PermissionCancelled`). In Claude the model sees the denial and carries on.
+- **No `--permission-mode` over ACP.** Only `yoloMode` and `autoMode` on `session/new`, `session/resume` and `session/load`, and
+  `session/set_mode` only toggles `plan`. A `~/.claude` `defaultMode` still applies and is not reported (§10.12).
+- **The model is not taken from `-m`.** `session/new` overrides it with an account or campaign default, and a `set_model` choice persists
+  across processes. The `GROK_CONFIG` overlay's `models.default` is honoured without writing the home (§10.12). The reported model id
+  differs from the catalog id.
+- **No images in ACP prompts** (`promptCapabilities.image:false`).
+- **Thinking is model-dependent.** `agent_thought_chunk` streamed with `grok-4.5` (§10.12) but never with `grok-4.7`, and the
+  reasoning in `chat_history.jsonl` is stored encrypted.
+- **Limits are a weekly credit percentage**, polled through `_x.ai/billing`, not Claude's 5-hour and 7-day rate-limit frames. No limit
+  frame has been observed.
+- **Cost is always reported**, in `costUsdTicks` (1e-10 USD), even on a subscription.
+- **A base prompt of about 14k tokens per turn** makes probes through `-p` expensive.
+- **`streaming-messages-json` mimics the Claude SDK stream**, but it is read-only, with no approvals.
+- **Timestamps come in three units:** epoch seconds (`updates.jsonl`), milliseconds (`agentTimestampMs`, `lastChangeUnixMs`) and ISO
+  strings (`summary.json`, `events.jsonl`, billing). Normalise all of them to epoch ms on ingest.
+- **There is an optional shared "leader" backend.** It is off by default; force it off.
+- **Shift+Enter is Enter in an xterm.js terminal** [D: 21-terminal-support.md]. Use Alt+Enter for a newline.
+- **Server-side state per account:** a session registry and relay (`relay.enabled`), per-turn workspace snapshots
+  (`harness.disable_workspace_teleport`), and telemetry on by default [D: 26-config-reference.md, 05-configuration.md].
+
+### 10.11 Open questions
+
+1. **How a usage limit surfaces.** Does a subscription limit come back as a JSON-RPC error on `session/prompt` (which code? does it carry
+   `promptUsage`?), or as a result with a `stopReason` and `prompt_complete.errorKind:"rate_limited"`?
+   - Do `retry_state` or the `rate_limit` session notification fire?
+   - How do you tell account exhaustion from 503/529 overload?
+   - To settle it, run a free-tier account to its limit, since the free limit is the easiest to reach.
+2. **Billing semantics.** Is `creditUsagePercent` on a 0–100 scale? Do other tiers or team accounts report `USAGE_PERIOD_TYPE_MONTHLY` or
+   a shorter window? When are `monthlyLimit` and `onDemand*` filled in?
+3. **Identity.**
+   - Is `_x.ai/auth/info.principalId` stable across sign-ins and homes, and so the right key for spotting the same account twice (the
+     Grok analogue of `accountUuid`)?
+   - What values do `auth_mode` and `principalType` take besides `"Oidc"` and `"User"`?
+4. **Plan detection.** What is the full `subscription_tier` vocabulary, given that it is a display name? What do `gate`, `backend_billed`
+   and `isUnifiedBillingUser` mean? How do X Premium(+) accounts appear?
+5. **Is the leader fully isolated per home?** The socket and lock follow `GROK_HOME`, but `/tmp/grok-file-lock-<uid>/` is shared: what are
+   its slots hashed on, and can two homes contend? Do `~/.grok/leader.log`, `last-copy.txt` and `AGENTS.md` follow `GROK_HOME`?
+6. **Which account a sign-in binds to.** Does `grok login` in a new home silently reuse the browser's current grok.com session, which
+   would bind the wrong account? Can the self-started sign-ins of §10.3 finish without a person? How do you force a choice of account
+   (device code in a private window)?
+   - **Partly answered (§10.12):** `--device-auth` also opens the default browser by itself, with the code in the URL, unless that is
+     blocked. The other questions are open.
+7. **A guard against automatic sign-in** in non-interactive launches: `auth.preferred_method`, `disable_api_key_auth`,
+   `GROK_LOGIN_DEVICE_FLOW`? What does `-p` in a signed-out home do without `-r`: print `Not signed in…`, or start a sign-in?
+8. **Exact nesting of `_x.ai/session_notification`.** Is the payload under `params.update.sessionUpdate` or `params.sessionUpdate`?
+   Capture one before coding the decoder.
+   - **Answered (§10.12):** `params.update.sessionUpdate`, for `session/update`, `_x.ai/session_notification` and
+     `_x.ai/session/update` alike.
+9. **Several processes on one home.** Do `auth.json` refreshes race? What do the session `*.lock` files do when a second process (ACP plus
+   a TUI) opens the same session, which matters for the one-writer rule?
+10. **Cross-home fork against real xAI.** Is `-r <path> --fork-session` accepted server-side (conversation and session headers)? Is the
+    fork uploaded to the new account's registry?
+11. **Data leaving the Mac.** What are the defaults of `relay.enabled`, `harness.disable_workspace_teleport`, `[telemetry] trace_upload`
+    and the dashboard, and what does each sync to xAI?
+12. **Permissions.**
+    - What are the `optionId`s for shell, MCP and web prompts?
+    - What does `{"outcome":"cancelled"}` do?
+    - Does `allow-edits-session` equal `acceptEdits` for the session?
+    - Does ACP honour `[ui] permission_mode`, `GROK_DEFAULT_SELECTED_PERMISSION` or `~/.claude` `defaultMode`, and is there any ACP path
+      to `acceptEdits` or `dontAsk`?
+    - Is there a compat cell that stops Grok reading `.claude/settings*.json` permission rules?
+    - **Mostly answered (§10.12):** the shell and web fetch `optionId`s; `cancelled` fails the call and ends the turn
+      (`PermissionCancelled`); an explicit `yoloMode:false` beats `[ui] permission_mode`; `~/.claude` `defaultMode` is honoured over ACP
+      in a trusted folder and no compat cell stops it. Still open: MCP options, the effect of `allow-edits-session`, `GROK_DEFAULT_SELECTED_PERMISSION`
+      (documented as only the preselected row), and an open without `yoloMode`.
+13. **Where `set_model` and `reasoning_effort` persist** (`config.toml`? `settings_cache.json`?), given that grok writes into the home.
+    - **Sidestepped (§10.12):** the `GROK_CONFIG` overlay sets both for `session/new` without writing the home. Where a `set_model`
+      persists is still unknown.
+14. **Client fs and terminal.** Does Grok route edits and commands through `fs/*` and `terminal/*` when the client declares them?
+15. **Thought chunks.** When, if ever, does ACP emit `agent_thought_chunk`? `-p` `json` did return `thought`.
+    - **Partly answered (§10.12):** `grok-4.5` at `low` streamed them in most turns, and they are persisted and replayed. Why `grok-4.7`
+      showed none is open.
+16. **Background work.**
+    - What do a `background_tasks.tasks[]` entry, `task_backgrounded` and `task_completed` look like?
+    - Do subagent frames arrive under their own `sessionId`?
+    - Does background work survive `session/close` or the process exiting?
+17. **`session/resume`.** What are its exact params? Does it restore running tasks?
+    - **Partly answered (§10.12):** the params are load's, `_meta.yoloMode` included, and yolo is honoured both ways. Running tasks were
+      not tested.
+18. **Claude → Grok import.** Can the bundled `resume-claude` skill, with `compat.claude.sessions`, read a Claude JSONL session (and
+    through which `CLAUDE_CONFIG_DIR`)? This is the only possible full-history route from Claude to Grok.
+19. **Process lifecycle.** Does stdin EOF cancel a running turn? What do SIGTERM and SIGINT do to the agent?
+    - **Partly answered (§10.12):** with a permission pending, EOF and SIGTERM both fail the call at once, persist it as failed with no
+      `turn_completed`, and exit about 3.2 s later (0 after EOF, 143 after SIGTERM). SIGINT, and either one mid-stream, are open.
+20. **Side effects of `grok models`.** Does it make network calls or refresh `auth.json`? If it is side-effect-free it is the cheapest
+    sign-in probe; otherwise use ACP.
+21. **`--yolo` on `grok agent`,** and the hidden flags beyond `--no-auto-update`.
+
+### 10.12 Phase 0 capture (2026-10-21, 1.0.62)
+
+A scripted live run that answers most of §10.11 before any Grok code is written. Everything here is [R], a run in a signed-in home with
+real model calls, unless it is tagged otherwise.
+
+**How it ran.**
+- **The script:** `apps/desktop/tests/live/grokCapture.test.ts`, run by the owner with `MUXCODE_LIVE=1 MUXCODE_LIVE_GROK=1`. Redacted
+  JSONL captures went to a notes folder outside the repo.
+- **The home:** the owner's default `~/.grok` (`GROK_HOME` unset), signed in. Its `config.toml` had `[ui] permission_mode =
+  "always-approve"` and `yolo = false`. That comes from reading the file outside the capture, which did not record it; the script now
+  records those two keys, and nothing else of the file, before and after a run (`homeUi` in its summary). There was no
+  `~/.claude/settings.json`.
+- **The process:** always exactly `grok agent --no-leader stdio`.
+- **The env:**
+  - `process.env` minus `CLAUDE*`, `ANTHROPIC_*`, `GROK_*`, `XAI_*`, `GROVE_*`, `OTEL_*`, `CODEX_HOME`, `DISABLE_TELEMETRY` and
+    `DISABLE_ERROR_REPORTING`;
+  - then `GROK_DISABLE_AUTOUPDATER=1` and all ten `GROK_{CLAUDE,CURSOR}_{AGENTS,HOOKS,MCPS,RULES,SKILLS}_ENABLED=false`;
+  - `GROK_MEMORY=0`, so the run left no memory notes in the home;
+  - `GROK_CONFIG={"models":{"default":"grok-4.5","default_reasoning_effort":"low"}}`.
+- **The model:** `grok-4.5` at `low`. The script skipped `grok-4.7-build-fast` ("2x the price") and took the last listed model.
+  - One exception: the no-prompt `sessions/changed` check (below) ran on its own, in a run filtered to that test. It had an empty
+    `GROK_CONFIG`, so its session opened on the home's default, `grok-4.7` at `high`. It sent no prompt and no `set_config_option`.
+    The script now picks the model and builds the overlay before any session in a filtered run too.
+- **The prompts:** nine, in fresh `mkdtemp` git repos. The seven turns that finished cost $0.20 in `costUsdTicks`.
+- **Cleanup:**
+  - Every session it created (five) was removed with `grok sessions delete`, then each scratch cwd's folder, which held only
+    `prompt_history.jsonl`.
+  - `config.toml` and `trusted_folders.toml` were not modified.
+  - `auth.json`, `models_cache.json` and `settings_cache.json` were rewritten by grok itself, as every start does (§10.3).
+
+**Ids and opening a session.**
+- **Client-chosen ids:** a UUIDv7 and a UUIDv4 `_meta.sessionId` were both accepted, and `session/new` returned the same id.
+- **The `GROK_CONFIG` overlay applies to `session/new`.**
+  - Every session of the full run opened on `grok-4.5` at `low`, with no `set_model` or `set_config_option`, and `config.toml` was
+    untouched.
+  - So a wrapper can choose the model and effort per process without writing into the home. The persistence noted in §10.5 (Models)
+    comes from `set_config_option`.
+  - Not tested: whether `session/resume` and `session/load` take the overlay or the session's stored model. Both were `grok-4.5`/`low`
+    here.
+- **The `session/new` result:** `{sessionId, models, configOptions, _meta:{currentWorkingDirectory, isGitRepo, gitRoot,
+  showNonGitWarning, feedbackEnabled, codebaseIndexed, "x.ai/sessionConfig", "x.ai/sessionDetail", "x.ai/memoryNotesWritable"}}`.
+- **Setup phases:**
+  - Only `auth` … `agent_build` (eight) arrived before the reply.
+  - `git_discovery`, `finalize_response`, `tool_overrides` and `response_ready` came just after it.
+  - `model_switch` did not appear (the model came from the overlay).
+- **`session/resume`:**
+  - It takes load's params, `{sessionId, cwd, mcpServers:[], _meta:{yoloMode, autoMode}}`.
+  - It returns `{models, configOptions, _meta:{sessionId, codebaseIndexed, "x.ai/sessionConfig", "x.ai/sessionDetail",
+    "x.ai/memoryNotesWritable"}}`.
+  - Before the reply it sends `_x.ai/mcp_initialized`, `available_commands_update`, `background_tasks {tasks:[]}` and
+    `model_changed {model_id, reasoning_effort}`.
+  - `session/load` returns the same keys after its replay.
+- **No open reply reports yolo.** `x.ai/sessionDetail` is `{sessionId, kind:"build", cwd, currentModelId, title?}`, and
+  `x.ai/sessionConfig` lists the model and effort options with `selected`.
+
+**q8: the nesting.**
+- Every frame of `session/update`, `_x.ai/session_notification` and `_x.ai/session/update` had its payload in `params.update` and its
+  kind in `params.update.sessionUpdate`, with `sessionId` and `_meta` beside `update`.
+- That held for 16 kinds (18 method/kind pairs: `turn_completed` and `background_tasks` came under two methods) and 236 frames. None
+  was flat:
+  ```json
+  {"jsonrpc":"2.0","method":"_x.ai/session_notification","params":{"sessionId":"…","update":{"sessionUpdate":"pending_interaction","tool_call_id":"call-…-0","kind":"permission"}}}
+  ```
+
+**`yoloMode` is honoured on all three opens, both ways.** Each row asked for one Write in the scratch repo:
+
+| Open | `_meta.yoloMode` | `session/request_permission` | `sessions/changed.yolo` | `events.jsonl` `yolo_mode` |
+|---|---|---|---|---|
+| `session/new` (UUIDv7) | `false` | yes | `false` | `false` |
+| `session/new` (UUIDv4) | `true` | no | `true` | not read |
+| `session/resume` | `true` | no | `true` | `true` |
+| `session/resume` (next process) | `false` | yes | `false` | `false` |
+| `session/load` | `true` | no | `true` | `true` |
+| `session/load` (next process) | `false` | yes | `false` | `false` |
+
+- **The home's `[ui] permission_mode = "always-approve"` did not apply:** an explicit `yoloMode:false` asked. An open without `yoloMode`
+  was not tested.
+- **When yolo is reported:**
+  - `_x.ai/sessions/changed` upserts a session only when a prompt starts (`activity:"working"`, 7–37 ms after `session/prompt`) and
+    when it ends (`"idle"`).
+  - Nothing arrived in the 3 s after a `session/new` or a `session/resume` that had no prompt (the run without the overlay, above).
+  - So a client first sees `yolo` at the start of the first turn, before that turn's first `tool_call` (here at least 1.5 s later), and
+    never at open time.
+- **Both keys are always present:** `{upserted:[…], removed:[]}`. `session/close` sends `{upserted:[], removed:["<sessionId>"]}` within
+  5 ms.
+- **An auto-approved call** still emits `pending_interaction {kind:"permission"}` and `interaction_resolved`, but no
+  `session/request_permission`.
+
+**Claude permission settings reach ACP sessions.**
+- **User level: honoured.**
+  - The setup: `HOME` was a scratch dir whose `.claude/settings.json` held `{"permissions":{"defaultMode":"acceptEdits"}}`; `GROK_HOME`
+    was the absolute default home; all ten compat cells were `false`; and the session had `yoloMode:false`.
+  - The Write ran without a permission request, and `sessions/changed.yolo` stayed `false`.
+  - `grok inspect --json` in the same env listed `<HOME>/.claude/settings.json (settings)` under `permissions.sources`, with `loaded:1`.
+  - **The folder was trusted:** that inspect reported `projectTrusted:true` for the scratch repo, although `trusted_folders.toml` never
+    named it. The project-level case below ran in a repo made the same way, but with the real `HOME`, and was untrusted. So the two
+    cases differ in folder trust as well as in level, and whether user-level settings apply in an untrusted folder was not tested.
+  - So the compat cells don't gate permission settings, and a yolo watch can't see an inherited `acceptEdits`.
+- **Project level, in an untrusted folder: not honoured.**
+  - The same file in a fresh repo's `.claude/`, with the real `HOME` (which has no `~/.claude/settings.json`), left the Write asking.
+  - `grok inspect` there gave `projectTrusted:false` and no sources.
+  - The ACP `folder_trust` setup phase did not trust the folder, and nothing was written to `trusted_folders.toml`.
+  - A trusted folder's project settings presumably apply [I]: folder trust gates them [D: 22-permissions-and-safety.md].
+- **`grok inspect --json` reports each compat cell with its source**, e.g. `claude.hooks=false(env)`. `claude.sessions`,
+  `cursor.sessions` and `codex.sessions` stay `true(default)`, since no env var covers them.
+
+**Permission requests.** Write is as in §10.5. New here:
+- **Shell:**
+  - ``toolCall {kind:"execute", title:"Execute `printf hi > b.txt`", rawInput:{variant:"Bash", command, description, is_background}}``,
+    with `x.ai/tool.name:"run_terminal_command"`.
+  - The options:
+    - `always-allow` (`allow_always`), "Yes, and don't ask again for bash commands"
+    - `allow-once` (`allow_once`), "Yes, proceed"
+    - `reject-once` (`reject_once`), "No, and tell Grok what to do differently"
+    - `reject-always` (`reject_always`), "No, and don't ask again for this command"
+- **Web fetch:**
+  - `toolCall {kind:"fetch", title:"Fetch: https://example.com", rawInput:{variant, url}}`, with
+    `x.ai/tool {name:"web_fetch", kind:"web_fetch", read_only:true}`. It is read-only and still asks.
+  - The options are `allow-always-domain` ("Yes, always allow example.com for this project"), `allow-once` ("Yes, allow once"),
+    `reject-once` and `reject-always-domain` ("No, never allow example.com for this project").
+- **The `allow_always` ids differ per tool:** `allow-edits-session`, `always-allow` and `allow-always-domain`. Only the edit one is
+  session-scoped by its wording; the others say "for this project" or "don't ask again".
+- **Parallel calls:** the two tool calls of one model response raised one request each, 8 ms apart. The client answered the first at
+  once, and its `interaction_resolved` came before the second `tool_call` and its request. So whether Grok keeps two requests
+  outstanding at once is untested: a rerun would have to hold the first answer back until the second request arrives or a timeout
+  passes.
+- **`{"outcome":"cancelled"}`:**
+  - It fails that call: `status:"failed"`, text "User cancelled the execution for tool `web_fetch`", `_meta.toolNotRun:"cancelled"`.
+  - It ends the turn: `stopReason:"cancelled"`, with `cancellationCategory:"PermissionCancelled"` in the prompt result's `_meta`, the
+    `turn_completed` `_meta` and `prompt_complete`.
+  - The sibling shell call, already allowed, still ran to `completed` before `turn_completed`.
+
+**Tool frames, for the reducer.**
+- **The first `tool_call` frame:** `{toolCallId, title:"<tool name>", rawInput:<model input>, _meta:{"x.ai/tool":{version, name, kind,
+  namespace:"grok_build", label, read_only}}}`. Its envelope's `_meta.updateParams.kind` is `"Other"`.
+- **Then a `tool_call_update` with no `status`.** It carries the ACP `kind`, a readable `title`, `content` (a diff for an edit, the
+  description text for a shell command), `locations`, and `rawInput` with a `variant`.
+- **A successful Write:** `{status:"completed", content:[{type:"diff", path, oldText, newText, _meta:{details:[…]}}],
+  rawOutput:{type:"SearchReplace", EditsApplied:{…}}}`.
+- **A shell command:**
+  - `in_progress`, then `completed`.
+  - `rawOutput:{type:"Bash", output, output_for_prompt:"exit: 0\n", exit_code, command, truncated, signal, timed_out, description,
+    current_dir, output_file, total_bytes}`.
+  - `output_file` is `<session dir>/terminal/<toolCallId>.log`.
+
+**Two-block prompts work.**
+- `prompt:[{type:"text",…},{type:"text",…}]` was accepted, and the model used both blocks: the file got the codeword from block 1.
+- `_x.ai/queue/changed` showed the two texts joined with a blank line.
+- `updates.jsonl` keeps one `user_message_chunk` per block, and `session/load` replays both.
+
+**Thought chunks are emitted (§10.5 corrected).** With `grok-4.5` at `low`, `agent_thought_chunk {content:{type:"text", text}}` arrived
+live in most turns. It is persisted in `updates.jsonl` and replayed by `session/load`. The earlier `grok-4.7` runs never showed one.
+
+**What `updates.jsonl` persists.**
+- **Persisted:**
+  - `user_message_chunk`, one per prompt block, with only `_meta:{agentTimestampMs, eventId}`
+  - `agent_thought_chunk`, and `agent_message_chunk` (merged)
+  - `tool_call`, and every `tool_call_update`, including the final status
+  - `turn_completed` and `background_tasks`, both under `_x.ai/session/update`. A `background_tasks` line follows each resume or load.
+- **Not persisted:** `response_completed`, `tool_call_delta_chunk`, `pending_interaction`, `interaction_resolved`, `model_changed`,
+  `available_commands_update`, `session_info_update`, `session_summary_generated` and `last_turn_summary`.
+- **`promptId`** is in the envelope `_meta` of thought, message and tool lines. It is not on `user_message_chunk`, or on
+  `turn_completed`, which has `prompt_id` inside its update.
+- **`timestamp`** is a number, in epoch seconds (§10.4).
+- **An interrupted turn** (stdin EOF or SIGTERM while a permission request was pending) leaves:
+  - its `user_message_chunk` and `tool_call`;
+  - a `tool_call_update` with `status:"failed"` and the text "Failed to request permission from user: failed to request permission for
+    tool `write`";
+  - no `turn_completed`.
+
+**Replay (`session/load`) of that same history.**
+- Each tool call came back as one `tool_call` carrying its final status (`completed` or `failed`). No `tool_call_update` was replayed.
+- User chunks carry `_meta.promptIndex`. Thought, message and tool frames carry `promptId`. Every replayed frame has `isReplay:true`.
+- `turn_completed` came once per finished turn: three for the four turns, since the interrupted one had none. The persisted
+  `background_tasks` lines came too. There was no `response_completed`.
+
+**Usage and caching.**
+- **Per call:** `response_completed.usage.input_tokens` excludes cache reads. A call's input is
+  `input_tokens + cache_read_input_tokens` (e.g. 14 841 + 640).
+- **Per turn:** `turn_completed.usage.inputTokens` includes them. It is the sum over the turn's calls of both
+  (31 181 = 14 841 + 640 + 14 548 + 1 152), and `cachedReadTokens` is the sum of the cache reads.
+- **The `session/prompt` result:** its top-level `_meta` `inputTokens`, `outputTokens` and `cachedReadTokens` describe the **last** call
+  (15 700 = 14 548 + 1 152), and `_meta.usage` is the turn total. `_meta.totalTokens` was a few tokens above that last call's input plus
+  output, so it reads as the context size.
+- **The cache survives turns and processes.** The second turn read 15 616 of 15 778 input tokens from cache. A turn in a new process,
+  after `session/load`, read 16 384 of 16 674. `cache_creation_input_tokens` and `cacheCreationTokens` were always 0.
+- **Ids:** `modelUsage` keys the model as `grok-4.5-build` (catalog `grok-4.5`).
+- **Cost on `grok-4.5`/`low`:** $0.060 for a cold first turn, and $0.006–$0.045 for later turns.
+
+**Lifecycle.**
+- **`session/close`** returns `{"_meta":{"x.ai/closeOutcome":"closed"}}` after about 650 ms, preceded by the `sessions/changed` removal.
+  - Afterwards `_x.ai/session/usage` for that id gave `-32002` "session not found": the session is unloaded.
+  - Its files stay, and `session/resume` in another process works.
+- **Idle stdin EOF:** exit 0 after 2.2–2.9 s, across eight processes.
+- **Stdin EOF while a permission request is pending:**
+  - Within about 100 ms stderr logs `ERROR failed to request permission … "server shut down unexpectedly"`, and the call is persisted
+    as failed (above).
+  - No further frame is written to stdout, and the `session/prompt` request gets no reply.
+  - The process exits 0 about 3.2 s after the EOF.
+- **SIGTERM in the same state:** the same failure and persistence, then exit **code 143** (a normal exit status, not a signal), about
+  3.2 s after the signal.
+- **Not tested:** SIGINT, and EOF or SIGTERM while text is streaming.
+
+**The session folder of an ACP session.**
+- **Files:** `announcement_state.json`, `chat_history.jsonl`, `events.jsonl`, `prompt_context.json`, `resources_state.json`,
+  `rewind_points.jsonl`, `signals.json`, `summary.json`, `system_prompt.txt`, `terminal/`, `title_refresh_idx`, `tool_definitions.json`,
+  `updates.jsonl` and `usage.json`, plus `*.lock` files.
+- **`summary.json` keys:** `agent_id`, `agent_name:"grok-build-plan"`, `attempt_id`, `chat_format_version`, `created_at`,
+  `current_model_id`, `generated_title`, `git_root_dir`, `grok_home`, `info`, `last_active_at`, `next_trace_turn`, `num_chat_messages`,
+  `num_messages`, `reasoning_effort`, `request_id`, `sandbox_profile:"off"`, `session_summary` and `updated_at`. There is no
+  `session_kind`; §10.4 saw `"headless"` on `-p` sessions.
+- **`events.jsonl`** records `yolo_mode` on every `turn_started`, so each turn's mode is on disk.
+
+**`tool_definitions.json`** of a session (26 tools; parameter keys):
+
+| Tool | Parameters |
+|---|---|
+| `write` | `file_path`, `content` |
+| `search_replace` | `file_path`, `old_string`, `new_string`, `replace_all` |
+| `read_file` | `target_file`, `offset`, `limit`, `pages`, `format` |
+| `list_dir` | `target_directory` |
+| `grep` | `pattern`, `path`, `glob`, `-B`, `-A`, `-C`, `-i`, `type`, `head_limit`, `multiline` |
+| `run_terminal_command` | `command`, `block_until_ms`, `description` |
+| `get_command_or_subagent_output` | `task_ids`, `timeout_ms` |
+| `kill_command_or_subagent` | `task_id` |
+| `monitor` | `command`, `description`, `timeout_ms`, `persistent` |
+| `spawn_subagent` | `prompt`, `description`, `background`, `isolation`, `resume_from`, `cwd` |
+| `scheduler_create` | `task_id`, `interval`, `prompt`, `durable`, `fire_immediately` |
+| `scheduler_delete`, `scheduler_list` | `task_id`; none |
+| `todo_write` | `merge`, `todos` |
+| `web_fetch` | `url` |
+| `search_tool`, `use_tool` | `query`, `limit`; `tool_name`, `tool_input`, `tool_input_file`, `file` |
+| `workflow` | `source`, `agent_budget`, `args`, `validate_only` |
+| `enter_plan_mode`, `exit_plan_mode` | none |
+| `ask_user_question` | `questions` |
+| `send_feedback` | `title`, `details`, `product_area`, `type`, `task_category`, `failure_mode`, `draft_id` |
+| `image_gen`, `image_edit`, `image_to_video`, `reference_to_video` | `prompt`, `image`, `aspect_ratio` and more |
+
+- There is no web-search tool; the catalog entry has `supports_backend_search` instead.
+- The shell permission's `rawInput` added `variant` and `is_background` to the tool's own parameters.
+
+**Billing can fail for a while.**
+- `_x.ai/billing` returned `-32603 "Internal error"`, with data `"Billing service error: cursor billing: meter unavailable"` and, a
+  minute later, `"… snapshot failed"`.
+- Three minutes later it answered normally (`creditUsagePercent:1`).
+- A poller should keep the last good window and must not take this error for signed out, which is `-32000` (§10.3).
+
+**Device-code sign-in [E].**
+- **How it ran:**
+  - In a brand-new scratch `GROK_HOME`, with a scratch `HOME`.
+  - Inside a `sandbox-exec` profile that blocks LaunchServices, `/usr/bin/open` and the pasteboard, with `BROWSER` pointed at a no-op
+    that records calls.
+  - Killed as soon as the code was printed, and never approved.
+- **What it printed:** within 0.5 s (0.36 s without a pty, 0.45 s with one), the same text on stderr without a pty and on the pty
+  with one:
+  ```
+  To sign in, open this URL in your browser:
+
+    https://accounts.x.ai/oauth2/device?user_code=<code>
+
+  <ISO timestamp> ERROR failed to get default browser, falling back to Safari
+    (Could not open browser automatically — open the URL above manually.)
+
+  Confirm this code in your browser:
+
+    <code>
+
+  Only continue with a code you requested. Don't share it with anyone.
+
+  Waiting for authorization...
+  ```
+- **It opens a browser by itself.**
+  - It goes through LaunchServices (the default browser, else Safari), with the code already in the URL. `BROWSER` was never called;
+    only the sandbox stopped it.
+  - So an unsandboxed `--device-auth` puts the code in front of whichever account the default browser is signed in to on grok.com
+    (§10.3, hazard 2).
+- **The code** is uppercase letters and digits in hyphenated groups. The URL is the flow's `verification_uri_complete`.
+- **It needed no input.** SIGTERM ended it (by signal, with no exit code).
+- **The home then held only `docs/` and `logs/unified.jsonl`:** no `auth.json` and no `config.toml`.
+
+**`grok --version` has no side effects [E].** With `GROK_HOME` pointing at an empty or a missing dir it wrote nothing, while
+`grok version --json` created `docs/` (§10.1).
+
+**Not covered:**
+- MCP permission options, and the effect of `allow-edits-session` and the other `allow_always` answers
+- an open without `yoloMode`, project settings in a trusted folder, and user-level settings in an untrusted folder
+- two permission requests outstanding at once (every request was answered as it arrived)
+- SIGINT, and EOF or SIGTERM mid-stream
+- a non-empty `background_tasks`, and any usage limit

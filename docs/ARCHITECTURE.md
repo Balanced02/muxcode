@@ -36,7 +36,12 @@ conversation hits a usage limit, the user picks another account and the conversa
    keychain and the fake CLI (`MUXCODE_CLAUDE_BIN=tests/fixtures/fake-claude.mjs`). Live tests are opt-in (`MUXCODE_LIVE=1`), use
    `--model haiku`, run in a scratch cwd and delete the scratch slug dirs they create. The visible-Chrome one
    (`tests/live/browserHeadful.test.ts`, no account) takes the focus when a dialog raises Chrome, so it also needs
-   `MUXCODE_LIVE_HEADFUL=1` and the owner at the Mac: `npm run test:live` skips it.
+   `MUXCODE_LIVE_HEADFUL=1` and the owner at the Mac: `npm run test:live` skips it. The Grok capture (`tests/live/grokCapture.test.ts`,
+   TF 10.12) also needs `MUXCODE_LIVE_GROK=1`, so `npm run test:live` skips it too, and the owner runs it on its own. By the owner's
+   decision it runs in the default `~/.grok` (`GROK_HOME` unset, as for a Grok account with `configDir: null`), on the cheapest listed
+   model at its lowest effort through a `GROK_CONFIG` overlay (never `session/set_config_option`, which persists in the home), in
+   scratch cwds; it deletes only the sessions it created (`grok sessions delete <id>`) and the scratch cwds' session folders that hold
+   nothing else.
 
 9. **Public repo, no personal data.** Code, mocks, fixtures, tests, docs, screenshots and design files must never contain real names, emails,
    organisation names, account or org UUIDs, machine paths (`/Users/<real name>`), keychain hashes of real paths, or real project names.
@@ -8985,9 +8990,20 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
   `permission_suggestions`, which the CLI never filters by the flag, so a test proves that MuxCode hides them; an allow's
   `updatedPermissions` on a suppressed ask go through the CLI's own strip (whole-tool allow rules for the asked tool only), and the rest
   applies (`setMode`). `FAKE_CLAUDE_PERMISSIONS_LOG` logs the Write ask's answers too.
-- **`FAKE_CLAUDE_LOG`:** one JSON line per invocation: `{argv, cwd, CLAUDE_CONFIG_DIR (null = unset), CLAUDE_CODE_ENTRYPOINT, hasUser, hasHome, leakedKeys, pid}`.
+- **`FAKE_CLAUDE_LOG`:** one JSON line per invocation: `{argv, cwd, CLAUDE_CONFIG_DIR (null = unset), CLAUDE_CODE_ENTRYPOINT, hasUser, hasHome, leakedKeys, pid,
+  effort, permissionMode, allowBypass, envKeys}` (`effort` and `permissionMode`: the flags' values or null; `allowBypass`: the bypass gate
+  flag was passed; `envKeys`: the names, never the values, of the child's env, sorted).
   `leakedKeys` lists every `CLAUDE*`/`ANTHROPIC_*` key except the ones the TF 1.5 recipe sets (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_ENTRYPOINT`,
   `CLAUDE_AGENT_SDK_CLIENT_APP`, `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`), plus `AI_AGENT`, `NODE_OPTIONS` and `DEBUG` (§0 rule 3). Integration tests should assert it is `[]` and that `CLAUDE_CODE_ENTRYPOINT` is `sdk-ts`.
+- **`FAKE_CLAUDE_STDIN_LOG=<file>`:** every line a stream-json session reads from stdin, appended verbatim in arrival order (blank and
+  unparsable lines too). Nothing is added — no pid, no framing — so the processes of one test share the file and each one's lines start
+  at its `initialize`. The Claude golden traces are built from it: `tests/integration/sessions/goldens.test.ts` keeps, per scenario, the
+  normalised stdin log, the spawns (`FAKE_CLAUDE_LOG`), the MuxEvents SessionManager emitted and every Conversation record the store
+  emitted (what the renderer gets as `conversation.updated`, whole, so each key of a stored Conversation and Segment is pinned) in
+  `goldens/<scenario>.json`, compared byte for byte; `UPDATE_GOLDENS=1` rewrites them. **`FAKE_CLAUDE_HOLD_TURNS=<file>`:** while that
+  file exists a queued turn waits to start (control requests are still answered at once, and a "now" message still ends a running
+  turn), so a golden lets a spawn's own start-up requests (`get_settings`) and a result's `get_context_usage` finish before the next
+  turn's frames can race them.
 - **`auth status [--text]`** (TF 1.6): the signed-out/signed-in JSON shapes, exit 0/1. `ANTHROPIC_API_KEY` adds `apiKeySource` and nulls
   `subscriptionType`; token env vars give `authMethod: oauth_token`.
 - **`auth login [--claudeai|--console] [--email] [--sso]`** (TF 1.8): a real `127.0.0.1` `/callback` listener (404 elsewhere; 400 + exit 1 for a
@@ -9109,7 +9125,9 @@ npm run typecheck    tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tscon
 npm test             vitest run (unit + integration with fake CLI)
 npm run test:e2e     playwright test (Electron, fake HOME + fake CLI + fake computer helper)
 npm run test:live    MUXCODE_LIVE=1 vitest run tests/live   (real accounts; haiku; scratch cwd; MUXCODE_LIVE_SONNET=1 adds two Sonnet 5.5 turns;
-                     the visible-Chrome test runs only with MUXCODE_LIVE_HEADFUL=1 as well, on its own, the owner at the Mac)
+                     the visible-Chrome test runs only with MUXCODE_LIVE_HEADFUL=1 as well, on its own, the owner at the Mac;
+                     the Grok capture, tests/live/grokCapture.test.ts, only with MUXCODE_LIVE_GROK=1 as well, on its own: the default
+                     ~/.grok, the cheapest listed model, and it deletes only the sessions it created, §0 rule 8)
 npm run dist         electron-builder --mac dmg --arm64   (predist builds the computer helper; sign.cjs signs it, then packages it as a payload, §5.21)
 npm run build:helper node scripts/build-computer-helper.mjs   (the release helper, unsigned; MUXCODE_SKIP_HELPER=1 skips it)
 npm run helper:dev   node scripts/build-computer-helper.mjs --dev   (the dev helper, pinned to this checkout's Electron, signed)

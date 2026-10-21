@@ -1,7 +1,9 @@
 // CLI core against the fake CLI in a temp HOME (ARCHITECTURE §5.2–§5.5, §7; TF 1.5, 4.7, 5.6).
 // Real profiles are never touched: HOME/MUXCODE_HOME point at a temp dir and the fake CLI refuses real ~/.claude* paths.
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { commandsProbeArgs, probeArgs, sessionArgs } from '../../../src/main/claude/args';
 import { ClaudeProcess, ControlRequestError } from '../../../src/main/claude/ClaudeProcess';
@@ -372,4 +374,48 @@ describe('ClaudeProcess session against the fake CLI', () => {
       await proc.waitForExit(1000);
     }
   }, 20_000);
+});
+
+describe('the golden-trace switches (§7: FAKE_CLAUDE_STDIN_LOG, FAKE_CLAUDE_HOLD_TURNS)', () => {
+  it('logs every stdin line verbatim, blank and unparsable ones too; a held turn waits while control requests are answered', async () => {
+    const stdinLog = h.path('golden-switches', 'stdin.log');
+    const hold = h.path('golden-switches', 'hold');
+    mkdirSync(h.path('golden-switches'), { recursive: true });
+    writeFileSync(hold, '');
+    const env = buildChildEnv(baseEnv({ FAKE_CLAUDE_STDIN_LOG: stdinLog, FAKE_CLAUDE_HOLD_TURNS: hold }), { configDir: workDir });
+    const args = sessionArgs({ permissionMode: 'default', sessionId: randomUUID(), includePartialMessages: true });
+    const child = spawn(process.execPath, [FAKE_CLAUDE_BIN, ...args], { cwd: projectCwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const frames: any[] = [];
+    createInterface({ input: child.stdout! }).on('line', (l) => frames.push(JSON.parse(l)));
+    const exited = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)));
+    const waitFor = async (what: string, ok: () => boolean) => {
+      const t0 = Date.now();
+      while (!ok()) {
+        if (Date.now() - t0 > 10_000) throw new Error(`timed out waiting for ${what}`);
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+    const answered = (id: string) => frames.some((f) => f.type === 'control_response' && f.response?.request_id === id);
+    const lines = [
+      JSON.stringify({ type: 'control_request', request_id: 'r1', request: { subtype: 'initialize' } }),
+      '',
+      'not json {',
+      JSON.stringify({ type: 'user', message: { role: 'user', content: 'Hello from Harbor' }, parent_tool_use_id: null, session_id: '' }),
+      JSON.stringify({ type: 'control_request', request_id: 'r2', request: { subtype: 'get_settings' } }),
+    ];
+    try {
+      child.stdin!.write(`${lines.join('\n')}\n`);
+      await waitFor('the get_settings answer', () => answered('r2'));
+      await new Promise((r) => setTimeout(r, 150));
+      expect(frames.some((f) => f.type === 'result' || (f.type === 'system' && f.subtype === 'init'))).toBe(false);   // the turn is held
+      expect(readFileSync(stdinLog, 'utf8')).toBe(`${lines.join('\n')}\n`);
+
+      rmSync(hold);
+      await waitFor('the released turn', () => frames.some((f) => f.type === 'result'));
+      child.stdin!.end();
+      expect(await exited).toBe(0);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  });
 });
