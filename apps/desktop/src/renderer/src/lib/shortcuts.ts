@@ -18,7 +18,7 @@ import { liveConversationId } from '../state/windowsStore';
 import { popOutSession } from './sessionCarry';
 import { ownSessionGone, sessionGone } from './sessionGone';
 import { moveBackToMain, showMainWindow } from './sessionWindows';
-import { sessionWindowId } from './windowMode';
+import { projectWindowId, sessionWindowId } from './windowMode';
 
 export type ShortcutId =
   | 'palette' | 'switcher' | 'newSession' | 'newWorkspace' | 'search' | 'terminal' | 'rightPanel' | 'mission' | 'settings' | 'back'
@@ -176,6 +176,8 @@ export function runDefaultShortcut(id: ShortcutId): void {
     if (id === 'newWorkspace') return void showMainWindow({ action: 'newProject' });
     if (id === 'switcher' && !ui.switcher && ownSessionGone()) return;
   }
+  // A project window has its sidebar (⌘F searches it); New project is the main window's (DESIGN §6.21).
+  if (projectWindowId() !== undefined && id === 'newWorkspace') return void showMainWindow({ action: 'newProject' });
   switch (id) {
     case 'palette': return ui.togglePalette();
     case 'switcher': return ui.switcher ? ui.closeSwitcher() : ui.openSwitcher();
@@ -184,7 +186,8 @@ export function runDefaultShortcut(id: ShortcutId): void {
       // its own session's project: the new session opens in a window of its own beside it (DESIGN §6.20).
       const p = useProjectsStore.getState();
       const own = sessionWindowId();
-      const ownProject = own !== undefined ? p.summaries.find((s) => s.conversation.id === own)?.conversation.projectId : undefined;
+      // …and a project window's is its project.
+      const ownProject = own !== undefined ? p.summaries.find((s) => s.conversation.id === own)?.conversation.projectId : projectWindowId();
       const projectId = ownProject ?? routeProjectId(ui.route) ?? p.selectedProjectId ?? mostRecentProjectId(p.projects, p.summaries);
       return ui.openNewSession({ projectId });
     }

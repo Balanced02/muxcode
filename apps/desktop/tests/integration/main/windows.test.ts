@@ -21,6 +21,7 @@ function recordingWindows() {
   const calls: { method: string; args: unknown[] }[] = [];
   const hosts = new Map<string, string>();
   const carries = new Map<string, SessionCarry>();
+  const projectsOut = new Set<string>();
   const answers: { dock: { refused?: true } } = { dock: {} };
   const record = (method: string, ...args: unknown[]) => void calls.push({ method, args });
   const binding: WindowsBinding = {
@@ -28,7 +29,7 @@ function recordingWindows() {
     dock: async (...a) => (record('dock', ...a), answers.dock),
     focus: async (...a) => (record('focus', ...a), true),
     showMain: async (...a) => record('showMain', ...a),
-    list: () => ({ popped: [...hosts.keys()], handover: [...carries.keys()] }),
+    list: () => ({ popped: [...hosts.keys()], handover: [...carries.keys()], projects: [...projectsOut] }),
     stash: (id, carry) => (record('stash', id, carry), void carries.set(id, carry)),
     takeCarry: (id) => {
       const c = carries.get(id) ?? null;
@@ -41,8 +42,12 @@ function recordingWindows() {
     hostOwner: (id) => hosts.get(id) ?? 'window-main',
     closeFor: (...a) => record('closeFor', ...a),
     restored: (...a) => record('restored', ...a),
+    popOutProject: async (...a) => (record('popOutProject', ...a), { opened: true }),
+    dockProject: async (...a) => (record('dockProject', ...a), answers.dock),
+    focusProject: async (...a) => (record('focusProject', ...a), true),
+    closeForProject: (...a) => record('closeForProject', ...a),
   };
-  return { binding, calls, hosts, carries, answers };
+  return { binding, calls, hosts, carries, answers, projectsOut };
 }
 
 let h: TempHome;
@@ -123,7 +128,11 @@ describe('without a windows binding (a headless graph)', () => {
     await expect(api.windows.setEdited(true)).rejects.toThrow('Not available');
     await expect(api.windows.setInterruptible(true)).rejects.toThrow('Not available');
     await expect(api.windows.keepOpen()).rejects.toThrow('Not available');
-    expect(await api.windows.list()).toEqual({ popped: [], handover: [] });
+    const project = s.store.getConversation(id)!.projectId;
+    await expect(api.windows.popOutProject(project)).rejects.toThrow('Not available');
+    await expect(api.windows.dockProject(project)).rejects.toThrow('Not available');
+    await expect(api.windows.focusProject(project)).rejects.toThrow('Not available');
+    expect(await api.windows.list()).toEqual({ popped: [], handover: [], projects: [] });
     expect(await api.windows.takeCarry(id)).toBeNull();
     // Nothing is parked, so there is nothing to take over; an unknown session is still refused.
     expect(await api.terminal.adopt(id)).toEqual([]);
@@ -255,7 +264,7 @@ describe('with a windows binding', () => {
     await expect(popped.windows.stash(id, { v: 1, draft: '', attachments: 'x' } as never)).rejects.toThrow('Bad session carry');
     await popped.windows.stash(id, { ...carry(), extra: 1 } as SessionCarry);
     expect(w.calls.filter((c) => c.method === 'stash').map((c) => c.args)).toEqual([[id, carry('from main')], [id, carry()]]);
-    expect(await main.windows.list()).toEqual({ popped: [id], handover: [id] });
+    expect(await main.windows.list()).toEqual({ popped: [id], handover: [id], projects: [] });
 
     // Archived while out (its window kept open for unsaved edits): nothing of it comes back, so its window stashes nothing.
     await main.conversations.archive(id);
@@ -284,5 +293,77 @@ describe('with a windows binding', () => {
     await start(true);
     await s.handlersFor('window-7').windows.keepOpen();
     expect(windows!.calls).toEqual([{ method: 'keepOpen', args: ['window-7'] }]);
+  });
+
+  it('popOutProject: the project, onboarding and each carry are checked here; the route and the options are cleaned (§2d)', async () => {
+    await start(true);
+    const api = s.handlersFor('window-main');
+    const id = await session(api);
+    const project = s.store.getConversation(id)!.projectId;
+    const w = windows!;
+
+    await expect(api.windows.popOutProject('proj-nope')).rejects.toThrow('Unknown project: proj-nope');
+    await expect(api.windows.popOutProject(project, { carries: { [id]: { v: 1, draft: 7 } } as never })).rejects.toThrow('Bad project carries');
+    await expect(api.windows.popOutProject(project, { carries: { 'conv-nope': carry() } })).rejects.toThrow('Bad project carries');
+    await expect(api.windows.popOutProject(project, { hash: 'settings' })).rejects.toThrow('Bad route');
+    expect(w.calls).toEqual([]);
+
+    expect(await api.windows.popOutProject(project, {
+      hash: `#/s/${id}/git`, at: 'cursor', outside: true, carries: { [id]: { ...carry(), extra: true } as SessionCarry },
+    })).toEqual({ opened: true });
+    expect(w.calls.at(-1)).toEqual({
+      method: 'popOutProject', args: ['window-main', project, { hash: `#/s/${id}/git`, at: 'cursor', outside: true, carries: { [id]: carry() } }],
+    });
+    await api.windows.popOutProject(project, { at: 'somewhere', outside: 'yes' } as never);
+    expect(w.calls.at(-1)).toEqual({ method: 'popOutProject', args: ['window-main', project, {}] });
+
+    // A carry is its session's, from the window that holds it: another window's is refused.
+    w.hosts.set(id, 'window-7');
+    await expect(api.windows.popOutProject(project, { carries: { [id]: carry() } })).rejects.toThrow('This session is in another window');
+    w.hosts.delete(id);
+
+    // Another project's session is not this project's to carry.
+    const other = await api.projects.add(gitFx.initRepo('tempo', { 'README.md': '# Tempo\n' }));
+    const tempo = (await api.conversations.create(other.id, { accountId: s.store.currentAccountId(id)! })).id;
+    await expect(api.windows.popOutProject(project, { carries: { [tempo]: carry() } })).rejects.toThrow('Bad project carries');
+
+    await api.app.updateSettings({ onboardingComplete: false });
+    await expect(api.windows.popOutProject(project)).rejects.toThrow('Finish setting up MuxCode first');
+  });
+
+  it('dockProject and focusProject pass only clean arguments; removing the project closes its window (§2d)', async () => {
+    await start(true);
+    const api = s.handlersFor('window-main');
+    const id = await session(api);
+    const project = s.store.getConversation(id)!.projectId;
+    const w = windows!;
+
+    await api.windows.dockProject(project, { show: 'yes' } as never);
+    await api.windows.dockProject(project, { show: true, hash: `#/s/${id}` });
+    expect(w.calls.map((c) => c.args)).toEqual([[project, { show: false }], [project, { show: true, hash: `#/s/${id}` }]]);
+    await expect(api.windows.dockProject('proj-nope')).rejects.toThrow('Unknown project');
+    await expect(api.windows.dockProject(project, { hash: 'nope' })).rejects.toThrow('Bad route');
+    w.answers.dock = { refused: true };
+    expect(await api.windows.dockProject(project)).toEqual({ refused: true });
+
+    w.calls.length = 0;
+    expect(await api.windows.focusProject(project, { hash: `#/s/${id}/terminal` })).toBe(true);
+    await api.windows.focusProject(project);
+    expect(w.calls.map((c) => c.args)).toEqual([[project, { hash: `#/s/${id}/terminal` }], [project, {}]]);
+
+    w.calls.length = 0;
+    await api.projects.remove(project);
+    expect(w.calls.filter((c) => c.method === 'closeForProject').map((c) => c.args)).toEqual([[project]]);
+
+    // Removed while its window stays open (its page asks about unsaved edits): still out, so its window can be raised and asked again;
+    // the binding answers for it. Once it is not out either, it is unknown.
+    w.projectsOut.add(project);
+    w.calls.length = 0;
+    expect(await api.windows.focusProject(project)).toBe(true);
+    await api.windows.dockProject(project, { show: true });
+    expect(w.calls.map((c) => [c.method, c.args[0]])).toEqual([['focusProject', project], ['dockProject', project]]);
+    await expect(api.windows.popOutProject(project)).rejects.toThrow(`Unknown project: ${project}`);
+    w.projectsOut.delete(project);
+    await expect(api.windows.focusProject(project)).rejects.toThrow(`Unknown project: ${project}`);
   });
 });

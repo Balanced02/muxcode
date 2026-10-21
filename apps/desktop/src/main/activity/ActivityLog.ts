@@ -80,6 +80,15 @@ export class ActivityLog extends EventEmitter {   // emits 'added' (ActivityEntr
     return copyEntry(e);
   }
 
+  /** Drops every entry about one conversation (its title is in their text): a session deleted with its transcripts leaves none. */
+  forgetConversation(conversationId: string): number {
+    const before = (this.store.get().entries ?? []).length;
+    this.store.update((file) => {
+      if (Array.isArray(file.entries)) file.entries = file.entries.filter((e) => e.conversationId !== conversationId);
+    });
+    return before - (this.store.get().entries ?? []).length;
+  }
+
   /** activity.list: newest first; default limit 50. */
   list(limit: number = ACTIVITY_LIST_DEFAULT): ActivityEntry[] {
     const n = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : ACTIVITY_LIST_DEFAULT;

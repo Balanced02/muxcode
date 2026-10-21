@@ -204,7 +204,7 @@ test('a session window never brings MuxCode forward: opened, raised, closed, mov
   await row.click({ modifiers: ['Meta'] });
   await expect(page.getByTestId('popped-placeholder')).toBeVisible();
   expect(await mux(page, 'windows.popOut', session.id)).toEqual({ opened: false, focused: true });
-  expect(await mux(page, 'windows.list')).toEqual({ popped: [session.id], handover: [] });
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [session.id], handover: [], projects: [] });
   // A Dock click with windows on screen does nothing; a second launch raises the window used last (none was ever focused: main).
   await app.evaluate(({ app: a }) => void a.emit('activate'));
   await app.evaluate(({ app: a }) => void a.emit('second-instance'));
@@ -214,7 +214,7 @@ test('a session window never brings MuxCode forward: opened, raised, closed, mov
   // own (the page's key, not the menu's); crashed: each time the session is back in main, which never takes the focus.
   await closeWindow(app, session.id);
   await expect.poll(() => windowsOpen(app), { timeout: 15_000 }).toEqual(mainOnly);
-  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [] });
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [], projects: [] });
   await page.getByTestId('titlebar-pop-out').click();
   out = await opened();
   await out.getByTestId('session-window-move-back').click();
@@ -240,7 +240,7 @@ test('a session window never brings MuxCode forward: opened, raised, closed, mov
   out = await opened();
   await closeWindow(app, 'main');
   await expect.poll(() => windowsOpen(app), { timeout: 15_000 }).toEqual([shown(session.id)]);
-  expect(await mux(out, 'windows.list')).toEqual({ popped: [session.id], handover: [] });
+  expect(await mux(out, 'windows.list')).toEqual({ popped: [session.id], handover: [], projects: [] });
   await clickDockMenu(app, 'Main Window');
   await expect.poll(() => windowsOpen(app), { timeout: 15_000 }).toEqual(both);
   await closeWindow(app, 'main');

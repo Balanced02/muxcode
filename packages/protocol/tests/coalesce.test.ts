@@ -32,7 +32,7 @@ describe('filterEvent', () => {
 
   it("keeps the session windows' arrangement and one window's word to the others on the Mac (ARCHITECTURE §5.10)", () => {
     const events: MuxEvent[] = [
-      { type: 'windows.changed', popped: ['conv-1'], handover: [] },
+      { type: 'windows.changed', popped: ['conv-1'], handover: [], projects: [] },
       { type: 'window.navigate', hash: '#/s/conv-1/git' },
       { type: 'window.quitRefused', conversationId: 'conv-1' },
       { type: 'settings.changed', settings: {} as Extract<MuxEvent, { type: 'settings.changed' }>['settings'] },

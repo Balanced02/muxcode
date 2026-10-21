@@ -6,7 +6,8 @@ import { Search } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { errorMessage } from '../../lib/api';
 import { popOutBlocker } from '../../lib/sessionCarry';
-import { isSessionWindow } from '../../lib/windowMode';
+import { projectPopOutBlocker } from '../../lib/projectWindows';
+import { isSessionWindow, projectWindowId } from '../../lib/windowMode';
 import { cn } from '../../lib/cn';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
@@ -34,7 +35,8 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
   const route = useUiStore((s) => s.route);
   // The session on screen only when this window holds it: the main window's card for a popped session offers none of its commands.
   const popped = useWindowsStore((s) => s.popped);
-  const conversationId = liveConversationId(route, popped);
+  const projectsOut = useWindowsStore((s) => s.projects);
+  const conversationId = liveConversationId(route, { popped, projects: projectsOut });
   const summaries = useProjectsStore((s) => s.summaries);
   const projects = useProjectsStore((s) => s.projects);
   const selectedProjectId = useProjectsStore((s) => s.selectedProjectId);
@@ -56,6 +58,9 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
       route, summary, project, projects, accounts, usage, home, theme, uiScale, messageCount,
       sessionWindow: isSessionWindow(),
       ...(conversationId ? { popOutBlocked: popOutBlocker(conversationId) } : {}),
+      ...(projectWindowId() !== undefined ? { projectWindow: projectWindowId() } : {}),
+      ...(isSessionWindow() && summary && projectsOut.includes(summary.conversation.projectId) ? { moveBackTo: 'project' as const } : {}),
+      ...(project ? { projectOut: projectsOut.includes(project.id), projectPopOutBlocked: projectPopOutBlocker(project.id) } : {}),
     });
     const account = accounts.find((a) => a.id === sessionAccountId(summary));
     const chip = summary
@@ -65,7 +70,7 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
         : undefined;
     last.current = { commands, chip };
     return last.current;
-  }, [open, route, conversationId, summaries, projects, selectedProjectId, accounts, usage, theme, uiScale, home, session]);
+  }, [open, route, conversationId, summaries, projects, selectedProjectId, accounts, usage, theme, uiScale, home, session, projectsOut]);
 }
 
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {

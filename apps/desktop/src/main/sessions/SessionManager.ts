@@ -64,8 +64,8 @@ import type { TaskOutputResult } from '@shared/agents/taskOutput';
 import { buildHandoffPackage, recommendMode, regenerateWithClaude, renderHandoffSummary, transcriptExcerpt } from './handoff';
 import {
   contextTokensFromUsage, crossesOrgBoundary, endReasonForBlock, findTranscript, isLimitEndReason, limitItemId, limitLabel,
-  loadConversationItems, profileDirFor, promptTitle, readTailInfo, realCwd, segmentItems, sessionFootprint, shellQuote, switchItemId,
-  TAIL_BYTES, tmpMirrorRoot, transcriptPathFor, type FootprintEntry,
+  loadConversationItems, orphanFootprint, profileDirFor, promptTitle, readTailInfo, realCwd, segmentItems, sessionFootprint, shellQuote,
+  switchItemId, TAIL_BYTES, tmpMirrorRoot, transcriptPathFor, type Footprint, type FootprintEntry,
 } from './history';
 import { approvalBody, limitBody, TURN_DONE_BODY, type NotifyKind, type SessionNotifications } from './notifier';
 import { needsCandidateBoost, type UsageMonitor } from '../usage/UsageMonitor';
@@ -78,7 +78,7 @@ import { stderrForUi } from '../claude/stderrForUi';
 import { settingsErrorsOf, settingsSkippedNotes } from '../claude/settingsErrors';
 import { startupFailureMessage, startupFailureOf, type StartupFailure } from '../claude/startupFailure';
 import { sessionArgs } from '../claude/args';
-import { buildChildEnv } from '../env/childEnv';
+import { assertValidConfigDir, buildChildEnv } from '../env/childEnv';
 import { listMcpServers, mergeLiveMcpStatus } from '../accounts/mcp';
 
 /** Decision payload of MuxApi conversations.respondPermission. */
@@ -111,6 +111,8 @@ export interface SessionManagerOptions {
   projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined>;
   /** Keeps tool-result images (screenshots) and returns the URL items carry (sessions/toolImages.ts); without it images are not shown. */
   toolImages?: ToolImageSink;
+  /** Deletes the cached images the given transcript paths carried (ToolImageStore.forgetFrom), just before a removal unlinks them. */
+  forgetToolImages?: (paths: readonly string[]) => Promise<unknown>;
   /** The agent browser (§5.19): services.ts backs it with AgentBrowser + browserTools; without it no session gets browser tools. */
   browser?: SessionBrowserHost;
   /** Computer control (§5.21): services.ts backs it with ComputerService; without it no session gets computer tools. */
@@ -2840,6 +2842,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (before.worktree) deleted.push(before.worktree.path);
     }
     if (wantsFiles) {
+      // Read before the transcripts go: the screenshots they carried are the session's content too (sessions/toolImages.ts).
+      const carriers = plan.entries.filter((e) => e.kind === 'transcript' || e.dir).map((e) => e.path);
+      await this.o.forgetToolImages?.(carriers)?.catch((err: unknown) => console.warn('[tool-images] could not remove', conversationId, err));
       const done = await this.deleteFootprint(plan.entries);
       deleted.push(...done.deleted);
       blocked.push(...done.blocked);
@@ -2873,15 +2878,45 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   private async removalPlan(conv: Conversation): Promise<RemovalPlan> {
     const accounts = this.o.accounts();
-    const profiles = accounts.map((a) => ({ id: a.id, alias: a.alias, root: profileDirFor(a.configDir, this.o.home) }));
+    const profiles = accounts.map((a) => ({ root: profileDirFor(a.configDir, this.o.home) }));
+    // A segment of an account that has since been removed from MuxCode (accounts.forget keeps its profile on disk): MuxCode's own
+    // process wrote that session into the config dir the segment recorded, so its copy goes with the rest of the conversation. Only that
+    // recorded dir becomes a root, and only once it passes the same check as any config dir (TF 1.3).
+    for (const seg of conv.segments) {
+      if (accounts.some((a) => a.id === seg.accountId)) continue;
+      const root = this.segmentProfileRoot(seg);
+      if (root && !profiles.some((r) => r.root === root)) profiles.push({ root });
+    }
     const tmpRoot = tmpMirrorRoot(os.tmpdir(), process.getuid?.());
     const others = await this.transcriptsOfOtherConversations(conv.id);
     const out: RemovalPlan = { entries: [], blocked: [] };
     const plannedSessions = new Set<string>();
     const plannedPaths = new Set<string>();
+    const plan = (footprint: Footprint, alias: string): void => {
+      out.blocked.push(...footprint.blocked);
+      for (const e of footprint.entries) {
+        if (plannedPaths.has(e.path)) continue;
+        plannedPaths.add(e.path);
+        out.entries.push({ ...e, accountAlias: alias });
+      }
+    };
     for (const seg of [...conv.segments].sort((a, b) => a.index - b.index)) {
-      const p = seg.transcriptPath;
-      if (!p) continue;
+      const alias = accounts.find((a) => a.id === seg.accountId)?.alias ?? 'a removed account';
+      // A recorded path the transcript is no longer at: the session id finds it again in the segment's own profile, as locateTranscript
+      // does for a resume, so a copy is never reported "already gone" while it sits under another slug.
+      const recorded = seg.transcriptPath;
+      const p = recorded && existsSync(recorded)
+        ? recorded
+        : (seg.claudeSessionId ? await findTranscript(seg.configDir, this.o.home, seg.claudeSessionId) : undefined) ?? recorded;
+      if (!p) {
+        // No transcript recorded or found: what the CLI keys to the session id alone (file-history, tasks, todos, …) still goes.
+        const root = this.segmentProfileRoot(seg);
+        const sid = seg.claudeSessionId;
+        if (!root || !sid || !profiles.some((r) => r.root === root) || others.has(`sid:${sid}`) || plannedSessions.has(`sid:${sid}`)) continue;
+        plannedSessions.add(`sid:${sid}`);
+        plan(await orphanFootprint(sid, root, tmpRoot), alias);
+        continue;
+      }
       const profile = profiles.find((r) => isInsideDir(path.join(r.root, 'projects'), p));
       if (!profile) {
         out.blocked.push({ what: p, kind: 'transcript', reason: 'Outside every profile MuxCode manages, so MuxCode does not delete it.' });
@@ -2895,18 +2930,24 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
       if (plannedSessions.has(id.key)) continue;                   // two segments of this conversation, one file on disk
       plannedSessions.add(id.key);
+      plannedSessions.add(`sid:${seg.claudeSessionId}`);
       const footprint = await sessionFootprint(p, profile.root, tmpRoot);
-      out.blocked.push(...footprint.blocked);
-      const alias = accounts.find((a) => a.id === seg.accountId)?.alias ?? seg.accountId;
-      for (const e of footprint.entries) {
-        if (plannedPaths.has(e.path)) continue;
-        plannedPaths.add(e.path);
-        out.entries.push({ ...e, accountAlias: alias });
-      }
+      plan(footprint, alias);
       // The `.jsonl` itself being gone is worth saying: the rest of the footprint may still be there and is planned above.
       if (!footprint.entries.some((e) => e.path === p)) out.blocked.push({ what: p, kind: 'transcript', reason: 'Already gone from disk.' });
     }
     return out;
+  }
+
+  /** The profile root a segment ran in, from its recorded config dir; undefined for a config dir that fails the TF 1.3 check. */
+  private segmentProfileRoot(seg: Segment): string | undefined {
+    if (seg.configDir === null) return profileDirFor(null, this.o.home);
+    try {
+      assertValidConfigDir(seg.configDir, this.o.home);
+    } catch {
+      return undefined;
+    }
+    return profileDirFor(seg.configDir, this.o.home);
   }
 
   /**

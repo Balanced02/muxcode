@@ -33,7 +33,8 @@ afterEach(cleanup);
 describe('placeholder components keep their final props (ARCHITECTURE §6.1)', () => {
   it('matches the ownership table exactly', () => {
     expectTypeOf<Parameters<typeof OnboardingView>>().toEqualTypeOf<[]>();
-    expectTypeOf<Parameters<typeof Sidebar>>().toEqualTypeOf<[]>();
+    // A project window scopes it to its project (DESIGN §6.21); the main window passes nothing.
+    expectTypeOf<Parameters<typeof Sidebar>>().toEqualTypeOf<[({ scopeProjectId?: string } | undefined)?]>();
     expectTypeOf<Parameters<typeof HomeView>>().toEqualTypeOf<[]>();
     expectTypeOf<Parameters<typeof AccountsView>>().toEqualTypeOf<[]>();
     expectTypeOf<Parameters<typeof SettingsView>>().toEqualTypeOf<[]>();

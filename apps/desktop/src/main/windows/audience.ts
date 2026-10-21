@@ -1,13 +1,14 @@
-// Which windows hear which event (docs/ARCHITECTURE.md §5.10 session windows). Pure: index.ts builds the context from the window
-// registry and the services' scopes, and the event sender asks here per event.
+// Which windows hear which event (docs/ARCHITECTURE.md §5.10 session and project windows). Pure: index.ts builds the context from the
+// window registry and the services' scopes, and the event sender asks here per event.
 //
 // Today every window gets every event. With session windows that would clone every session's streaming transcript, every terminal's
 // bytes and every 60 fps browser frame into every window, and toast every notice everywhere. So:
 //   terminal.*                        the window that holds the terminal; nobody while it is parked; every window for an id nobody knows
-//   session.items, session.background the main window and the session's own window (never another session window)
+//   session.items, session.background the main window, the session's own window and its project's window (never another one)
 //   browser.frame, agentActivity      the windows watching that session; every window when none is
 //   notice about a session            the window that holds it, else the focused window; any other notice the focused window, else main
 //   session.open                      the window that holds the session; routines.open the main window; menu the focused window, else main
+// A session's holder is its own window, else its project's window while that project is out, else the main window (hostOwnerIn).
 //   window.navigate, quitRefused      nobody: they are only ever sent to one window, by name
 //   everything else                   every window (small, and the "2 need you" pill reads session.state and the summaries)
 
@@ -21,8 +22,10 @@ export interface AudienceContext {
   main: string | null;
   /** The app window that has the focus (never an overlay or a page-snapshot window); null when none has. */
   focused: string | null;
-  /** The owner of the session's own window; undefined while it is in the main window. */
+  /** The owner of the session's own window; undefined while it is in the main window or its project's window. */
   sessionWindowOf(conversationId: string): string | undefined;
+  /** The owner of the window of the session's project, while that project is out; undefined otherwise. */
+  projectWindowOf(conversationId: string): string | undefined;
   /** Who holds a terminal: its owner; null when no window does (parked, waiting to be taken over); undefined for an id nobody knows. */
   terminalOwner(terminalId: string): string | null | undefined;
   /** The owners watching the session's in-app browser (browser.watch). */
@@ -36,9 +39,9 @@ const only = (...owners: (string | null | undefined)[]): ReadonlySet<string> =>
   new Set(owners.filter((o): o is string => typeof o === 'string'));
 const watchersOr = (owners: readonly string[]): Audience => (owners.length ? new Set(owners) : 'all');
 
-/** The window that holds a session: its own window, else the main window; null when neither exists. */
+/** The window that holds a session: its own window, else its project's window, else the main window; null when none exists. */
 export function hostOwnerIn(ctx: AudienceContext, conversationId: string): string | null {
-  return ctx.sessionWindowOf(conversationId) ?? ctx.main;
+  return ctx.sessionWindowOf(conversationId) ?? ctx.projectWindowOf(conversationId) ?? ctx.main;
 }
 
 export function eventAudience(e: MuxEvent, ctx: AudienceContext): Audience {
@@ -53,8 +56,9 @@ export function eventAudience(e: MuxEvent, ctx: AudienceContext): Audience {
     }
     case 'session.items':
     case 'session.background':
-      // Main keeps every session's transcript (Mission Control and the Inbox show many at once); a session window only its own.
-      return only(ctx.main, ctx.sessionWindowOf(e.conversationId));
+      // Main keeps every session's transcript (Mission Control and the Inbox show many at once); a session window only its own, and a
+      // project window its project's.
+      return only(ctx.main, ctx.sessionWindowOf(e.conversationId), ctx.projectWindowOf(e.conversationId));
     case 'browser.frame':
       return watchersOr(ctx.browserWatchers(e.frame.conversationId));
     case 'session.agentActivity':

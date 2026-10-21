@@ -1,5 +1,6 @@
-// One factory for both kinds of MuxCode window (docs/ARCHITECTURE.md §5.10 session windows): the main window and a session's own window.
-// Everything that makes a window safe is here once, so a session window can never miss a piece the main window has:
+// One factory for every kind of MuxCode window (docs/ARCHITECTURE.md §5.10 session and project windows): the main window, a session's own
+// window and a project's own window. Everything that makes a window safe is here once, so a session or project window can never miss a
+// piece the main window has:
 //   - the sandboxed preload, context isolation, no node integration, no spellcheck;
 //   - the hidden-inset title bar with the traffic lights centred on it, and the background of the theme (no flash before paint);
 //   - the UI scale applied before the page loads, and again at every committed navigation (uiScale.ts holdUiScale);
@@ -7,17 +8,18 @@
 //   - a page that refuses to close hands its refusal to the quit sequence (quitSequence.ts pageRefused);
 //   - the page lifecycle (pageLifecycle.ts): what the window holds is released when its page really goes;
 //   - NEVER_ACTIVATE: an isolated instance run from the checkout (E2E) shows every window inactive and never activates MuxCode.
-// A session window never has a `parent` (a child window follows its parent's desktop), is never visible on all workspaces, and never gets
-// a `tabbingIdentifier` (macOS "Prefer tabs" would merge it back into the main window), so each window can live on a desktop of its own.
+// A session or project window never has a `parent` (a child window follows its parent's desktop), is never visible on all workspaces, and
+// never gets a `tabbingIdentifier` (macOS "Prefer tabs" would merge it back into the main window), so each window can live on a desktop of
+// its own.
 // Type-only electron import: tests hand in a fake BrowserWindow constructor.
 
 import type { BrowserWindow, BrowserWindowConstructorOptions } from 'electron';
 import type { PageGoneReason } from '../pageLifecycle';
 import { trackPageLifecycle } from '../pageLifecycle';
 import { trafficLightPosition } from '../uiScale';
-import { MIN_SESSION_WINDOW_SIZE, MIN_WINDOW_SIZE, type Rect, type Size } from '../windowState';
+import { MIN_PROJECT_WINDOW_SIZE, MIN_SESSION_WINDOW_SIZE, MIN_WINDOW_SIZE, type Rect, type Size } from '../windowState';
 
-/** The main window's title, and the page's own `<title>`: a session window keeps its session's name instead. */
+/** The main window's title, and the page's own `<title>`: a session window keeps its session's name instead, a project window its project's. */
 export const APP_TITLE = 'MuxCode';
 
 /** How a new window comes on screen: `active` takes the keyboard (an act of the owner), `inactive` leaves the focus where it is. */
@@ -25,7 +27,8 @@ export type ShowMode = 'active' | 'inactive';
 
 export type AppWindowSpec =
   | { kind: 'main'; bounds: Partial<Rect> & Size; maximized?: boolean; show: ShowMode }
-  | { kind: 'session'; conversationId: string; hash: string; bounds: Partial<Rect> & Size; maximized?: boolean; title: string; show: ShowMode };
+  | { kind: 'session'; conversationId: string; hash: string; bounds: Partial<Rect> & Size; maximized?: boolean; title: string; show: ShowMode }
+  | { kind: 'project'; projectId: string; hash: string; bounds: Partial<Rect> & Size; maximized?: boolean; title: string; show: ShowMode };
 
 /** What the window tells whoever made it (windows/manager.ts). */
 export interface AppWindowHooks {
@@ -71,16 +74,22 @@ export interface AppWindowEnv {
 
 const FRAME_EVENTS = ['resize', 'move', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'] as const;
 
-/** The page's query: `popout=<id>` names a session window (the renderer reads it once at boot); `mock` carries the preview mock. */
-export function pageSearch(spec: Pick<AppWindowSpec, 'kind'> & { conversationId?: string }, previewMock?: string): string {
+/**
+ * The page's query: `popout=<id>` names a session window, `project=<id>` a project window (the renderer reads it once at boot); `mock`
+ * carries the preview mock.
+ */
+export function pageSearch(spec: Pick<AppWindowSpec, 'kind'> & { conversationId?: string; projectId?: string }, previewMock?: string): string {
   const params = new URLSearchParams();
   if (spec.kind === 'session' && spec.conversationId) params.set('popout', spec.conversationId);
+  if (spec.kind === 'project' && spec.projectId) params.set('project', spec.projectId);
   if (previewMock) params.set('mock', previewMock);
   return params.toString();
 }
 
+const MIN_SIZE = { main: MIN_WINDOW_SIZE, session: MIN_SESSION_WINDOW_SIZE, project: MIN_PROJECT_WINDOW_SIZE } as const;
+
 export function createAppWindow(env: AppWindowEnv, spec: AppWindowSpec, hooks: AppWindowHooks): BrowserWindow {
-  const min = spec.kind === 'main' ? MIN_WINDOW_SIZE : MIN_SESSION_WINDOW_SIZE;
+  const min = MIN_SIZE[spec.kind];
   const win = new env.BrowserWindow({
     title: spec.kind === 'main' ? APP_TITLE : spec.title,
     ...spec.bounds,
@@ -109,9 +118,9 @@ export function createAppWindow(env: AppWindowEnv, spec: AppWindowSpec, hooks: A
   win.on('close', () => hooks.closing());
   win.on('closed', () => hooks.closed());
   win.on('focus', () => hooks.focused());
-  // A session window keeps its session's name in the Window menu, the Dock and macOS Mission Control: the page's static <title> never
-  // replaces it (the page sets a real one of its own, which is let through).
-  if (spec.kind === 'session') {
+  // A session window keeps its session's name in the Window menu, the Dock and macOS Mission Control (a project window its project's):
+  // the page's static <title> never replaces it (the page sets a real one of its own, which is let through).
+  if (spec.kind !== 'main') {
     win.on('page-title-updated', (event, title) => {
       if (title === APP_TITLE) event.preventDefault();
     });
@@ -137,8 +146,12 @@ export function createAppWindow(env: AppWindowEnv, spec: AppWindowSpec, hooks: A
   // Per-window resources (git watch refs, terminals) are released when the page really goes away (§5.10, pageLifecycle.ts).
   trackPageLifecycle(contents, { onPageGone: (reason) => hooks.pageGone(reason), onLoaded: () => hooks.loaded(), onDestroyed: () => hooks.destroyed() });
 
-  const search = pageSearch(spec.kind === 'session' ? { kind: 'session', conversationId: spec.conversationId } : spec, env.previewMock);
-  const hash = spec.kind === 'session' ? spec.hash : '';
+  const search = pageSearch(
+    spec.kind === 'session' ? { kind: 'session', conversationId: spec.conversationId }
+      : spec.kind === 'project' ? { kind: 'project', projectId: spec.projectId } : spec,
+    env.previewMock,
+  );
+  const hash = spec.kind === 'main' ? '' : spec.hash;
   if (env.devUrl) {
     const url = new URL(env.devUrl);
     url.search = search;

@@ -160,6 +160,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
       },
       remove: (id) => {
         for (const c of data.conversations) if (c.projectId === id) windowsMock.closeFor(c.id);
+        windowsMock.closeForProject(id);
         data.projects = data.projects.filter((p) => p.id !== id);
         data.conversations = data.conversations.filter((c) => c.projectId !== id);
         ctx.emitProjects();

@@ -22,6 +22,7 @@ import { installDropGuard } from './dropGuard';
 import { connectMenuActions } from './menuActions';
 import { parseHash, routeConversationId, routeProjectId, subscribeLocation, type Route } from './router';
 import { startSessionHandover } from './sessionHandover';
+import { sayProjectWindowAsks } from './projectWindows';
 import { sayWindowAsks } from './sessionWindows';
 import { installGlobalShortcuts, setNativeMenuShortcuts } from './shortcuts';
 
@@ -71,8 +72,9 @@ export function applyEventToStores(e: MuxEvent): void {
     case 'conversation.updated':
       return useProjectsStore.getState().applyConversation(e.conversation);
     case 'windows.changed':
-      // Session windows (§5.10): which sessions are out, and which wait for a window to take them over. Main's list is the truth.
-      return useWindowsStore.getState().apply({ popped: e.popped, handover: e.handover });
+      // Session and project windows (§5.10): which sessions and projects are out, and which sessions wait for a window to take them over.
+      // Main's list is the truth.
+      return useWindowsStore.getState().apply({ popped: e.popped, handover: e.handover, projects: e.projects });
     case 'settings.changed':
       // Changed in another window, by a phone or by main (§5.10): the theme, notifications and everything else read here follow at once.
       return useAppStore.getState().applySettings(e.settings);
@@ -105,8 +107,9 @@ export function applyEventToStores(e: MuxEvent): void {
     }
     case 'window.quitRefused':
       // A quit the owner asked for elsewhere (⌘Q in this window, the Dock's Quit) was called off by that session's window, which asks
-      // about its unsaved edits where the owner may not see it (§5.10 A quit): say so here, with Show window.
-      sayWindowAsks(e.conversationId, 'quit');
+      // about its unsaved edits where the owner may not see it (§5.10 A quit): say so here, with Show window. A project's window, the same.
+      if (e.conversationId) sayWindowAsks(e.conversationId, 'quit');
+      else if (e.projectId) sayProjectWindowAsks(e.projectId, 'quit');
       return;
     case 'routines.open':
       // A routine's notification with no session (it was skipped, or didn't start): the Runs tab, showing that routine's runs — the
@@ -184,9 +187,10 @@ export function followInterruptible(): () => void {
   const sessions = useSessionStore.subscribe((s, prev) => {
     if (s.sessions !== prev.sessions) update();
   });
-  // A session that pops out leaves this window with nothing on its screen to stop (liveConversationId reads the popped list).
+  // A session that pops out (or whose project does) leaves this window with nothing on its screen to stop (liveConversationId reads the
+  // lists).
   const popped = useWindowsStore.subscribe((s, prev) => {
-    if (s.popped !== prev.popped) update();
+    if (s.popped !== prev.popped || s.projects !== prev.projects) update();
   });
   return () => {
     route();

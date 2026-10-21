@@ -15,7 +15,7 @@ import { Tooltip } from '../../ui/Tooltip';
 import { PermissionModeBadge, permissionModeBadge } from '../../session/PermissionModeBadge';
 import { KIND_LABEL, SECTION_LABEL, type InboxItem } from '@shared/inbox/model';
 import { BAR_TONE, CAPS_LABEL, KIND_TONE } from './inboxStyles';
-import { useSessionHost } from '../../../state/windowsStore';
+import { useIsPopped, useSessionHost } from '../../../state/windowsStore';
 import { OwnWindowBadge } from '../../windows/OwnWindowBadge';
 
 export interface DetailHeaderProps {
@@ -79,6 +79,8 @@ export function DetailHeader({
   const mode = item.live?.permissionMode ?? c.permissionMode;
   // Out in a window of its own (DESIGN §6.20): "Open session" is "Show window" (it raises that window), and the row says where it is.
   const popped = useSessionHost(item.conversationId) === 'elsewhere';
+  // Elsewhere is its own window, or its project's (DESIGN §6.21).
+  const ownWindow = useIsPopped(item.conversationId);
   return (
     <div className="flex flex-col">
       {onBackToQueue && (
@@ -151,7 +153,7 @@ export function DetailHeader({
           )}
           {popped && (
             <span className={cn(META_ITEM, 'shrink-0')}>
-              <OwnWindowBadge />
+              <OwnWindowBadge {...(ownWindow ? {} : { label: 'In its project’s window' })} />
             </span>
           )}
         </div>

@@ -126,4 +126,17 @@ describe('ActivityLog', () => {
     await corrupt.load();
     expect(corrupt.list()).toEqual([]);
   });
+
+  it('forgetConversation drops every entry about that session and keeps the rest', async () => {
+    const log = makeLog();
+    await log.load();
+    log.add({ kind: 'account_switched', text: 'Switched Harbor to claude-work', conversationId: 'c1' });
+    log.add({ kind: 'workspace_created', text: 'Added project Harbor', projectId: 'p1' });
+    log.add({ kind: 'account_switched', text: 'Switched Tempo to claude', conversationId: 'c2' });
+    log.add({ kind: 'account_switched', text: 'Switched Harbor back', conversationId: 'c1' });
+
+    expect(log.forgetConversation('c1')).toBe(2);
+    expect(log.list().map((e) => e.text)).toEqual(['Switched Tempo to claude', 'Added project Harbor']);
+    expect(log.forgetConversation('c1')).toBe(0);
+  });
 });

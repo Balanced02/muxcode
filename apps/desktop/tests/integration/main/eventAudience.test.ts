@@ -36,14 +36,16 @@ const windows: WindowsAudience = {
     return focused;
   },
   sessionWindowOf: (conversationId) => hosts.get(conversationId),
+  projectWindowOf: () => undefined,
 };
 /** Every event, with the audience it had at the moment it was sent (as index.ts's sender asks). */
 let heard: { e: MuxEvent; to: Audience }[];
 
 const binding: WindowsBinding = {
   popOut: async () => ({ opened: true }), dock: async () => ({}), focus: async () => true, showMain: async () => {},
-  list: () => ({ popped: [...hosts.keys()], handover: [] }), stash: () => {}, takeCarry: () => null, setEdited: () => {}, keepOpen: () => {},
+  list: () => ({ popped: [...hosts.keys()], handover: [], projects: [] }), stash: () => {}, takeCarry: () => null, setEdited: () => {}, keepOpen: () => {},
   hostOwner: (id) => hosts.get(id) ?? MAIN, closeFor: () => {}, restored: () => {},
+  popOutProject: async () => ({ opened: true }), dockProject: async () => ({}), focusProject: async () => true, closeForProject: () => {},
 };
 
 async function start(): Promise<void> {

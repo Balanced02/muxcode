@@ -2,7 +2,7 @@
 // That the routes are the router's own is tests/unit/renderer/sessionRoutes.test.ts.
 import { describe, expect, it } from 'vitest';
 import {
-  parseSessionCarry, sessionRoute, sessionRouteHash, SESSION_CARRY_ATTACHMENTS_MAX, SESSION_CARRY_DRAFT_MAX_CHARS, SESSION_CARRY_HANDOFF_MAX_CHARS,
+  parseProjectCarries, PROJECT_CARRIES_MAX, projectRouteHash, routeSessionId, parseSessionCarry, sessionRoute, sessionRouteHash, SESSION_CARRY_ATTACHMENTS_MAX, SESSION_CARRY_DRAFT_MAX_CHARS, SESSION_CARRY_HANDOFF_MAX_CHARS,
   SESSION_CARRY_MAX_CHARS, SESSION_CARRY_OPEN_PATHS_MAX, SESSION_CARRY_TABS_MAX, SESSION_TABS, type HandoffDraftCarry, type SessionCarry,
 } from '@shared/sessionWindows';
 
@@ -112,5 +112,34 @@ describe('the carry', () => {
     }
     expect(JSON.stringify(whole).length).toBeGreaterThan(SESSION_CARRY_MAX_CHARS);
     expect(parseSessionCarry(whole)).toBeNull();
+  });
+});
+
+describe('project windows (§2d)', () => {
+  it('opens a project window on a route of one of its sessions, else on the project’s page', () => {
+    const inHarbor = (id: string) => id === 'conv-1' || id === 'conv 2';
+    expect(projectRouteHash('proj-h', '#/s/conv-1/git?mock=x', inHarbor)).toBe('#/s/conv-1/git');
+    expect(projectRouteHash('proj-h', '#/s/conv%202', inHarbor)).toBe('#/s/conv%202');
+    expect(projectRouteHash('proj-h', '#/s/conv-1/handoff/acc-2', inHarbor)).toBe('#/s/conv-1/handoff/acc-2');
+    expect(projectRouteHash('proj-h', '#/s/conv-9', inHarbor)).toBe('#/w/proj-h');
+    expect(projectRouteHash('proj-h', '#/s/conv-1/nope', inHarbor)).toBe('#/w/proj-h');
+    expect(projectRouteHash('proj h', '#/settings', inHarbor)).toBe('#/w/proj%20h');
+    expect(projectRouteHash('proj-h', 42, inHarbor)).toBe('#/w/proj-h');
+    expect(routeSessionId('#/s/conv-1/terminal')).toBe('conv-1');
+    expect(routeSessionId('#/w/proj-h')).toBeUndefined();
+  });
+
+  it('checks a project’s carries as one hand-over: every carry the guard accepts, at most PROJECT_CARRIES_MAX', () => {
+    const ok = { v: 1, draft: 'hi', attachments: [] };
+    expect(parseProjectCarries({ 'conv-1': ok, 'conv-2': { ...ok, extra: 'dropped' } })).toEqual({ 'conv-1': ok, 'conv-2': ok });
+    expect(parseProjectCarries({ 'conv-1': ok, 'conv-2': { v: 2 } })).toBeNull();
+    expect(parseProjectCarries({ '': ok })).toBeNull();
+    expect(parseProjectCarries([ok])).toBeNull();
+    expect(parseProjectCarries(null)).toBeNull();
+    const many = Object.fromEntries(Array.from({ length: PROJECT_CARRIES_MAX + 1 }, (_, i) => [`conv-${i}`, ok]));
+    expect(parseProjectCarries(many)).toBeNull();
+    const cycle: Record<string, unknown> = { v: 1, draft: '', attachments: [] };
+    cycle.self = cycle;
+    expect(parseProjectCarries({ 'conv-1': cycle })).toBeNull();
   });
 });

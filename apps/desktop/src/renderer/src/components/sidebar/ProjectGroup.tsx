@@ -1,11 +1,17 @@
 // One project group in the sidebar (DESIGN §0 R1): collapsible header (project name 12.5/500 text-3) with hover actions
 // + (new session here), filter, sort menu (recent / status / account) and … (project menu); its session rows; "Show N more".
+// Project windows (DESIGN §6.21): in the main window the header can be dragged out of the window to give the project a window of its own
+// (lib/tearOff.ts startProjectDrag), and a project that is out keeps its group, collapsible, with its rows, while its header says "In its
+// own window" and its + becomes Show window (its new sessions are made there).
 
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
-import { ArrowUpDown, Check, ChevronDown, Ellipsis, Plus, Search, X } from 'lucide-react';
+import { AppWindow, ArrowUpDown, Check, ChevronDown, Ellipsis, Plus, Search, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { Account, SessionSummary } from '@shared/models';
 import { cn } from '../../lib/cn';
+import { startProjectDrag } from '../../lib/tearOff';
+import { useUiStore } from '../../state/uiStore';
+import { OwnWindowBadge } from '../windows/OwnWindowBadge';
 import { IconButton } from '../ui/IconButton';
 import { Tooltip } from '../ui/Tooltip';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuTrigger } from '../ui/DropdownMenu';
@@ -37,6 +43,12 @@ export interface ProjectGroupProps {
   onOpenInNewWindow?(s: SessionSummary): void;
   /** Rows can be dragged out into windows of their own (DESIGN §6.20 tear-off). */
   tearOff?: boolean;
+  /** The header can be dragged out to give the whole project a window of its own (DESIGN §6.21; the main window only). */
+  tearOffProject?: boolean;
+  /** The project is out in a window of its own, and this (the main) window does not hold it (DESIGN §6.21). */
+  out?: boolean;
+  /** An out project's Show window (its header's action in place of +). */
+  onShowWindow?(): void;
   onStartRename(s: SessionSummary): void;
   onFinishRename(s: SessionSummary, title: string | undefined): void;
   onSessionMenu(s: SessionSummary, point: MenuPoint): void;
@@ -45,7 +57,7 @@ export interface ProjectGroupProps {
 export function ProjectGroup({
   group, accounts, collapsed, searching, expanded, sort, filter, selectedId, renamingId, popped, now,
   onToggleCollapsed, onToggleExpanded, onSortChange, onFilterChange, onNewSession, onProjectMenu, onOpenSession, onOpenInNewWindow,
-  tearOff, onStartRename, onFinishRename, onSessionMenu,
+  tearOff, tearOffProject = false, out = false, onShowWindow, onStartRename, onFinishRename, onSessionMenu,
 }: ProjectGroupProps) {
   const { project, sessions } = group;
   const open = !collapsed || searching;
@@ -59,9 +71,11 @@ export function ProjectGroup({
   }, [filterOpen]);
 
   const pinned = filterOpen || sort !== 'recent';
+  const dragging = useUiStore((s) => s.projectDrag?.projectId === project.id);
+  const draggable = tearOffProject && !out;
 
   return (
-    <section aria-label={project.name} className="flex flex-col gap-0.5" data-project-group={project.id}>
+    <section aria-label={project.name} className={cn('flex flex-col gap-0.5', dragging && 'opacity-55')} data-project-group={project.id} data-out={out || undefined}>
       <div
         className="group/header relative flex h-[26px] min-w-0 items-center gap-0.5 rounded-control pr-1"
         data-new-session-anchor={`group:${project.id}`}
@@ -76,6 +90,9 @@ export function ProjectGroup({
           data-sidebar-item="group"
           aria-expanded={open}
           aria-controls={open ? listId : undefined}
+          aria-label={out ? `${project.name}, in its own window` : undefined}
+          draggable={draggable || undefined}
+          onDragStart={draggable ? (e) => startProjectDrag(e.nativeEvent, project.id, e.currentTarget) : undefined}
           onClick={onToggleCollapsed}
           onKeyDown={(e) => {
             if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
@@ -87,6 +104,7 @@ export function ProjectGroup({
         >
           <ChevronDown aria-hidden size={12} strokeWidth={2.2} className={cn('shrink-0 text-text-4 transition-transform duration-150', !open && '-rotate-90')} />
           <span className="truncate">{project.name}</span>
+          {out && <OwnWindowBadge label="Own window" className="ml-1" />}
         </button>
         {/* Hover actions overlay the end of the name (so a narrow sidebar doesn't truncate it for nothing); they stay in flow while a
             filter or sort is active. Invisible but focusable, so keyboard users reach them (focus-within reveals them). */}
@@ -98,7 +116,9 @@ export function ProjectGroup({
               : 'absolute inset-y-0 right-1 bg-chrome pl-1 opacity-0 group-hover/header:opacity-100 focus-within:opacity-100',
           )}
         >
-          <IconButton icon={Plus} size="xs" label={`New session in ${project.name}`} onClick={onNewSession} tooltipSide="bottom" />
+          {out
+            ? <IconButton icon={AppWindow} size="xs" label={`Show ${project.name}’s window`} onClick={() => onShowWindow?.()} tooltipSide="bottom" />
+            : <IconButton icon={Plus} size="xs" label={`New session in ${project.name}`} onClick={onNewSession} tooltipSide="bottom" />}
           <IconButton
             icon={Search}
             size="xs"
@@ -169,6 +189,7 @@ export function ProjectGroup({
                     selected={s.conversation.id === selectedId}
                     renaming={s.conversation.id === renamingId}
                     popped={!!popped?.includes(s.conversation.id)}
+                    elsewhere={out && !popped?.includes(s.conversation.id)}
                     now={now}
                     onOpen={() => onOpenSession(s)}
                     onOpenInNewWindow={onOpenInNewWindow ? () => onOpenInNewWindow(s) : undefined}

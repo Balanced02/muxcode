@@ -45,20 +45,34 @@
 // The native menu knows which window it is in (menuRoute): an action goes to the focused window, except the app's own pages and dialogs
 // (Settings, New Project, Add Project…, Mission Control), which a session window hands to the main window, brought forward. In a session
 // window Toggle Sidebar does nothing (it has no sidebar) and Open in New Window is Move Back to Main Window, which main does by itself.
+//
+// Project windows (DESIGN §6.21) are the same machinery for a whole project: popOutProject holds the carries of its sessions that have
+// any, makes the window, names it the project's host (from here on every session of the project that is not out in a window of its own
+// is that window's: registry.hostOwner), parks those sessions' terminals, saves its frame and lets every window hear windows.changed.
+// Its page going gives the project back to the main window the same ways a session window's does (closed quietly, Move back with `show`,
+// crashed, given up, removed while out, a quit), its terminals parked first; a session window of one of its sessions that closes gives
+// its session back to the project's window while that is open (homeFor), never to the main window behind it. A reload keeps the window
+// and its project: its terminals are parked and the carries it stashed are released (carry.ts release) for its fresh page to take back.
+// The native menu treats a project window as main for everything but the app's own pages (which go to main) and Window › Move Back to
+// Main Window, which docks the project.
 
 import type { MenuAction, MuxEvent } from '@shared/ipc';
 import type { WindowsList } from '@shared/sessionWindows';
-import { sessionRouteHash } from '@shared/sessionWindows';
+import { projectRouteHash, routeSessionId, sessionRouteHash } from '@shared/sessionWindows';
 import type { PageGoneReason } from '../pageLifecycle';
 import type { QuitPhase } from '../quitSequence';
 import type { WindowsBinding } from '../services';
-import type { MainWindowFrame, Rect, SessionWindowRecord, Size } from '../windowState';
+import {
+  DEFAULT_PROJECT_WINDOW_SIZE, MIN_PROJECT_WINDOW_SIZE, type MainWindowFrame, type ProjectWindowRecord, type Rect, type SessionWindowRecord, type Size,
+} from '../windowState';
 import { APP_TITLE, type AppWindowHooks, type ShowMode } from './appWindow';
 import { createCarryStore } from './carry';
 import { pointerOutside, sessionWindowBounds, type Point } from './geometry';
 import { createWindowRegistry, type WindowRegistry, type WindowRole } from './registry';
 
-/** A session window that has not loaded this long after it was made is given up: its session goes back to the main window. */
+/** What a stash or a move answers when main's carry store has no room (every carry waiting holds something: carry.ts). */
+export const TOO_MANY_CARRIES = 'Too many carries are waiting between windows';
+/** A session (or project) window that has not loaded this long after it was made is given up: what it held goes back to the main window. */
 export const LOAD_WATCHDOG_MS = 15_000;
 /** A session window's frame is saved this long after it last moved or was resized (as the main window's is, on every change). */
 export const RECORD_SAVE_DEBOUNCE_MS = 500;
@@ -103,11 +117,14 @@ export const MISSION_CONTROL_HASH = '#/mission';
  *   main      the main window's page runs it, the main window brought forward (made when it was closed);
  *   moveBack  the focused session window's session goes back to the main window (Open in New Window reads Move Back there);
  *   none      nothing (Toggle Sidebar in a session window, which has none; the item is greyed).
+ * A project window runs everything itself (it has a sidebar, and its Open in New Window pops the session on its screen out) except the
+ * app's own pages and dialogs.
  */
 export function menuRoute(action: MenuAction, focused: WindowRole['kind'] | null): 'focused' | 'main' | 'moveBack' | 'none' {
   if (focused === null) return 'main';
   if (focused === 'main') return 'focused';
   if (MAIN_WINDOW_ACTIONS.has(action)) return 'main';
+  if (focused === 'project') return 'focused';
   if (action === 'toggleSidebar') return 'none';
   if (action === 'toggleSessionWindow') return 'moveBack';
   return 'focused';
@@ -143,7 +160,8 @@ export interface ManagedWindow {
 /** What the manager asks index.ts to make. index.ts adds the main window's saved frame. */
 export type WindowSpec =
   | { kind: 'main'; show: ShowMode }
-  | { kind: 'session'; conversationId: string; hash: string; bounds: Partial<Rect> & Size; maximized: boolean; title: string; show: ShowMode };
+  | { kind: 'session'; conversationId: string; hash: string; bounds: Partial<Rect> & Size; maximized: boolean; title: string; show: ShowMode }
+  | { kind: 'project'; projectId: string; hash: string; bounds: Partial<Rect> & Size; maximized: boolean; title: string; show: ShowMode };
 
 /** The services' part (services.ts). */
 export interface ManagerServices {
@@ -161,6 +179,12 @@ export interface WindowManagerDeps {
   services(): ManagerServices | undefined;
   /** A session's title and its project's name (a session window's title is "<session> · <project>"); undefined for an unknown id. */
   describe(conversationId: string): { title: string; project?: string } | undefined;
+  /** A project's name (a project window's title); undefined for an unknown id. */
+  describeProject?(projectId: string): { name: string } | undefined;
+  /** The project a session belongs to (undefined for an unknown id): its project's window, while out, holds it (registry.hostOwner). */
+  projectOf?(conversationId: string): string | undefined;
+  /** The project's sessions that are not archived: what goes with it to its window. */
+  sessionsOf?(projectId: string): string[];
   /** The pointer, in DIP (screen.getCursorScreenPoint). */
   cursor(): Point;
   /** Every display's work area, in DIP. */
@@ -171,6 +195,9 @@ export interface WindowManagerDeps {
     lastSize(): Size | undefined;
     saveSession(record: SessionWindowRecord): void;
     saveMain(frame: MainWindowFrame): void;
+    project?(projectId: string): ProjectWindowRecord | undefined;
+    lastProjectSize?(): Size | undefined;
+    saveProject?(record: ProjectWindowRecord): void;
   };
   /** The main window's page finished loading (the startup notices go to it). */
   mainLoaded?(win: ManagedWindow): void;
@@ -199,7 +226,10 @@ export interface WindowManager {
   readonly binding: WindowsBinding;
   /** The main window; null while it is closed. */
   main(): ManagedWindow | null;
-  /** Every window the manager made that is still open: the main window first, then the session windows in the order they opened. */
+  /**
+   * Every window the manager made that is still open: the main window first, then the project windows and then the session windows, each
+   * in the order they opened.
+   */
   windows(): ManagedWindow[];
   windowOf(owner: string): ManagedWindow | undefined;
   /** The main window at launch (shown as the owner launched the app). */
@@ -214,10 +244,15 @@ export interface WindowManager {
   /** The window's page has loaded (and not gone since). */
   isLoaded(win: ManagedWindow): boolean;
   /**
-   * An explicit act of the owner: raises the window that holds the session (its own, else the main window, re-created when closed) and
-   * shows it at `hash` (a route of that session). False when no window could show it (a quit is past asking).
+   * An explicit act of the owner: raises the window that holds the session (its own, else its project's, else the main window, re-created
+   * when closed) and shows it at `hash` (a route of that session). False when no window could show it (a quit is past asking).
    */
   focusHost(conversationId: string, hash?: string): boolean;
+  /**
+   * An explicit act of the owner: raises the project's window at `hash` (a route of the project); a project that is not out, the main
+   * window at its page. False when no window could show it.
+   */
+  focusProject(projectId: string, hash?: string): boolean;
   /** Before a quit asks the windows: every window's frame, each kind into its own part of window-state.json. */
   saveFrames(): void;
   /** A quit is asking the windows (quitSequence onAsk): their frames are saved, and what it closes from now on can be put back. */
@@ -242,6 +277,11 @@ export interface WindowManager {
    */
   menuSessionGone(focusedOwner: string | null): boolean;
   /**
+   * Where the focused session window's Move Back goes: 'project' while its session's project is out in a window of its own (the session
+   * goes back there), else 'main'. The menu names it so.
+   */
+  menuMoveBackTo(focusedOwner: string | null): 'main' | 'project';
+  /**
    * The focused window's on-screen session (the main window's when none has the focus) has a turn running (setInterruptible): Session ›
    * Interrupt is enabled. With nothing running it is greyed — there is nothing for it to stop (§5.8, TF 5.8).
    */
@@ -249,14 +289,15 @@ export interface WindowManager {
   /** A native menu action, routed by menuRoute from the focused window (`focusedOwner`); held for a page that has not loaded. */
   runMenuAction(action: MenuAction, focusedOwner: string | null): void;
   /**
-   * Window › Move Back to Main Window: the focused window's session goes back, and main comes forward at it. A no-op for main, and for a
-   * session that is gone.
+   * Window › Move Back to Main Window: the focused window's session goes back, and main comes forward at it (a project window: its
+   * project goes back). A no-op for main, and for a session or project that is gone.
    */
   moveBack(focusedOwner: string | null): void;
 }
 
 export function createWindowManager(deps: WindowManagerDeps): WindowManager {
-  const registry = createWindowRegistry();
+  const registry = createWindowRegistry({ projectOf: (conversationId) => deps.projectOf?.(conversationId) });
+  // A carry that holds something is never dropped to make room (carry.ts): a stash is its window's only copy, a hand-over a closed one's.
   const carries = createCarryStore();
   const now = deps.now ?? (() => Date.now());
   const timers = deps.timers ?? {
@@ -268,6 +309,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   let mainWin: ManagedWindow | null = null;
   /** Session windows by owner, in the order they opened. */
   const sessionWins = new Map<string, ManagedWindow>();
+  /** Project windows by owner, in the order they opened. */
+  const projectWins = new Map<string, ManagedWindow>();
   /** Owners whose page has loaded (events can be sent). */
   const loaded = new Set<string>();
   /** Events for a window whose page has not loaded yet. */
@@ -284,6 +327,10 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const showOnClose = new Set<string>();
   /** Sessions archived or deleted while out (closeFor): their window goes, and nothing comes back; until restored (unarchived) meanwhile. */
   const gone = new Set<string>();
+  /** Projects whose window is closing for "Move back to main window": main comes forward at the route kept here. */
+  const showOnCloseProject = new Map<string, string | undefined>();
+  /** Projects removed while out (closeForProject): their window goes, and nothing comes back. */
+  const goneProjects = new Set<string>();
   /** When the main window's page was last reloaded after a crash (the newest last). */
   const mainReloads: number[] = [];
   /** Windows whose close button shows the edited dot (setEdited), by owner. */
@@ -305,6 +352,8 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   let returnedInAsk: string[] = [];
   /** The main window closed while a quit was asking. */
   let mainClosedInAsk = false;
+  /** Project windows that closed while a quit was asking: their sessions are back in main if the quit is called off. */
+  let projectsReturnedInAsk = 0;
 
   const alive = (w: ManagedWindow | null | undefined): w is ManagedWindow => !!w && !w.isDestroyed();
 
@@ -332,7 +381,9 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     for (const e of queued) if (alive(win)) win.send(e);
   };
 
-  const list = (): WindowsList => ({ popped: registry.popped(), handover: carries.waiting((id) => registry.hostOwner(id)) });
+  const list = (): WindowsList => ({
+    popped: registry.popped(), handover: carries.waiting((id) => registry.hostOwner(id)), projects: registry.projects(),
+  });
   const waiting = (conversationId: string): boolean => list().handover.includes(conversationId);
   let announcing = false;
   /**
@@ -355,12 +406,31 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   };
   registry.onChange(announce);
 
-  const windows = (): ManagedWindow[] => [...(alive(mainWin) ? [mainWin] : []), ...[...sessionWins.values()].filter(alive)];
+  const windows = (): ManagedWindow[] => [
+    ...(alive(mainWin) ? [mainWin] : []), ...[...projectWins.values()].filter(alive), ...[...sessionWins.values()].filter(alive),
+  ];
   const windowOf = (owner: string): ManagedWindow | undefined => {
     if (alive(mainWin) && mainWin.owner === owner) return mainWin;
-    const w = sessionWins.get(owner);
+    const w = sessionWins.get(owner) ?? projectWins.get(owner);
     return alive(w) ? w : undefined;
   };
+  /** The project's window, while it is out. */
+  const projectWindow = (projectId: string): ManagedWindow | undefined => {
+    const owner = registry.projectHostOf(projectId);
+    const w = owner !== undefined ? projectWins.get(owner) : undefined;
+    return alive(w) ? w : undefined;
+  };
+  /** The window of the session's project, while that project is out. */
+  const projectWindowOfSession = (conversationId: string): ManagedWindow | undefined => {
+    const owner = registry.projectWindowOf(conversationId);
+    const w = owner !== undefined ? projectWins.get(owner) : undefined;
+    return alive(w) ? w : undefined;
+  };
+  /** The project's own page, where its window (or the main window) shows it when no session of it is named. */
+  const projectPage = (projectId: string): string => `#/w/${encodeURIComponent(projectId)}`;
+  /** A route of the project: one of its sessions that its window holds (none out in a window of its own), else its page. */
+  const projectRoute = (projectId: string, hash: unknown): string =>
+    projectRouteHash(projectId, hash, (id) => deps.projectOf?.(id) === projectId && registry.hostOf(id) === undefined);
 
   // ---- frames ----
 
@@ -380,12 +450,26 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     const frame = frameOf(win);
     deps.records.saveSession({ conversationId, bounds: frame.bounds, ...((maximized ?? frame.maximized) ? { maximized: true as const } : {}), at: now() });
   };
-  const saveSessionSoon = (win: ManagedWindow, conversationId: string): void => {
+  const saveProject = (win: ManagedWindow, projectId: string, maximized?: boolean): void => {
+    const saved = recordSaves.get(win.owner);
+    if (saved !== undefined) timers.clear(saved);
+    recordSaves.delete(win.owner);
+    if (!alive(win)) return;
+    const frame = frameOf(win);
+    deps.records.saveProject?.({ projectId, bounds: frame.bounds, ...((maximized ?? frame.maximized) ? { maximized: true as const } : {}), at: now() });
+  };
+  /** A session or project window's frame, into its own record (the main window's is saved on every change, saveMain). */
+  const saveRecord = (win: ManagedWindow): void => {
+    const role = registry.roleOf(win.owner);
+    if (role?.kind === 'session') saveSession(win, role.conversationId);
+    else if (role?.kind === 'project') saveProject(win, role.projectId);
+  };
+  const saveRecordSoon = (win: ManagedWindow): void => {
     const saved = recordSaves.get(win.owner);
     if (saved !== undefined) timers.clear(saved);
     recordSaves.set(win.owner, timers.set(() => {
       recordSaves.delete(win.owner);
-      saveSession(win, conversationId);
+      saveRecord(win);
     }, RECORD_SAVE_DEBOUNCE_MS));
   };
 
@@ -495,6 +579,11 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     deliver(main, { type: 'session.open', conversationId });
     return main;
   };
+  /**
+   * Where a session that leaves its own window lands: its project's window while that is out (it is already open, and nothing comes
+   * forward), else the main window (mainFor).
+   */
+  const homeFor = (conversationId: string, show: ShowMode): ManagedWindow | undefined => projectWindowOfSession(conversationId) ?? mainFor(conversationId, show);
 
   /**
    * A session goes back to the main window: its window was destroyed (closed, crashed, given up). Runs once per window, whatever the
@@ -537,21 +626,125 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     if (deps.quitPhase() !== 'idle') return;
     // Asked by a quit that was called off before it went: back quietly, and a main window made for it never takes the focus.
     if (byQuit) {
-      mainFor(id, 'inactive');
+      homeFor(id, 'inactive');
       return;
     }
     if (ending === 'failed' || ending === 'crashed') {
-      const main = mainFor(id, 'inactive');
-      if (main) {
-        deliver(main, ending === 'failed'
+      const projectHome = projectWindowOfSession(id);
+      const home = homeFor(id, 'inactive');
+      const where = projectHome ? `${projectNameOf(deps.projectOf?.(id))}’s window` : 'the main window';
+      if (home) {
+        deliver(home, ending === 'failed'
           ? { type: 'notice', level: 'error', message: `Couldn’t open “${titleOf(id)}” in its own window.` }
-          : { type: 'notice', level: 'warn', message: `The window for “${titleOf(id)}” stopped. The session is back in the main window.` });
+          : { type: 'notice', level: 'warn', message: `The window for “${titleOf(id)}” stopped. The session is back in ${where}.` });
       }
       return;
     }
-    // Closed: quietly, unless the owner asked to move it back (then main comes forward at it); with no main window, one is made here.
+    // Closed: quietly, unless the owner asked to move it back (then its home comes forward at it); with no main window, one is made here.
+    // A session whose project is out goes back to that window, already open.
     if (show) focusHost(id);
-    else mainFor(id, 'active');
+    else homeFor(id, 'active');
+  };
+
+  /** A project's name in a notice or a window title: its name, else "the project". */
+  const projectNameOf = (projectId: string | undefined): string =>
+    (projectId !== undefined ? deps.describeProject?.(projectId)?.name.trim() : undefined) || 'the project';
+  /** A project window's title: the project's name (the Window menu, the Dock, macOS Mission Control). */
+  const projectTitle = (projectId: string): string => deps.describeProject?.(projectId)?.name.trim() || APP_TITLE;
+
+  /** The main window, made (at the project's page) when it was closed: a project that comes back must have somewhere to be. */
+  const mainForProject = (projectId: string, show: ShowMode): ManagedWindow | undefined => {
+    if (alive(mainWin)) return mainWin;
+    if (deps.quitPhase() !== 'idle') return undefined;
+    const main = makeMain(show);
+    deliver(main, { type: 'window.navigate', hash: projectPage(projectId) });
+    return main;
+  };
+
+  /**
+   * Where the main window comes forward when the project's window closes for Move back without a route of its own (Window › Move Back to
+   * Main Window): the session that window had on screen, read from its carry (only the session on screen carries its route), else the
+   * project's page.
+   */
+  const shownRouteOf = (projectId: string, from: string): string => {
+    for (const id of carries.ids()) {
+      if (carries.from(id) !== from || deps.projectOf?.(id) !== projectId) continue;
+      const hash = carries.peek(id)?.hash;
+      if (hash !== undefined && routeSessionId(hash) === id) return sessionRouteHash(id, hash);
+    }
+    return projectPage(projectId);
+  };
+
+  /**
+   * A project goes back to the main window: its window was destroyed (closed, crashed, given up). Runs once per window, whatever the order
+   * of Electron's events. Its sessions are main's again (but any out in a window of its own), and main takes over their terminals and
+   * the carries the window stashed, which wait for whichever window holds each session now.
+   */
+  const returnProject = (win: ManagedWindow): void => {
+    const owner = win.owner;
+    // First, and synchronously: its terminals wait parked for the windows that hold their sessions next (§5.10 Parking).
+    void deps.services()?.releaseOwner(owner, { parkTerminals: true });
+    const role = registry.roleOf(owner);
+    if (role?.kind === 'project') saveProject(win, role.projectId);
+    const watchdog = watchdogs.get(owner);
+    if (watchdog !== undefined) timers.clear(watchdog);
+    watchdogs.delete(owner);
+    const save = recordSaves.get(owner);
+    if (save !== undefined) timers.clear(save);
+    recordSaves.delete(owner);
+    loaded.delete(owner);
+    projectWins.delete(owner);
+    everLoaded.delete(owner);
+    const ending = endings.get(owner);
+    endings.delete(owner);
+    const byQuit = closedByQuit.delete(owner);
+    answerDocks(owner, {});
+    if (heldFocus.has(owner)) timers.set(() => giveBackFocus(owner), CLOSE_REFOCUS_DELAY_MS);
+    if (role?.kind !== 'project') {
+      registry.remove(owner);
+      return;
+    }
+    const id = role.projectId;
+    const asked = showOnCloseProject.has(id);
+    const shown = asked ? showOnCloseProject.get(id) ?? shownRouteOf(id, owner) : undefined;
+    showOnCloseProject.delete(id);
+    if (goneProjects.delete(id)) {
+      // Removed: nothing comes back, and main is left alone; nor do the carries it stashed (dropped before windows.changed is read).
+      for (const c of carries.ids()) if (carries.from(c) === owner) carries.drop(c);
+      registry.remove(owner);
+      deps.menuChanged?.();
+      return;
+    }
+    registry.remove(owner);   // windows.changed: the main window takes over what waits
+    // A session window of this project that keeps the focus now moves back to main: its menu says so (menuMoveBackTo).
+    deps.menuChanged?.();
+    if (deps.quitPhase() === 'asking') {
+      projectsReturnedInAsk++;   // a call-off puts its sessions in the main window (quitCalledOff); a quit that goes on kills its terminals
+      return;
+    }
+    if (deps.quitPhase() !== 'idle') return;
+    if (byQuit) {
+      mainForProject(id, 'inactive');
+      return;
+    }
+    if (ending === 'failed' || ending === 'crashed') {
+      const main = mainForProject(id, 'inactive');
+      if (main) {
+        const name = projectNameOf(id);
+        deliver(main, ending === 'failed'
+          ? { type: 'notice', level: 'error', message: `Couldn’t open “${name}” in its own window.` }
+          : { type: 'notice', level: 'warn', message: `The window for “${name}” stopped. Its sessions are back in the main window.` });
+      }
+      return;
+    }
+    // Closed: quietly, unless the owner asked to move it back (then main comes forward at what it showed); with no main window, one is
+    // made here.
+    if (shown !== undefined) {
+      const main = showMainWindow();
+      if (main) deliver(main, { type: 'window.navigate', hash: shown });
+    } else {
+      mainForProject(id, 'active');
+    }
   };
 
   /** The session's name in a notice: its title, else "the session". */
@@ -577,9 +770,9 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     for (const w of others ?? []) if (alive(w)) w.setFocusable(true);
   };
 
-  /** Gives up a session window that did not load: it is destroyed, and its session goes back with a notice. */
+  /** Gives up a session or project window that did not load: it is destroyed, and what it held goes back with a notice. */
   const giveUp = (win: ManagedWindow): void => {
-    if (!sessionWins.has(win.owner) || !alive(win)) return;
+    if ((!sessionWins.has(win.owner) && !projectWins.has(win.owner)) || !alive(win)) return;
     endings.set(win.owner, 'failed');
     win.destroy();
   };
@@ -626,8 +819,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       },
       destroyed: () => void pending.delete(owner()),
       closing: () => {
-        const role = registry.roleOf(owner());
-        if (role?.kind === 'session') saveSession(win, role.conversationId);
+        saveRecord(win);
         if (deps.quitPhase() === 'asking') closedByQuit.add(owner());
         holdFocus(win);
       },
@@ -652,12 +844,79 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
         answerDocks(owner(), { refused: true });   // the window that asked says where the question is (the main window's card)
       },
       focused: () => registry.noteFocus(owner()),
-      frameChanged: () => {
-        const role = registry.roleOf(owner());
-        if (role?.kind === 'session') saveSessionSoon(win, role.conversationId);
-      },
+      frameChanged: () => saveRecordSoon(win),
     };
     win = deps.createWindow({ kind: 'session', conversationId, ...spec }, hooks);
+    return win;
+  };
+
+  const makeProject = (projectId: string, spec: Omit<Extract<WindowSpec, { kind: 'project' }>, 'kind' | 'projectId'>): ManagedWindow => {
+    let win!: ManagedWindow;
+    const owner = () => win.owner;
+    let returned = false;
+    const hooks: AppWindowHooks = {
+      loaded: () => {
+        const watchdog = watchdogs.get(owner());
+        if (watchdog !== undefined) timers.clear(watchdog);
+        watchdogs.delete(owner());
+        everLoaded.add(owner());
+        loaded.add(owner());
+        flush(win);
+      },
+      pageGone: (reason: PageGoneReason) => {
+        loaded.delete(owner());
+        pageLeft(win, reason);
+        if (reason === 'destroyed') {
+          if (!returned) {
+            returned = true;
+            returnProject(win);
+          }
+          return;
+        }
+        if (reason === 'crash') {
+          // Its renderer died: the project goes back now, and the dead window goes.
+          if (!returned) {
+            returned = true;
+            if (!endings.has(owner())) endings.set(owner(), 'crashed');
+            returnProject(win);
+          }
+          if (alive(win)) win.destroy();
+          return;
+        }
+        if (reason === 'failLoad' && !everLoaded.has(owner())) {
+          giveUp(win);   // its first load failed: the project never left
+          return;
+        }
+        // A reload or a navigation: the window keeps its project. Its terminals wait parked, and the carries it stashed wait too: its
+        // fresh page takes both back at boot like any hand-over (it cannot know which of its sessions stashed one).
+        void deps.services()?.releaseOwner(owner(), { parkTerminals: true });
+        if (carries.release(owner()).length > 0) announce();
+      },
+      destroyed: () => void pending.delete(owner()),
+      closing: () => {
+        saveRecord(win);
+        if (deps.quitPhase() === 'asking') closedByQuit.add(owner());
+        holdFocus(win);
+      },
+      closed: () => {},
+      refused: () => {
+        // Its page kept it open (unsaved edits) and asks the owner, as a session window's does (see makeSession's).
+        const askedByQuit = closedByQuit.delete(owner());
+        giveBackFocus(owner());
+        const role = registry.roleOf(owner());
+        if (askedByQuit && role?.kind === 'project' && !win.isFocused() && alive(mainWin)) {
+          deliver(mainWin, { type: 'window.quitRefused', projectId: role.projectId });
+        }
+        // A [Move back here] it kept waiting finishes, once answered there, with main forward at what that window had on screen.
+        if (role?.kind === 'project' && dockAnswers.has(owner()) && !showOnCloseProject.has(role.projectId)) {
+          showOnCloseProject.set(role.projectId, undefined);
+        }
+        answerDocks(owner(), { refused: true });
+      },
+      focused: () => registry.noteFocus(owner()),
+      frameChanged: () => saveRecordSoon(win),
+    };
+    win = deps.createWindow({ kind: 'project', projectId, ...spec }, hooks);
     return win;
   };
 
@@ -671,13 +930,15 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     // A drag let go where nothing took it: only when the pointer really is outside the window it started in (never another window's
     // bounds: it may be on another desktop, or minimised, §5.10 Placement).
     if (o.outside && (!from || !pointerOutside(deps.cursor(), from.getBounds()))) return { opened: false };
-    const cascade = o.near === 'self' ? from : alive(mainWin) ? mainWin : from;
+    // Beside the window that asked when that is a session's (a new session) or a project's window (one of its sessions), else main.
+    const cascade = o.near === 'self' || (from && registry.roleOf(from.owner)?.kind === 'project') ? from : alive(mainWin) ? mainWin : from;
     const placement = sessionWindowBounds({
       record: deps.records.session(conversationId), lastSize: deps.records.lastSize(), workAreas: deps.workAreas(),
       ...(o.at === 'cursor' ? { at: 'cursor' as const, cursor: deps.cursor() } : {}),
       ...(cascade ? { from: cascade.getBounds() } : {}),
     });
-    if (o.carry) carries.set(conversationId, o.carry);
+    // No room for what it carries (every carry waiting holds something): it does not open, so its window keeps it all (§5.10).
+    if (o.carry && !carries.set(conversationId, o.carry)) throw new Error(TOO_MANY_CARRIES);
     let win: ManagedWindow;
     try {
       win = makeSession(conversationId, {
@@ -700,12 +961,70 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     return { opened: true };
   };
 
+  const popOutProject: WindowsBinding['popOutProject'] = async (caller, projectId, o) => {
+    if (deps.quitPhase() !== 'idle') throw new Error('MuxCode is quitting');
+    if (registry.projectHostOf(projectId) !== undefined) {
+      focusProject(projectId, o.hash);
+      return { opened: false, focused: true };
+    }
+    const from = windowOf(caller);
+    if (o.outside && (!from || !pointerOutside(deps.cursor(), from.getBounds()))) return { opened: false };
+    const cascade = alive(mainWin) ? mainWin : from;
+    const placement = sessionWindowBounds({
+      record: deps.records.project?.(projectId), lastSize: deps.records.lastProjectSize?.(), workAreas: deps.workAreas(),
+      min: MIN_PROJECT_WINDOW_SIZE, fallback: DEFAULT_PROJECT_WINDOW_SIZE,
+      ...(o.at === 'cursor' ? { at: 'cursor' as const, cursor: deps.cursor() } : {}),
+      ...(cascade ? { from: cascade.getBounds() } : {}),
+    });
+    // What goes: the project's sessions, but none out in a window of its own (that window keeps it), and only their own carries.
+    const going = new Set((deps.sessionsOf?.(projectId) ?? []).filter((id) => registry.hostOf(id) === undefined));
+    const held: string[] = [];
+    for (const [id, carry] of Object.entries(o.carries ?? {})) {
+      if (!going.has(id)) continue;
+      if (!carries.set(id, carry)) {
+        // No room for one of them: the project does not move, and the main window keeps everything it sent.
+        for (const h of held) carries.drop(h);
+        throw new Error(TOO_MANY_CARRIES);
+      }
+      held.push(id);
+    }
+    let win: ManagedWindow;
+    try {
+      win = makeProject(projectId, {
+        hash: projectRoute(projectId, o.hash), bounds: placement.bounds, maximized: placement.maximized, title: projectTitle(projectId), show: 'active',
+      });
+    } catch (err) {
+      for (const id of held) carries.drop(id);
+      throw err;
+    }
+    projectWins.set(win.owner, win);
+    // From here on its sessions' host is the new window: a terminal.open that resolves later lands with it (§5.10 Parking).
+    registry.addProject(win.owner, projectId);
+    deps.menuChanged?.();   // a session window of this project now moves back to it (menuMoveBackTo)
+    for (const id of going) deps.services()?.parkTerminals(id);
+    saveProject(win, projectId, placement.maximized);
+    watchdogs.set(win.owner, timers.set(() => {
+      watchdogs.delete(win.owner);
+      if (!everLoaded.has(win.owner)) giveUp(win);
+    }, LOAD_WATCHDOG_MS));
+    return { opened: true };
+  };
+
   const focusHost = (conversationId: string, hash?: string): boolean => {
     const host = registry.hostOf(conversationId);
     const own = host !== undefined ? sessionWins.get(host) : undefined;
     if (alive(own)) {
       raise(own);
       if (hash !== undefined) deliver(own, { type: 'window.navigate', hash: sessionRouteHash(conversationId, hash) });
+      return true;
+    }
+    const project = projectWindowOfSession(conversationId);
+    if (project) {
+      raise(project);
+      const route = hash === undefined ? undefined : sessionRouteHash(conversationId, hash);
+      deliver(project, route === undefined || route === sessionRouteHash(conversationId)
+        ? { type: 'session.open', conversationId }
+        : { type: 'window.navigate', hash: route });
       return true;
     }
     const main = showMainWindow();
@@ -717,6 +1036,28 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     return true;
   };
 
+  const focusProject = (projectId: string, hash?: string): boolean => {
+    const win = projectWindow(projectId);
+    if (win) {
+      raise(win);
+      if (hash !== undefined) deliver(win, { type: 'window.navigate', hash: projectRoute(projectId, hash) });
+      return true;
+    }
+    const main = showMainWindow();
+    if (!main) return false;
+    deliver(main, { type: 'window.navigate', hash: hash === undefined ? projectPage(projectId) : projectRoute(projectId, hash) });
+    return true;
+  };
+
+  /** The answer windows.dock (or dockProject) waits for from `owner`'s window: it went, or its page refused, or it timed out. */
+  const dockAnswer = (owner: string): Promise<{ refused?: true }> => new Promise<{ refused?: true }>((resolve) => {
+    const timer = timers.set(() => answerDocks(owner, {}), DOCK_ANSWER_TIMEOUT_MS);
+    dockAnswers.set(owner, [...(dockAnswers.get(owner) ?? []), (a) => {
+      timers.clear(timer);
+      resolve(a);
+    }]);
+  });
+
   const binding: WindowsBinding = {
     popOut,
     async dock(conversationId, o) {
@@ -727,16 +1068,32 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       const win = host !== undefined ? sessionWins.get(host) : undefined;
       if (!alive(win)) return {};
       if (o.show) showOnClose.add(conversationId);
-      const owner = win.owner;
-      const answer = new Promise<{ refused?: true }>((resolve) => {
-        const timer = timers.set(() => answerDocks(owner, {}), DOCK_ANSWER_TIMEOUT_MS);
-        dockAnswers.set(owner, [...(dockAnswers.get(owner) ?? []), (a) => {
-          timers.clear(timer);
-          resolve(a);
-        }]);
-      });
+      const answer = dockAnswer(win.owner);
       win.close();   // the same guarded path as the red button: the page may still refuse (unsaved edits)
       return answer;
+    },
+    popOutProject,
+    async dockProject(projectId, o) {
+      // Nothing of a project removed while out goes back (closeForProject); its window is not closed again.
+      if (goneProjects.has(projectId)) return {};
+      const win = projectWindow(projectId);
+      if (!win) return {};
+      if (o.show) showOnCloseProject.set(projectId, o.hash !== undefined ? projectRoute(projectId, o.hash) : showOnCloseProject.get(projectId));
+      const answer = dockAnswer(win.owner);
+      win.close();   // guarded, like the red button: its page may still refuse (unsaved edits)
+      return answer;
+    },
+    async focusProject(projectId, o) {
+      return focusProject(projectId, o.hash);
+    },
+    closeForProject(projectId) {
+      // Removed from MuxCode (from any window or a phone): its window closes without giving anything back. Its page may refuse (unsaved
+      // edits): then the window stays, and says the project is gone.
+      const win = projectWindow(projectId);
+      if (!win) return;
+      goneProjects.add(projectId);
+      win.close();
+      if (alive(win)) deps.menuChanged?.();
     },
     closeFor(conversationId) {
       // Archived or deleted (from any window or a phone): its carry goes, and its window closes without giving anything back. Its page
@@ -771,8 +1128,10 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       // session archived or deleted while out (closeFor) keeps none: its window, still open for its unsaved edits, gives nothing back.
       if (gone.has(conversationId)) return;
       const before = waiting(conversationId);
-      carries.set(conversationId, carry, registry.hostOwner(conversationId) ?? undefined);
+      const stashed = carries.set(conversationId, carry, registry.hostOwner(conversationId) ?? undefined);
       if (waiting(conversationId) !== before) announce();
+      // Refused for room (every other carry is a window's own): the window hears it, and stashes again with its next change.
+      if (!stashed) throw new Error(TOO_MANY_CARRIES);
     },
     takeCarry(conversationId) {
       const before = waiting(conversationId);
@@ -784,6 +1143,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       // Cancel in the window's unsaved-edits question: nothing closes, and a Move back that asked is called off (a later close is quiet).
       const role = registry.roleOf(owner);
       if (role?.kind === 'session') showOnClose.delete(role.conversationId);
+      else if (role?.kind === 'project') showOnCloseProject.delete(role.projectId);
     },
     setEdited(owner, on) {
       const win = windowOf(owner);
@@ -817,6 +1177,11 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   };
   const moveBack = (focusedOwner: string | null): void => {
     const role = roleOfFocused(focusedOwner)?.role;
+    if (role?.kind === 'project') {
+      // The project goes back, and main comes forward at what that window had on screen. Not one that was removed (its item is greyed).
+      if (!goneProjects.has(role.projectId)) void binding.dockProject(role.projectId, { show: true });
+      return;
+    }
     // Nothing of a session that is gone goes back (its menu item is greyed): Close Window is the way out.
     if (role?.kind !== 'session' || gone.has(role.conversationId)) return;
     // The same guarded close as the red button (its page may still refuse), then main comes forward at the session.
@@ -826,10 +1191,7 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
   const saveFrames = (): void => {
     try {
       if (alive(mainWin)) saveMain(mainWin);
-      for (const [owner, win] of sessionWins) {
-        const role = registry.roleOf(owner);
-        if (role?.kind === 'session') saveSession(win, role.conversationId);
-      }
+      for (const win of [...projectWins.values(), ...sessionWins.values()]) saveRecord(win);
     } catch (err) {
       log('[muxcode] saving the window frames failed', err);
     }
@@ -842,7 +1204,11 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     menuKind: (focusedOwner) => roleOfFocused(focusedOwner)?.role.kind ?? 'main',
     menuSessionGone(focusedOwner) {
       const role = roleOfFocused(focusedOwner)?.role;
-      return role?.kind === 'session' && gone.has(role.conversationId);
+      return (role?.kind === 'session' && gone.has(role.conversationId)) || (role?.kind === 'project' && goneProjects.has(role.projectId));
+    },
+    menuMoveBackTo(focusedOwner) {
+      const role = roleOfFocused(focusedOwner)?.role;
+      return role?.kind === 'session' && projectWindowOfSession(role.conversationId) ? 'project' : 'main';
     },
     menuInterruptible(focusedOwner) {
       const win = roleOfFocused(focusedOwner)?.win ?? (alive(mainWin) ? mainWin : undefined);
@@ -869,9 +1235,9 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
       // None once a quit is past asking (showMainWindow).
       const main = showMainWindow();
       if (!main) return;
-      // Mission Control asked for in a session window opens it in main: its destination, never main's own ⌘O, which toggles (R3) and
-      // would take main off Mission Control when it is there already. The palette's "MuxCode Mission Control" does the same.
-      if (focused?.role.kind === 'session' && action === 'missionControl') deliver(main, { type: 'window.navigate', hash: MISSION_CONTROL_HASH });
+      // Mission Control asked for in a session or project window opens it in main: its destination, never main's own ⌘O, which toggles
+      // (R3) and would take main off Mission Control when it is there already. The palette's "MuxCode Mission Control" does the same.
+      if (focused && focused.role.kind !== 'main' && action === 'missionControl') deliver(main, { type: 'window.navigate', hash: MISSION_CONTROL_HASH });
       else deliver(main, { type: 'menu', action });
     },
     activate() {
@@ -891,21 +1257,27 @@ export function createWindowManager(deps: WindowManagerDeps): WindowManager {
     deliver,
     isLoaded: (win) => alive(win) && loaded.has(win.owner),
     focusHost,
+    focusProject,
     quitAsked() {
       returnedInAsk = [];
       mainClosedInAsk = false;
+      projectsReturnedInAsk = 0;
       saveFrames();
     },
     quitCalledOff() {
       const returned = returnedInAsk;
       const mainClosed = mainClosedInAsk;
+      const projectsBack = projectsReturnedInAsk;
       returnedInAsk = [];
       mainClosedInAsk = false;
-      // The sessions that came back went to the registry's main already (windows.changed); only a main window closed while the quit asked
-      // (the owner's own close, during the first pass), or one they need, is missing. Made inactive: never raised for a call-off.
-      if (alive(mainWin) || (!mainClosed && returned.length === 0)) return;
+      projectsReturnedInAsk = 0;
+      // The sessions and projects that came back went to the registry's main already (windows.changed), or to a project window still open;
+      // only a main window closed while the quit asked (the owner's own close, during the first pass), or one they need, is missing. Made
+      // inactive: never raised for a call-off.
+      const toMain = returned.filter((id) => registry.hostOf(id) === undefined && registry.projectWindowOf(id) === undefined);
+      if (alive(mainWin) || (!mainClosed && toMain.length === 0 && projectsBack === 0)) return;
       const main = makeMain('inactive');
-      const last = [...returned].reverse().find((id) => registry.hostOf(id) === undefined);
+      const last = toMain.at(-1);
       if (last !== undefined) deliver(main, { type: 'session.open', conversationId: last });
     },
     saveFrames,

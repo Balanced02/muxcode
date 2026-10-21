@@ -73,7 +73,7 @@ describe('index.ts wires the session windows (§5.10)', () => {
     // Rebuilt when the focused window's kind changes, and checked again a turn after a window loses the focus.
     const sync = block('function syncMenuKind(): void {');
     expect(sync).toMatch(/const owner = focusedOwner\(\);\s*const kind = windows\.menuKind\(owner\);\s*const gone = windows\.menuSessionGone\(owner\);\s*const interruptible = windows\.menuInterruptible\(owner\);/);
-    expect(sync).toMatch(/if \(kind === menuKind && gone === menuGone && interruptible === menuInterruptible\) return;[\s\S]*installMenu\(\)/);
+    expect(sync).toMatch(/if \(kind === menuKind && gone === menuGone && interruptible === menuInterruptible && moveBackTo === menuMoveBackTo\) return;[\s\S]*installMenu\(\)/);
     // …and when the focused session window's session goes or comes back with no change of focus (closeFor, restored).
     expect(block('const windows = createWindowManager({')).toMatch(/menuChanged: \(\) => syncMenuKind\(\),/);
     expect(source).toMatch(/app\.on\('browser-window-focus', \(\) => syncMenuKind\(\)\);/);
@@ -92,7 +92,7 @@ describe('index.ts wires the session windows (§5.10)', () => {
 
   it('a quit asks the session windows first while the main window is open, and hears every window close', () => {
     const quit = block('const quitSequence = createQuitSequence({');
-    expect(quit).toMatch(/firstPass: \(\) => \(windows\.main\(\) \? BrowserWindow\.getAllWindows\(\)\.filter\(\(w\) => !w\.isDestroyed\(\) && windowRegistry\.roleOf\(ownerOf\(w\)\)\?\.kind === 'session'\) : \[\]\),/);
+    expect(quit).toMatch(/firstPass: \(\) => \(windows\.main\(\) \? BrowserWindow\.getAllWindows\(\)\.filter\(\(w\) => \{[\s\S]*?const kind = windowRegistry\.roleOf\(ownerOf\(w\)\)\?\.kind;\s*return kind === 'session' \|\| kind === 'project';\s*\}\) : \[\]\),/);
     expect(block("app.on('browser-window-created', (_event, win) => {")).toMatch(/win\.once\('closed', \(\) => quitSequence\.windowClosed\(win\)\);/);
   });
 

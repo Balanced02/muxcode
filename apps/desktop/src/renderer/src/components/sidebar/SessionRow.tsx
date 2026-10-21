@@ -7,6 +7,8 @@
 // and its status in words ("Awaiting you"). A click on it shows its card in this window (the owner's decision), and so does a ⌘-click:
 // the card's [Show window], the row's menu and the Window and Dock menus are the ways to raise it. A session that has just come back
 // from its window says so for a moment: "↩ Back from its window", and the row fills once with primary at 40 % (not under reduced motion).
+// A session of a project that is out in a window of its own (DESIGN §6.21), seen from the main window, keeps its plain row (its group's
+// header says where the project is); a click shows the project's card for it, and it is neither torn off nor opened with ⌘-click here.
 
 import { Bot, CornerDownLeft } from 'lucide-react';
 import { forwardRef, useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
@@ -34,6 +36,8 @@ export interface SessionRowProps {
   now: number;
   /** The session is out in a window of its own (DESIGN §6.20). */
   popped?: boolean;
+  /** Its project is out in a window of its own and this window does not hold it (DESIGN §6.21): nothing to tear off or ⌘-click here. */
+  elsewhere?: boolean;
   onOpen(): void;
   /** ⌘-click on a session this window holds: open it in a window of its own. Without it a ⌘-click is a click. */
   onOpenInNewWindow?(): void;
@@ -74,7 +78,7 @@ export function useBackFromWindow(conversationId: string): boolean {
 }
 
 export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(function SessionRow(
-  { summary, account, selected, renaming, now, popped = false, onOpen, onOpenInNewWindow, tearOff = false, onStartRename, onFinishRename, onMenu },
+  { summary, account, selected, renaming, now, popped = false, elsewhere = false, onOpen, onOpenInNewWindow, tearOff = false, onStartRename, onFinishRename, onMenu },
   ref,
 ) {
   const { conversation } = summary;
@@ -82,7 +86,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
   const mark = sessionMark(summary);
   const back = useBackFromWindow(conversation.id) && !popped;
   const dragging = useUiStore((s) => s.sessionDrag?.conversationId === conversation.id);
-  const draggable = tearOff && !popped;
+  const draggable = tearOff && !popped && !elsewhere;
 
   if (renaming) return <RenameInput initial={title} selected={selected} summary={summary} onDone={onFinishRename} />;
 
@@ -97,7 +101,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
   };
 
   const onClick = (e: MouseEvent<HTMLButtonElement>) => {
-    if (!popped && onOpenInNewWindow && isNewWindowClick(e)) {
+    if (!popped && !elsewhere && onOpenInNewWindow && isNewWindowClick(e)) {
       e.preventDefault();
       onOpenInNewWindow();
       return;

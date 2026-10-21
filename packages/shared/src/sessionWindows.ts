@@ -1,6 +1,8 @@
-// Session windows (docs/ARCHITECTURE.md §2, §4 `windows`): a session taken out of the main window into a macOS window of its own. Pure TS,
-// shared by main and the renderer (and so free of node and electron). Three things live here:
-//   - the routes a session window may show (`sessionRouteHash`): one session's tabs and its handoff route, and nothing else;
+// Session windows (docs/ARCHITECTURE.md §2, §4 `windows`): a session taken out of the main window into a macOS window of its own — or a
+// whole project, its sessions with it (project windows, §2d). Pure TS, shared by main and the renderer (and so free of node and
+// electron). Three things live here:
+//   - the routes a session window may show (`sessionRouteHash`): one session's tabs and its handoff route, and nothing else; and the
+//     route a project window opens on (`projectRouteHash`);
 //   - the carry: what goes with a session from one window to the next (its draft, its attachment chips, its commit message, a handoff
 //     in progress, its terminal tabs and docks, its open files), held in main's memory only and never written to disk;
 //   - `AdoptedTerminal`: what a window gets when it takes over a terminal another window left (terminal.adopt).
@@ -50,6 +52,27 @@ export function sessionRoute(conversationId: string, hash: unknown): string | un
 /** `sessionRoute`, falling back to the session's chat: what main opens a session window on, or points one at. */
 export function sessionRouteHash(conversationId: string, hash?: unknown): string {
   return sessionRoute(conversationId, hash) ?? `#/s/${encodeURIComponent(conversationId)}`;
+}
+
+/** The session a route hash names (`#/s/<id>…`), whatever its tab; undefined for anything else. The query part is ignored. */
+export function routeSessionId(hash: unknown): string | undefined {
+  if (typeof hash !== 'string' || hash.length > ROUTE_HASH_MAX_CHARS) return undefined;
+  let h = hash.startsWith('#') ? hash.slice(1) : hash;
+  const q = h.indexOf('?');
+  if (q >= 0) h = h.slice(0, q);
+  const parts = h.split('/').filter(Boolean).map(decodeSegment);
+  return parts[0] === 's' && parts[1] ? parts[1] : undefined;
+}
+
+/**
+ * The route a project window opens on, or is pointed at: a route of one of the project's own sessions (`inProject` says which are), as
+ * `sessionRoute` writes it, else the project's own page (`#/w/<projectId>`). Another project's session, an app page or junk opens the
+ * project's page instead.
+ */
+export function projectRouteHash(projectId: string, hash: unknown, inProject: (conversationId: string) => boolean): string {
+  const id = routeSessionId(hash);
+  const session = id !== undefined && inProject(id) ? sessionRoute(id, hash) : undefined;
+  return session ?? `#/w/${encodeURIComponent(projectId)}`;
 }
 
 /**
@@ -158,10 +181,27 @@ export interface PopOutOptions {
  */
 export const IDLE_TERMINAL_CLOSE_MS = 15 * 60_000;
 
-/** windows.list: the sessions in windows of their own, and the sessions whose terminals or carry wait for a window to take them. */
+/**
+ * windows.popOutProject options (project windows, §2d): the project's sessions leave the calling (main) window together. `hash`: the
+ * route the window opens on (a route of one of its sessions, else the project's page); `at: 'cursor'` and `outside` as for a session's
+ * tear-off. `carries`: what goes with each of its sessions that has something to carry, by session id (at most PROJECT_CARRIES_MAX).
+ */
+export interface ProjectPopOutOptions {
+  hash?: string;
+  at?: 'cursor';
+  outside?: true;
+  carries?: Record<string, SessionCarry>;
+}
+
+/**
+ * windows.list: the sessions in windows of their own, the projects in windows of their own, and the sessions whose terminals or carry wait
+ * for a window to take them.
+ */
 export interface WindowsList {
   popped: string[];
   handover: string[];
+  /** Projects out in windows of their own (§2d project windows). A session of one is held by that window unless it is popped itself. */
+  projects: string[];
 }
 
 // ---- the carry's bounds, and its guard --------------------------------------------------------------------------------------------
@@ -175,6 +215,8 @@ export const SESSION_CARRY_HANDOFF_MAX_CHARS = 524_288;
 export const SESSION_CARRY_ATTACHMENTS_MAX = 32;
 export const SESSION_CARRY_TABS_MAX = 16;
 export const SESSION_CARRY_OPEN_PATHS_MAX = 32;
+/** The sessions a project's pop-out carries something for (windows.popOutProject `carries`): the rest have nothing to carry. */
+export const PROJECT_CARRIES_MAX = 32;
 const PATH_MAX_CHARS = 4_096;
 const LABEL_MAX_CHARS = 256;
 const MESSAGE_MAX_CHARS = 65_536;
@@ -320,6 +362,27 @@ export function parseSessionCarry(v: unknown): SessionCarry | null {
     if (!(e.openPaths as unknown[]).every((p) => isStr(p, PATH_MAX_CHARS) && p.length > 0)) return null;
     if (!optional(e.active, (x): x is string => isStr(x, PATH_MAX_CHARS))) return null;
     out.editor = { openPaths: [...(e.openPaths as string[])], ...(e.active !== undefined ? { active: e.active as string } : {}) };
+  }
+  return out;
+}
+
+/**
+ * A project pop-out's carries (windows.popOutProject): an object of at most PROJECT_CARRIES_MAX session ids, each with a carry
+ * `parseSessionCarry` accepts. null when it is not one, or when any carry is refused: the whole hand-over is refused rather than half of
+ * it, as for one carry. Which sessions may carry (the project's own, none out in a window of its own) is main's to check.
+ */
+export function parseProjectCarries(v: unknown): Record<string, SessionCarry> | null {
+  if (!isObj(v)) return null;
+  const entries = Object.entries(v);
+  if (entries.length > PROJECT_CARRIES_MAX) return null;
+  const size = jsonLength(v);
+  if (size === undefined || size > SESSION_CARRY_MAX_CHARS * 4) return null;
+  const out: Record<string, SessionCarry> = {};
+  for (const [id, raw] of entries) {
+    if (!isId(id)) return null;
+    const carry = parseSessionCarry(raw);
+    if (!carry) return null;
+    out[id] = carry;
   }
   return out;
 }

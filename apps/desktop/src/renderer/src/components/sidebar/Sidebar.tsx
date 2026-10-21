@@ -3,6 +3,11 @@
 // Routines (DESIGN §6.11: selected on a routine's run session too, and marked while one awaits you or runs), Mission Control ⌘O,
 // Settings ⌘,. Data: projects.summaries() via projectsStore (ARCHITECTURE §6 renderer data rules). The row menu and its actions are
 // exported for the Routines page's Runs tab, whose rows are the only place a routine's run session is listed.
+//
+// Project windows (DESIGN §6.21): in a project's own window the sidebar is that project's alone (`scopeProjectId`: its group, no "Add
+// project…", no folder drop); its footer stays, and its pages open in the main window (uiStore's gate). In the main window a project that
+// is out keeps its group and rows, its header saying so; the group's menu opens a project in a window of its own, shows that window or
+// moves it back, and the header can be dragged out of the window like a session row.
 
 import {
   AppWindow, Archive, Copy, FolderOpen, FolderPlus, FolderX, LayoutGrid, Pencil, Plus, RefreshCw, Search, Settings, SquareTerminal, Trash2,
@@ -13,7 +18,7 @@ import type { Conversation, Project, RemoveConversationOptions, RemoveConversati
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { plural } from '../../lib/format';
-import { isSessionDrag } from '../../lib/fileDrop';
+import { isWindowDrag } from '../../lib/fileDrop';
 import { formatRoute, routeConversationId } from '../../lib/router';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
@@ -22,9 +27,11 @@ import { useAppStore, type NewNotice } from '../../state/appStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useTerminalStore } from '../../state/terminalStore';
 import { useUiStore } from '../../state/uiStore';
-import { useIsPopped, useWindowsStore } from '../../state/windowsStore';
+import { useIsPopped, useIsProjectOut, useSessionHost, useWindowsStore } from '../../state/windowsStore';
+import { moveProjectBackHere, moveProjectBackToMain, popOutProject, projectPopOutBlocker, showProjectWindow } from '../../lib/projectWindows';
 import { popOutBlocker, popOutSession } from '../../lib/sessionCarry';
 import { moveBackHere, showSessionWindow } from '../../lib/sessionWindows';
+import { isProjectWindow } from '../../lib/windowMode';
 import { AppWindowArrow, AppWindowArrowIn } from '../windows/windowIcons';
 import { ConfirmDialog } from '../home/ConfirmDialog';
 import {
@@ -66,8 +73,14 @@ function useMinuteClock(): number {
   return now;
 }
 
-export function Sidebar() {
-  const projects = useProjectsStore((s) => s.projects);
+export function Sidebar({ scopeProjectId }: { scopeProjectId?: string } = {}) {
+  const allProjects = useProjectsStore((s) => s.projects);
+  // A project window's sidebar is its project's alone (DESIGN §6.21).
+  const projects = useMemo(
+    () => (scopeProjectId === undefined ? allProjects : allProjects.filter((p) => p.id === scopeProjectId)),
+    [allProjects, scopeProjectId],
+  );
+  const scoped = scopeProjectId !== undefined;
   const summaries = useProjectsStore((s) => s.summaries);
   const projectsStatus = useProjectsStore((s) => s.status.projects);
   const projectsError = useProjectsStore((s) => s.errors.projects);
@@ -77,7 +90,10 @@ export function Sidebar() {
   const route = useUiStore((s) => s.route);
   const navigate = useUiStore((s) => s.navigate);
   const popped = useWindowsStore((s) => s.popped);
+  const projectsOut = useWindowsStore((s) => s.projects);
   const sessionDrag = useUiStore((s) => s.sessionDrag);
+  const projectDrag = useUiStore((s) => s.projectDrag);
+  const windowDrag = !!sessionDrag || !!projectDrag;
   const searchFocusRequest = useUiStore((s) => s.searchFocusRequest);
   const newSessionOpen = useUiStore((s) => !!s.newSession);
   // Highlight the row only while the popover hangs off it (not when it was opened from a group + or the project overview).
@@ -125,8 +141,8 @@ export function Sidebar() {
   // dragged row never moves or unmounts under the drag (a resort, "Show N more", a session going away); only their data stays live.
   const frozen = useRef<SidebarGroup[] | null>(null);
   useEffect(() => {
-    if (!sessionDrag) frozen.current = null;
-  }, [sessionDrag]);
+    if (!windowDrag) frozen.current = null;
+  }, [windowDrag]);
   const groups = frozen.current ? freezeGroups(frozen.current, summaries) : liveGroups;
   const searching = query.trim().length > 0;
 
@@ -184,13 +200,13 @@ export function Sidebar() {
   };
 
   const onDragEnter = (e: React.DragEvent) => {
-    if (!isFileDrag(e)) return;
+    if (scoped || !isFileDrag(e)) return;
     e.preventDefault();
     dragDepth.current += 1;
     setDragging(true);
   };
   const onDragOver = (e: React.DragEvent) => {
-    if (!isFileDrag(e)) return;
+    if (scoped || !isFileDrag(e)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'copy';
   };
@@ -200,7 +216,7 @@ export function Sidebar() {
     if (dragDepth.current === 0) setDragging(false);
   };
   const onDrop = (e: React.DragEvent) => {
-    if (!isFileDrag(e)) return;
+    if (scoped || !isFileDrag(e)) return;
     e.preventDefault();
     dragDepth.current = 0;
     setDragging(false);
@@ -260,7 +276,7 @@ export function Sidebar() {
     <div
       className="relative flex min-h-0 flex-1 flex-col"
       onDragStart={(e) => {
-        if (isSessionDrag(e.dataTransfer)) frozen.current = liveGroups;
+        if (isWindowDrag(e.dataTransfer)) frozen.current = liveGroups;
       }}
       onDragEnd={() => {
         frozen.current = null;
@@ -354,7 +370,7 @@ export function Sidebar() {
           </div>
         ) : (
           <div className="flex flex-col gap-3">
-            {projects.length === 0 && (
+            {projects.length === 0 && !scoped && (
               <p className="px-2 pt-1 text-[12px] leading-relaxed text-text-3">Add a project folder to start a Claude session in it.</p>
             )}
             {searching && groups.length === 0 && (
@@ -375,6 +391,9 @@ export function Sidebar() {
                 selectedId={selectedId}
                 renamingId={renamingId}
                 popped={popped}
+                out={!scoped && projectsOut.includes(g.project.id)}
+                onShowWindow={() => void showProjectWindow(g.project.id)}
+                tearOffProject={!scoped}
                 now={now}
                 onToggleCollapsed={() => toggleCollapsed(g.project.id)}
                 onToggleExpanded={() =>
@@ -391,7 +410,7 @@ export function Sidebar() {
                 onSessionMenu={(s, point) => openMenu({ kind: 'session', summary: s, point })}
               />
             ))}
-            {!searching && (
+            {!searching && !scoped && (
               <button
                 type="button"
                 data-sidebar-item="add"
@@ -406,7 +425,7 @@ export function Sidebar() {
         )}
       </nav>
 
-      {sessionDrag && (
+      {windowDrag && (
         <div
           role="status"
           className="mx-2 mb-2 flex min-h-7 shrink-0 items-center justify-center rounded-control border border-[color-mix(in_srgb,var(--mux-primary)_55%,transparent)] bg-primary-soft px-2 py-[5px] text-center text-balance text-[11px] leading-[14px] font-medium text-primary-text"
@@ -484,6 +503,8 @@ export function Sidebar() {
         )}
         {menu?.kind === 'project' && (
           <>
+            <ProjectWindowMenuItems project={menu.project} />
+            <DropdownMenuSeparator />
             <DropdownMenuItem icon={SlidersHorizontal} onSelect={() => navigate({ name: 'workspace', projectId: menu.project.id })}>
               Project settings
             </DropdownMenuItem>
@@ -542,7 +563,12 @@ export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWor
 }) {
   const navigate = useUiStore((s) => s.navigate);
   const popped = useIsPopped(conversation.id);
-  const blocked = popped ? undefined : popOutBlocker(conversation.id);
+  // Its project is out in a window of its own (DESIGN §6.21): a session out on its own goes back there, and one that window holds is
+  // shown there (the main window has nothing of it to move).
+  const projectOut = useIsProjectOut(conversation.projectId);
+  const elsewhere = useSessionHost(conversation.id) === 'elsewhere';
+  const inProjectWindow = !popped && elsewhere;
+  const blocked = popped || inProjectWindow ? undefined : popOutBlocker(conversation.id);
   return (
     <>
       {popped ? (
@@ -551,9 +577,17 @@ export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWor
             Show Window
           </DropdownMenuItem>
           <DropdownMenuItem icon={AppWindowArrowIn} description="Closes its window. Nothing is lost." onSelect={() => void moveBackHere(conversation.id)}>
-            Move Back to Main Window
+            {projectOut ? 'Move Back to Project Window' : 'Move Back to Main Window'}
           </DropdownMenuItem>
         </>
+      ) : inProjectWindow ? (
+        <DropdownMenuItem
+          icon={AppWindow}
+          description="Its project is in a window of its own"
+          onSelect={() => void showSessionWindow(conversation.id)}
+        >
+          Show in Project Window
+        </DropdownMenuItem>
       ) : (
         <DropdownMenuItem
           icon={AppWindowArrow}
@@ -579,7 +613,7 @@ export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWor
       <DropdownMenuItem
         icon={SquareTerminal}
         onSelect={() => {
-          if (popped) void showSessionWindow(conversation.id, formatRoute({ name: 'session', conversationId: conversation.id, tab: 'terminal' }));
+          if (elsewhere) void showSessionWindow(conversation.id, formatRoute({ name: 'session', conversationId: conversation.id, tab: 'terminal' }));
           else navigate({ name: 'session', conversationId: conversation.id, tab: 'terminal' });
         }}
       >
@@ -601,6 +635,45 @@ export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWor
         Delete session and transcripts…
       </DropdownMenuItem>
     </>
+  );
+}
+
+/**
+ * The project's window items, first in its group's menu (DESIGN §6.21, direction B: each with its line of explanation): in the main
+ * window **Open in New Window** for a project it holds (greyed, the line saying why, while one of its sessions cannot move), or for one
+ * that is out **Show Window** and **Move Back to Main Window**; in the project's own window **Move Back to Main Window**.
+ */
+function ProjectWindowMenuItems({ project }: { project: Project }) {
+  const out = useIsProjectOut(project.id);
+  if (isProjectWindow()) {
+    return (
+      <DropdownMenuItem icon={AppWindowArrowIn} description="Closes this window. Nothing is lost." onSelect={() => void moveProjectBackToMain(project.id)}>
+        Move Back to Main Window
+      </DropdownMenuItem>
+    );
+  }
+  if (out) {
+    return (
+      <>
+        <DropdownMenuItem icon={AppWindow} description="Switches to the desktop it’s on" onSelect={() => void showProjectWindow(project.id)}>
+          Show Window
+        </DropdownMenuItem>
+        <DropdownMenuItem icon={AppWindowArrowIn} description="Closes its window. Nothing is lost." onSelect={() => void moveProjectBackHere(project.id)}>
+          Move Back to Main Window
+        </DropdownMenuItem>
+      </>
+    );
+  }
+  const blocked = projectPopOutBlocker(project.id);
+  return (
+    <DropdownMenuItem
+      icon={AppWindowArrow}
+      description={blocked ?? 'Its sessions go with it: chats, files, terminals and browsers'}
+      disabled={!!blocked}
+      onSelect={() => void popOutProject(project.id)}
+    >
+      Open in New Window
+    </DropdownMenuItem>
   );
 }
 
@@ -701,6 +774,7 @@ export async function restoreSession(conversation: Conversation): Promise<void> 
 export async function removeSession(conversation: Conversation, opts?: RemoveConversationOptions): Promise<void> {
   const result = await api.conversations.remove(conversation.id, opts);
   if (result.removed) forgetSessionLocally(conversation);
+  if (result.removed && opts?.transcripts) useProjectsStore.getState().forgetActivityOf(conversation.id);
   // A worktree MuxCode created that the owner chose to keep: named in the notice, since the app will not mention that folder again.
   const kept = conversation.worktree?.createdByApp && !opts?.worktree ? conversation.worktree.path : undefined;
   useAppStore.getState().pushNotice(removalNotice(conversation.title, opts, result, kept));

@@ -177,9 +177,9 @@ describe('pop out', () => {
     // Cascaded 28 right and down from the main window, the default size.
     expect(win.bounds).toEqual({ x: 88, y: 108, width: 1100, height: 760 });
     expect(w.m.registry.hostOwner('conv-1')).toBe(win.owner);
-    expect(w.m.binding.list()).toEqual({ popped: ['conv-1'], handover: ['conv-1'] });
+    expect(w.m.binding.list()).toEqual({ popped: ['conv-1'], handover: ['conv-1'], projects: [] });
     await tick();
-    expect(changed(main)).toEqual([{ type: 'windows.changed', popped: ['conv-1'], handover: ['conv-1'] }]);
+    expect(changed(main)).toEqual([{ type: 'windows.changed', popped: ['conv-1'], handover: ['conv-1'], projects: [] }]);
     // The new window's page has not loaded: it reads the list itself at boot, then hears every change.
     expect(win.sent).toEqual([]);
     // Its carry, once, and only for it (the handlers check the caller).
@@ -248,7 +248,7 @@ describe('the load watchdog', () => {
     expect(w.m.registry.hostOwner('conv-1')).toBe(main.owner);
     expect(main.sent).toContainEqual({ type: 'notice', level: 'error', message: 'Couldn’t open “Fix flaky login test” in its own window.' });
     // Its carry waits for main now: the session never left.
-    expect(w.m.binding.list()).toEqual({ popped: [], handover: ['conv-1'] });
+    expect(w.m.binding.list()).toEqual({ popped: [], handover: ['conv-1'], projects: [] });
     expect(main.calls).not.toContain('focus');
   });
 
@@ -285,7 +285,7 @@ describe("a session window's page going", () => {
     expect(w.saved.sessions.at(-1)).toMatchObject({ conversationId: 'conv-1', bounds: { x: 400, y: 300, width: 800, height: 600 } });
     expect(w.m.registry.hostOwner('conv-1')).toBe(main.owner);
     await tick();
-    expect(changed(main)).toEqual([{ type: 'windows.changed', popped: [], handover: [] }]);
+    expect(changed(main)).toEqual([{ type: 'windows.changed', popped: [], handover: [], projects: [] }]);
     // A plain close is quiet: you stay where you are.
     expect(main.calls).toEqual([]);
   });
@@ -327,7 +327,7 @@ describe("a session window's page going", () => {
     await tick();
     expect(main.sent).toEqual([]);
     main.load();
-    expect(changed(main)).toEqual([{ type: 'windows.changed', popped: [], handover: [] }]);
+    expect(changed(main)).toEqual([{ type: 'windows.changed', popped: [], handover: [], projects: [] }]);
   });
 
   it("saves a session window's frame 500 ms after it last moved, into its own record, never main's", () => {
@@ -574,10 +574,10 @@ describe('how the session comes back', () => {
     win.refuse = false;
     main.sent.length = 0;
     win.close();
-    expect(w.m.binding.list()).toEqual({ popped: [], handover: [] });
+    expect(w.m.binding.list()).toEqual({ popped: [], handover: [], projects: [] });
     expect(w.m.binding.takeCarry('conv-1')).toBeNull();
     await tick();
-    expect(changed(main).at(-1)).toEqual({ type: 'windows.changed', popped: [], handover: [] });
+    expect(changed(main).at(-1)).toEqual({ type: 'windows.changed', popped: [], handover: [], projects: [] });
   });
 
   it("a gone session's window offers no Move back: the menu greys it (menuSessionGone) and moveBack closes nothing; restored, it does again", async () => {
@@ -1211,10 +1211,10 @@ describe('carries', () => {
     await tick();
     expect(changed(win)).toEqual([]);   // nothing waits for anyone: nothing to hear
     win.close();
-    expect(w.m.binding.list()).toEqual({ popped: [], handover: ['conv-1'] });
+    expect(w.m.binding.list()).toEqual({ popped: [], handover: ['conv-1'], projects: [] });
     expect(w.m.binding.takeCarry('conv-1')).toEqual(carry('typing'));
     await tick();
-    expect(changed(main).at(-1)).toEqual({ type: 'windows.changed', popped: [], handover: [] });
+    expect(changed(main).at(-1)).toEqual({ type: 'windows.changed', popped: [], handover: [], projects: [] });
   });
 });
 

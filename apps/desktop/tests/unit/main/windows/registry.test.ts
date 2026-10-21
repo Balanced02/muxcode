@@ -87,3 +87,47 @@ describe('window registry', () => {
     expect(cb).toHaveBeenCalledTimes(4);
   });
 });
+
+describe('project windows in the registry', () => {
+  const PROJECT_OF: Record<string, string> = { 'conv-1': 'proj-h', 'conv-2': 'proj-h', 'conv-9': 'proj-t' };
+  it('hosts a session in its own window, else its project’s window while that is out, else main', () => {
+    const r = createWindowRegistry({ projectOf: (id) => PROJECT_OF[id] });
+    r.setMain('1');
+    r.addProject('20', 'proj-h');
+    r.addSession('7', 'conv-2');
+    expect(r.roleOf('20')).toEqual({ kind: 'project', projectId: 'proj-h' });
+    expect(r.projectHostOf('proj-h')).toBe('20');
+    expect(r.projects()).toEqual(['proj-h']);
+    expect(r.hostOwner('conv-1')).toBe('20');
+    expect(r.hostOwner('conv-2')).toBe('7');          // out on its own: its own window
+    expect(r.projectWindowOf('conv-2')).toBe('20');   // …whose project's window still hears its transcript
+    expect(r.hostOwner('conv-9')).toBe('1');
+    expect(r.hostOwner('conv-unknown')).toBe('1');
+    expect(r.remove('20')).toEqual({ kind: 'project', projectId: 'proj-h' });
+    expect(r.hostOwner('conv-1')).toBe('1');
+    expect(r.projects()).toEqual([]);
+  });
+
+  it('refuses a second window for a project, and a window with a role already', () => {
+    const r = createWindowRegistry({ projectOf: (id) => PROJECT_OF[id] });
+    r.setMain('1');
+    r.addProject('20', 'proj-h');
+    expect(() => r.addProject('21', 'proj-h')).toThrow('already in a window of its own');
+    expect(() => r.addProject('1', 'proj-t')).toThrow('already has a role');
+    expect(() => r.addSession('20', 'conv-9')).toThrow('already has a role');
+    expect(() => r.setMain('20')).toThrow('already shows a session or a project');
+  });
+
+  it('counts a project window for focus and says once per change', () => {
+    const r = createWindowRegistry({ projectOf: (id) => PROJECT_OF[id] });
+    const cb = vi.fn();
+    r.onChange(cb);
+    r.setMain('1');
+    r.addProject('20', 'proj-h');
+    r.noteFocus('20');
+    expect(r.lastFocused()).toBe('20');
+    r.remove('20');
+    expect(r.lastFocused()).toBeNull();
+    expect(cb).toHaveBeenCalledTimes(3);
+  });
+});

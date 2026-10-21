@@ -1,7 +1,8 @@
-// A session moving between windows, as this page sees it (ARCHITECTURE §5.10 session windows, §6.2): main keeps the truth — which
-// sessions are out (`popped`) and which have something waiting for a window to take it over (`handover`: parked terminals, exited tabs'
-// tombstones, a carry) — and every page reacts to it the same way, whatever moved the session and whether this page was even there when
-// it moved (a reloaded, re-created or crashed-and-reloaded main window included). So adoption is pulled, not pushed:
+// A session moving between windows, as this page sees it (ARCHITECTURE §5.10 session and project windows, §6.2): main keeps the truth —
+// which sessions and projects are out (`popped`, `projects`) and which sessions have something waiting for a window to take it over
+// (`handover`: parked terminals, exited tabs' tombstones, a carry) — and every page reacts to it the same way, whatever moved the session
+// and whether this page was even there when it moved (a reloaded, re-created or crashed-and-reloaded main window included). So adoption
+// is pulled, not pushed:
 //
 //   - a session this window no longer holds: its terminals are forgotten here (never closed: main has parked them for its new window);
 //   - a handover this window holds: taken over — its carry (windows.takeCarry, lib/sessionCarry applyCarry) and its terminals
@@ -9,8 +10,10 @@
 //     races its own boot, or TerminalView adopting before its automatic shell, never takes anything twice.
 //
 // A session window takes its own carry once, at boot (after that the carry main holds for it is its own stash), then keeps its carry
-// stashed in main as it changes (startCarryStash). Nothing is taken over before the session list has loaded, so a carry always finds its
-// session's folder (the commit message and the open files are the folder's).
+// stashed in main as it changes (startCarryStash). A project window takes over every session main lists for it at boot (its carries
+// included: main releases what its previous page stashed, so a reload finds them listed too) before it shows anything, then keeps the
+// carries of its sessions stashed (lib/projectWindows startProjectCarryStash). Nothing is taken over before the session list has loaded,
+// so a carry always finds its session's folder (the commit message and the open files are the folder's) and its project.
 //
 // Started once by bootstrap (startApp).
 
@@ -18,8 +21,9 @@ import { api } from './api';
 import { applyCarry, startCarryStash } from './sessionCarry';
 import { useProjectsStore } from '../state/projectsStore';
 import { useTerminalStore } from '../state/terminalStore';
-import { hostsHere, useWindowsStore, type WindowsState } from '../state/windowsStore';
-import { sessionWindowId } from './windowMode';
+import { hostsHere, projectOfConversation, useWindowsStore, type WindowsState } from '../state/windowsStore';
+import { startProjectCarryStash } from './projectWindows';
+import { projectWindowId, sessionWindowId } from './windowMode';
 
 /** Sessions being taken over now (one at a time per session). */
 const inFlight = new Map<string, Promise<void>>();
@@ -50,13 +54,20 @@ export function takeOver(conversationId: string, o: { carry?: boolean } = {}): P
   return run;
 }
 
-/** One pass over main's lists: forget what left, take over what waits here (a session window's own carry only at boot). */
-export function followWindows(s: Pick<WindowsState, 'popped' | 'handover'>): void {
+/**
+ * One pass over main's lists: forget what left, take over what waits here (a session window's own carry only at boot). Resolves once
+ * everything it started taking over is in.
+ */
+export function followWindows(s: Pick<WindowsState, 'popped' | 'projects' | 'handover'>): Promise<void> {
   const terminals = useTerminalStore.getState();
   const held = new Set([...Object.keys(terminals.groups), ...Object.values(terminals.sessions).map((x) => x.conversationId)]);
-  for (const id of held) if (!hostsHere(id, s.popped)) terminals.forget(id);
+  for (const id of held) if (!hostsHere(id, s)) terminals.forget(id);
   const own = sessionWindowId();
-  for (const id of s.handover) if (hostsHere(id, s.popped)) void takeOver(id, { carry: id !== own });
+  // A project window takes over only the sessions it knows to be its project's (hostsHere counts an unknown one as its own, for routes).
+  const known = (id: string) => projectWindowId() === undefined || projectOfConversation(id) !== undefined;
+  const taking: Promise<void>[] = [];
+  for (const id of s.handover) if (hostsHere(id, s) && known(id)) taking.push(takeOver(id, { carry: id !== own }));
+  return Promise.all(taking).then(() => undefined);
 }
 
 /**
@@ -75,6 +86,7 @@ export function startSessionHandover(): () => void {
     const s = useWindowsStore.getState();
     if (s.status !== 'ready' || !listed()) return;
     const own = sessionWindowId();
+    const project = projectWindowId();
     if (!booted) {
       booted = true;
       if (own !== undefined) {
@@ -83,14 +95,22 @@ export function startSessionHandover(): () => void {
           useWindowsStore.setState({ tookOver: true });
           stopStash = startCarryStash(own);
         });
+      } else if (project !== undefined) {
+        // Everything main lists for this window is in before its sessions' views mount; then it keeps their carries stashed.
+        void followWindows(s).then(() => {
+          if (stopped) return;
+          useWindowsStore.setState({ tookOver: true });
+          stopStash = startProjectCarryStash(project);
+        });
+        return;
       } else {
         useWindowsStore.setState({ tookOver: true });
       }
     }
-    followWindows(s);
+    void followWindows(s);
   };
   const offWindows = useWindowsStore.subscribe((s, prev) => {
-    if (s.popped !== prev.popped || s.handover !== prev.handover || s.status !== prev.status) onChange();
+    if (s.popped !== prev.popped || s.projects !== prev.projects || s.handover !== prev.handover || s.status !== prev.status) onChange();
   });
   const offProjects = useProjectsStore.subscribe((s, prev) => {
     if (s.status.summaries !== prev.status.summaries) onChange();

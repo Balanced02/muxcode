@@ -21,10 +21,10 @@ import type { AttachmentUpload } from './attachments';
 import type { BackgroundTask } from './transcript/background';
 import type { TaskOutputResult } from './agents/taskOutput';
 import type { AppRef, ComputerApp, ComputerAuditEntry, ComputerRule, ComputerRuleInput, ComputerState, ComputerTestCapture } from './computer';
-import type { AdoptedTerminal, PopOutOptions, SessionCarry, WindowsList } from './sessionWindows';
+import type { AdoptedTerminal, PopOutOptions, ProjectPopOutOptions, SessionCarry, WindowsList } from './sessionWindows';
 
 export type { AttachmentUpload } from './attachments';
-export type { AdoptedTerminal, CarriedTerminalTab, HandoffDraftCarry, PopOutOptions, SessionCarry, WindowsList } from './sessionWindows';
+export type { AdoptedTerminal, CarriedTerminalTab, HandoffDraftCarry, PopOutOptions, ProjectPopOutOptions, SessionCarry, WindowsList } from './sessionWindows';
 
 export interface LoginAttemptInfo { attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string }
 
@@ -297,6 +297,10 @@ export interface MuxApi {
     setEdited(edited: boolean): Promise<void>;                                       // the calling window's close button shows unsaved edits
     setInterruptible(on: boolean): Promise<void>;                                    // the session on the calling window's screen has a turn running: Session › Interrupt is enabled there
     keepOpen(): Promise<void>;                                                       // Cancel in the calling window's unsaved-edits question: a Move back that asked to close it is called off
+    // Project windows (§2d, DESIGN §6.21): a whole project in a window of its own, its sessions with it (each still free to pop out alone).
+    popOutProject(projectId: string, opts?: ProjectPopOutOptions): Promise<{ opened: boolean; focused?: boolean }>;   // already out: raises its window ({ opened: false, focused: true })
+    dockProject(projectId: string, opts?: { show?: boolean; hash?: string }): Promise<{ refused?: true }>;   // closes its window, giving its sessions back to the main window; show: main comes forward at `hash` (a route of the project), else its page
+    focusProject(projectId: string, opts?: { hash?: string }): Promise<boolean>;    // raises the project's window at `hash` (a route of the project); a project not out: the main window, at its page
   };
 
   remote: {                                                            // docs/REMOTE.md: the LAN listener, pairing and paired devices
@@ -346,9 +350,9 @@ export type MuxEvent =
   | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
   | { type: 'routines.open'; routineId?: string }                      // a routine's notification with no session was clicked: show Routines › Runs, that routine's runs (§5.8b)
   | { type: 'menu'; action: MenuAction }                                 // native application menu item (src/main/menu.ts)
-  | { type: 'windows.changed'; popped: string[]; handover: string[] }  // session windows (§5.10): which sessions are in windows of their own, and which wait to be taken over
+  | { type: 'windows.changed'; popped: string[]; handover: string[]; projects: string[] }  // session and project windows (§5.10): which sessions and projects are in windows of their own, and which sessions wait to be taken over
   | { type: 'window.navigate'; hash: string }                           // sent to one window only: show this route (checked there like any navigation)
-  | { type: 'window.quitRefused'; conversationId: string }              // sent to the main window only: that session's window, not the focused one, called a quit off to ask about unsaved edits
+  | { type: 'window.quitRefused'; conversationId?: string; projectId?: string }   // sent to the main window only: that session's (or project's) window, not the focused one, called a quit off to ask about unsaved edits
   | { type: 'settings.changed'; settings: AppSettings };                // settings changed in some window: every window applies them (theme, notifications, zoom)
 
 /**
@@ -601,6 +605,9 @@ export const IPC_CHANNELS = [
   'windows:setEdited',
   'windows:setInterruptible',
   'windows:keepOpen',
+  'windows:popOutProject',
+  'windows:dockProject',
+  'windows:focusProject',
 
   'remote:getState',
   'remote:setEnabled',

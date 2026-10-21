@@ -27,7 +27,7 @@ function fakeWindows() {
     dock: async () => ({}),
     focus: async () => true,
     showMain: async () => {},
-    list: () => ({ popped: [...hosts.keys()], handover: [...carries.keys()] }),
+    list: () => ({ popped: [...hosts.keys()], handover: [...carries.keys()], projects: [] }),
     stash: (id, carry) => void carries.set(id, carry),
     takeCarry: (id) => {
       const c = carries.get(id) ?? null;
@@ -39,6 +39,10 @@ function fakeWindows() {
     hostOwner: (id) => hosts.get(id) ?? main,
     closeFor: () => {},
     restored: () => {},
+    popOutProject: async () => ({ opened: true }),
+    dockProject: async () => ({}),
+    focusProject: async () => true,
+    closeForProject: () => {},
   };
   return {
     binding, hosts, carries,
@@ -231,8 +235,8 @@ describe('parking (§5.10): a terminal outlives its window and goes to the windo
     expect(popOut(id).sort()).toEqual([shell, ended].sort());
     expect(s.handover()).toEqual([id]);
     await tick();
-    expect(changes().at(-1)).toEqual({ type: 'windows.changed', popped: [id], handover: [id] });
-    expect(await main.windows.list()).toEqual({ popped: [id], handover: [id] });
+    expect(changes().at(-1)).toEqual({ type: 'windows.changed', popped: [id], handover: [id], projects: [] });
+    expect(await main.windows.list()).toEqual({ popped: [id], handover: [id], projects: [] });
 
     // The main window may no longer drive, open or take them.
     await main.terminal.write(shell, 'echo from-main\n');
@@ -252,7 +256,7 @@ describe('parking (§5.10): a terminal outlives its window and goes to the windo
     expect(await popped.terminal.adopt(id)).toEqual([]);   // idempotent
     expect(s.handover()).toEqual([]);
     await tick();
-    expect(changes().at(-1)).toEqual({ type: 'windows.changed', popped: [id], handover: [] });
+    expect(changes().at(-1)).toEqual({ type: 'windows.changed', popped: [id], handover: [], projects: [] });
 
     // The same process, now the new window's: its first resize at the same size nudges a repaint, its input goes through.
     await popped.terminal.resize(shell, 80, 24);

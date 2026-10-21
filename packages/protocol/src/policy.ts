@@ -294,8 +294,8 @@ export const REMOTE_POLICY = {
   'computer:testCapture': { mode: 'never', reason: NEVER.computerPixels },
 
   // ---- windows -----------------------------------------------------------------------------------------------------------------
-  // Session windows (ARCHITECTURE §5.10): which window holds a session, where it opens, what it carries. All of it is the Mac's own
-  // screen, and a phone reads and prompts a session the same way whichever window shows it.
+  // Session and project windows (ARCHITECTURE §5.10): which window holds a session, where it opens, what it carries. All of it is the
+  // Mac's own screen, and a phone reads and prompts a session the same way whichever window shows it.
   'windows:popOut': { mode: 'never', reason: NEVER.desktopWindows },
   'windows:dock': { mode: 'never', reason: NEVER.desktopWindows },
   'windows:focus': { mode: 'never', reason: NEVER.desktopWindows },
@@ -306,6 +306,9 @@ export const REMOTE_POLICY = {
   'windows:setEdited': { mode: 'never', reason: NEVER.desktopWindows },
   'windows:setInterruptible': { mode: 'never', reason: NEVER.desktopWindows },
   'windows:keepOpen': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:popOutProject': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:dockProject': { mode: 'never', reason: NEVER.desktopWindows },
+  'windows:focusProject': { mode: 'never', reason: NEVER.desktopWindows },
 
   // ---- remote ------------------------------------------------------------------------------------------------------------------
   // The whole group, at any capability. A device that could reach any of these could pair a second device or arm its own `shell`

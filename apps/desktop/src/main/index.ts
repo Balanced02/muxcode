@@ -34,7 +34,8 @@ import { TOOL_IMAGE_SCHEME } from './sessions/toolImages';
 import { JsonStore } from './store/jsonStore';
 import { applyUiScale, holdUiScale } from './uiScale';
 import {
-  lastSessionWindowSize, migrateWindowState, restoreBounds, sessionWindowRecord, withMainFrame, withSessionRecord, type WindowStateFile,
+  lastProjectWindowSize, lastSessionWindowSize, migrateWindowState, projectWindowRecord, restoreBounds, sessionWindowRecord, withMainFrame,
+  withProjectRecord, withSessionRecord, type WindowStateFile,
 } from './windowState';
 import { createAppWindow, type AppWindowEnv, type AppWindowSpec, type ShowMode } from './windows/appWindow';
 import { hears, startupAudience } from './windows/audience';
@@ -107,9 +108,13 @@ let windowState: JsonStore<WindowStateFile> | undefined;
 const quitSequence = createQuitSequence({
   quit: () => app.quit(),
   windows: () => BrowserWindow.getAllWindows(),   // all of them, snapshot windows too: a window that never answers is destroyed
-  // While the main window is open, the session windows answer first: the main window keeps its page (drafts, route, terminals) and its
-  // desktop unless none of them can call the quit off any more. With no main window there is nothing to keep: all at once.
-  firstPass: () => (windows.main() ? BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && windowRegistry.roleOf(ownerOf(w))?.kind === 'session') : []),
+  // While the main window is open, the session and project windows answer first: the main window keeps its page (drafts, route,
+  // terminals) and its desktop unless none of them can call the quit off any more. With no main window there is nothing to keep: all at once.
+  firstPass: () => (windows.main() ? BrowserWindow.getAllWindows().filter((w) => {
+    if (w.isDestroyed()) return false;
+    const kind = windowRegistry.roleOf(ownerOf(w))?.kind;
+    return kind === 'session' || kind === 'project';
+  }) : []),
   // Every app window's frame, each kind into its own part of the file (never the off-screen page-snapshot windows, §5.8f), and from now
   // on what the quit closes is noted.
   onAsk: () => windows.quitAsked(),
@@ -209,6 +214,13 @@ const windows = createWindowManager({
     const project = services?.store.getProject(c.projectId)?.name;
     return { title: c.title, ...(project ? { project } : {}) };
   },
+  // Project windows (§5.10): a project's name, a session's project, and the sessions that go with it.
+  describeProject(projectId) {
+    const p = services?.store.getProject(projectId);
+    return p ? { name: p.name } : undefined;
+  },
+  projectOf: (conversationId) => services?.store.getConversation(conversationId)?.projectId,
+  sessionsOf: (projectId) => (services?.store.getProject(projectId) ? services.store.listConversations(projectId).map((c) => c.id) : []),
   cursor: () => screen.getCursorScreenPoint(),
   workAreas: () => screen.getAllDisplays().map((d) => d.workArea),
   // Each kind of window writes only its own part of window-state.json (windowState.ts).
@@ -217,6 +229,9 @@ const windows = createWindowManager({
     lastSize: () => (windowState ? lastSessionWindowSize(windowState.get()) : undefined),
     saveSession: (record) => windowState?.update((file) => withSessionRecord(file, record)),
     saveMain: (frame) => windowState?.update((file) => withMainFrame(file, frame)),
+    project: (projectId) => (windowState ? projectWindowRecord(windowState.get(), projectId) : undefined),
+    lastProjectSize: () => (windowState ? lastProjectWindowSize(windowState.get()) : undefined),
+    saveProject: (record) => windowState?.update((file) => withProjectRecord(file, record)),
   },
   mainLoaded: (win) => {
     if (services) sendStartupNotices(win, services);   // the main window only (startupAudience), at every load of its page
@@ -298,6 +313,7 @@ const windowsAudience: WindowsAudience = {
     return focusedOwner();
   },
   sessionWindowOf: (conversationId) => windowRegistry.hostOf(conversationId),
+  projectWindowOf: (conversationId) => windowRegistry.projectWindowOf(conversationId),
 };
 
 /**
@@ -547,6 +563,8 @@ let menuKind: MenuWindowKind = 'main';
 let menuGone = false;
 /** The menu was built with Session › Interrupt enabled: the focused window's session has a turn running (windows.menuInterruptible). */
 let menuInterruptible = false;
+/** Where the focused session window's Move Back goes (windows.menuMoveBackTo): its project's window while that is out, else main. */
+let menuMoveBackTo: 'main' | 'project' = 'main';
 
 /**
  * The application menu, for the focused window's kind. Each action is routed by the window manager (menuRoute): to the focused window,
@@ -560,6 +578,7 @@ function installMenu(): void {
     window: menuKind,
     sessionGone: menuGone,
     interruptible: menuInterruptible,
+    moveBackTo: menuMoveBackTo,
     // Session › Open in New Window: the main window's page pops its session out (DESIGN §6.20). The preview mock has no windows to open.
     sessionWindows: !previewMock,
     send: (action: MenuAction) => windows.runMenuAction(action, focusedOwner()),
@@ -582,10 +601,12 @@ function syncMenuKind(): void {
   const kind = windows.menuKind(owner);
   const gone = windows.menuSessionGone(owner);
   const interruptible = windows.menuInterruptible(owner);
-  if (kind === menuKind && gone === menuGone && interruptible === menuInterruptible) return;
+  const moveBackTo = windows.menuMoveBackTo(owner);
+  if (kind === menuKind && gone === menuGone && interruptible === menuInterruptible && moveBackTo === menuMoveBackTo) return;
   menuKind = kind;
   menuGone = gone;
   menuInterruptible = interruptible;
+  menuMoveBackTo = moveBackTo;
   installMenu();
 }
 

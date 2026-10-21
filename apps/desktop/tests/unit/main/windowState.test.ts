@@ -3,9 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_SESSION_WINDOW_SIZE, DEFAULT_WINDOW_SIZE, lastSessionWindowSize, MIN_SESSION_WINDOW_SIZE, MIN_WINDOW_SIZE, migrateWindowState,
-  restoreBounds, SESSION_WINDOW_RECORDS_MAX, sessionWindowRecord, withMainFrame, withSessionRecord, type SessionWindowRecord,
-  type WindowStateFile,
+  DEFAULT_SESSION_WINDOW_SIZE, DEFAULT_WINDOW_SIZE, lastProjectWindowSize, lastSessionWindowSize, MIN_SESSION_WINDOW_SIZE, MIN_WINDOW_SIZE,
+  migrateWindowState, PROJECT_WINDOW_RECORDS_MAX, projectWindowRecord, restoreBounds, SESSION_WINDOW_RECORDS_MAX, sessionWindowRecord,
+  withMainFrame, withProjectRecord, withSessionRecord, type ProjectWindowRecord, type SessionWindowRecord, type WindowStateFile,
 } from '../../../src/main/windowState';
 
 const display = { x: 0, y: 0, width: 1728, height: 1079 };
@@ -100,7 +100,7 @@ describe('session window records', () => {
     expect(source).not.toMatch(/windowState\??\.set\(/);
     const updates = [...source.matchAll(/windowState\??\.update\(([^\n]*)/g)].map((m) => m[1]!);
     expect(updates.length).toBeGreaterThan(0);
-    for (const u of updates) expect(u).toMatch(/\b(withMainFrame|withSessionRecord)\(/);
+    for (const u of updates) expect(u).toMatch(/\b(withMainFrame|withSessionRecord|withProjectRecord)\(/);
   });
 
   it("finds a session's record, and the size a session with none opens at", () => {
@@ -109,5 +109,27 @@ describe('session window records', () => {
     expect(sessionWindowRecord(file, 'conv-3')).toBeUndefined();
     expect(lastSessionWindowSize(file)).toEqual({ width: 900, height: 600 });
     expect(lastSessionWindowSize({ version: 1 })).toBeUndefined();
+  });
+});
+
+describe('project window records', () => {
+  const project = (projectId: string, at: number): ProjectWindowRecord => ({ projectId, bounds: { x: 200 + at, y: 90, width: 1280, height: 820 }, at });
+  it('keeps one record per project, the newest first and capped, and never touches main’s frame or the session records', () => {
+    let file: WindowStateFile = withMainFrame({ version: 1 }, { bounds: { x: 1, y: 2, width: 1400, height: 900 } });
+    file = withSessionRecord(file, record('conv-1', 3));
+    for (let i = 0; i < PROJECT_WINDOW_RECORDS_MAX + 3; i++) file = withProjectRecord(file, project(`proj-${i}`, i));
+    file = withProjectRecord(file, project('proj-0', 999));
+    expect(file.projects).toHaveLength(PROJECT_WINDOW_RECORDS_MAX);
+    expect(file.projects?.[0]).toMatchObject({ projectId: 'proj-0', at: 999 });
+    expect(file.bounds).toEqual({ x: 1, y: 2, width: 1400, height: 900 });
+    expect(file.sessions).toHaveLength(1);
+    expect(projectWindowRecord(file, 'proj-0')?.at).toBe(999);
+    expect(lastProjectWindowSize(file)).toEqual({ width: 1280, height: 820 });
+    expect(withMainFrame(file, { bounds: { x: 5, y: 5, width: 1100, height: 800 } }).projects).toEqual(file.projects);
+  });
+
+  it('migrates them leniently: a bad record is dropped, never fatal', () => {
+    const file = migrateWindowState({ version: 1, projects: [project('proj-h', 2), { projectId: '', bounds: {}, at: 1 }, 'junk'] });
+    expect(file.projects).toEqual([project('proj-h', 2)]);
   });
 });

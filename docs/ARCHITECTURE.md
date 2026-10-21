@@ -897,15 +897,18 @@ export function describeSchedule(schedule: RoutineSchedule): string;
 
 ### 2d. Session windows (`src/shared/sessionWindows.ts`, pure)
 
-A session can leave the main window for a macOS window of its own and come back (§4 `windows`, §5.10, DESIGN §6.20). These are the
-types both sides of that move share, the carry's guard, and the routes a session window may show. Nothing here is persisted: the carry
-lives in main's memory only, from the moment one window leaves it until the next one takes it.
+A session can leave the main window for a macOS window of its own and come back (§4 `windows`, §5.10, DESIGN §6.20), and so can a
+whole project, its sessions with it (project windows, DESIGN §6.21). These are the types both sides of those moves share, the carry's
+guard, and the routes a session or project window may show. Nothing here is persisted: a carry lives in main's memory only, from the
+moment one window leaves it until the next one takes it.
 ```ts
 export const SESSION_TABS = ['chat', 'files', 'git', 'tasks', 'agents', 'terminal', 'browser'] as const;   // the router's list (§6), shared so main checks routes against it
 export type SessionTab = (typeof SESSION_TABS)[number];
 export const ROUTE_HASH_MAX_CHARS = 2_048;
 export function sessionRoute(conversationId: string, hash: unknown): string | undefined;   // that session's own route as the router writes it (#/s/<id>, #/s/<id>/<tab>, #/s/<id>/handoff/<acct>); undefined for anything else. The hash's query is ignored
 export function sessionRouteHash(conversationId: string, hash?: unknown): string;          // the same, falling back to #/s/<id> (its chat)
+export function routeSessionId(hash: unknown): string | undefined;                         // the session a #/s/<id>… hash names, whatever its tab
+export function projectRouteHash(projectId: string, hash: unknown, inProject: (conversationId: string) => boolean): string;   // a project window's route: a session route of one of its sessions (sessionRoute), else #/w/<projectId>
 
 export interface HandoffDraftCarry {            // a handoff in progress (DESIGN §6.3) without regenerating / submit / submitError; the renderer's HandoffDraft extends it
   toAccountId: string; status: 'idle' | 'loading' | 'ready' | 'error'; error?: string;
@@ -941,7 +944,11 @@ export interface PopOutOptions {                // at: a tear-off, placed under 
   outside?: true;                               // a drag let go where nothing took it (dragend, dropEffect 'none'): opened only when the pointer is outside the calling window. A drop on the in-window zone does not set it
   near?: 'self'; carry?: SessionCarry;
 }
-export interface WindowsList { popped: string[]; handover: string[] }                                  // handover: terminals or a carry waiting for a window
+export interface ProjectPopOutOptions {         // windows.popOutProject: `hash` a route of the project; at/outside as a session's tear-off
+  hash?: string; at?: 'cursor'; outside?: true;
+  carries?: Record<string, SessionCarry>;       // by session: each of its sessions the calling window holds that has something to carry (and the one on screen, for its route)
+}
+export interface WindowsList { popped: string[]; handover: string[]; projects: string[] }              // handover: terminals or a carry waiting for a window; projects: out in windows of their own
 export const IDLE_TERMINAL_CLOSE_MS = 15 * 60_000;         // a shell nobody uses this long is closed: the renderer's sweep, and main's for parked shells (§5.10)
 
 export const SESSION_CARRY_MAX_CHARS = 1_048_576;          // the whole carry as JSON text (UTF-16 units)
@@ -950,7 +957,9 @@ export const SESSION_CARRY_HANDOFF_MAX_CHARS = 524_288;    // a handoff draft, p
 export const SESSION_CARRY_ATTACHMENTS_MAX = 32;
 export const SESSION_CARRY_TABS_MAX = 16;
 export const SESSION_CARRY_OPEN_PATHS_MAX = 32;
+export const PROJECT_CARRIES_MAX = 32;                     // the sessions a project's move carries something for
 export function parseSessionCarry(v: unknown): SessionCarry | null;
+export function parseProjectCarries(v: unknown): Record<string, SessionCarry> | null;   // ≤ PROJECT_CARRIES_MAX ids, each carry parseSessionCarry's, the whole ≤ 4 × SESSION_CARRY_MAX_CHARS; one bad carry refuses all
 ```
 - **`parseSessionCarry` is the carry's one guard.** Main runs it on every carry a window hands over (`windows.popOut`, `windows.stash`),
   so a renderer cannot park an unbounded or malformed blob in main's memory. It returns a copy with only the known fields: a field this
@@ -959,6 +968,10 @@ export function parseSessionCarry(v: unknown): SessionCarry | null;
   hold (a cycle, a BigInt, both of which structured clone carries) is refused too. Each bound is a constant above; paths are at most
   4,096 characters, labels 256, messages 65,536, account and terminal ids 256. `preview` is kept as it came (main never reads it; the
   window it goes back to built it), bounded by the handoff's own cap.
+- **`projectRouteHash`** is how main keeps a project window on its project (`windows.popOutProject`, `focusProject`, `dockProject`'s
+  `show` route): a route of one of its sessions that the project window holds (none out in a window of its own) keeps its tab, anything
+  else is the project's page. **`parseProjectCarries`** guards a project's move the way `parseSessionCarry` guards one session's; which
+  sessions may carry (the project's own, held by the caller) is the handler's to check (§4).
 - **`sessionRoute`** is how main keeps a session window on its session: `windows.popOut` and `windows.focus` pass their `hash` through
   `sessionRouteHash`, so another session's route, an app page or junk opens the session's chat instead (`windows.focus` without a hash
   leaves the window where it is). The canonical form is the
@@ -1381,17 +1394,21 @@ export interface MuxApi {
     revealAuditLog(): Promise<void>;
   };
 
-  windows: {                                                           // §5.10, DESIGN §6.20 (windows 8): session windows — every channel is `never` remotely
+  windows: {                                                           // §5.10, DESIGN §6.20, §6.21: session and project windows — every channel is `never` remotely
     popOut(conversationId: string, opts?: PopOutOptions): Promise<{ opened: boolean; focused?: boolean }>;   // a window of its own at `hash` (a route of that session, else its chat); already out: raised, { opened: false, focused: true }. Refused before onboarding, for an unknown or archived session, and without the Electron half ("Not available")
     dock(conversationId: string, opts?: { show?: boolean }): Promise<{ refused?: true }>;   // "Move back to main window": closes its window, which gives the session back; show: main comes forward at it. Answers once the window has gone, or { refused: true } when its page kept it open to ask about unsaved edits; {} at once, closing nothing, for a session archived or deleted while out (nothing of it goes back)
     focus(conversationId: string, opts?: { hash?: string }): Promise<boolean>;       // raises the window that holds the session, at `hash` when given (else it stays where it is); for an explicit act of the owner only (raising a window on another desktop switches to it)
     showMain(opts?: { hash?: string; action?: MenuAction }): Promise<void>;          // a session window hands an app route (a `#/…` hash, ≤ 2,048 characters, one line) or an app-level menu action to the main window
-    list(): Promise<WindowsList>;                                                    // popped: out in windows of their own; handover: terminals or a carry waiting for a window
+    list(): Promise<WindowsList>;                                                    // popped: out in windows of their own; projects: projects out in windows of their own; handover: terminals or a carry waiting for a window
     stash(conversationId: string, carry: SessionCarry): Promise<void>;               // the session's host only, never for an archived session ("This session was archived"); parseSessionCarry first (§2d)
     takeCarry(conversationId: string): Promise<SessionCarry | null>;                 // the session's host only; read once
     setEdited(edited: boolean): Promise<void>;                                       // the calling window's close button shows unsaved edits
     setInterruptible(on: boolean): Promise<void>;                                    // the session on the calling window's screen has a turn running: Session › Interrupt is enabled there
     keepOpen(): Promise<void>;                                                       // Cancel in the calling window's unsaved-edits question: a Move back that asked for its close is called off
+    // Project windows (§2d, DESIGN §6.21): a whole project in a window of its own, MuxCode scoped to it; its sessions go with it
+    popOutProject(projectId: string, opts?: ProjectPopOutOptions): Promise<{ opened: boolean; focused?: boolean }>;   // its window at `hash` (a route of one of its sessions, else its page); already out: raised, { opened: false, focused: true }. Refused before onboarding, for an unknown project, a carry that is not one of its sessions' or not the caller's to give, and without the Electron half
+    dockProject(projectId: string, opts?: { show?: boolean; hash?: string }): Promise<{ refused?: true }>;   // closes its window the guarded way, giving its sessions back to the main window; show: main comes forward at `hash` (a route of the project), else at what that window showed. Answers as dock does; {} at once for a project removed while out
+    focusProject(projectId: string, opts?: { hash?: string }): Promise<boolean>;    // raises the project's window at `hash` (a route of the project); a project not out: the main window at its page. An explicit act of the owner only
   };
 
   remote: {                                                            // §5.20, docs/REMOTE.md — every channel is `never` remotely
@@ -1440,9 +1457,9 @@ export type MuxEvent =
   | { type: 'session.open'; conversationId: string }                     // a notification was clicked: show that session (§5.8b)
   | { type: 'routines.open'; routineId?: string }                      // a routine's notification with no session was clicked: show Routines › Runs, that routine's runs (§5.8b)
   | { type: 'menu'; action: MenuAction }                                 // native application menu item (§5.10)
-  | { type: 'windows.changed'; popped: string[]; handover: string[] }  // session windows (§5.10): WindowsList, after every change
+  | { type: 'windows.changed'; popped: string[]; handover: string[]; projects: string[] }   // session and project windows (§5.10): WindowsList, after every change
   | { type: 'window.navigate'; hash: string }                           // to one window only: show this route (its router checks it like any navigation)
-  | { type: 'window.quitRefused'; conversationId: string }              // to the main window only: that session's window, not the focused one, called a quit off to ask about unsaved edits (§5.10 A quit)
+  | { type: 'window.quitRefused'; conversationId?: string; projectId?: string }   // to the main window only: that session's (or project's) window, not the focused one, called a quit off to ask about unsaved edits (§5.10 A quit)
   | { type: 'settings.changed'; settings: AppSettings };                // settings changed in one window: every window applies them
                                                                          // (all four are desktop only: coalesce.ts drops them before a paired device)
 
@@ -1477,8 +1494,9 @@ The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a met
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
 (`MuxLocalKey`) needs preload code. Channel counts, pinned by `tests/unit/contracts.test.ts` (which fails before this line can drift again):
 app 7, setup 3, accounts 14, usage 3, projects 8, conversations 41, git 8, files 9, activity 1, routines 5, browser 21, prompts 2,
-terminal 5, storage 3, remote 7, computer 15, windows 10 — 162 channels (`conversations.taskOutput`, §5.8, and `windows.setInterruptible`,
-Session › Interrupt greyed while nothing runs, §5.10, are the newest). (The `windows` group and `terminal.adopt` are the session windows,
+terminal 5, storage 3, remote 7, computer 15, windows 13 — 165 channels (`windows.popOutProject`, `windows.dockProject` and
+`windows.focusProject`, the project windows of §2d and §5.10, are the newest; before them `conversations.taskOutput`, §5.8, and
+`windows.setInterruptible`, Session › Interrupt greyed while nothing runs, §5.10). (The `windows` group and `terminal.adopt` are the session windows,
 §2d, §5.10; with them came four events, `windows.changed`, `window.navigate`, `window.quitRefused` and `settings.changed`, three additive
 fields, `notice.conversationId`, `terminal.data.offset` and `terminal.open`'s `moved`, and one menu action, `toggleSessionWindow`, 33 event
 types and 18 actions in all. `conversations` gained `setComputer`, §5.8; the new `computer` group is §5.21, which then
@@ -1507,11 +1525,16 @@ shortcut never runs twice — except the `MENU_DISPLAY_ONLY` ones, which the men
 complete ("Finish setting up MuxCode first"), the session is not archived, a `hash` is a route of that session (`sessionRouteHash`, §2d:
 anything else opens its chat), `showMain`'s hash is an app route (`#/…`, one line, ≤ 2,048 characters: else "Bad route") and its action a
 `MenuAction` ("Unknown menu action"), `at`, `outside` and `near` are exactly `'cursor'`, `true` and `'self'` (anything else is dropped), and every carry passes
-`parseSessionCarry` ("Bad session carry"). **Only the session's host** — its own window when it is out, else the main window
-(`WindowsBinding.hostOwner`) — may `stash` a carry, `takeCarry` it or `terminal.adopt` its terminals ("This session is in another
-window"), so no window can take another's terminals, even while that one reloads. Without the binding (a headless graph: the integration
-tests, the preview mock) `popOut`, `dock`, `focus`, `showMain`, `stash`, `setEdited`, `setInterruptible` and `keepOpen` reject with "Not available", `list` answers
-`{ popped: [], handover: [] }` (plus any session with terminals parked), `takeCarry` null, and `terminal.adopt` what is parked. A window's
+`parseSessionCarry` ("Bad session carry"). **Only the session's host** — its own window when it is out, else its project's window while
+that project is out, else the main window (`WindowsBinding.hostOwner`) — may `stash` a carry, `takeCarry` it or `terminal.adopt` its
+terminals ("This session is in another window"), so no window can take another's terminals, even while that one reloads. The project
+channels check the project exists ("Unknown project: <id>"; `dockProject` and `focusProject` also take a project removed while its
+window is still out, which the binding answers), onboarding (`popOutProject`), a hash is an app route ("Bad route"; the
+binding keeps only the project's own, `projectRouteHash` §2d), and the carries: `parseProjectCarries` (§2d), each for a session of that
+project that is not archived and that the caller holds ("Bad project carries", or "This session is in another window"). Without the
+binding (a headless graph: the integration tests, the preview mock) `popOut`, `dock`, `focus`, `showMain`, `stash`, `setEdited`,
+`setInterruptible`, `keepOpen`, `popOutProject`, `dockProject` and `focusProject` reject with "Not available", `list` answers
+`{ popped: [], handover: [], projects: [] }` (plus any session with terminals parked), `takeCarry` null, and `terminal.adopt` what is parked. A window's
 `terminal.open` for a session another window holds is refused ("This session is in another window"); one that resolves after its session
 moved answers `{ terminalId, moved: true }` (the terminal waits parked for the window that holds the session now, and this one drops the
 tab). `terminal.adopt` hands the host the session's parked terminals and tombstones with their screens (§5.10 Per window). Every channel
@@ -2388,6 +2411,7 @@ export interface SessionManagerOptions {
   // binary.version) (§5.5): the known catalog is merged in when the same CLI version listed it, so the list_models-only models of the
   // last probe survive a session start, and replaced when another version did
   toolImages?: ToolImageSink;                                                // Tool images below: services.ts passes ToolImageStore.put
+  forgetToolImages?: (paths: readonly string[]) => Promise<unknown>;         // "Removing a session": services.ts passes ToolImageStore.forgetFrom
   cliRegistry?: Pick<CliRegistry, 'record' | 'forget' | 'reapLeftover'>;    // §5.4 Crash registry: each spawn is recorded (ClaudeProcess `registry`),
   // and a holder that an earlier run left is reaped before the "open in another Claude Code process" refusal; without it, neither
 }
@@ -2596,10 +2620,18 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   the CLI's **own retention sweep**, which is the reference for retiring a session. Per config dir:
   `projects/<slug>/<sid>.jsonl`, `projects/<slug>/<sid>.jsonl.superseded-*`, `projects/<slug>/<sid>/` (subagents, tool-results, workflow
   snapshots, custom-title), `projects/<slug>/<sid>.{desktop-released,ccr-tip,precompact,dir-sync}.json`, `<sid>.cast`,
-  `<sid>.jsonl.compact.tmp.*`, `file-history/<sid>/`, `tasks/<sid>/`, `session-env/<sid>/`, `debug/<sid>.txt`, and the tmp mirror
-  `<tmpdir>/claude-<uid>/<slug>/<sid>`. The `projects/<slug>/` entries are found by reading the directory, not by guessing suffixes, so
-  whatever the CLI appends to a tmp or superseded name is covered. Deliberately **not** in it: `projects/<slug>/memory/` (the project's
-  auto memory, shared by every session in that cwd), `history.jsonl`, `.claude.json` and `sessions/<pid>.json`.
+  `<sid>.jsonl.compact.tmp.*`, `file-history/<sid>/`, `tasks/<sid>/`, `session-env/<sid>/`, `debug/<sid>.txt`, the legacy
+  `todos/<sid>.json` and `todos/<sid>-agent-*.json`, and the tmp mirror `<tmpdir>/claude-<uid>/<slug>/<sid>`. The `projects/<slug>/` and
+  `todos/` entries are found by reading the directory, not by guessing suffixes, so whatever the CLI appends to a tmp or superseded name is
+  covered. Deliberately **not** in it: `projects/<slug>/memory/` (the project's auto memory, shared by every session in that cwd),
+  `history.jsonl`, `.claude.json`, `sessions/<pid>.json` and `shell-snapshots/` (the owner's shell functions and aliases, named by a
+  timestamp and no session id).
+- **Every account's copy.** Each segment is planned in the profile it ran in, so a conversation continued across accounts loses every
+  account's copy. A segment whose account has since been **removed from MuxCode** (`accounts.forget` keeps the profile on disk) is planned
+  in the config dir the segment recorded, once that dir passes `assertValidConfigDir` (TF 1.3): MuxCode's own process wrote the session
+  there. A recorded `transcriptPath` that is no longer on disk is looked up again by session id in that profile (`findTranscript`, as
+  `locateTranscript` does for a resume), so a copy is never reported "already gone" while it sits under another slug; a segment with no
+  transcript anywhere still loses what the CLI keys to its id alone (`orphanFootprint`).
 - **What is never deleted**, each named in `blocked` rather than skipped quietly:
   - a worktree `createdByApp !== true` (§0: never delete what the app did not create);
   - a worktree git **cannot inspect right now** (a stale `index.lock`, a damaged `.git`): `previewRemove` and `remove` take that decision
@@ -2611,7 +2643,7 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
     `store.everyConversation()`, not `listAllConversations`, which hides a record whose project row is missing: a protective check must
     not be narrower than the records the app can still act on;
   - any **symlinked** entry — never followed, never unlinked, which is also what the CLI's own sweep does under `projects/`;
-  - a file that is already gone, and a path outside every managed profile's `projects/`.
+  - a file that is already gone, and a path outside every managed or recorded profile's `projects/`.
   Two segments of the *same* conversation that reach one file are deleted once.
 - **`opts.worktree`** means "including uncommitted changes and ignored files", which is what the confirmation said, so it reuses
   `removeWorktree` with `force` — and `expected` is the list **the owner reviewed**, carried in the option itself. It is compared once
@@ -2629,9 +2661,12 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
 - **The plan is made after the stop.** A segment only reaches the store once `initialize` has returned, so a plan frozen before
   `waitStarting` missed the transcript a starting spawn was about to write and `claude --resume <newsid>` still opened it.
 - **What else the app holds for a session** goes with it: its background counts, its notification state (both already cleared by the
-  record-only removal) and, with `transcripts`, its composer messages (`prompts.forgetConversation`). What does **not**: an agent browser
-  profile, which the owner created and other sessions share (§5.19); a routine's run history, which is the routine's own record (§5.17);
-  and the tool-image cache, which is content-addressed, shared between sessions and pruned by its own cap.
+  record-only removal) and, with `transcripts`: its composer messages (`prompts.forgetConversation`), the activity entries that name it
+  (`activity.forgetConversation`), and its screenshots — `remove` hands the planned transcripts and directories to
+  `forgetToolImages` (`ToolImageStore.forgetFrom`) just before they are unlinked, which deletes every cached image they carried. The cache
+  is derived from transcripts, so an image another session also carries (a fork of this one) is written again when that session next
+  loads. What does **not** go: an agent browser profile, which the owner created and other sessions share (§5.19), and a routine's run
+  history, which is the routine's own record (§5.17).
 
 **SessionManager (implemented).**
 - **Spawn** (lazy, on send or continueOn): every spawn first checks `lock` (a holder `terminal:<id>` → "This session is open in a terminal")
@@ -3010,7 +3045,8 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   `{ src: 'muxcode-image://tool/<sha256>.<ext>', mediaType }` at once; `fileFor(url)` resolves only well-formed URLs of that store to their
   file (waiting for a pending write). `prune()` (at startup, and after every ~64 MB written) deletes the oldest files while the cache is over
   512 MB, down to 384 MB. SessionManager passes the sink to live transcripts, `loadConversationItems` and `agentTranscript`, so history read
-  back from a transcript finds the same URLs.
+  back from a transcript finds the same URLs. `forgetFrom(paths)` reads the `.jsonl` files at or under `paths` (never through a symlink),
+  names every base64 image block in them the way `put` does and deletes those files ("Removing a session"); it never throws.
 - **Model list & context window (list_models / get_context_usage; §5.5 · §6.1, TF 5.6, DESIGN §4 · §6.1).**
   - `listModels(id)` sends the `list_models` control request (`{ subtype: 'list_models' }`) on the live process and maps the response
     `.models` through the probe's `modelsFromInitialize`-style mapper (value / displayName / description / effort fields). With no live
@@ -3973,15 +4009,20 @@ export interface WindowsBinding {                                   // `owner`: 
   focus(conversationId: string, o: { hash?: string }): Promise<boolean>;   // hash only when the caller asked for a route
   showMain(o: { hash?: string; action?: MenuAction }): Promise<void>;
   list(): WindowsList;                                              // popped, and the sessions whose carry waits: services adds the parked terminals' (windowsList)
-  stash(conversationId: string, carry: SessionCarry): void;
+  stash(conversationId: string, carry: SessionCarry): void;        // throws TOO_MANY_CARRIES when the store has no room (every carry in it holds something, carry.ts); popOut / popOutProject throw it too, opening nothing
   takeCarry(conversationId: string): SessionCarry | null;           // once
   setEdited(owner: string, edited: boolean): void;
   setInterruptible?(owner: string, on: boolean): void;              // the owner's window's session has a turn running (Session › Interrupt)
-  hostOwner(conversationId: string): string | null;                 // the window that holds the session: its own, else main; null when neither exists
+  hostOwner(conversationId: string): string | null;                 // the window that holds the session: its own, else its project's, else main; null when none exists
   keepOpen(owner: string): void;                                    // Cancel in the owner's unsaved-edits question: a Move back waiting on it is called off
   closeFor(conversationId: string): void;                           // archived or deleted: its carry goes; its window closes giving nothing back
-  restored(conversationId: string): void }                          // unarchived: a window of it that stayed open (its page refused) is its session's window again
-export type WindowsAudience = Pick<AudienceContext, 'main' | 'focused' | 'sessionWindowOf'>;   // index.ts's part of an event's audience
+  restored(conversationId: string): void;                           // unarchived: a window of it that stayed open (its page refused) is its session's window again
+  // project windows (§5.10 Project windows): the handlers checked the project (or that a removed one is still out), the route and the carries
+  popOutProject(owner: string, projectId: string, o: { hash?: string; at?: 'cursor'; outside?: true; carries?: Record<string, SessionCarry> }): Promise<{ opened: boolean; focused?: boolean }>;
+  dockProject(projectId: string, o: { show: boolean; hash?: string }): Promise<{ refused?: true }>;   // as dock; {} at once for a project not out or removed while out
+  focusProject(projectId: string, o: { hash?: string }): Promise<boolean>;   // its window raised at a route of it; not out: main at its page
+  closeForProject(projectId: string): void }                        // removed: its window closes giving nothing back (its page may refuse and stay)
+export type WindowsAudience = Pick<AudienceContext, 'main' | 'focused' | 'sessionWindowOf' | 'projectWindowOf'>;   // index.ts's part of an event's audience
 export interface CreateServicesOptions {
   home: string; userData: string; electron: ElectronBindings; user?: string /* osUser() */;
   baseEnv?: Record<string, string | undefined>;   // default: login-shell capture, retried once in the background when it fell back
@@ -4033,20 +4074,28 @@ export function assertAppRoute(hash: unknown): string;          // windows.showM
 
 // git/gitBinary.ts, menu.ts, windowState.ts, claude/keychain.ts (additive)
 export async function resolveGitBinary(pathValue: string | undefined, deps?: GitBinaryDeps): Promise<{ path: string; notice?: string }>;
-export type MenuWindowKind = 'main' | 'session';                   // the kind of window the menu is built for (the focused one's; main when none is)
+export type MenuWindowKind = 'main' | 'session' | 'project';      // the kind of window the menu is built for (the focused one's; main when none is)
 export interface AppMenuOptions { appName: string; dev: boolean /* Reload, Force Reload, Toggle Developer Tools */; send(action: MenuAction): void;
   openExternal(url: string): void;
   sessionWindows?: boolean;   // Session › Open in New Window usable in the main window (greyed without it)
   window?: MenuWindowKind;    // default main; 'session': Move Back to Main Window, Toggle Sidebar greyed
   sessionGone?: boolean;      // a session window whose session is gone (archived or deleted while out): both Move Back items, Switch Account…, Interrupt and Rename… greyed
   interruptible?: boolean;    // false: Session › Interrupt greyed — the focused window's session runs no turn (absent: enabled)
+  moveBackTo?: 'main' | 'project';   // a session window: 'project' while its project is out ("Move Back to Project Window")
   showMainWindow(): void;     // Window › Main Window (made when closed, brought forward)
-  moveBack(): void }          // Window › Move Back to Main Window (a session window only)
+  moveBack(): void }          // Window › Move Back to Main Window (a session window: its session; a project window: its project, no accelerator)
 export function buildAppMenuTemplate(o: AppMenuOptions): MenuItemConstructorOptions[];
 export function buildDockMenuTemplate(o: Pick<AppMenuOptions, 'showMainWindow'>): MenuItemConstructorOptions[];   // the Dock's menu: Main Window
 export function restoreBounds(saved: Rect | undefined, workAreas: Rect[], o?: { min?: Size; fallback?: Size }): Partial<Rect> & { width: number; height: number };   // min / fallback: main's MIN_WINDOW_SIZE / DEFAULT_WINDOW_SIZE unless told
-// windowState.ts, the file's two parts (see "Window" below): main's frame and the session window records
-export interface WindowStateFile { version: 1; bounds?: Rect; maximized?: boolean; fullScreen?: boolean; sessions?: SessionWindowRecord[] }
+// windowState.ts, the file's parts (see "Window" below): main's frame, the session window records and the project window records
+export interface WindowStateFile { version: 1; bounds?: Rect; maximized?: boolean; fullScreen?: boolean; sessions?: SessionWindowRecord[]; projects?: ProjectWindowRecord[] }
+export interface ProjectWindowRecord { projectId: string; bounds: Rect; maximized?: true; at: number }
+export const MIN_PROJECT_WINDOW_SIZE = { width: 760, height: 520 };   // DESIGN §6.21: the sidebar, its handle and the main column
+export const DEFAULT_PROJECT_WINDOW_SIZE = { width: 1280, height: 820 };
+export const PROJECT_WINDOW_RECORDS_MAX = 24;
+export function withProjectRecord(file: WindowStateFile, record: ProjectWindowRecord): WindowStateFile;   // one record replaced; everything else untouched
+export function projectWindowRecord(file: WindowStateFile, projectId: string): ProjectWindowRecord | undefined;
+export function lastProjectWindowSize(file: WindowStateFile): Size | undefined;
 export interface SessionWindowRecord { conversationId: string; bounds: Rect; maximized?: true; at: number }   // normal bounds; `at` epoch ms
 export const MIN_SESSION_WINDOW_SIZE = { width: 560, height: 480 };     // DESIGN §6.20: two tile side by side on a 13-inch display
 export const DEFAULT_SESSION_WINDOW_SIZE = { width: 1100, height: 760 };
@@ -4083,7 +4132,7 @@ agentBrowser = AgentBrowser{ browserProfiles, chrome: findChrome({home}), env: b
                              deviceScale: electron.displayScale } → dispose()   (§5.19a; store 'conversation' → conversationChanged(id))
 sessions = SessionManager{ store, accounts, binary, baseEnv, usage, index, home, git, activity, settings, mcpServers: accounts.mcpServers,
                            onInitialize: accounts.applyProbeResult(initialize account + modelsForInitialize(initialize, account, binary.version)),
-                           projectCommands: projectCommands.list, toolImages: toolImages.put,
+                           projectCommands: projectCommands.list, toolImages: toolImages.put, forgetToolImages: toolImages.forgetFrom,
                            browser: { hasProfile: browserProfiles.get, tools: browserToolList, instructions: BROWSER_INSTRUCTIONS,
                                       version: appVersion, call: runBrowserTool(agentBrowser.session(conv, profile), …),
                                       siteFor: browserToolSite(…, agentBrowser.session(conv, profile)),
@@ -4206,7 +4255,7 @@ walks `IPC_CHANNELS`):
 | `storage.archived` | `sessions.archivedSessions()`: the records, their project names and one `stat` per segment transcript (§5.8c) |
 | `storage.scan` / `storage.remove` | `stale.scan()` / `stale.remove(reviewed)` — a filesystem sweep lives behind a service, never inline in a handler (§5.8c) |
 | `conversations.previewRemove` | `sessions.previewRemove(id)` (unknown id → "Unknown session: <id>") |
-| `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`, `electron.windows?.closeFor(id)` (as archive); with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content — and `attachments.removeConversation(id)`, the files dropped or pasted into it (§5.12b; a failure is logged, never thrown: the removal already happened). Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), a routine's runs are the routine's record, and the tool-image cache is content-addressed and shared (§5.8) |
+| `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`, `electron.windows?.closeFor(id)` (as archive); with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content — `activity.forgetConversation(id)`, the entries that name it, and `attachments.removeConversation(id)`, the files dropped or pasted into it (§5.12b; a failure is logged, never thrown: the removal already happened). Its screenshots went inside `sessions.remove` (§5.8 "Removing a session"). Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), and a routine's runs are the routine's record |
 | `conversations.setBrowserProfile` | `sessions.setBrowserProfile(id, a string profile id or null)` |
 | `conversations.saveAttachment` | `conversationOrThrow(id)` (unknown → "Unknown session: <id>"), then `attachments.save(conversation.id, file)` (§5.12b) |
 | `conversations.continueOn` | `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` + activity `account_switched`; other modes → `sessions.assertCanContinueOn` first (a refused handoff closes nothing), then close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
@@ -4476,16 +4525,20 @@ BrowserWindows (`ElectronBindings.windows`, §4). Every event goes through `even
 unit test reads index.ts to hold both wirings).
 ```ts
 // windows/registry.ts: which window hosts which session. Owners are String(webContents.id), HandlerScope's key.
-export type WindowRole = { kind: 'main' } | { kind: 'session'; conversationId: string };
-export function createWindowRegistry(): WindowRegistry;
+export type WindowRole = { kind: 'main' } | { kind: 'session'; conversationId: string } | { kind: 'project'; projectId: string };
+export function createWindowRegistry(o?: { projectOf?(conversationId: string): string | undefined }): WindowRegistry;
 export interface WindowRegistry {
-  setMain(owner: string): void;                        // throws for a session window's owner
+  setMain(owner: string): void;                        // throws for a session or project window's owner
   addSession(owner: string, conversationId: string): void;   // throws when the session is out already or the owner has a role
+  addProject(owner: string, projectId: string): void;  // throws when the project is out already or the owner has a role
   roleOf(owner: string): WindowRole | undefined;
-  hostOf(conversationId: string): string | undefined;  // its own window; undefined: main hosts it
-  hostOwner(conversationId: string): string | null;    // its own window, else main, else null (main closed, session not out)
+  hostOf(conversationId: string): string | undefined;  // its own window; undefined: its project's window or main hosts it
+  projectHostOf(projectId: string): string | undefined;
+  projectWindowOf(conversationId: string): string | undefined;   // the window of its project while that is out (popped or not)
+  hostOwner(conversationId: string): string | null;    // its own window, else its project's, else main, else null
   mainOwner(): string | null;
   popped(): string[];                                  // in the order they went out
+  projects(): string[];                                // the projects out, in the order they went out
   remove(owner: string): WindowRole | undefined;       // the session goes back to main
   noteFocus(owner: string): void; lastFocused(): string | null;   // the last focused window still open (a second launch raises it)
   onChange(cb: () => void): () => void;                // once per change of the windows or their sessions; never for focus
@@ -4494,14 +4547,15 @@ export interface WindowRegistry {
 export const TITLE_BAR_HEIGHT = 40; export const CASCADE_STEP = 28;
 export function workAreaAt(p: Point, workAreas: readonly Rect[]): Rect | undefined;   // the one under p, else the nearest
 export function clampInto(r: Rect, area: Rect, min?: Size): Rect;                     // ≥ min (MIN_SESSION_WINDOW_SIZE), ≤ the area, top-left on it
-export function placeAtCursor(cursor: Point, size: Size, workAreas: readonly Rect[]): Rect;   // a tear-off: title bar centred under the pointer
-export function cascadeFrom(from: Rect, size: Size, workAreas: readonly Rect[]): Rect;       // +28/+28 from the window that asked, on its display
+export function placeAtCursor(cursor: Point, size: Size, workAreas: readonly Rect[], min?: Size): Rect;   // a tear-off: title bar centred under the pointer
+export function cascadeFrom(from: Rect, size: Size, workAreas: readonly Rect[], min?: Size): Rect;       // +28/+28 from the window that asked, on its display
 export function pointerOutside(cursor: Point, source: Rect): boolean;                 // a drag let go outside the window it started in
-export function sessionWindowBounds(o: { record?: SessionWindowRecord; lastSize?: Size; at?: 'cursor'; cursor?: Point; from?: Rect;
-  workAreas: readonly Rect[] }): { bounds: Partial<Rect> & Size; maximized: boolean };
+export function sessionWindowBounds(o: { record?: Pick<SessionWindowRecord, 'bounds' | 'maximized'>; lastSize?: Size; at?: 'cursor'; cursor?: Point;
+  from?: Rect; workAreas: readonly Rect[]; min?: Size; fallback?: Size }): { bounds: Partial<Rect> & Size; maximized: boolean };   // min / fallback: a project window's (MIN_ / DEFAULT_PROJECT_WINDOW_SIZE)
 // windows/audience.ts: which windows hear an event
 export type Audience = 'all' | ReadonlySet<string>;
 export interface AudienceContext { main: string | null; focused: string | null; sessionWindowOf(id: string): string | undefined;
+  projectWindowOf(id: string): string | undefined;   // the window of the session's project while that is out
   terminalOwner(terminalId: string): string | null | undefined;   // null: parked (no window holds it); undefined: nobody knows the id
   browserWatchers(id: string): readonly string[]; agentWatchers(id: string): readonly string[] }
 export function eventAudience(e: MuxEvent, ctx: AudienceContext): Audience;
@@ -4511,15 +4565,20 @@ export function hears(audience: Audience, owner: string): boolean;
 // windows/carry.ts: the carries waiting between windows, in memory only
 export const CARRY_STORE_MAX = 64;
 export function createCarryStore(max?: number): CarryStore;
-export interface CarryStore { set(conversationId: string, carry: unknown, from?: string): boolean;   // parseSessionCarry first; false keeps the one that waited
+export function holdsNothing(carry: SessionCarry): boolean;    // no draft, chips, commit message, handoff, terminal tabs or open files (a route and the docks at most)
+export interface CarryStore { set(conversationId: string, carry: unknown, from?: string): boolean;   // parseSessionCarry first; false keeps the one that waited; false (nothing held) when full of carries that hold something
   take(conversationId: string): SessionCarry | null;   // once
   has(conversationId: string): boolean; ids(): string[]; drop(conversationId: string): void;
   from(conversationId: string): string | undefined;    // the window that stashed it while holding the session; none for a pop-out's
+  peek(conversationId: string): SessionCarry | undefined;   // left where it is (a project window's Move back reads the route it showed)
+  release(owner: string): string[];                    // owner's stashes forget their `from` (a project window's reload): its fresh page takes them back
   waiting(hostOf: (id: string) => string | null): string[] }   // handover: every carry but a stash whose window still holds its session
 ```
-- **One host per session.** At most one main window and one window per session. A session with no window of its own is hosted by
-  main, so `hostOwner` is the single answer to "which window may take this session's terminals and carry" (§4: `terminal.adopt`,
-  `windows.stash` / `takeCarry`) and "which window hears about it".
+- **One host per session.** At most one main window, one window per session and one per project. A session with no window of its own is
+  hosted by its project's window while that project is out, else by main, so `hostOwner` is the single answer to "which window may take
+  this session's terminals and carry" (§4: `terminal.adopt`, `windows.stash` / `takeCarry`) and "which window hears about it". The
+  registry asks `projectOf` (index.ts: the store's conversation) for a session's project, so a session created while its project is out
+  is that window's from its first moment.
 - **Placement** (DESIGN §6.20). The size is the session's own last size (its `SessionWindowRecord`), else the size of the session window
   saved last, else 1100×760, never below 560×480. A tear-off (`at: 'cursor'`) opens with its title bar centred under the pointer, on
   the pointer's display and inside its work area, never zoomed. A session that was out before opens at its last frame while that
@@ -4531,8 +4590,8 @@ export interface CarryStore { set(conversationId: string, carry: unknown, from?:
   every terminal's bytes and every 60 fps browser frame into every window, and toast every notice everywhere, so `eventAudience`
   decides per event: `terminal.data` / `exit` / `limit` go to the window holding the terminal, to nobody while it is parked (the
   terminal keeps its screen and exit for the window that takes it over), and to every window for an id nobody knows; `session.items`
-  and `session.background` to main (Mission Control and the Inbox show many sessions) and to the session's own window, never to another
-  session window; `browser.frame` and `session.agentActivity` to the windows watching that session, every window when none is; a
+  and `session.background` to main (Mission Control and the Inbox show many sessions), to the session's own window and to its project's
+  window while that is out, never to another; `browser.frame` and `session.agentActivity` to the windows watching that session, every window when none is; a
   `notice` with a `conversationId` to the window that holds the session, else the focused window, and any other notice to the focused
   window, else main (and every window when there is none, so a notice is never lost); `session.open` to the session's host,
   `routines.open` to main, `menu` to the focused window else main, and `window.navigate` and `window.quitRefused` to nobody, since
@@ -4540,7 +4599,7 @@ export interface CarryStore { set(conversationId: string, carry: unknown, from?:
   startup notices go to main only (`startupAudience`). The switch lists every event type, so a new one fails the typecheck until
   someone decides who hears it. **Wired:** `index.ts` hands `createEventSender` its app windows as `{ owner, contents }` and
   `services.eventAudience(e, windowsAudience)`. `WindowsAudience` is index.ts's part (`main`: the registry's main window; `focused`:
-  `focusedAppWindow()`; `sessionWindowOf`: `registry.hostOf`), as getters, so the focus is read only for the events that ask for it (a
+  `focusedAppWindow()`; `sessionWindowOf`: `registry.hostOf`; `projectWindowOf`: `registry.projectWindowOf`), as getters, so the focus is read only for the events that ask for it (a
   notice, a menu action), never per terminal chunk or frame. Services adds the scopes' part: `terminalOwner` (the scope `terminalOwners`
   names; null for the parked scope; undefined for an id nobody holds, which covers the first output of a `terminal.open` that has not
   resolved yet), `browserWatchers` (`scope.browserWatches`) and `agentWatchers` (`scope.agentWatches`, a phone's included: a phone hears
@@ -4548,7 +4607,10 @@ export interface CarryStore { set(conversationId: string, carry: unknown, from?:
   so it reaches the window that held it. A phone is unaffected: RemoteSession reads the stream itself (REMOTE.md §2.4).
 - **The carry** (§2d) is held in main's memory only, never on disk (a unit test reads `carry.ts` to hold that it imports nothing but
   `@shared/sessionWindows`), goes through `parseSessionCarry` on the way in, is read once, and at most `CARRY_STORE_MAX` sessions' worth
-  is held (setting one more drops the one that waited longest). A carry remembers the window that stashed it while holding its session
+  is held: setting one more drops the oldest carry that `holdsNothing` — never one with something in it (a stash is its window's only
+  copy, and a window never sends again a carry it believes main has; a hand-over is a closed window's only copy). With nothing to drop the
+  new carry is refused: `windows.stash` throws "Too many carries are waiting between windows" (`TOO_MANY_CARRIES`) and the window tries
+  again with its next change, and a pop-out (`popOut` with a carry, `popOutProject` with any) does not open, so its window keeps it all. A carry remembers the window that stashed it while holding its session
   (`from`): a session window stashes as it goes (`windows.stash`), so its carry is ready the moment its page goes, and until then it
   waits for nobody. `waiting` (the carries in `windows.list`'s `handover`) is every carry but such a stash; a pop-out's carry has no
   `from` and waits for whichever window holds the session next, so one whose window failed to open waits for main again.
@@ -4557,17 +4619,18 @@ export interface CarryStore { set(conversationId: string, carry: unknown, from?:
 through one factory and hands them to one manager, which decides the rest against a narrow window interface, so every rule below is
 unit-tested with fake windows (`tests/unit/main/windows/manager.test.ts`, `appWindow.test.ts`).
 ```ts
-// windows/appWindow.ts: one factory for both kinds (type-only electron import; tests pass a fake BrowserWindow constructor)
+// windows/appWindow.ts: one factory for every kind (type-only electron import; tests pass a fake BrowserWindow constructor)
 export const APP_TITLE = 'MuxCode';
 export type ShowMode = 'active' | 'inactive';                  // active: an act of the owner (takes the keyboard); inactive: leaves the focus alone
 export type AppWindowSpec = { kind: 'main'; bounds; maximized?; show: ShowMode }
-  | { kind: 'session'; conversationId; hash; bounds; maximized?; title: string; show: ShowMode };
+  | { kind: 'session'; conversationId; hash; bounds; maximized?; title: string; show: ShowMode }
+  | { kind: 'project'; projectId; hash; bounds; maximized?; title: string; show: ShowMode };   // floor MIN_PROJECT_WINDOW_SIZE; title kept like a session window's
 export interface AppWindowHooks { loaded(); pageGone(reason: PageGoneReason); destroyed(); closing() /* 'close' */; closed();
   refused() /* its page refused to close and the refusal stands */; focused(); frameChanged() /* move, resize, zoom, full screen */ }
 export interface AppWindowEnv { BrowserWindow; preload; rendererIndex; devUrl?; previewMock?; neverActivate: boolean; background(): string;
   holdUiScale(win): void; openLink(url: string): void /* scheme-checked */; pageRefused(event): void /* quitSequence.pageRefused */ }
 export function createAppWindow(env: AppWindowEnv, spec: AppWindowSpec, hooks: AppWindowHooks): BrowserWindow;
-export function pageSearch(spec, previewMock?: string): string;   // popout=<id> for a session window; mock=<scenario> on the preview mock
+export function pageSearch(spec, previewMock?: string): string;   // popout=<id> for a session window, project=<id> for a project window; mock=<scenario> on the preview mock
 // pageLifecycle.ts (additive): onPageGone(reason), reason: 'navigate' | 'failLoad' | 'crash' | 'destroyed'
 // windows/manager.ts
 export const LOAD_WATCHDOG_MS = 15_000; export const RECORD_SAVE_DEBOUNCE_MS = 500;
@@ -4575,12 +4638,16 @@ export const MAIN_RELOAD_DELAY_MS = 500; export const MAIN_RELOADS_MAX = 3; expo
 export interface ManagedWindow { owner: string /* String(webContents.id) */; isDestroyed; isVisible; isMinimized; isFocused; isMaximized; isFullScreen;
   show; showInactive; focus; restore; close; destroy; getBounds; getNormalBounds; setDocumentEdited(edited); reload() /* webContents */;
   setFocusable(focusable); send(e: MuxEvent) }
-export type WindowSpec = { kind: 'main'; show: ShowMode } | { kind: 'session'; conversationId; hash; bounds; maximized; title; show };
+export type WindowSpec = { kind: 'main'; show: ShowMode } | { kind: 'session'; conversationId; hash; bounds; maximized; title; show }
+  | { kind: 'project'; projectId; hash; bounds; maximized; title; show };
 export interface WindowManagerDeps { createWindow(spec: WindowSpec, hooks: AppWindowHooks): ManagedWindow; neverActivate: boolean;
   quitPhase(): QuitPhase; services(): { releaseOwner; parkTerminals; windowsList } | undefined;
   describe(id): { title: string; project?: string } | undefined; cursor(): Point; workAreas(): Rect[];
-  records: { session(id); lastSize(); saveSession(record); saveMain(frame) };   // window-state.json, each kind its own part
-  mainLoaded?(win): void /* the startup notices */; menuChanged?(): void /* a session window's session went or came back: rebuild the menu */;
+  describeProject?(projectId): { name: string } | undefined;   // a project window's title and notices
+  projectOf?(conversationId): string | undefined;              // the registry's host rule (a session of an out project is that window's)
+  sessionsOf?(projectId): string[];                            // the project's unarchived sessions: what goes with it
+  records: { session(id); lastSize(); saveSession(record); saveMain(frame); project?(projectId); lastProjectSize?(); saveProject?(record) };   // window-state.json, each kind its own part
+  mainLoaded?(win): void /* the startup notices */; menuChanged?(): void /* a session window's session went or came back, a project window opened or went: rebuild the menu */;
   keepDesktopOnClose?: boolean; now?; timers?; log? }
 export const CLOSE_REFOCUS_DELAY_MS = 150;
 export const DOCK_ANSWER_TIMEOUT_MS = 10_000;                   // binding.dock answers {} for a page that neither closes nor refuses by then
@@ -4588,24 +4655,26 @@ export type OpenTarget = { kind: 'session'; conversationId: string } | { kind: '
 export function dockClickShowsMain(mainOpen: boolean, windows: { isVisible(); isMinimized() }[]): boolean;   // no main, or nothing on screen
 export const MAIN_WINDOW_ACTIONS: ReadonlySet<MenuAction>;       // settings, newProject, addProject, missionControl: a session window hands them to main
 export const MISSION_CONTROL_HASH = '#/mission';                 // a session window's missionControl reaches main as window.navigate here, never the toggle
-export function menuRoute(action: MenuAction, focused: 'main' | 'session' | null): 'focused' | 'main' | 'moveBack' | 'none';
+export function menuRoute(action: MenuAction, focused: 'main' | 'session' | 'project' | null): 'focused' | 'main' | 'moveBack' | 'none';   // a project window: 'main' for MAIN_WINDOW_ACTIONS, else 'focused'
 export function createWindowManager(deps: WindowManagerDeps): WindowManager;
 export interface WindowManager { registry: WindowRegistry; binding: WindowsBinding /* ElectronBindings.windows */;
   main(): ManagedWindow | null; windows(): ManagedWindow[]; windowOf(owner): ManagedWindow | undefined; createMain(): ManagedWindow;
   showMainWindow(): ManagedWindow | undefined;   // re-created when closed, brought forward (an act of the owner); none once a quit is committed
   deliver(win, e: MuxEvent): void;               // held until the window's page has loaded; dropped with the window
   isLoaded(win): boolean;
-  focusHost(conversationId, hash?): boolean;     // an explicit act: raise the session's host at `hash`
+  focusHost(conversationId, hash?): boolean;     // an explicit act: raise the session's host (its own, its project's, main) at `hash`
+  focusProject(projectId, hash?): boolean;       // an explicit act: raise the project's window at a route of it; not out: main at its page
   saveFrames(): void;                            // every window's frame, each kind into its own part
   quitAsked(): void;                             // quitSequence onAsk: saveFrames, and what the quit closes from now on is noted
   quitCalledOff(): void;                         // quitSequence onCalledOff: a main window the quit closed (or its sessions need) made again, inactive
   openTarget(target: OpenTarget): void;          // a notification click, a launch click: the session's host raised, or Runs in main
   activate(): void;                              // a Dock click (dockClickShowsMain)
   secondInstance(): void;                        // the window focused last, raised; else the main window
-  menuKind(focusedOwner): 'main' | 'session';    // the kind the native menu is built for: the focused window's, else main
-  menuSessionGone(focusedOwner): boolean;        // the focused window's session is gone (closeFor, its page kept it open): Move Back greyed
+  menuKind(focusedOwner): 'main' | 'session' | 'project';   // the kind the native menu is built for: the focused window's, else main
+  menuSessionGone(focusedOwner): boolean;        // the focused window's session (or project) is gone (closeFor / closeForProject, its page kept it open): Move Back greyed
+  menuMoveBackTo(focusedOwner): 'main' | 'project';   // a focused session window whose project is out moves back to that window
   runMenuAction(action: MenuAction, focusedOwner): void;   // menuRoute: the focused window, main (brought forward), a move back, or nothing
-  moveBack(focusedOwner): void }                 // Window › Move Back to Main Window: dock(id, { show: true }) for a focused session window; nothing for a gone one
+  moveBack(focusedOwner): void }                 // Window › Move Back to Main Window: dock(id, { show: true }) for a focused session window, dockProject(id, { show: true }) for a project window; nothing for a gone one
 ```
 - **One factory** (`createAppWindow`). The main window and a session window get the same hardening, so a session window can never miss a
   piece: the sandboxed preload (context isolation, no node integration, no spellcheck), the hidden-inset title bar with the traffic
@@ -4740,6 +4809,58 @@ export interface WindowManager { registry: WindowRegistry; binding: WindowsBindi
   page refused to close; never during a quit. It is off because its cost is certain and its benefit unverified: after a close on the
   same desktop no MuxCode window has the focus. `index.ts` turns it on only in a build from the checkout with
   `MUXCODE_KEEP_DESKTOP_ON_CLOSE=1`.
+
+**Project windows** (`windows/manager.ts`, `windows/registry.ts`, `windowState.ts`; DESIGN §6.21). A whole project can leave the main window
+for a window of its own that is MuxCode scoped to it — its sidebar group, its page, its sessions — and come back. It is the session
+windows' machinery with a third role, `{ kind: 'project'; projectId }`, so everything above holds unless said here.
+- **Who holds a session:** its own window, else its project's window while that project is out, else main (`registry.hostOwner`, with
+  `projectOf` from index.ts: the store's conversation). So a session created while its project is out — in that window, the main
+  window's palette, a phone — is that window's from its first moment, and every check that asks for the host (`terminal.open`,
+  `terminal.adopt`, `windows.stash` / `takeCarry`, the open panels, notifications' quiet rule, `session.open`, a notice) follows it.
+  The audience's `projectWindowOf` adds the project's window to its sessions' `session.items` and `session.background` (popped or not).
+- **Pop out** (`windows.popOutProject`, after the handlers' checks, §4). Refused while a quit is under way. A project already out is
+  raised (`focusProject` at the hash) and answers `{ opened: false, focused: true }`. `outside` is a session's rule (the pointer outside
+  the caller's window). Placement is `sessionWindowBounds` with the project's own record (`ProjectWindowRecord`, `windowState.ts`
+  `projects[]`, the newest 24, never touching main's frame or the session records), else the size of the project window saved last,
+  else `DEFAULT_PROJECT_WINDOW_SIZE` (1280×820), never below `MIN_PROJECT_WINDOW_SIZE` (760×520: the sidebar's minimum, its handle and
+  the main column), cascaded from main. Then, synchronously: the carries of the sessions that go are held (only sessions of the project
+  that are not out on their own: `sessionsOf` from index.ts, the store's unarchived conversations); the window is made at
+  `projectRouteHash` (a route of one of its sessions it will hold, else its page) with `?project=<id>` and the project's name as its
+  title (`appWindow.ts` keeps it from the page's static title, as a session window's); the registry names it the project's host; the
+  terminals of every session that went are parked (`parkTerminals`, never a popped session's: its own window keeps them); its record is
+  saved; every window hears `windows.changed` (`projects` lists it). The load watchdog and a failed first load give it up as a session
+  window's are.
+- **Its page going.** A reload or a navigation keeps the window and its project: its terminals are parked (`releaseOwner(park)`), and
+  so that its fresh page can take back what it stashed — it holds many sessions and cannot know which stashed one — its stashes are
+  released (`carry.ts release`: they forget their `from` and are listed in `handover`). Destroyed (`returnProject`, once per window):
+  its terminals are parked first, its frame saved, the registry drops it (`windows.changed`: main takes over its sessions' terminals and
+  the carries it stashed, which now wait for main), then by why it went: **closed** quietly (main never comes forward; with no main
+  window, one is made here, `window.navigate` at the project's page); **Move back** (`dockProject` with `show`, or a `dockProject`
+  without it whose window asked about unsaved edits and was answered Save All or Don't Save) brings main forward at the route given, else
+  at the session that window showed (`shownRouteOf`: the stashed carry of one of its sessions that names its own route — only the
+  session on screen carries one, `carry.ts peek`), else at the project's page; **crashed** "The window for “<project>” stopped. Its
+  sessions are back in the main window." (warn; main made inactive when closed); **given up** "Couldn’t open “<project>” in its own
+  window." (error); **removed** (`closeForProject`, called by `projects.remove` after its sessions' `closeFor`s): nothing comes back,
+  the carries it stashed are dropped, main is left alone; a page that keeps itself open for its unsaved edits stays (its menu's Move
+  Back greys, `menuSessionGone`; `dockProject` and `moveBack` then do nothing).
+- **A session window of one of its sessions** cascades from the project window when that window opened it, and its close gives the
+  session back to the project's window while that is open (`homeFor`: it is already open, and nothing comes forward), never to the main
+  window behind it; its crash and give-up notices go there too ("…The session is back in <project>’s window."). Its menu's Move Back
+  reads "Move Back to Project Window" (`menuMoveBackTo`, index.ts `syncMenuKind`).
+- **Raising** (`focusHost`, `focusProject`). A session of an out project that is not popped: its project's window is raised, then
+  `session.open` for its chat or `window.navigate` for another route of it. `focusProject` raises the project's window at a route of the
+  project (`projectRouteHash`), and for a project that is not out brings main forward at its page.
+- **The menu** (`menuRoute` with `'project'`): a project window runs every action itself — it has a sidebar, and its Open in New Window
+  (`toggleSessionWindow`) is its page popping the session on its screen out — except `MAIN_WINDOW_ACTIONS`, which go to main as from a
+  session window (Mission Control as `window.navigate`). `menu.ts` builds the main window's menu for it, plus Window › Move Back to Main
+  Window (no accelerator: ⌘⇧O stays the session's there), which is `moveBack`: `dockProject(id, { show: true })`.
+- **A quit** asks project windows in the first pass with the session windows (index.ts `firstPass`). One the quit closes gives its
+  project back without a word (`projectsReturnedInAsk`); called off, a main window closed meanwhile (or needed for them) is made again
+  inactive; one that refuses while not the key window has main told, `window.quitRefused { projectId }` (main's page:
+  `sayProjectWindowAsks`). **Nothing reopens at the next launch** (the owner's choice for project windows too, 2026-10-12): a record only
+  places the next window of that project.
+- **`windows()`** lists main, then the project windows, then the session windows, each in the order they opened; `saveFrames` saves
+  each project window's record; a second launch may raise a project window (the one used last); the Dock rules are unchanged.
 
 **Git binary** (`git/gitBinary.ts`): candidates are the captured login-shell `PATH` entries in order, then `/opt/homebrew/bin`,
 `/usr/local/bin`, `/usr/bin`; the first executable `git` that is not Apple's `/usr/bin/git` stub (also through a symlink) wins. With only
@@ -5032,6 +5153,7 @@ export class ActivityLog extends EventEmitter {   // emits 'added' (ActivityEntr
   load(): Promise<void>;
   add(entry: NewActivityEntry): ActivityEntry;     // fills id/ts, trims to max, schedules a save, emits 'added'
   list(limit?: number): ActivityEntry[];           // activity.list: newest first, default 50
+  forgetConversation(conversationId: string): number;   // conversations.remove with `transcripts`: drops that session's entries
   flush(): Promise<void>;
 }
 ```
@@ -8483,22 +8605,31 @@ window's layout). `terminal.adopt` answers [] there: no mock window ever leaves 
 
 ### 6.2 Session windows in the renderer (`lib/windowMode.ts`, `state/windowsStore.ts`, `lib/sessionWindows.ts`, `components/windows/*`)
 
-The renderer's half of session windows (§5.10 session windows, DESIGN §6.20). One bundle serves both kinds of window; the kind is the
-page's `location.search`, which main writes once and hash navigation never changes.
+The renderer's half of session windows (§5.10 session windows, DESIGN §6.20) and project windows (§5.10 project windows, DESIGN §6.21,
+at the end of this section). One bundle serves every kind of window; the kind is the page's `location.search`, which main writes once
+and hash navigation never changes.
 
 ```ts
 // lib/windowMode.ts
-type WindowMode = { kind: 'main' } | { kind: 'session'; conversationId: string };
-function readWindowMode(search: string): WindowMode;   // `popout=<id>` (a non-empty id) is a session window
+type WindowMode = { kind: 'main' } | { kind: 'session'; conversationId: string } | { kind: 'project'; projectId: string };
+function readWindowMode(search: string): WindowMode;   // `popout=<id>` (a non-empty id) is a session window, `project=<id>` a project window
 function windowMode(): WindowMode;                      // read from location.search once, the first time anything asks
 function sessionWindowId(): string | undefined;
 function isSessionWindow(): boolean;
+function projectWindowId(): string | undefined;
+function isProjectWindow(): boolean;
 // state/windowsStore.ts: main's lists, fed by windows.list() (loadInitialData) and windows.changed; never written by an action
-interface WindowsState { popped: string[]; handover: string[]; status: LoadStatus; load(); apply(list: WindowsList) }
-function hostsHere(conversationId, popped?): boolean;   // a session window holds its own session only; main every session not out
-function useSessionHost(id): 'here' | 'elsewhere';
+interface WindowsState { popped: string[]; projects: string[]; handover: string[]; status: LoadStatus; tookOver: boolean; load(); apply(list: Partial<WindowsList>) }
+function hostsHere(conversationId, lists?: { popped; projects }): boolean;   // a session window: its own session only; a project window: its
+                                                                 // project's sessions not popped; main: every session not popped whose
+                                                                 // project is not out (one the session list does not know yet: main's)
+function projectHostsHere(projectId, lists?): boolean;          // whose page shows the project: its own window, else main while not out
+function projectOfConversation(id): string | undefined;         // the session list's projectId
+function isProjectOut(projectId, lists?): boolean;
+function useSessionHost(id): 'here' | 'elsewhere';              // re-renders when the session's project or the lists change
 function useIsPopped(id): boolean;
-function liveConversationId(route: Route): string | undefined;   // the route's session, only when this window holds it
+function useIsProjectOut(projectId): boolean;
+function liveConversationId(route: Route, lists?): string | undefined;   // the route's session, only when this window holds it
 // lib/sessionWindows.ts: the owner's explicit acts (each may bring a window forward, and so switch desktop)
 function showSessionWindow(id, hash?): Promise<boolean>;         // windows.focus
 function moveBackToMain(id): Promise<void>;                      // windows.dock(id, { show: true }), from the session's own window
@@ -8668,6 +8799,88 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   the palette's "New project": the dialog is not mounted there), and Toggle Sidebar does nothing.
 
 ---
+
+**Project windows in the renderer** (`lib/projectWindows.ts`, `components/windows/ProjectWindowChrome.tsx`, `ProjectOutPlaceholder.tsx`;
+§5.10 project windows, DESIGN §6.21).
+```ts
+// lib/projectWindows.ts: the owner's project acts, and a project window's stash
+function heldSessionsOf(projectId): string[];                   // the project's sessions this window holds now
+function projectRouteOf(projectId, route): string | undefined;  // the route, when it is the project's page or one of its sessions held here
+function projectPopOutBlocker(projectId, preview?): string | undefined;   // the preview mock, or popOutBlocker for any of its sessions
+function popOutProject(projectId, o?: { at?; outside?; pointerLeft? }): Promise<{ opened; focused? } | undefined>;
+function showProjectWindow(projectId, hash?): Promise<boolean>;  // windows.focusProject
+function moveProjectBackToMain(projectId): Promise<void>;        // windows.dockProject(id, { show: true, hash: the route here when it is the project's })
+function moveProjectBackHere(projectId): Promise<void>;          // windows.dockProject(id); refused → sayProjectWindowAsks(id, 'moveBack')
+function sayProjectWindowAsks(projectId, about: 'moveBack' | 'quit'): void;   // "“<project>” has unsaved edits in its window" · Show window; one per project, gone once it is back
+function startProjectCarryStash(projectId, now?): () => void;   // started by sessionHandover once the window took its sessions over
+// lib/sessionCarry.ts gains: carryHasState(carry) (anything beyond the docks and route), and leaveWindow(id, carry, leaving?) exported
+```
+- **Popping a project out** (`popOutProject`, from the main window: the group's menu, the palette, the tear-off). `projectPopOutBlocker`
+  first (said, not tried). Save first (`askSaveFirst({ cwds, moving: 'project' })`, the project's folder and every session's) for unsaved
+  Files edits in any of its folders: "Save 1 file before moving Harbor to its own window?"; a drag let go over the window (no
+  `pointerLeft`) asks nothing; answered, the window opens beside main. The carries: `fitCarry(buildCarry(id))` for each session held here
+  that has state of its own (`carryHasOwnState`: a draft, chips, a handoff, terminal tabs) or is on screen (its route), and each folder's
+  commit message and open files **once**, with that folder's carrier (`folderCarriers`: the session on screen when it works there, else the
+  first held session of the folder; every other session's carry leaves them out, `withoutFolderState`) — counting the folder's state for
+  every session would make a big project's every session "have state" the moment one file is open. Ordered the session on screen, then
+  sessions with state of their own, then carriers, at most `PROJECT_CARRIES_MAX` and four whole carries' worth (what does not fit stays here,
+  logged).
+  `hash`: the route here when it is the project's. Once opened, `leaveWindow` for each carried session (`leaving`: all of them, so the
+  folder's commit message does not stay for a session that left too) and `terminalStore.forget` for every session that went.
+- **A project window boots** (`startSessionHandover`): it takes over every session main lists for it in `handover` (`followWindows`, each
+  `takeOver` with its carry), and only then sets `tookOver` (its skeleton shows until then) and starts `startProjectCarryStash`: on any
+  change of drafts, chips, commit messages, the handoff draft, terminals, the route, the docks, the editor or `popped`, at once after a
+  quiet spell then at most every `STASH_THROTTLE_MS`, and on `beforeunload` / `pagehide`, each held session's carry is stashed when it
+  changed — by the same rule as the move out: a session with state of its own, the one on screen (its route), each folder's carrier with
+  its folder's state (the carriers stashed first). One whose stash it holds and that has nothing left to carry is **taken back**
+  (`windows.takeCarry`, the host's own call, removes it), so main holds about as many carries as the window has sessions with something in
+  them, never one per session it ever showed. A stash main refuses for room is tried again with the next change and at the unload flush.
+  The held sessions are read again whenever the session list changes (a carrier archived elsewhere hands its folder to the next). A
+  session that left (popped, archived) is forgotten. As for a session window, a native close loses at most the last fifth of a second of
+  typing.
+- **Its routes** (`uiStore`): `projectWindowAllows(route, own, projectOf)` lets its page and its sessions' routes through (one the session
+  list does not know yet — just created here — too, and `hostsHere` counts such a session as this window's, while `followWindows` takes
+  over only sessions it knows to be its project's); `windowAllows(route)` is every kind's gate. Anything else is handed to main
+  (`showMain`); `home` is its own page there (`backFallback`), never handed over; Back skips what it may not show. Its pane sizes are
+  `muxcode.pane.project.<key>`, its right panel `PROJECT_RIGHT_PANEL_OPEN_KEY` (`muxcode.project.rightPanelOpen`), auto-hidden at 1180
+  as main's (it has a sidebar). New project hands to main.
+- **`App.tsx`** renders `ProjectWindowRoutes`: the backend error, the skeleton until `tookOver`, the gone state (`useProjectGone`: the
+  projects list loaded without it → `ProjectWindowGone`, "This project was removed from MuxCode" · [Close window]), else `RouteView` with
+  `projectWindow`: `<Sidebar scopeProjectId>` and `ProjectWindowTitleRight` (`ProjectMoveBackButton` — "Move back", tooltip "Move project
+  back to main window / Closing this window does the same", compact below 760 — and `NeedYouPill excludeProject`) before the session's
+  `PopOutButton`; the page's title centre is `ProjectWindowTitle` (folder glyph and name); `DesktopTip` shows there as in a session window;
+  `document.title` is the project's name (`useProjectWindowTitle`). A popped session of its project shows `PoppedPlaceholder` there.
+  The overlays: no New project dialog; Save first and the session tear-off's ghost are mounted.
+- **The main window while a project is out.** While any project is out and the session list has not loaded, a session route whose
+  project the list does not know shows the boot skeleton (`undecided`): a reloaded main window never mounts a live view of a session a
+  project window may hold. `RouteView` shows `ProjectOutPlaceholder` for the project's page and for any of its
+  sessions this window does not hold (a popped one keeps `PoppedPlaceholder`, which then says it goes back to the project's window and
+  offers no Move back here): the folder tile, "Harbor is in its own window" / "“Tide tables” is in Harbor’s window", the session's live
+  box (`PoppedStatusBox`, shared) or, on the project's page, "N sessions · M need you" with up to three of them (a click raises the
+  project window at that session); [Show window] (`showProjectWindow`, or `showSessionWindow` for a session: its host is the project
+  window) and [Move back here] (`moveProjectBackHere`); a project removed while out: "This project is no longer in MuxCode", [Show window]
+  only (it raises the project's window: a session of a removed project is gone with it; the handlers let `focusProject` and `dockProject`
+  through for a removed project that is still out). **The sidebar** keeps the project's group, collapsible, with its rows (`ProjectGroup out`): "Own window" (`OwnWindowBadge`) on its
+  header, its + replaced by Show window; its rows are `elsewhere` (no tear-off, ⌘-click is a click). The group's menu leads with
+  `ProjectWindowMenuItems`: Open in New Window ("Its sessions go with it: chats, files, terminals and browsers"; greyed with the
+  blocker), or for an out project Show Window and Move Back to Main Window; in the project window, Move Back to Main Window. A row of an
+  out project's session: Show in Project Window instead of Open in New Window, Open in terminal raises it there; a popped session whose
+  project is out: Move Back to Project Window. The Inbox labels a session held elsewhere "Own window" or "Project window" (its detail:
+  "In its project’s window"). The "N need you" pill's rows say "Project window" for one.
+- **The project tear-off** (`lib/tearOff.ts` `startProjectDrag` / `endProjectDrag`): the group header is `draggable` in the main window
+  (never for an out project, never in a project window); `PROJECT_DRAG_TYPE` (`lib/fileDrop.ts`; `isWindowDrag` is a session's or a
+  project's, which `dropGuard` takes everywhere); `uiStore.projectDrag` / `projectDragGhost`; `ProjectTearOffGhost` (the 240 × 150 card with
+  the project's name and a mini sidebar of its first sessions); `TearOffDropZone` takes either ("“Harbor” moves with its sessions: their
+  chats, files, terminals and browsers"); the sidebar's hint and frozen order follow either drag.
+- **The palette** (`buildCommands`): `open-project-in-new-window` ("Open Harbor in new window", meta the blocker or "its sessions go
+  with it") for the palette's project in the main window, `show-project-window` for one that is out; in a project window
+  `move-project-back-to-main` and `show-main-window`. A session window whose project is out says "Move back to project window"
+  (`moveBackTo`), as its `MoveBackButton` does.
+- **Elsewhere:** ⌘⇧N in a project window opens New session for its project (its new session stays there); one made in the main window
+  for an out project raises that window at it (`showSessionWindow`). ⌘F searches the project window's sidebar; ⌘⇧O pops the session on
+  its screen out; Add Project… and New Project go to main (the menu, the keys and the palette's Add project…). `bootstrap` applies `windows.changed`'s `projects` and routes a
+  `window.quitRefused { projectId }` to `sayProjectWindowAsks`. The mock (`mock/windowsMock.ts`) keeps the projects' bookkeeping and
+  opens `?project=<id>&mock=<scenario>#/w/<id>` in a plain browser.
 
 ## 7. Fake CLI for tests (`tests/fixtures/fake-claude.mjs`)
 
@@ -11980,3 +12193,80 @@ command in a terminal is only ever named as the Mac's.
   main too), mobile 492 of 492, protocol 287 of 287; `check:privacy` clean; E2E 165 of 173 with journey 20's 12c missing its 500 ms
   layout bound once and stopping the seven cases after it. Alternated with main's build five times each, journey 20 passed 4 of 5 on main
   and 3 of 5 here, with spikes over the bound on both (904 ms on main): the bound is flaky on this machine, not changed by this item.
+
+### 9.74 Project windows: a whole project in a window of its own (2026-10-12)
+
+- **Why:** the owner asked to take a whole project out of the main window, as a session can be, "so it looks like multiple bits of
+  MuxCode itself in their own windows based on their projects". The owner's answers (2026-10-12): the main window keeps the project as a
+  collapsible group with its sessions; a project window is MuxCode scoped to the project, its app pages (Settings, Accounts, Routines,
+  Mission Control) opening in the main window; nothing reopens at launch, as for session windows.
+- **Built** (DESIGN §6.21; §2d, §4, §5.10 project windows, §6.2 project windows):
+  - **Contracts:** three channels, `windows.popOutProject`, `windows.dockProject`, `windows.focusProject` (165 in all, every one `never`
+    for a phone: REMOTE.md §1.4); `WindowsList.projects` and `windows.changed.projects`; `window.quitRefused.projectId` (its
+    `conversationId` optional); `ProjectPopOutOptions`, `projectRouteHash`, `routeSessionId`, `PROJECT_CARRIES_MAX` and the guard
+    `parseProjectCarries`. No protocol version bump: the group and the events are the Mac's alone (the coalescer drops them already).
+  - **Main:** a third window role in the registry, and the host rule own window → project's window → main, so terminals, carries,
+    notifications, notices, `session.open`, the open panels and the transcript's audience follow it with no change at their call sites;
+    the manager's project windows (pop out with the project's carries and parked terminals, a reload releasing its stashes for its fresh
+    page, a close giving everything back quietly, Move back to what it showed, crash and give-up notices, removal while out, a session
+    window of one of its sessions coming home to it, the quit's first pass and call-off); `ProjectWindowRecord`s in window-state.json;
+    the project kind in the window factory (`?project=<id>`, 760 × 520 floor); the menu (`'project'` kind, Window › Move Back to Main
+    Window, a session window's "Move Back to Project Window").
+  - **Renderer:** the `project` window mode; `hostsHere` and the route gate for it; the project window (its sidebar alone, its page and
+    sessions, its Move back and pill, the gone state, its own pane sizes and right panel); the main window's card for an out project and
+    its sessions, the group badge and its menu items; the project tear-off (drag type, ghost card, drop zone); the project carries out and
+    the project window's stash back; palette commands; Save first across a project's folders; the mock.
+- **Changed from a session window's rules, and why:**
+  - **A project window stashes only sessions with something to carry** (plus the one on screen, for its route): a project may hold dozens
+    of sessions, and stashing every one would fill the carry store (64) with empty carries.
+  - **A project window's reload releases its stashes** (`carry.ts release`) rather than taking its own carry at boot as a session window
+    does: it holds many sessions and cannot know which stashed one.
+  - **Its Move back from the native menu lands on the session it showed** by reading that session's stashed route (`carry.ts peek`); the
+    button passes the route itself.
+  - **⌘⇧O in a project window stays the session's** (pop the session on screen out), as in the main window; Move back is the button, the
+    group's menu, the palette and the Window menu.
+- **Left for the owner at the Mac:** a drag of a group header let go outside the window and onto another display (the OS drag Playwright
+  cannot make; the drop zone path is tested); a project window on another desktop and full screen; the menus in a project window
+  focused; the Dock's window list naming it.
+- **The review** (2026-10-13; six reviewers by area, each finding put to two skeptics, then a completeness critic): 16 findings, 9 upheld
+  by both — three distinct defects — and 6 split, all fixed, each with a test broken on purpose until it failed:
+  - **A big project's stash crowded main's carry store (64) and lost drafts.** A folder's commit message and open files are in every
+    session's carry, so once one file was open every session of the folder "had state" and was stashed; the store dropped the oldest,
+    windows' own stashes included, which their windows never sent again. Now a session goes with a project's carries only for state of
+    its own (`carryHasOwnState`: a draft, chips, a handoff, terminal tabs), each folder's state goes once with its carrier
+    (`folderCarriers`), and the store drops only a carry that `holdsNothing` (see the re-review).
+  - **[Show window] on the main window's card for a project removed while out always failed:** `focusProject` (and `dockProject`) refused a
+    project no longer in the store. They now take one that is still out (`projectOrOut`), and a removed project's session card raises the
+    project's window.
+  - **§5's contract blocks** still had two kinds of window; brought up to date (`WindowsBinding`, `WindowsAudience`, `MenuWindowKind`,
+    `AppMenuOptions.moveBackTo`, the window-state records, `AppWindowSpec`, `WindowSpec`, `WindowManagerDeps`, `menuRoute`, `WindowManager`).
+  - Split, fixed anyway: a session window's "Move Back to Project Window" stayed after the project window went without a change of focus
+    (the manager now calls `menuChanged` when a project window opens and goes); a reloaded main window could mount a live view of a session
+    a project window holds before its session list arrived (it waits now, `undecided`); a project window showed a session it had just
+    created as another window's for a moment (an unknown session is its own there); the palette's Add project… ran in the project window
+    (it hands over to main); Save first's rows were keyed by a folder-relative path (two folders, one file name).
+- **The re-review of those fixes** (two skeptics each) upheld two defects in them, both fixed: protecting every stash a window holds let
+  a project window fill the store with carries of sessions it had merely shown (every later carry was then refused) — now the store may
+  drop any carry that holds nothing and never one that holds something, and a project window takes back (`windows.takeCarry`) a stash
+  whose session has nothing left to carry; and `popOut` / `popOutProject` ignored a refused carry, opened anyway, and the renderer cleared
+  what it had sent — now a pop-out main has no room for does not open (`TOO_MANY_CARRIES`), so nothing is cleared. Split, fixed: the stash
+  now follows the session list, so a folder's carrier archived elsewhere hands the folder to the next at once.
+- **Coverage:** the critic listed 22 promises of DESIGN §6.21 built but untested; five test files were written for them in parallel
+  (51 tests: the main window while a project is out, the project window's shell, the tear-off and its blockers, the round trip of chips,
+  handoffs, terminals, open files and the commit message, main-process edges), each test checked to fail when its behaviour is broken.
+  None found a broken promise.
+- Tests: unit (the registry's host rule, the audience, the carry store's release, peek and room rule, window records, geometry's minimum,
+  the window factory, the menu, the shared route and guard, the manager's project windows and edges), integration (the handlers' checks,
+  a removed project still out), renderer (which window holds a session, the main window while a project is out, the project window's
+  routes, sidebar, Move back and gone state, the carries out with one carrier per folder, the stash and its take-back, Save first), the
+  mock, and E2E journey 30 (opened from the group's menu with a draft and the same shell; a session out of it and back into it; a native
+  close giving everything back; the tear-off onto the drop zone; Move back), never with MuxCode frontmost. Journey 30 first failed on a
+  test race (it typed before the click on another row had switched sessions), fixed in the test.
+- Verification (2026-10-13, after both reviews): typecheck clean; desktop 5,510 of 5,511 on the full run (`interactive.test.ts`'s "a cast
+  restarted…", the in-app browser on the installed Chrome, which §9.73 records flaking on `main`; it passed alone); mobile 492 of 492;
+  protocol 287 of 287; `check:privacy` (generic rules; this checkout has no `.personal-denylist`) clean; E2E, the whole suite, 168 of 170:
+  journeys 25 and 27 each fail one case on "MuxCode holds neither" — the Electron under test reads as holding Accessibility on this Mac
+  (`isTrustedAccessibilityClient`, inherited from the process tree it was launched from) — and fail identically on a clean `main` worktree
+  run the same afternoon; journeys 22, 23, 28 and 30 pass. The two fuse checks that failed on the first run (`fuses.test.ts`, `electronFuses.test.ts`) failed on `main` too that
+  afternoon and pass now; the dev Electron in node_modules was not changed (its framework is as extracted), so what made them fail then is
+  not known. `npm run dist` builds the signed DMG (ad hoc: no signing identity on this Mac, as before).

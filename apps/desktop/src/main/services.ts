@@ -116,7 +116,7 @@ export interface ElectronBindings {
  * What index.ts knows about its windows for an event's audience (§5.10 Who hears what): the main window's owner, the focused app
  * window's, and the window a session is out in. The scopes know the rest (who holds a terminal, who watches a session): Services.eventAudience.
  */
-export type WindowsAudience = Pick<AudienceContext, 'main' | 'focused' | 'sessionWindowOf'>;
+export type WindowsAudience = Pick<AudienceContext, 'main' | 'focused' | 'sessionWindowOf' | 'projectWindowOf'>;
 
 /** ElectronBindings.windows. `owner` is the calling window's owner key (its webContents id, as HandlerScope.owner). */
 export interface WindowsBinding {
@@ -151,8 +151,19 @@ export interface WindowsBinding {
    * asked for it (the window's later close is a plain one). Its Save All or Don't Save closes the window instead, and the Move back goes on.
    */
   keepOpen(owner: string): void;
-  /** The owner key of the window that holds the session: its own window, else the main window; null when neither exists. */
+  /** The owner key of the window that holds the session: its own window, else its project's, else the main window; null when none exists. */
   hostOwner(conversationId: string): string | null;
+  /**
+   * Opens the project in a window of its own, its sessions with it (but any out in a window of its own), or raises the one it is in ({
+   * opened: false, focused: true }). `hash`: a route of the project. `carries`: by session, checked by the handler (parseProjectCarries).
+   */
+  popOutProject(owner: string, projectId: string, o: { hash?: string; at?: 'cursor'; outside?: true; carries?: Record<string, SessionCarry> }): Promise<{ opened: boolean; focused?: boolean }>;
+  /** Closes the project's window, which gives its sessions back to the main window; `show` then brings main forward at `hash` (as dock). */
+  dockProject(projectId: string, o: { show: boolean; hash?: string }): Promise<{ refused?: true }>;
+  /** Raises the project's window at `hash` (an explicit act of the owner only); a project not out: the main window at its page. */
+  focusProject(projectId: string, o: { hash?: string }): Promise<boolean>;
+  /** The project was removed: its window, if it is out, closes without giving anything back (its page may refuse, as closeFor's). */
+  closeForProject(projectId: string): void;
   /**
    * The session was archived or deleted (its terminals are closed already): its carry goes, and its window, if it is out, closes without
    * giving anything back to the main window. Its page may refuse (unsaved edits); then the window stays and says the session is gone.
@@ -653,6 +664,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
     toolImages: (image) => toolImages.put(image),
+    forgetToolImages: (paths) => toolImages.forgetFrom(paths),
     browser: {
       hasProfile: (id) => !!browserProfiles.get(id),
       tools: () => browserToolList(),
@@ -796,7 +808,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // so every window adopts what it hosts (the renderer), and index.ts sends the same list whenever its windows change.
   const windowsList = (): WindowsList => {
     const b = o.electron.windows?.list();
-    return { popped: b?.popped ?? [], handover: [...new Set([...(b?.handover ?? []), ...parking.handover()])] };
+    return { popped: b?.popped ?? [], handover: [...new Set([...(b?.handover ?? []), ...parking.handover()])], projects: b?.projects ?? [] };
   };
   let announcing = false;
   const announceHandover = () => {
@@ -914,6 +926,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       get main() { return windows.main; },
       get focused() { return windows.focused; },
       sessionWindowOf: (conversationId) => windows.sessionWindowOf(conversationId),
+      projectWindowOf: (conversationId) => windows.projectWindowOf(conversationId),
       terminalOwner, browserWatchers, agentWatchers,
     }),
     notice,

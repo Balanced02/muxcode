@@ -55,6 +55,7 @@ export interface Harness {
   projectCommands?: SessionManagerOptions['projectCommands'];
   /** The manager's tool-result image sink (screenshots); default: none, so items keep no images. */
   toolImages?: SessionManagerOptions['toolImages'];
+  forgetToolImages?: SessionManagerOptions['forgetToolImages'];
   /** The manager's agent browser host (§5.19); default: none, so no session gets browser tools. */
   browser?: SessionManagerOptions['browser'];
   /** The manager's computer control host (§5.21); default: none, so no session declares muxcode-computer. */
@@ -166,6 +167,7 @@ export async function makeHarness(): Promise<Harness> {
       regenerate: (opts) => (harness.regenerate ?? regenerateWithClaude)(opts),
       projectCommands: async (a, cwd) => harness.projectCommands?.(a, cwd),
       toolImages: (image) => harness.toolImages?.(image),
+      forgetToolImages: async (paths) => harness.forgetToolImages?.(paths),
       browser: {
         hasProfile: (id) => harness.browser?.hasProfile(id) ?? false,
         tools: () => harness.browser?.tools() ?? [],

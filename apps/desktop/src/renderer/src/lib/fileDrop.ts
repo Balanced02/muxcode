@@ -14,6 +14,8 @@ export const INTERNAL_DRAG_TYPE = 'application/x-muxcode-internal';
  * so no clipping or .webloc is made, and every MuxCode window, whichever started it, accepts it (lib/dropGuard.ts).
  */
 export const SESSION_DRAG_TYPE = 'application/x-muxcode-session';
+/** A whole project dragged out of the main window by its sidebar group (DESIGN §6.21): as SESSION_DRAG_TYPE, its value the project id. */
+export const PROJECT_DRAG_TYPE = 'application/x-muxcode-project';
 
 /** The part of a DataTransfer these read: `types` always, `items` / `files` when the event exposes them. */
 export interface DragData {
@@ -45,6 +47,16 @@ export function isInternalDrag(dt: DragData | null | undefined): boolean {
 /** A session being torn off (SESSION_DRAG_TYPE). Readable during dragover (types only), so the drop zones and dropGuard can tell. */
 export function isSessionDrag(dt: DragData | null | undefined): boolean {
   return typesOf(dt).map((t) => t.toLowerCase()).includes(SESSION_DRAG_TYPE);
+}
+
+/** A project being torn off (PROJECT_DRAG_TYPE), readable during dragover like a session's. */
+export function isProjectDrag(dt: DragData | null | undefined): boolean {
+  return typesOf(dt).map((t) => t.toLowerCase()).includes(PROJECT_DRAG_TYPE);
+}
+
+/** A session or a project being torn off: what dropGuard accepts everywhere and the tear-off's drop zone takes. */
+export function isWindowDrag(dt: DragData | null | undefined): boolean {
+  return isSessionDrag(dt) || isProjectDrag(dt);
 }
 
 /** Files dragged in from outside the app: the only drag the composer's drop zones take. */

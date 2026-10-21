@@ -15,9 +15,10 @@ import {
   type SessionTab,
 } from '../lib/router';
 import { api, errorMessage } from '../lib/api';
-import { isSessionWindow, sessionWindowId } from '../lib/windowMode';
+import { isProjectWindow, isSessionWindow, projectWindowId, sessionWindowId } from '../lib/windowMode';
 import { useAgentsViewStore } from './agentsViewStore';
 import { useAppStore } from './appStore';
+import { useProjectsStore } from './projectsStore';
 import { hostsHere, liveConversationId } from './windowsStore';
 
 /** DESIGN §5: the right panel hides automatically below this window width (the main window). */
@@ -36,12 +37,24 @@ export function rightPanelAutoHideWidth(): number {
  * (AppSettings.rightPanelOpen), and every session window shares it.
  */
 export const SESSION_RIGHT_PANEL_OPEN_KEY = 'muxcode.popout.rightPanelOpen';
+/** The project windows' own right panel state (DESIGN §6.21), as SESSION_RIGHT_PANEL_OPEN_KEY is the session windows'. */
+export const PROJECT_RIGHT_PANEL_OPEN_KEY = 'muxcode.project.rightPanelOpen';
+/** This window's own right panel key; undefined in the main window, whose preference is AppSettings.rightPanelOpen. */
+function rightPanelOpenKey(): string | undefined {
+  if (isSessionWindow()) return SESSION_RIGHT_PANEL_OPEN_KEY;
+  if (isProjectWindow()) return PROJECT_RIGHT_PANEL_OPEN_KEY;
+  return undefined;
+}
 
-/** The right panel preference this window starts with: the main window's setting, or the session windows' own once one has set it. */
+/**
+ * The right panel preference this window starts with: the main window's setting, or the session (or project) windows' own once one has
+ * set it.
+ */
 export function initialRightPanelOpen(settingsOpen: boolean): boolean {
-  if (!isSessionWindow()) return settingsOpen;
+  const key = rightPanelOpenKey();
+  if (key === undefined) return settingsOpen;
   try {
-    const raw = window.localStorage.getItem(SESSION_RIGHT_PANEL_OPEN_KEY);
+    const raw = window.localStorage.getItem(key);
     return raw === 'true' ? true : raw === 'false' ? false : settingsOpen;
   } catch {
     return settingsOpen;
@@ -66,9 +79,10 @@ export const TERMINAL_DEFAULT_HEIGHT = PANE_SIZES.terminalDock.default;
 
 /**
  * localStorage key of a persisted pane size (SplitPane `storageKey`). Per window kind (DESIGN §0 R2): session windows share
- * `muxcode.pane.popout.<key>`, so resizing a pane in one never moves the main window's.
+ * `muxcode.pane.popout.<key>` and project windows `muxcode.pane.project.<key>`, so resizing a pane in one never moves the main window's.
  */
-export const paneStorageKey = (key: string) => (isSessionWindow() ? `muxcode.pane.popout.${key}` : `muxcode.pane.${key}`);
+export const paneStorageKey = (key: string) =>
+  (isSessionWindow() ? `muxcode.pane.popout.${key}` : isProjectWindow() ? `muxcode.pane.project.${key}` : `muxcode.pane.${key}`);
 
 /** A persisted pane size, or `fallback` when storage is unavailable, empty or out of range. */
 export function readPaneSize(key: string, fallback: number, min = 0, max = Infinity): number {
@@ -121,19 +135,46 @@ export function sessionWindowAllows(route: Route, own: string): boolean {
   return (route.name === 'session' || route.name === 'handoff') && route.conversationId === own;
 }
 
+/**
+ * A project window shows its project and nothing else (DESIGN §6.21): its page, and its sessions' tabs and handoff routes (one out in a
+ * window of its own shows its card there). Anything else is the main window's to show. A session the list does not know yet (one just
+ * created here) is let through: it is this window's own, since only this window opens one here.
+ */
+export function projectWindowAllows(route: Route, own: string, projectOf: (conversationId: string) => string | undefined): boolean {
+  if (route.name === 'workspace') return route.projectId === own;
+  if (route.name !== 'session' && route.name !== 'handoff') return false;
+  const of = projectOf(route.conversationId);
+  return of === undefined || of === own;
+}
+
+/** Whether this window may show `route`: the main window anything, a session or project window only its own (the others hand it over). */
+export function windowAllows(route: Route): boolean {
+  const own = sessionWindowId();
+  if (own !== undefined) return sessionWindowAllows(route, own);
+  const project = projectWindowId();
+  if (project !== undefined) {
+    return projectWindowAllows(route, project, (id) => useProjectsStore.getState().summaries.find((s) => s.conversation.id === id)?.conversation.projectId);
+  }
+  return true;
+}
+
 function handToMain(route: Route): void {
   if (route.name === 'onboarding' || route.name === 'gallery' || route.name === 'notFound') return;
   api.windows.showMain({ hash: formatRoute(route) }).catch((err: unknown) => console.warn('[windows] showMain failed', errorMessage(err)));
 }
 
-/** Where Back ends when nothing on the stack is usable: home, or in a session window its own chat. */
+/** Where Back ends when nothing on the stack is usable: home, in a session window its own chat, in a project window its project's page. */
 function backFallback(): Route {
   const own = sessionWindowId();
-  return own !== undefined ? { name: 'session', conversationId: own, tab: 'chat' } : { name: 'home' };
+  if (own !== undefined) return { name: 'session', conversationId: own, tab: 'chat' };
+  const project = projectWindowId();
+  return project !== undefined ? { name: 'workspace', projectId: project } : { name: 'home' };
 }
 
 /** A session being dragged out of this window (DESIGN §6.20 tear-off, lib/tearOff.ts). */
 export interface SessionDrag { conversationId: string }
+/** A project being dragged out of the main window by its sidebar group (DESIGN §6.21, lib/tearOff.ts). */
+export interface ProjectDrag { projectId: string }
 
 export interface SwitcherOverlay { conversationId?: string }
 /** `reloginAccountId`: reconnect that account. `namingAccountId`: open straight at Name this account for a connected, unnamed account. */
@@ -201,6 +242,10 @@ export interface UiState {
   sessionDrag: SessionDrag | null;
   /** The session whose ghost card is rendered (off-screen) for the drag image: set synchronously at dragstart, cleared at dragend. */
   sessionDragGhost: string | null;
+  /** A project's sidebar group is being dragged out of this (the main) window: as `sessionDrag` (DESIGN §6.21). */
+  projectDrag: ProjectDrag | null;
+  /** The project whose ghost card is rendered for the drag image, as `sessionDragGhost`. */
+  projectDragGhost: string | null;
 
   setLocation(loc: ParsedLocation): void;
   navigate(route: Route, o?: NavigateOptions): void;
@@ -253,6 +298,8 @@ export interface UiState {
   showAgentsTask(conversationId: string, taskId: string, o?: { openRestart?: boolean }): void;
   setSessionDrag(drag: SessionDrag | null): void;
   setSessionDragGhost(conversationId: string | null): void;
+  setProjectDrag(drag: ProjectDrag | null): void;
+  setProjectDragGhost(projectId: string | null): void;
 }
 
 const clampTo = (v: number, min: number, max: number) => Math.round(Math.min(max, Math.max(min, Number.isFinite(v) ? v : min)));
@@ -297,15 +344,17 @@ export const useUiStore = create<UiState>()((set, get) => {
     agentsFocusRequest: null,
     sessionDrag: null,
     sessionDragGhost: null,
+    projectDrag: null,
+    projectDragGhost: null,
 
     setLocation({ route, query }) {
       const prev = get().route;
-      const own = sessionWindowId();
-      if (own !== undefined && !sessionWindowAllows(route, own)) {
-        // Backstop: a hash no navigate() wrote (a stray link, history). The main window shows it; this window stays on its session.
-        handToMain(route);
+      if (!windowAllows(route)) {
+        // Backstop: a hash no navigate() wrote (a stray link, history, a project window's home). The main window shows it; this window
+        // stays on its session or project. A project window's own empty hash is its page, never handed over.
+        if (!(isProjectWindow() && route.name === 'home')) handToMain(route);
         pendingBack = undefined;
-        navigateHash(sessionWindowAllows(prev, own) ? prev : backFallback(), { replace: true });
+        navigateHash(windowAllows(prev) && prev.name !== 'home' ? prev : backFallback(), { replace: true });
         return;
       }
       const target = formatRoute(route);
@@ -323,9 +372,10 @@ export const useUiStore = create<UiState>()((set, get) => {
       set({ route, query, ...backFields(stack) });
     },
     navigate(route, o) {
-      const own = sessionWindowId();
-      if (own !== undefined && !sessionWindowAllows(route, own)) {
-        handToMain(route);
+      if (!windowAllows(route)) {
+        // A project window's "home" is its own page; everything else not its own is the main window's.
+        if (isProjectWindow() && route.name === 'home') navigateHash(backFallback(), o);
+        else handToMain(route);
         return;
       }
       navigateHash(route, o);
@@ -336,9 +386,9 @@ export const useUiStore = create<UiState>()((set, get) => {
       let target: Route | undefined;
       while (stack.length && !target) {
         const r = stack.pop()!;
-        const own = sessionWindowId();
-        // In a session window Back never leaves the session: only its own routes are places to go back to.
-        if (own !== undefined && !sessionWindowAllows(r, own)) continue;
+        // In a session window Back never leaves the session, in a project window never the project: only its own routes are places to go
+        // back to.
+        if (!windowAllows(r)) continue;
         if (!notRecorded(r) && !sameRoute(r, current) && (!usable || usable(r))) target = r;
       }
       set(backFields(stack));
@@ -382,8 +432,8 @@ export const useUiStore = create<UiState>()((set, get) => {
       set({ newSession: null });
     },
     setNewWorkspaceOpen(newWorkspaceOpen) {
-      if (newWorkspaceOpen && isSessionWindow()) {
-        // New project is the main window's (a session window has no such dialog, DESIGN §6.20): it opens there, brought forward.
+      if (newWorkspaceOpen && (isSessionWindow() || isProjectWindow())) {
+        // New project is the main window's (a session or project window has no such dialog, DESIGN §6.20): it opens there, brought forward.
         api.windows.showMain({ action: 'newProject' }).catch((err: unknown) => console.warn('[windows] showMain failed', errorMessage(err)));
         return;
       }
@@ -412,10 +462,12 @@ export const useUiStore = create<UiState>()((set, get) => {
     setRightPanelOpen(rightPanelOpen) {
       // Hiding also drops a ⌘⇧C reveal below the auto-hide width, so a later open follows the width rule again.
       set(rightPanelOpen ? { rightPanelOpen } : { rightPanelOpen, rightPanelForced: false });
-      if (isSessionWindow()) {
-        // Session windows keep their own (SESSION_RIGHT_PANEL_OPEN_KEY): the main window's setting is not theirs to change.
+      const key = rightPanelOpenKey();
+      if (key !== undefined) {
+        // Session and project windows keep their own (SESSION_RIGHT_PANEL_OPEN_KEY, PROJECT_RIGHT_PANEL_OPEN_KEY): the main window's
+        // setting is not theirs to change.
         try {
-          window.localStorage.setItem(SESSION_RIGHT_PANEL_OPEN_KEY, String(rightPanelOpen));
+          window.localStorage.setItem(key, String(rightPanelOpen));
         } catch {
           /* storage unavailable: it lasts for this window */
         }
@@ -479,6 +531,12 @@ export const useUiStore = create<UiState>()((set, get) => {
     },
     setSessionDrag(sessionDrag) {
       if (sessionDrag?.conversationId !== get().sessionDrag?.conversationId) set({ sessionDrag });
+    },
+    setProjectDrag(projectDrag) {
+      if (projectDrag?.projectId !== get().projectDrag?.projectId) set({ projectDrag });
+    },
+    setProjectDragGhost(projectDragGhost) {
+      if (projectDragGhost !== get().projectDragGhost) set({ projectDragGhost });
     },
     setSessionDragGhost(sessionDragGhost) {
       if (sessionDragGhost !== get().sessionDragGhost) set({ sessionDragGhost });

@@ -16,6 +16,7 @@ import { useAccount } from '../../state/accountsStore';
 import { useProject, useProjectsStore, useSummary } from '../../state/projectsStore';
 import { useSessionStore } from '../../state/sessionStore';
 import { useUiStore } from '../../state/uiStore';
+import { useIsProjectOut } from '../../state/windowsStore';
 import { api, errorMessage } from '../../lib/api';
 import { HandoffView } from '../handoff/HandoffView';
 import { AppShell } from '../layout/AppShell';
@@ -136,14 +137,19 @@ function SessionWindowTitle({ conversationId }: { conversationId: string }) {
   );
 }
 
-/** "Move back": the session goes back to the main window, which comes forward at it (compact: the glyph only). */
+/**
+ * "Move back": the session goes back to the main window, which comes forward at it (compact: the glyph only). A session whose project is
+ * out in a window of its own goes back to that window instead (DESIGN §6.21), and the button says so.
+ */
 export function MoveBackButton({ conversationId }: { conversationId: string }) {
   const compact = useUiStore((s) => s.windowWidth < SESSION_TITLEBAR_COMPACT_WIDTH);
+  const projectOut = useIsProjectOut(useWindowConversation(conversationId)?.projectId);
+  const label = projectOut ? 'Move back to project window' : 'Move back to main window';
   return (
     <Tooltip
       content={(
         <span className="flex flex-col">
-          <span>Move back to main window</span>
+          <span>{label}</span>
           <span className="font-normal text-text-3">Closing this window does the same</span>
         </span>
       )}
@@ -151,7 +157,7 @@ export function MoveBackButton({ conversationId }: { conversationId: string }) {
     >
       <button
         type="button"
-        aria-label="Move back to main window"
+        aria-label={label}
         onClick={() => void moveBackToMain(conversationId)}
         className={
           'no-drag inline-flex h-7 shrink-0 items-center gap-1.5 rounded-control text-[12px] font-medium text-text-2 transition-colors duration-150 '

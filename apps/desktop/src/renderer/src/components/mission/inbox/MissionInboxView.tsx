@@ -154,7 +154,7 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
   const selectedAccount = accountOf(selected);
   // The session's own availability (what the composer is disabled by): an error on a limited account continues elsewhere.
   const selectedLimited = !!selected && sessionAvailability(selectedAccount, selectedAccount && usage[selectedAccount.id], selected.live, now)?.kind === 'limited';
-  const selectedPopped = useWindowsStore((s) => !!selected && !hostsHere(selected.conversationId, s.popped));
+  const selectedPopped = useWindowsStore((s) => !!selected && !hostsHere(selected.conversationId, s));
   const selectedBest = selected && (selected.kind === 'limit' || selected.kind === 'scheduled' || (selected.kind === 'error' && selectedLimited))
     ? bestFor(selected) : undefined;
   const questionCount = selected?.kind === 'question' && selected.request ? (questionsOf(selected.request)?.[0]?.options.length ?? 0) : 0;

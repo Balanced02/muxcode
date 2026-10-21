@@ -1,5 +1,6 @@
-// Where a session window opens (docs/ARCHITECTURE.md §5.10 session windows, DESIGN §6.20). Pure, in DIP (Electron's screen coordinates:
-// the primary display's top-left is 0,0; a display to its left or above has negative coordinates).
+// Where a session window opens (docs/ARCHITECTURE.md §5.10 session windows, DESIGN §6.20), and a project window (DESIGN §6.21, the same
+// rules with its own minimum and first size). Pure, in DIP (Electron's screen coordinates: the primary display's top-left is 0,0; a
+// display to its left or above has negative coordinates).
 //
 // - A tear-off opens with its title bar centred under the pointer, on the pointer's display, and never past that display's work area.
 // - A session that was out before opens at its last frame (windowState's record), while that frame's title bar is still on a display.
@@ -53,19 +54,19 @@ export function clampInto(r: Rect, area: Rect, min: Size = MIN_SESSION_WINDOW_SI
 }
 
 /** A tear-off: a window of `size` (at least the minimum) with its title bar centred under the pointer, kept on the pointer's display. */
-export function placeAtCursor(cursor: Point, size: Size, workAreas: readonly Rect[]): Rect {
-  const width = Math.max(MIN_SESSION_WINDOW_SIZE.width, size.width);
-  const height = Math.max(MIN_SESSION_WINDOW_SIZE.height, size.height);
+export function placeAtCursor(cursor: Point, size: Size, workAreas: readonly Rect[], min: Size = MIN_SESSION_WINDOW_SIZE): Rect {
+  const width = Math.max(min.width, size.width);
+  const height = Math.max(min.height, size.height);
   const r: Rect = { x: cursor.x - width / 2, y: cursor.y - TITLE_BAR_HEIGHT / 2, width, height };
   const area = workAreaAt(cursor, workAreas);
-  return area ? clampInto(r, area) : { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
+  return area ? clampInto(r, area, min) : { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) };
 }
 
 /** CASCADE_STEP right and down from `from`, on the display holding `from`'s title bar. */
-export function cascadeFrom(from: Rect, size: Size, workAreas: readonly Rect[]): Rect {
+export function cascadeFrom(from: Rect, size: Size, workAreas: readonly Rect[], min: Size = MIN_SESSION_WINDOW_SIZE): Rect {
   const r: Rect = { x: from.x + CASCADE_STEP, y: from.y + CASCADE_STEP, width: size.width, height: size.height };
   const area = workAreaAt({ x: from.x + from.width / 2, y: from.y + TITLE_BAR_HEIGHT / 2 }, workAreas);
-  return area ? clampInto(r, area) : r;
+  return area ? clampInto(r, area, min) : r;
 }
 
 /**
@@ -77,8 +78,8 @@ export function pointerOutside(cursor: Point, source: Rect): boolean {
 }
 
 export interface SessionWindowPlacement {
-  /** The session's own last frame, if it was out before. */
-  record?: SessionWindowRecord;
+  /** The session's (or project's) own last frame, if it was out before. */
+  record?: Pick<SessionWindowRecord, 'bounds' | 'maximized'>;
   /** The size of the session window saved last (windowState.lastSessionWindowSize). */
   lastSize?: Size;
   /** A tear-off: under `cursor`. */
@@ -87,6 +88,9 @@ export interface SessionWindowPlacement {
   /** The window that asked (a cascade starts from it). */
   from?: Rect;
   workAreas: readonly Rect[];
+  /** The kind of window's floor and first size: a session window's unless given (a project window's, DESIGN §6.21). */
+  min?: Size;
+  fallback?: Size;
 }
 
 /**
@@ -94,16 +98,18 @@ export interface SessionWindowPlacement {
  * centres the window on the primary display).
  */
 export function sessionWindowBounds(o: SessionWindowPlacement): { bounds: Partial<Rect> & Size; maximized: boolean } {
-  const wanted = o.record ? { width: o.record.bounds.width, height: o.record.bounds.height } : o.lastSize ?? DEFAULT_SESSION_WINDOW_SIZE;
-  const size = { width: Math.max(MIN_SESSION_WINDOW_SIZE.width, wanted.width), height: Math.max(MIN_SESSION_WINDOW_SIZE.height, wanted.height) };
-  if (o.at === 'cursor' && o.cursor) return { bounds: placeAtCursor(o.cursor, size, o.workAreas), maximized: false };
+  const min = o.min ?? MIN_SESSION_WINDOW_SIZE;
+  const fallback = o.fallback ?? DEFAULT_SESSION_WINDOW_SIZE;
+  const wanted = o.record ? { width: o.record.bounds.width, height: o.record.bounds.height } : o.lastSize ?? fallback;
+  const size = { width: Math.max(min.width, wanted.width), height: Math.max(min.height, wanted.height) };
+  if (o.at === 'cursor' && o.cursor) return { bounds: placeAtCursor(o.cursor, size, o.workAreas, min), maximized: false };
   if (o.record) {
-    const restored = restoreBounds(o.record.bounds, [...o.workAreas], { min: MIN_SESSION_WINDOW_SIZE, fallback: DEFAULT_SESSION_WINDOW_SIZE });
+    const restored = restoreBounds(o.record.bounds, [...o.workAreas], { min, fallback });
     if (restored.x !== undefined && restored.y !== undefined) return { bounds: restored, maximized: o.record.maximized === true };
     // Its display is gone: its size, placed as a new window.
     size.width = restored.width;
     size.height = restored.height;
   }
-  if (o.from) return { bounds: cascadeFrom(o.from, size, o.workAreas), maximized: false };
+  if (o.from) return { bounds: cascadeFrom(o.from, size, o.workAreas, min), maximized: false };
   return { bounds: size, maximized: false };
 }

@@ -72,13 +72,14 @@ describe('what a phone may never reach', () => {
   it('keeps session windows and the terminals they leave at the Mac, with one reason a phone can show', () => {
     const windows: IpcChannel[] = [
       'windows:popOut', 'windows:dock', 'windows:focus', 'windows:showMain', 'windows:list', 'windows:stash', 'windows:takeCarry',
-      'windows:setEdited', 'windows:setInterruptible', 'windows:keepOpen', 'terminal:adopt',
+      'windows:setEdited', 'windows:setInterruptible', 'windows:keepOpen', 'windows:popOutProject', 'windows:dockProject',
+      'windows:focusProject', 'terminal:adopt',
     ];
     for (const ch of windows) {
       expect(ruleFor(ch).mode, ch).toBe('never');
       expect(denyReason(ch), ch).toBe('Windows are arranged at your Mac: a phone never opens or moves them.');
     }
-    expect(IPC_CHANNELS.filter((ch) => ch.startsWith('windows:'))).toHaveLength(10);
+    expect(IPC_CHANNELS.filter((ch) => ch.startsWith('windows:'))).toHaveLength(13);
   });
 
   it('is exactly the list REMOTE.md §1.4 states, so widening it takes a deliberate edit here', () => {
@@ -111,11 +112,11 @@ describe('what a phone may never reach', () => {
       // Mac, where every path can be seen first (§3.3, the same argument as `removeOptions`). `storage:archived` is a record read and
       // is `allow`, so a phone that archives a session can still find it again.
       'storage:remove', 'storage:scan',
-      // Session windows (ARCHITECTURE §5.10): the Mac's own window arrangement, and the terminals a closed window left for the next one.
-      // A phone's terminals are its own (`remote:` scope) and are never parked for a window.
+      // Session and project windows (ARCHITECTURE §5.10): the Mac's own window arrangement, and the terminals a closed window left for
+      // the next one. A phone's terminals are its own (`remote:` scope) and are never parked for a window.
       'terminal:adopt',
-      'windows:dock', 'windows:focus', 'windows:keepOpen', 'windows:list', 'windows:popOut', 'windows:setEdited', 'windows:setInterruptible',
-      'windows:showMain', 'windows:stash', 'windows:takeCarry',
+      'windows:dock', 'windows:dockProject', 'windows:focus', 'windows:focusProject', 'windows:keepOpen', 'windows:list', 'windows:popOut',
+      'windows:popOutProject', 'windows:setEdited', 'windows:setInterruptible', 'windows:showMain', 'windows:stash', 'windows:takeCarry',
     ]);
   });
 });

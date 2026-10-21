@@ -17,17 +17,17 @@ describe('windows mock', () => {
     expect(await mux.windows.popOut(id, { hash: `#/s/${id}/git`, carry })).toEqual({ opened: true });
     expect(opened).toEqual([`?popout=${id}&mock=running#/s/${id}/git`]);
     // As main lists it (windows/carry.ts waiting): a pop-out's carry waits until the window that holds the session takes it.
-    expect(events.filter((e) => e.type === 'windows.changed')).toEqual([{ type: 'windows.changed', popped: [id], handover: [id] }]);
+    expect(events.filter((e) => e.type === 'windows.changed')).toEqual([{ type: 'windows.changed', popped: [id], handover: [id], projects: [] }]);
     expect(await mux.windows.popOut(id)).toEqual({ opened: false, focused: true });   // already out: raised, never opened twice
     expect(opened).toHaveLength(1);
-    expect(await mux.windows.list()).toEqual({ popped: [id], handover: [id] });
+    expect(await mux.windows.list()).toEqual({ popped: [id], handover: [id], projects: [] });
 
     // Back in the main window, the carry waits for it, once.
     await mux.windows.dock(id);
-    expect(await mux.windows.list()).toEqual({ popped: [], handover: [id] });
+    expect(await mux.windows.list()).toEqual({ popped: [], handover: [id], projects: [] });
     expect(await mux.windows.takeCarry(id)).toEqual(carry);
     expect(await mux.windows.takeCarry(id)).toBeNull();
-    expect(await mux.windows.list()).toEqual({ popped: [], handover: [] });
+    expect(await mux.windows.list()).toEqual({ popped: [], handover: [], projects: [] });
   });
 
   it('refuses what main refuses, and opens nothing where there is no second window', async () => {
@@ -42,7 +42,7 @@ describe('windows mock', () => {
   it('a stash waits for nobody (the page that stashed holds the session), as in main', async () => {
     const mux = createMockMux();
     await mux.windows.stash(id, carry);
-    expect(await mux.windows.list()).toEqual({ popped: [], handover: [] });
+    expect(await mux.windows.list()).toEqual({ popped: [], handover: [], projects: [] });
     expect(await mux.windows.takeCarry(id)).toEqual(carry);
   });
 
@@ -53,11 +53,11 @@ describe('windows mock', () => {
     await mux.windows.popOut(id, { carry });
     events.length = 0;
     await mux.conversations.archive(id);
-    expect(await mux.windows.list()).toEqual({ popped: [], handover: [] });
-    expect(events.filter((e) => e.type === 'windows.changed')).toEqual([{ type: 'windows.changed', popped: [], handover: [] }]);
+    expect(await mux.windows.list()).toEqual({ popped: [], handover: [], projects: [] });
+    expect(events.filter((e) => e.type === 'windows.changed')).toEqual([{ type: 'windows.changed', popped: [], handover: [], projects: [] }]);
     // Restored: it is in the main window, not out (its row no longer says "In its own window"), and nothing of the carry comes back.
     await mux.conversations.unarchive(id);
-    expect(await mux.windows.list()).toEqual({ popped: [], handover: [] });
+    expect(await mux.windows.list()).toEqual({ popped: [], handover: [], projects: [] });
     expect(await mux.windows.takeCarry(id)).toBeNull();
 
     await mux.windows.popOut(id);
@@ -70,5 +70,25 @@ describe('windows mock', () => {
     await other.windows.popOut(conversation.id);
     await other.projects.remove(conversation.projectId);
     expect((await other.windows.list()).popped).toEqual([]);
+  });
+
+  it("opens a project in its own tab in a plain browser, once, with its carries, and removing it closes it (main's closeForProject)", async () => {
+    const opened: string[] = [];
+    const mux = createMockMux({ scenario: 'running', openWindow: (url) => opened.push(url) });
+    const summaries = await mux.projects.summaries();
+    const project = summaries.find((x) => x.conversation.id === id)!.conversation.projectId;
+    const events: MuxEvent[] = [];
+    mux.onEvent((e) => events.push(e));
+    expect(await mux.windows.popOutProject(project, { hash: `#/s/${id}/git`, carries: { [id]: carry } })).toEqual({ opened: true });
+    expect(opened).toEqual([`?project=${project}&mock=running#/s/${id}/git`]);
+    expect(events.filter((e) => e.type === 'windows.changed').at(-1)).toEqual({ type: 'windows.changed', popped: [], handover: [id], projects: [project] });
+    expect(await mux.windows.popOutProject(project)).toEqual({ opened: false, focused: true });
+    await expect(mux.windows.popOutProject(project, { carries: { [id]: { v: 2 } as never } })).resolves.toEqual({ opened: false, focused: true });
+    expect(await mux.windows.takeCarry(id)).toEqual(carry);
+    expect(await mux.windows.dockProject(project)).toEqual({});
+    expect((await mux.windows.list()).projects).toEqual([]);
+    await mux.windows.popOutProject(project);
+    await mux.projects.remove(project);
+    expect((await mux.windows.list()).projects).toEqual([]);
   });
 });

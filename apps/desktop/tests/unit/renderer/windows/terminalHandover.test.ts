@@ -242,11 +242,11 @@ describe('exited tabs and main\'s tombstones', () => {
 describe('following main\'s lists (lib/sessionHandover)', () => {
   it('the main window forgets a session that left and takes over one that came back; never one held elsewhere', async () => {
     await store().open(CONV);
-    followWindows({ popped: [CONV], handover: [] });
+    followWindows({ popped: [CONV], handover: [], projects: [] });
     expect(store().groups[CONV]).toBeUndefined();
     expect(closeSpy).not.toHaveBeenCalled();
     adoptSpy.mockResolvedValue([adopted({ terminalId: 'pty-1' })]);
-    followWindows({ popped: [OTHER], handover: [CONV, OTHER] });
+    followWindows({ popped: [OTHER], handover: [CONV, OTHER], projects: [] });
     await vi.waitFor(() => expect(store().groups[CONV]?.tabs).toHaveLength(1));
     expect(adoptSpy.mock.calls.map((c: unknown[]) => c[0])).toEqual([CONV]);
   });

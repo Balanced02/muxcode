@@ -24,6 +24,7 @@ import { modelLabel } from '../../lib/models';
 import { routeProjectId, type Route } from '../../lib/router';
 import { popOutSession } from '../../lib/sessionCarry';
 import { moveBackToMain, showMainWindow } from '../../lib/sessionWindows';
+import { moveProjectBackToMain, popOutProject, showProjectWindow } from '../../lib/projectWindows';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
@@ -67,6 +68,14 @@ export interface PaletteContext {
   sessionWindow?: boolean;
   /** Why the session on screen cannot move to a window of its own right now (lib/sessionCarry popOutBlocker). */
   popOutBlocked?: string;
+  /** This page is the window of this project (DESIGN §6.21): Move back, and Show main window. */
+  projectWindow?: string;
+  /** A session window whose project is out in a window of its own: its Move back goes there (DESIGN §6.21). */
+  moveBackTo?: 'main' | 'project';
+  /** The palette's project is out in a window of its own (the main window's view): Show its window instead of Open in new window. */
+  projectOut?: boolean;
+  /** Why the palette's project cannot move to a window of its own right now (lib/projectWindows projectPopOutBlocker). */
+  projectPopOutBlocked?: string;
 }
 
 /** A turn runs (§5.8 phases): what Stop / Interrupt can stop. */
@@ -394,7 +403,7 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
     out.push({
       id: 'move-back-to-main',
       section: 'session',
-      label: 'Move back to main window',
+      label: c.moveBackTo === 'project' ? 'Move back to project window' : 'Move back to main window',
       keywords: ['dock', 'return', 'close window', 'main window'],
       meta: 'closing this window does the same',
       icon: AppWindowArrowIn,
@@ -409,6 +418,51 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       icon: AppWindow,
       run: () => showMainWindow({}),
     });
+  }
+
+  // ---- PROJECT WINDOWS (DESIGN §6.21): the palette's project in a window of its own, and back ----
+  if (c.projectWindow !== undefined && project?.id === c.projectWindow) {
+    out.push({
+      id: 'move-project-back-to-main',
+      section: 'projects',
+      label: `Move ${project.name} back to main window`,
+      keywords: ['dock', 'return', 'close window', 'main window', 'project window'],
+      meta: 'closing this window does the same',
+      icon: AppWindowArrowIn,
+      run: () => moveProjectBackToMain(project.id),
+    });
+    out.push({
+      id: 'show-main-window',
+      section: 'projects',
+      label: 'Show main window',
+      keywords: ['main window', 'other projects'],
+      icon: AppWindow,
+      run: () => showMainWindow({}),
+    });
+  } else if (!sessionWindow && c.projectWindow === undefined && project) {
+    if (c.projectOut) {
+      out.push({
+        id: 'show-project-window',
+        section: 'projects',
+        label: `Show ${project.name} window`,
+        keywords: ['project window', 'desktop', 'space'],
+        meta: 'in its own window',
+        icon: AppWindow,
+        run: () => void showProjectWindow(project.id),
+      });
+    } else {
+      const blocked = c.projectPopOutBlocked;
+      out.push({
+        id: 'open-project-in-new-window',
+        section: 'projects',
+        label: `Open ${project.name} in new window`,
+        keywords: ['pop out', 'project window', 'desktop', 'space', 'separate', 'detach', 'tear off'],
+        meta: blocked ?? 'its sessions go with it',
+        icon: AppWindowArrow,
+        disabled: !!blocked,
+        run: blocked ? () => {} : () => void popOutProject(project.id),
+      });
+    }
   }
 
   if (sessionWindow) {
@@ -454,6 +508,8 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       icon: FolderSearch,
       run: async () => {
         try {
+          // A project window hands it to the main window, as the menu's Add Project… does (DESIGN §6.21).
+          if (c.projectWindow !== undefined) return showMainWindow({ action: 'addProject' });
           const path = await api.app.pickDirectory();
           if (!path) return;
           const added = await api.projects.add(path);

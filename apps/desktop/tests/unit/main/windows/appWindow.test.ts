@@ -194,4 +194,13 @@ describe('createAppWindow', () => {
     expect(make(MAIN, env({ previewMock: 'running' })).win.loaded).toEqual({ file: '/app/out/renderer/index.html', options: { search: 'mock=running' } });
     expect(pageSearch({ kind: 'session', conversationId: 'conv a&b' })).toBe('popout=conv+a%26b');
   });
+
+  it('loads a project window with project=<id> and its route, keeps its title, and floors it at its own minimum', () => {
+    const spec: AppWindowSpec = { kind: 'project', projectId: 'proj-h', hash: '#/w/proj-h', bounds: { width: 1280, height: 820 }, title: 'Harbor', show: 'active' };
+    const made = make(spec);
+    expect(made.win.loaded).toEqual({ file: '/app/out/renderer/index.html', options: { search: 'project=proj-h', hash: '#/w/proj-h' } });
+    expect(made.win.options).toMatchObject({ title: 'Harbor', minWidth: 760, minHeight: 520 });
+    expect(made.win.listenerCount('page-title-updated')).toBe(1);
+    expect(pageSearch({ kind: 'project', projectId: 'a b' }, 'running')).toBe('project=a+b&mock=running');
+  });
 });

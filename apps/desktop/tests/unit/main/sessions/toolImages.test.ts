@@ -66,4 +66,30 @@ describe('ToolImageStore', () => {
     expect(await store.fileFor(srcs[1]!)).toBeDefined();
     expect(await store.fileFor(srcs[2]!)).toBeDefined();
   });
+
+  it('forgetFrom deletes the images a deleted session\'s transcripts carried, sidecars included, and nothing else', async () => {
+    const dir = path.join(root, 'cache', 'tool-images');
+    const store = new ToolImageStore({ dir });
+    const OTHER = Buffer.from('another picture').toString('base64');
+    const mine = store.put({ mediaType: 'image/png', data: PNG })!;
+    const sub = store.put({ mediaType: 'image/jpeg', data: PNG })!;
+    const kept = store.put({ mediaType: 'image/png', data: OTHER })!;
+    for (const u of [mine, sub, kept]) await store.fileFor(u.src);
+    const block = (mediaType: string, data: string) => ({ type: 'image', source: { type: 'base64', media_type: mediaType, data } });
+    const line = (b: unknown) => `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: [b] }] } })}\n`;
+    const transcript = path.join(root, 'sid.jsonl');
+    fs.writeFileSync(transcript, `${line(block('image/png', PNG))}{"type":"assistant"}\n{"torn`);
+    const sidecar = path.join(root, 'sid', 'subagents');
+    fs.mkdirSync(sidecar, { recursive: true });
+    fs.writeFileSync(path.join(sidecar, 'agent-1.jsonl'), line(block('image/jpeg', PNG)));
+    fs.symlinkSync(path.join(root, 'elsewhere.jsonl'), path.join(sidecar, 'agent-2.jsonl'));
+
+    expect(await store.forgetFrom([transcript, path.join(root, 'sid'), path.join(root, 'missing.jsonl')])).toBe(2);
+    await expect(store.fileFor(mine.src)).resolves.toBeUndefined();
+    await expect(store.fileFor(sub.src)).resolves.toBeUndefined();
+    await expect(store.fileFor(kept.src)).resolves.toBeTruthy();
+    // The cache is derived: the same image put again (another session that carries it loading) is written again.
+    store.put({ mediaType: 'image/png', data: PNG });
+    await expect(store.fileFor(mine.src)).resolves.toBeTruthy();
+  });
 });

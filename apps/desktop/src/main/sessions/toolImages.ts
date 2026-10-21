@@ -4,8 +4,9 @@
 // are written once per content (reloading a transcript finds them again) and the oldest go first when the cache grows past its cap.
 
 import { createHash } from 'node:crypto';
-import { promises as fsp } from 'node:fs';
+import { createReadStream, promises as fsp } from 'node:fs';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import type { ToolResultImage } from '@shared/chat';
 
 export const TOOL_IMAGE_SCHEME = 'muxcode-image';
@@ -41,7 +42,7 @@ export class ToolImageStore {
     const ext = EXTENSIONS[mediaType];
     const data = image.data;
     if (!ext || typeof data !== 'string' || data.length === 0 || data.length > Math.ceil(TOOL_IMAGE_MAX_BYTES / 3) * 4) return undefined;
-    const name = `${createHash('sha256').update(data).digest('hex')}.${ext}`;
+    const name = toolImageName(ext, data);
     if (!this.known.has(name) && !this.writes.has(name)) {
       const write = this.write(name, data).catch((err: unknown) => console.warn('[tool-images] could not save an image', err));
       this.writes.set(name, write.finally(() => this.writes.delete(name)));
@@ -67,6 +68,25 @@ export class ToolImageStore {
       return undefined;
     }
     return file;
+  }
+
+  /**
+   * Deletes the images the given transcripts carried (§5.8 "Removing a session"): called with a removal's planned paths just before they
+   * are unlinked, so a deleted session's screenshots do not wait for the size cap. A directory is walked for its `.jsonl` files (the
+   * `<sid>/` sidecar holds the subagents' transcripts); symlinks are never followed. The cache is derived from transcripts, so an image
+   * another session also carries is simply written again the next time that session loads. Never throws.
+   */
+  async forgetFrom(paths: readonly string[]): Promise<number> {
+    const names = new Set<string>();
+    for (const file of await jsonlFilesUnder(paths)) await collectImageNames(file, names).catch(() => undefined);
+    let removed = 0;
+    for (const name of names) {
+      await this.writes.get(name);
+      this.known.delete(name);
+      const ok = await fsp.rm(path.join(this.dir, name)).then(() => true, () => false);
+      if (ok) removed++;
+    }
+    return removed;
   }
 
   /** Deletes the least recently written images while the cache is over its cap. */
@@ -110,6 +130,59 @@ export class ToolImageStore {
       await fsp.rm(path.join(this.dir, f.name), { force: true }).catch(() => undefined);
       this.known.delete(f.name);
       total -= f.size;
+    }
+  }
+}
+
+/** The cache file name of one image: the sha256 of its base64 text, so `put` and `forgetFrom` name the same content alike. */
+function toolImageName(ext: string, data: string): string {
+  return `${createHash('sha256').update(data).digest('hex')}.${ext}`;
+}
+
+/** The `.jsonl` files at or under `paths` (a few levels deep: `<sid>/subagents/workflows/wf_<id>/…`), never through a symlink. */
+async function jsonlFilesUnder(paths: readonly string[], depth = 5): Promise<string[]> {
+  const out: string[] = [];
+  const visit = async (p: string, left: number): Promise<void> => {
+    const st = await fsp.lstat(p).catch(() => undefined);
+    if (!st || st.isSymbolicLink()) return;
+    if (st.isFile()) {
+      if (/\.jsonl(?:\.superseded-.*)?$/.test(p)) out.push(p);
+      return;
+    }
+    if (!st.isDirectory() || left <= 0) return;
+    for (const name of await fsp.readdir(p).catch(() => [] as string[])) await visit(path.join(p, name), left - 1);
+  };
+  for (const p of paths) await visit(p, depth);
+  return out;
+}
+
+/**
+ * Adds the cache name of every base64 image block in one transcript to `names`. Only lines that mention base64 are parsed, and the walk
+ * matches the reducer's test (an `image` block whose `source` is `{ type: 'base64', media_type, data }`) wherever the block sits.
+ */
+async function collectImageNames(file: string, names: Set<string>): Promise<void> {
+  const lines = createInterface({ input: createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
+  const walk = (v: unknown, depth: number): void => {
+    if (depth > 12 || !v || typeof v !== 'object') return;
+    if (Array.isArray(v)) {
+      for (const x of v) walk(x, depth + 1);
+      return;
+    }
+    const o = v as Record<string, unknown>;
+    const src = o.source as Record<string, unknown> | undefined;
+    if (o.type === 'image' && src && src.type === 'base64' && typeof src.data === 'string' && typeof src.media_type === 'string') {
+      const ext = EXTENSIONS[src.media_type.toLowerCase()];
+      if (ext) names.add(toolImageName(ext, src.data));
+      return;
+    }
+    for (const x of Object.values(o)) walk(x, depth + 1);
+  };
+  for await (const line of lines) {
+    if (!line.includes('"base64"')) continue;
+    try {
+      walk(JSON.parse(line), 0);
+    } catch {
+      /* a torn last line */
     }
   }
 }

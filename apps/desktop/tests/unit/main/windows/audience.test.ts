@@ -39,7 +39,7 @@ const SAMPLES: { [K in MuxEvent['type']]: EventOf<K> } = {
   'session.open': { type: 'session.open', conversationId: 'conv-out' },
   'routines.open': { type: 'routines.open' },
   menu: { type: 'menu', action: 'settings' },
-  'windows.changed': { type: 'windows.changed', popped: ['conv-out'], handover: [] },
+  'windows.changed': { type: 'windows.changed', popped: ['conv-out'], handover: [], projects: [] },
   'window.navigate': { type: 'window.navigate', hash: '#/settings' },
   'window.quitRefused': { type: 'window.quitRefused', conversationId: 'conv-out' },
   'settings.changed': { type: 'settings.changed', settings: any },
@@ -50,6 +50,7 @@ const ctx = (over: Partial<AudienceContext> = {}): AudienceContext => ({
   main: '1',
   focused: '8',
   sessionWindowOf: (id) => ({ 'conv-out': '7', 'conv-other': '8' } as Record<string, string>)[id],
+  projectWindowOf: () => undefined,
   terminalOwner: (id) => ({ 'term-7': '7', 'term-main': '1' } as Record<string, string | null>)[id] ?? (id === 'term-parked' ? null : undefined),
   browserWatchers: (id) => (id === 'conv-out' ? ['7'] : []),
   agentWatchers: (id) => (id === 'conv-out' ? ['7', '1'] : []),
@@ -124,5 +125,27 @@ describe('event audience', () => {
     expect(hostOwnerIn(ctx(), 'conv-in')).toBe('1');
     expect(hostOwnerIn(ctx({ main: null }), 'conv-in')).toBeNull();
     expect(hears('all', 'anyone')).toBe(true);
+  });
+});
+
+describe('event audience with project windows', () => {
+  // Harbor is out in window 20: conv-h is its, conv-hout is its but out in window 7 of its own.
+  const pctx = (over: Partial<AudienceContext> = {}): AudienceContext => ctx({
+    sessionWindowOf: (id) => (id === 'conv-hout' ? '7' : undefined),
+    projectWindowOf: (id) => (id === 'conv-h' || id === 'conv-hout' ? '20' : undefined),
+    ...over,
+  });
+  it('sends a session’s transcript to main, its own window and its project’s window', () => {
+    expect(set(eventAudience({ ...SAMPLES['session.items'], conversationId: 'conv-h' } as MuxEvent, pctx()))).toEqual(['1', '20']);
+    expect(set(eventAudience({ ...SAMPLES['session.items'], conversationId: 'conv-hout' } as MuxEvent, pctx()))).toEqual(['1', '20', '7']);
+    expect(set(eventAudience({ ...SAMPLES['session.items'], conversationId: 'conv-in' } as MuxEvent, pctx()))).toEqual(['1']);
+  });
+
+  it('sends a notice and session.open about one of its sessions to the window that holds it', () => {
+    expect(set(eventAudience({ type: 'notice', level: 'warn', message: 'x', conversationId: 'conv-h' }, pctx()))).toEqual(['20']);
+    expect(set(eventAudience({ type: 'session.open', conversationId: 'conv-h' }, pctx()))).toEqual(['20']);
+    expect(set(eventAudience({ type: 'session.open', conversationId: 'conv-hout' }, pctx()))).toEqual(['7']);
+    expect(hostOwnerIn(pctx(), 'conv-h')).toBe('20');
+    expect(hostOwnerIn(pctx({ main: null }), 'conv-in')).toBeNull();
   });
 });

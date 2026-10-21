@@ -286,8 +286,8 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 41, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 5, storage: 3, remote: 7, computer: 15, windows: 10 });
-    expect(IPC_CHANNELS).toHaveLength(162);
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 41, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 5, storage: 3, remote: 7, computer: 15, windows: 13 });
+    expect(IPC_CHANNELS).toHaveLength(165);
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();
@@ -512,12 +512,17 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<W['dock']>().toEqualTypeOf<(conversationId: string, opts?: { show?: boolean }) => Promise<{ refused?: true }>>();
     expectTypeOf<W['focus']>().toEqualTypeOf<(conversationId: string, opts?: { hash?: string }) => Promise<boolean>>();
     expectTypeOf<W['showMain']>().toEqualTypeOf<(opts?: { hash?: string; action?: MenuAction }) => Promise<void>>();
-    expectTypeOf<W['list']>().toEqualTypeOf<() => Promise<{ popped: string[]; handover: string[] }>>();
+    expectTypeOf<W['list']>().toEqualTypeOf<() => Promise<{ popped: string[]; handover: string[]; projects: string[] }>>();
     expectTypeOf<W['stash']>().toEqualTypeOf<(conversationId: string, carry: SessionWindows.SessionCarry) => Promise<void>>();
     expectTypeOf<W['takeCarry']>().toEqualTypeOf<(conversationId: string) => Promise<SessionWindows.SessionCarry | null>>();
     expectTypeOf<W['setEdited']>().toEqualTypeOf<(edited: boolean) => Promise<void>>();
     expectTypeOf<W['setInterruptible']>().toEqualTypeOf<(on: boolean) => Promise<void>>();
     expectTypeOf<W['keepOpen']>().toEqualTypeOf<() => Promise<void>>();
+    // Project windows (§2d): a whole project out, and back.
+    expectTypeOf<W['popOutProject']>().toEqualTypeOf<(projectId: string, opts?: SessionWindows.ProjectPopOutOptions) => Promise<{ opened: boolean; focused?: boolean }>>();
+    expectTypeOf<SessionWindows.ProjectPopOutOptions>().toEqualTypeOf<{ hash?: string; at?: 'cursor'; outside?: true; carries?: Record<string, SessionWindows.SessionCarry> }>();
+    expectTypeOf<W['dockProject']>().toEqualTypeOf<(projectId: string, opts?: { show?: boolean; hash?: string }) => Promise<{ refused?: true }>>();
+    expectTypeOf<W['focusProject']>().toEqualTypeOf<(projectId: string, opts?: { hash?: string }) => Promise<boolean>>();
     expectTypeOf<MuxApi['terminal']['adopt']>().toEqualTypeOf<(conversationId: string) => Promise<SessionWindows.AdoptedTerminal[]>>();
     expectTypeOf<SessionWindows.AdoptedTerminal>().toEqualTypeOf<{
       terminalId: string; kind: 'shell' | 'claude'; label?: string; cols: number; rows: number; snapshot: string; offset: number;
@@ -529,9 +534,9 @@ describe('ARCHITECTURE §4 IPC', () => {
       browserDockOpen?: boolean; editor?: { openPaths: string[]; active?: string } }>();
     expectTypeOf<SessionWindows.CarriedTerminalTab>().toEqualTypeOf<{
       ref: { terminalId: string } | { local: { label: string; error?: string } }; label?: string; limitDismissed?: boolean }>();
-    expectTypeOf<Extract<MuxEvent, { type: 'windows.changed' }>>().toEqualTypeOf<{ type: 'windows.changed'; popped: string[]; handover: string[] }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'windows.changed' }>>().toEqualTypeOf<{ type: 'windows.changed'; popped: string[]; handover: string[]; projects: string[] }>();
     expectTypeOf<Extract<MuxEvent, { type: 'window.navigate' }>>().toEqualTypeOf<{ type: 'window.navigate'; hash: string }>();
-    expectTypeOf<Extract<MuxEvent, { type: 'window.quitRefused' }>>().toEqualTypeOf<{ type: 'window.quitRefused'; conversationId: string }>();
+    expectTypeOf<Extract<MuxEvent, { type: 'window.quitRefused' }>>().toEqualTypeOf<{ type: 'window.quitRefused'; conversationId?: string; projectId?: string }>();
     expectTypeOf<Extract<MuxEvent, { type: 'settings.changed' }>>().toEqualTypeOf<{ type: 'settings.changed'; settings: AppSettings }>();
     expectTypeOf<Extract<MuxEvent, { type: 'notice' }>>().toEqualTypeOf<
       { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; conversationId?: string }>();
@@ -545,7 +550,8 @@ describe('ARCHITECTURE §4 IPC', () => {
     expectTypeOf<ServicesMod.Services['windowsList']>().toEqualTypeOf<() => SessionWindows.WindowsList>();
     expectTypeOf<ServicesMod.Services['eventAudience']>().toEqualTypeOf<(e: MuxEvent, windows: ServicesMod.WindowsAudience) => AudienceMod.Audience>();
     expectTypeOf<ServicesMod.WindowsAudience>().toEqualTypeOf<{
-      main: string | null; focused: string | null; sessionWindowOf: (conversationId: string) => string | undefined }>();
+      main: string | null; focused: string | null; sessionWindowOf: (conversationId: string) => string | undefined;
+      projectWindowOf: (conversationId: string) => string | undefined }>();
     expectTypeOf<ServicesMod.CreateServicesOptions['parkedSweep']>().toEqualTypeOf<{ everyMs?: number; idleMs?: number } | undefined>();
     expectTypeOf<Terminal.TerminalInfo['lastActivityAt']>().toEqualTypeOf<number>();
     expectTypeOf<Parking.TerminalParking>().toEqualTypeOf<{
@@ -903,6 +909,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       onInitialize?: (accountId: string, init: InitializeResponse) => void;
       projectCommands?: (account: Account, cwd: string) => Promise<SlashCommandInfo[] | undefined>;
       toolImages?: Reducer.ToolImageSink;
+      forgetToolImages?: (paths: readonly string[]) => Promise<unknown>;
       browser?: Sessions.SessionBrowserHost;
       computer?: Sessions.SessionComputerHost;
       cliRegistry?: Pick<CliReg.CliRegistry, 'record' | 'forget' | 'reapLeftover'> }>();
@@ -1697,8 +1704,9 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/menu'), ['buildAppMenuTemplate', 'buildDockMenuTemplate'])).toEqual([]);
     expectTypeOf<MenuMod.AppMenuOptions>().toEqualTypeOf<{
       appName: string; dev: boolean; send(action: MenuAction): void; openExternal(url: string): void; sessionWindows?: boolean;
-      window?: MenuMod.MenuWindowKind; sessionGone?: boolean; interruptible?: boolean; showMainWindow(): void; moveBack(): void }>();
-    expectTypeOf<MenuMod.MenuWindowKind>().toEqualTypeOf<'main' | 'session'>();
+      window?: MenuMod.MenuWindowKind; sessionGone?: boolean; interruptible?: boolean; moveBackTo?: 'main' | 'project'; showMainWindow(): void;
+      moveBack(): void }>();
+    expectTypeOf<MenuMod.MenuWindowKind>().toEqualTypeOf<'main' | 'session' | 'project'>();
     expectTypeOf<typeof MenuMod.buildDockMenuTemplate>().toEqualTypeOf<(o: Pick<MenuMod.AppMenuOptions, 'showMainWindow'>) => MenuItemConstructorOptions[]>();
     expect(fnNames(await import('../../src/main/git/gitBinary'), ['resolveGitBinary', 'xcodeSelectOk', 'gitSearchDirs'])).toEqual([]);
     const windowState = await import('../../src/main/windowState');

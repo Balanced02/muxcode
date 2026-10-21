@@ -4,11 +4,45 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { SessionCarry } from '@shared/sessionWindows';
-import { CARRY_STORE_MAX, createCarryStore } from '../../../../src/main/windows/carry';
+import { CARRY_STORE_MAX, createCarryStore, holdsNothing } from '../../../../src/main/windows/carry';
 
 const carry = (draft: string): SessionCarry => ({ v: 1, draft, attachments: [{ path: 'README.md', kind: 'file' }] });
 
 describe('carry store', () => {
+  it('makes room only by dropping a carry that holds nothing; a carry with something in it is never dropped, the new one refused instead', () => {
+    const store = createCarryStore(3);
+    const empty: SessionCarry = { v: 1, draft: '  ', attachments: [], hash: '#/s/a', browserDockOpen: true };   // a route and a dock: nothing
+    expect(holdsNothing(empty)).toBe(true);
+    expect(holdsNothing(carry('x'))).toBe(false);
+    expect(holdsNothing({ v: 1, draft: '', attachments: [], commitMessage: 'Tidy' })).toBe(false);
+    expect(store.set('a', carry('a'), 'w1')).toBe(true);     // a stash with a draft
+    expect(store.set('b', empty, 'w2')).toBe(true);           // a stash of the session on screen: its route only
+    expect(store.set('c', carry('c'))).toBe(true);            // a pop-out's hand-over
+    expect(store.set('d', carry('d'))).toBe(true);            // over the bound: b, which holds nothing, goes — never a or c
+    expect(store.ids()).toEqual(['a', 'c', 'd']);
+    expect(store.set('e', carry('e'), 'w3')).toBe(false);     // every carry holds something: e is refused, none dropped
+    expect(store.ids()).toEqual(['a', 'c', 'd']);
+    expect(store.has('e')).toBe(false);
+    expect(store.set('a', carry('a again'), 'w1')).toBe(true);   // replacing one never needs room
+    expect(store.ids()).toEqual(['c', 'd', 'a']);
+    store.take('c');
+    expect(store.set('e', carry('e'), 'w3')).toBe(true);      // room again
+  });
+
+  it('releases what a window stashed so its next page takes it like any hand-over, and peeks without taking', () => {
+    const store = createCarryStore();
+    store.set('conv-1', carry('mine'), '20');
+    store.set('conv-2', carry('another window'), '30');
+    store.set('conv-3', carry('a pop-out'));
+    expect(store.waiting(() => '20')).toEqual(['conv-2', 'conv-3']);
+    expect(store.release('20')).toEqual(['conv-1']);
+    expect(store.from('conv-1')).toBeUndefined();
+    expect(store.waiting(() => '20')).toEqual(['conv-1', 'conv-2', 'conv-3']);
+    expect(store.peek('conv-1')?.draft).toBe('mine');
+    expect(store.take('conv-1')?.draft).toBe('mine');
+    expect(store.peek('conv-1')).toBeUndefined();
+  });
+
   it('is read once', () => {
     const store = createCarryStore();
     expect(store.set('conv-1', carry('first'))).toBe(true);
@@ -35,13 +69,17 @@ describe('carry store', () => {
     expect(store.take('conv-3')!.draft).toBe('mine');
   });
 
-  it('holds at most CARRY_STORE_MAX sessions, dropping the one that waited longest', () => {
+  it('holds at most CARRY_STORE_MAX sessions: past it the oldest that holds nothing goes, and with none such the new one is refused', () => {
     const store = createCarryStore();
-    for (let i = 0; i < CARRY_STORE_MAX + 3; i++) store.set(`conv-${i}`, carry(String(i)));
+    const nothing: SessionCarry = { v: 1, draft: '', attachments: [] };
+    for (let i = 0; i < 3; i++) store.set(`conv-${i}`, nothing);
+    for (let i = 3; i < CARRY_STORE_MAX + 3; i++) expect(store.set(`conv-${i}`, carry(String(i)))).toBe(true);
     expect(store.ids()).toHaveLength(CARRY_STORE_MAX);
     expect(store.has('conv-0')).toBe(false);
     expect(store.has('conv-2')).toBe(false);
     expect(store.ids()[0]).toBe('conv-3');
+    expect(store.set('conv-x', carry('one more'))).toBe(false);   // all hold something: refused, none dropped
+    expect(store.ids()).toHaveLength(CARRY_STORE_MAX);
     store.set('conv-3', carry('again'));   // set again: the newest now
     expect(store.ids().at(-1)).toBe('conv-3');
     store.drop('conv-3');

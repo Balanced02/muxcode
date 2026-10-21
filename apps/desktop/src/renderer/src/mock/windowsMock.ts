@@ -1,10 +1,11 @@
-// Mock: windows.* (session windows, ARCHITECTURE §4 `windows`, §6 mock). There is no second BrowserWindow in a browser, so this keeps the
-// bookkeeping main keeps — which sessions are out, which carry waits — and emits `windows.changed` like main does. In a plain browser
-// `openWindow` (lib/api.ts) opens `?popout=<id>&mock=<scenario>#/s/<id>` in a tab of its own: a separate mock world, but enough to see
-// and screenshot a session window's layout. Without it (tests, the Electron preview mock) nothing opens.
+// Mock: windows.* (session and project windows, ARCHITECTURE §4 `windows`, §6 mock). There is no second BrowserWindow in a browser, so
+// this keeps the bookkeeping main keeps — which sessions and projects are out, which carry waits — and emits `windows.changed` like main
+// does. In a plain browser `openWindow` (lib/api.ts) opens `?popout=<id>&mock=<scenario>#/s/<id>` (a project's
+// `?project=<id>&mock=<scenario>#/w/<id>`) in a tab of its own: a separate mock world, but enough to see and screenshot the window's
+// layout. Without it (tests, the Electron preview mock) nothing opens.
 
 import type { MuxApi } from '@shared/ipc';
-import { parseSessionCarry, sessionRouteHash, type SessionCarry } from '@shared/sessionWindows';
+import { parseProjectCarries, parseSessionCarry, projectRouteHash, sessionRouteHash, type SessionCarry } from '@shared/sessionWindows';
 import type { MockContext } from './context';
 
 export interface WindowsMock {
@@ -14,16 +15,19 @@ export interface WindowsMock {
    * out, and its carry goes. Every window hears windows.changed.
    */
   closeFor(conversationId: string): void;
+  /** The project was removed (main's closeForProject): it is no longer out. */
+  closeForProject(projectId: string): void;
 }
 
 export function createWindowsMock(ctx: MockContext): WindowsMock {
   const popped = new Set<string>();
+  const projects = new Set<string>();
   /** A carry, and whether it is a stash (`stashed`: the page that stashed it holds the session, so it waits for nobody, as in main). */
   const carries = new Map<string, { carry: SessionCarry; stashed?: true }>();
   // Main's rule (windows/carry.ts waiting): every carry waits but a stash whose window still holds its session. A mock world is one
   // page, and the page that stashed holds the session for as long as it is there, so a stash never waits here; a pop-out's carry does
   // until it is taken.
-  const list = () => ({ popped: [...popped], handover: [...carries].filter(([, c]) => !c.stashed).map(([id]) => id) });
+  const list = () => ({ popped: [...popped], handover: [...carries].filter(([, c]) => !c.stashed).map(([id]) => id), projects: [...projects] });
   const changed = () => ctx.emit({ type: 'windows.changed', ...list() });
 
   const windows: MuxApi['windows'] = {
@@ -70,6 +74,31 @@ export function createWindowsMock(ctx: MockContext): WindowsMock {
     setEdited: () => ctx.reply(undefined),
     setInterruptible: () => ctx.reply(undefined),
     keepOpen: () => ctx.reply(undefined),
+    popOutProject: (projectId, opts) => {
+      const p = ctx.findProject(projectId);
+      if (projects.has(p.id)) return ctx.reply({ opened: false, focused: true });
+      if (opts?.carries !== undefined) {
+        const parsed = parseProjectCarries(opts.carries);
+        if (!parsed) return ctx.fail('Bad project carries');
+        for (const [id, carry] of Object.entries(parsed)) carries.set(id, { carry });
+      }
+      projects.add(p.id);
+      const e = encodeURIComponent;
+      const scenario = ctx.options.scenario ?? 'default';
+      const inProject = (id: string) => ctx.data.conversations.some((c) => c.id === id && c.projectId === p.id);
+      ctx.options.openWindow?.(`?project=${e(p.id)}&mock=${e(scenario)}${projectRouteHash(p.id, opts?.hash, inProject)}`);
+      changed();
+      return ctx.reply({ opened: true });
+    },
+    dockProject: (projectId) => {
+      const p = ctx.findProject(projectId);
+      if (projects.delete(p.id)) changed();
+      return ctx.reply({});
+    },
+    focusProject: (projectId) => {
+      ctx.findProject(projectId);
+      return ctx.reply(true);
+    },
   };
 
   return {
@@ -79,6 +108,9 @@ export function createWindowsMock(ctx: MockContext): WindowsMock {
       const listed = carries.has(conversationId) && !carries.get(conversationId)!.stashed;
       carries.delete(conversationId);
       if (out || listed) changed();
+    },
+    closeForProject(projectId) {
+      if (projects.delete(projectId)) changed();
     },
   };
 }

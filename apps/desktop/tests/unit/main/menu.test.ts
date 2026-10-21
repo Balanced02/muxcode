@@ -7,13 +7,14 @@ import { buildAppMenuTemplate, buildDockMenuTemplate, HELP_URL, type MenuWindowK
 type Item = MenuItemConstructorOptions;
 const submenu = (item: Item | undefined) => (item?.submenu ?? []) as Item[];
 
-function build(dev = false, sessionWindows?: boolean, window?: MenuWindowKind, sessionGone?: boolean, interruptible?: boolean) {
+function build(dev = false, sessionWindows?: boolean, window?: MenuWindowKind, sessionGone?: boolean, interruptible?: boolean, moveBackTo?: 'main' | 'project') {
   const sent: MenuAction[] = [];
   const opened: string[] = [];
   const asked: string[] = [];   // Window › Main Window and Move Back, which main does itself
   const template = buildAppMenuTemplate({
     appName: 'MuxCode', dev, send: (a) => sent.push(a), openExternal: (u) => opened.push(u), ...(sessionWindows !== undefined ? { sessionWindows } : {}),
     ...(window ? { window } : {}), ...(sessionGone !== undefined ? { sessionGone } : {}), ...(interruptible !== undefined ? { interruptible } : {}),
+    ...(moveBackTo ? { moveBackTo } : {}),
     showMainWindow: () => asked.push('mainWindow'), moveBack: () => asked.push('moveBack'),
   });
   const top = (label: string) => template.find((t) => t.label === label || t.role === label);
@@ -199,5 +200,29 @@ describe('application menu', () => {
     const help = submenu(dev.top('help'))[0]!;
     dev.click(help);
     expect(dev.opened).toEqual([HELP_URL]);
+  });
+});
+
+describe('application menu in a project window (DESIGN §6.21)', () => {
+  it('is the main window’s menu, with Window › Move Back to Main Window for the project, greyed once it was removed', () => {
+    const m = build(false, true, 'project');
+    const sidebar = m.all.find((i) => i.id === 'toggleSidebar');
+    expect(sidebar?.enabled).not.toBe(false);
+    const first = submenu(m.top('Session'))[0];
+    expect(first).toMatchObject({ label: 'Open in New Window', enabled: true });
+    const back = submenu(m.top('window')).find((i) => i.id === 'window:moveBack');
+    expect(back).toMatchObject({ label: 'Move Back to Main Window' });
+    expect(back?.accelerator).toBeUndefined();
+    m.click(back!);
+    expect(m.asked).toEqual(['moveBack']);
+    const gone = build(false, true, 'project', true);
+    expect(submenu(gone.top('window')).find((i) => i.id === 'window:moveBack')?.enabled).toBe(false);
+    expect(gone.all.find((i) => i.id === 'renameSession')?.enabled).toBe(false);
+  });
+
+  it('names a session window’s Move Back for the project window it goes back to', () => {
+    const m = build(false, true, 'session', false, true, 'project');
+    expect(submenu(m.top('Session'))[0]).toMatchObject({ label: 'Move Back to Project Window' });
+    expect(submenu(m.top('window')).find((i) => i.id === 'window:moveBack')).toMatchObject({ label: 'Move Back to Project Window' });
   });
 });

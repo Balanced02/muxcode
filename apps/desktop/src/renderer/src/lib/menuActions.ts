@@ -13,7 +13,7 @@ import { activeBrowserSurface } from './browserSurfaces';
 import { ownSessionGone } from './sessionGone';
 import { showMainWindow } from './sessionWindows';
 import { runShortcut, type ShortcutId } from './shortcuts';
-import { sessionWindowId } from './windowMode';
+import { projectWindowId, sessionWindowId } from './windowMode';
 
 /** Menu actions that are exactly a registry shortcut. */
 export const MENU_SHORTCUT: Readonly<Partial<Record<MenuAction, ShortcutId>>> = {
@@ -54,8 +54,8 @@ export function runMenuAction(action: MenuAction): void {
   const sessionWindow = sessionWindowId() !== undefined;
   switch (action) {
     case 'addProject':
-      // A session window hands it to the main window (main's menu routing does too, §5.10): projects are added there.
-      if (sessionWindow) void showMainWindow({ action });
+      // A session or project window hands it to the main window (main's menu routing does too, §5.10): projects are added there.
+      if (sessionWindow || projectWindowId() !== undefined) void showMainWindow({ action });
       else if (ui.route.name !== 'onboarding') void pickAndAddProject();
       return;
     case 'toggleSidebar':

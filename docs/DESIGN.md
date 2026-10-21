@@ -33,6 +33,8 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
        text-3 ("Awaiting you", "Running", "Idle"). A click shows its card in the main window; ⌘-click on any other row opens that session
        in a new window, and so does dragging it out of the window (§6.20). A session that has just come back says "↩ Back from its window" on that line for 2.4 s, and its row fills once
        with primary at 40 % and fades (1.6 s; no fill under reduced motion).
+     - **A project in its own window** (§6.21) keeps its group and rows; its header gains the **Own window** badge and its `+` becomes
+       Show window. Its header's menu opens a project in a new window (or shows it and moves it back), and the header can be dragged out.
      - Groups show 8 sessions and then "Show N more".
   4. An **"Add project…"** row at the end of the list (also: drop a folder onto the sidebar).
   5. **Footer:** Accounts, Routines (§6.11), Mission Control ⌘O, Settings ⌘,.
@@ -2189,6 +2191,66 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.58, w
   Account…, Interrupt and Rename…. **Session › Interrupt** is greyed in any window whose session runs no turn: it stops a turn, only a
   turn (background agents keep running), and with none there is nothing for it to stop.
   **Right-click the Dock icon** for every window by its title, then **Main Window**.
+
+### 6.21 Project windows (MuxCode addition; ARCHITECTURE §4 `windows` · §5.10 · §6.2)
+A whole project can leave the main window for a macOS window of its own, its sessions with it — their chats, files, terminals and
+browsers — and come back, so each piece of work can have its project on a desktop of its own and the app looks like several MuxCodes,
+one per project. It is §6.20's direction B for a project: everything there holds unless said here. The owner's decisions (2026-10-12):
+the main window keeps the project as a collapsible group with its sessions; a project window is MuxCode scoped to the project, its app
+pages opening in the main window; nothing reopens at launch.
+
+- **Opening a project in its own window**, from the main window: its group's menu (right-click or `…` on the header), first item
+  **Open in New Window** with the line "Its sessions go with it: chats, files, terminals and browsers" (greyed, the line saying why,
+  while one of its sessions cannot move — "Wait for the handoff to finish"; "Not available in the preview"); the palette's **Open Harbor
+  in new window**; or **dragging the group's header out** of the window, exactly as a session row (§6.20): a ghost card of the same size
+  with the project's name in its mini title bar and a mini sidebar of its first sessions with their marks; its group dims; the
+  sidebar's hint; the drop zone with **Drop here to open in a new window** and "“Harbor” moves with its sessions: their chats, files,
+  terminals and browsers"; let go on the zone or outside the window, the window opens under the pointer. Save first asks about unsaved
+  Files edits in any folder the project's sessions use: **Save 2 files before moving Harbor to its own window?** · "The Files editor has
+  unsaved changes in this project. They’re saved first, then the project opens in its own window." A session already in a window of its
+  own stays there.
+- **The project window** is MuxCode itself, scoped to the project: the title bar (traffic lights, the sidebar toggle; in the centre the
+  session's "Fix flaky login test · Harbor", or on the project's page the folder glyph and "Harbor"; on the right a labelled **Move back**
+  — tooltip "Move project back to main window", "Closing this window does the same", the glyph alone below 760 px — the **"N need you"**
+  pill for the sessions outside the project, the session's pop-out button on its routes, the right-panel toggle and the ⌘K pill); the
+  sidebar with New session, Search and the project's group alone (no other project, no "Add project…", no folder drop), its footer
+  unchanged; the project's page; every tab of its sessions, the docks, the composer, the handoff. Its sessions can be dragged out, ⌘-clicked
+  or opened from their row's menu into windows of their own, from here. Settings, Accounts, Routines, Mission Control, another project, a
+  session of another project, New project and Add project… open in the main window, which comes forward; Back and ⌘[ never leave the
+  project. It is titled with the project's name (the Window menu, the Dock, macOS Mission Control), at least 760 × 520, opens where that
+  project's window last was (else 28 px right of and below the main window, at the size of the project window used last, else 1280 ×
+  820), and has its own pane sizes and right panel, shared by the project windows. The desktop tip (§6.20) shows there too.
+- **The main window while it is out.** The project's group stays, collapsible, with its session rows and their marks; its header says
+  **Own window** (the badge, primary-soft) and its `+` becomes **Show window** (tooltip "Show Harbor’s window"). A row's click shows a card in the content area, as a popped
+  session's does (§6.20, sample b-4): the folder tile, **“Tide tables” is in Harbor’s window**, "Harbor is in a window of its own, with its
+  sessions. Closing that window brings them back here.", the session's live status box, **[Show window]** (raises the project window at
+  that session) and **[Move back here]** (closes it the guarded way; when it asks there about unsaved edits, this window says so in an info
+  toast, "“Harbor” has unsaved edits in its window" · "Save or discard them there, and it comes back here." · Show window). The project's
+  page shows the same card for the project: **Harbor is in its own window**, "Its sessions — their chats, files, terminals and browsers —
+  are there. Closing that window brings them back here.", "3 sessions · 1 needs you" with up to three of them (a click raises the window
+  at that session), [Show window] and [Move back here]. Its rows are not dragged or ⌘-clicked out from here; their menu offers **Show in
+  Project Window** ("Its project is in a window of its own") in place of Open in New Window, and Open in terminal raises it there. Its
+  group's menu offers **Show Window** ("Switches to the desktop it’s on") and **Move Back to Main Window** ("Closes its window. Nothing is
+  lost."). The palette offers **Show Harbor window**. A new session made here for it opens in its window, brought forward.
+- **A session out of a project window** goes back to the project window when its window closes, never to the main window: its Move back
+  reads **Move back to project window** (the button, the palette, the Session and Window menus), and the main window's card for it says
+  "Closing that window brings it back to Harbor’s window." with [Show window] only.
+- **Closing it gives the project back, quietly**: the red button, ⌘W with no open file, ⌘⇧W; every session is back in the main window with
+  its terminals, drafts, chips, commit messages, handoff and open files, and the main window does not come forward. **Move back** (the
+  button, its group's menu there, the palette's **Move Harbor back to main window**, Window › **Move Back to Main Window**) closes it the
+  same way, then brings the main window forward at what it showed. Unsaved Files edits ask first, as in a session window.
+- **When it cannot open or stops:** "Couldn’t open “Harbor” in its own window." (error); "The window for “Harbor” stopped. Its sessions are
+  back in the main window." (warning). **Removed from MuxCode while out** (from any window or a phone): its window closes and nothing comes
+  back; one kept open for its unsaved edits shows **This project was removed from MuxCode** · "It was removed while it was out here. Its
+  folder, its git history and the Claude transcripts stay on disk." · **[Close window]**, with no Move back, and the main window's card
+  for it (its page's, or one of its sessions') says **This project is no longer in MuxCode**, with [Show window] only, which raises that
+  window.
+- **Quitting** asks project windows with the session windows, before the main window; nothing reopens at the next launch; each project's
+  window opens next time where it last was. A project window that refuses a quit asked elsewhere has the main window say so ("“Harbor” has
+  unsaved edits in its window" · "Save or discard them there, then quit again." · Show window).
+- **The menus**: a project window has the main window's menu (its sidebar toggle, Session › Open in New Window for the session on its
+  screen, ⌘⇧O likewise); the app's pages go to the main window; the Window menu adds **Move Back to Main Window** (no shortcut), greyed
+  once the project was removed. The Inbox and the "N need you" pill say "Project window" for a session one holds.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

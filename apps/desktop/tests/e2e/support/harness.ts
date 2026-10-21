@@ -410,8 +410,11 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
 
 /** The app's own pages (the renderer's index.html): never a page-snapshot window or a computer-control overlay. */
 const isAppPage = (p: Page) => /\/index\.html(?:[?#]|$)/.test(p.url());
-/** Which window a page's URL is: 'main', or the conversation id of a session window (`popout=<id>`). */
-const windowKeyOf = (url: string): string => /[?&]popout=([^&#]+)/.exec(url)?.[1] ?? 'main';
+/**
+ * Which window a page's URL is: 'main', the conversation id of a session window (`popout=<id>`), or `project:<id>` for a project window
+ * (`project=<id>`, DESIGN §6.21). The functions run in main below repeat it inline (they are serialised, and close over nothing).
+ */
+const windowKeyOf = (url: string): string => (/[?&]popout=([^&#]+)/.exec(url)?.[1] ?? (/[?&]project=([^&#]+)/.exec(url)?.[1] !== undefined ? `project:${/[?&]project=([^&#]+)/.exec(url)![1]}` : 'main'));
 
 /**
  * The page of the live window showing `key` ('main', or a session window's conversation id), once it has loaded. A window that was just
@@ -426,7 +429,7 @@ async function livePage(app: ElectronApplication, key: string, timeout: number):
       const win = BrowserWindow.getAllWindows().find((x) => {
         if (x.isDestroyed() || x.webContents.isDestroyed()) return false;
         const url = x.webContents.getURL();
-        return /\/index\.html(?:[?#]|$)/.test(url) && (/[?&]popout=([^&#]+)/.exec(url)?.[1] ?? 'main') === k;
+        return /\/index\.html(?:[?#]|$)/.test(url) && (/[?&]popout=([^&#]+)/.exec(url)?.[1] ?? (/[?&]project=([^&#]+)/.exec(url)?.[1] !== undefined ? `project:${/[?&]project=([^&#]+)/.exec(url)![1]}` : 'main')) === k;
       });
       if (!win || win.webContents.isLoading()) return null;
       return (await win.webContents.executeJavaScript('performance.timeOrigin')) as number;
@@ -462,12 +465,22 @@ export async function sessionWindow(app: ElectronApplication, conversationId: st
   return page;
 }
 
-/** Which windows are open, by what they show: 'main', or the id of a session window's session. Visible, focused, edited dot. */
+/** The project window of `projectId` (its URL carries `project=<id>`, DESIGN §6.21), as sessionWindow finds a session's. */
+export async function projectWindow(app: ElectronApplication, projectId: string, timeout = 20_000): Promise<Page> {
+  const page = await livePage(app, `project:${projectId}`, timeout);
+  page.on('dialog', () => undefined);
+  return page;
+}
+
+/**
+ * Which windows are open, by what they show: 'main', the id of a session window's session, or `project:<id>` for a project window.
+ * Visible, focused, edited dot.
+ */
 export async function windowsOpen(app: ElectronApplication): Promise<{ key: string; visible: boolean; focused: boolean; edited: boolean }[]> {
   return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
     .filter((x) => !x.isDestroyed() && !x.webContents.isDestroyed() && /\/index\.html(?:[?#]|$)/.test(x.webContents.getURL()))
     .map((x) => ({
-      key: /[?&]popout=([^&#]+)/.exec(x.webContents.getURL())?.[1] ?? 'main',
+      key: (/[?&]popout=([^&#]+)/.exec(x.webContents.getURL())?.[1] ?? (/[?&]project=([^&#]+)/.exec(x.webContents.getURL())?.[1] !== undefined ? `project:${/[?&]project=([^&#]+)/.exec(x.webContents.getURL())![1]}` : 'main')),
       visible: x.isVisible(), focused: x.isFocused(), edited: x.isDocumentEdited(),
     }))
     .sort((a, b) => (a.key === 'main' ? -1 : b.key === 'main' ? 1 : a.key.localeCompare(b.key))));
@@ -483,8 +496,7 @@ async function onWindow(app: ElectronApplication, key: string, action: 'close' |
       if (x.isDestroyed() || x.webContents.isDestroyed()) return false;
       const url = x.webContents.getURL();
       if (!/\/index\.html(?:[?#]|$)/.test(url)) return false;
-      const popped = /[?&]popout=([^&#]+)/.exec(url)?.[1];
-      return k === 'main' ? popped === undefined : popped === k;
+      return (/[?&]popout=([^&#]+)/.exec(url)?.[1] ?? (/[?&]project=([^&#]+)/.exec(url)?.[1] !== undefined ? `project:${/[?&]project=([^&#]+)/.exec(url)![1]}` : 'main')) === k;
     });
     if (!win) return false;
     if (a === 'close') win.close();
@@ -524,8 +536,7 @@ export async function menuIn(app: ElectronApplication, key: string, action: stri
       if (x.isDestroyed() || x.webContents.isDestroyed()) return false;
       const url = x.webContents.getURL();
       if (!/\/index\.html(?:[?#]|$)/.test(url)) return false;
-      const popped = /[?&]popout=([^&#]+)/.exec(url)?.[1];
-      return k === 'main' ? popped === undefined : popped === k;
+      return (/[?&]popout=([^&#]+)/.exec(url)?.[1] ?? (/[?&]project=([^&#]+)/.exec(url)?.[1] !== undefined ? `project:${/[?&]project=([^&#]+)/.exec(url)![1]}` : 'main')) === k;
     });
     win?.webContents.send('mux:event', { type: 'menu', action: a });
     return !!win;

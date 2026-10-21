@@ -208,6 +208,66 @@ describe('remove with options', () => {
     expect(fs.existsSync(f.neighbour)).toBe(true);                                      // and neither is the session beside it
   });
 
+  it('deletes the copy in an account removed from MuxCode since: the segment\'s recorded config dir is still planned', async () => {
+    const { conv, segments, sidecars } = await twoProfileConversation();
+    H.accounts.splice(H.accounts.indexOf(H.work), 1);           // accounts.forget: the profile stays on disk
+
+    const preview = await H.sm.previewRemove(conv.id);
+    expect(preview.transcripts.map((t) => t.accountAlias)).toEqual(['claude', 'a removed account']);
+    const result = await H.sm.remove(conv.id, { transcripts: true });
+
+    expect(result.blocked).toEqual([]);
+    expect(result.deleted.sort()).toEqual([...segments.map((s) => s.transcriptPath), ...sidecars].sort());
+    for (const s of segments) expect(fs.existsSync(s.transcriptPath)).toBe(false);
+  });
+
+  it('finds a transcript again by session id when the recorded path is stale, rather than calling it already gone', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sm.stop(conv.id);
+    const seg = H.store.latestSegment(conv.id)!;
+    const stale = path.join(profileRoot(null), 'projects', '-Users-alex-moved-away', `${seg.claudeSessionId}.jsonl`);
+    H.store.updateSegment(conv.id, seg.id, { transcriptPath: stale });
+
+    const result = await H.sm.remove(conv.id, { transcripts: true });
+
+    expect(result.blocked).toEqual([]);
+    expect(result.deleted).toContain(seg.transcriptPath);
+    expect(fs.existsSync(seg.transcriptPath)).toBe(false);
+  });
+
+  it('deletes the session\'s legacy todos/ files and no other session\'s', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.sm.stop(conv.id);
+    const sid = H.store.latestSegment(conv.id)!.claudeSessionId;
+    const todos = path.join(profileRoot(null), 'todos');
+    fs.mkdirSync(todos, { recursive: true });
+    const own = [`${sid}.json`, `${sid}-agent-${sid}.json`, `${sid}-agent-a1b2.json`].map((n) => path.join(todos, n));
+    const neighbour = path.join(todos, '11111111-2222-4333-8444-555555555555-agent-x.json');
+    for (const p of [...own, neighbour]) fs.writeFileSync(p, '[]');
+
+    const result = await H.sm.remove(conv.id, { transcripts: true });
+
+    expect(result.blocked).toEqual([]);
+    for (const p of own) {
+      expect(result.deleted).toContain(p);
+      expect(fs.existsSync(p)).toBe(false);
+    }
+    expect(fs.existsSync(neighbour)).toBe(true);
+  });
+
+  it('hands the transcripts and sidecars to forgetToolImages while they are still on disk', async () => {
+    const { conv, segments, sidecars } = await twoProfileConversation();
+    const seen: { path: string; present: boolean }[] = [];
+    H.forgetToolImages = async (paths) => { for (const p of paths) seen.push({ path: p, present: fs.existsSync(p) }); };
+
+    await H.sm.remove(conv.id, { transcripts: true });
+
+    expect(seen.map((s) => s.path).sort()).toEqual([...segments.map((s) => s.transcriptPath), ...sidecars].sort());
+    expect(seen.every((s) => s.present)).toBe(true);
+  });
+
   it('removes the app-created worktree with its reviewed files, then the transcript, then the record', async () => {
     const { conv, seg, cwd } = await worktreeConversation('session/availability-sync');
     fs.writeFileSync(path.join(cwd, 'scratch.txt'), 'work in progress\n');     // uncommitted, and about to be reviewed

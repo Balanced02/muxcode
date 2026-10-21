@@ -200,7 +200,7 @@ test('the desktop tip says itself once, in every session window until Got it; ea
   page.on('dialog', () => undefined);
   await expect(page.getByTestId('sidebar')).toBeVisible({ timeout: 20_000 });
   expect(await windowsOpen(s.app)).toEqual([shown('main')]);
-  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [] });
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [], projects: [] });
   await sidebarRow(page, 'Berth window').click({ modifiers: ['Meta'] });
   const again = await windowOf(berths.id);
   await again.waitForTimeout(500);
@@ -281,7 +281,7 @@ test('opened from the row\'s menu: its own window, the card in the main window; 
   await expect(out.getByTestId('sidebar')).toHaveCount(0);
   await expect(out.getByRole('tablist', { name: 'Session views' }).getByRole('tab')).toHaveText(['Chat', 'Files', 'Git', 'Tasks', 'Agents', 'Terminal', 'Browser'].map((t) => new RegExp(`^${t}`)));
   await expect.poll(() => windowsOpen(app), { timeout: 15_000 }).toEqual([shown('main'), shown(berths.id)]);
-  expect(await mux(page, 'windows.list')).toEqual({ popped: [berths.id], handover: [] });
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [berths.id], handover: [], projects: [] });
   // Everything came with it: the draft, the chip, the commit message, and the same shell with its screen.
   await expect(composer(out)).toHaveValue('Check the berth list first');
   await expect(out.getByTestId('composer-chip')).toHaveText('pixel.png');
@@ -330,7 +330,7 @@ test('opened from the row\'s menu: its own window, the card in the main window; 
   await composer(out).fill('Check the berth list first, then the tide table');
   await closeWindow(app, berths.id);
   await expect.poll(() => windowsOpen(app), { timeout: 15_000 }).toEqual([shown('main')]);
-  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [] });
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [], projects: [] });
   await expect(page.getByTestId('session-view')).toBeVisible();
   await expect(composer(page)).toHaveValue('Check the berth list first, then the tide table');
   await expect(page.getByTestId('composer-chip')).toHaveText('pixel.png');
@@ -530,7 +530,7 @@ test('a session window that goes: unsaved edits keep it; a crash, a closed main 
   await expect(ask).toHaveCount(0);
   await page.waitForTimeout(500);
   expect(await windowsOpen(app)).toEqual([shown('main'), { ...shown(berths.id), edited: true }]);
-  expect(await mux(page, 'windows.list')).toEqual({ popped: [berths.id], handover: [] });
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [berths.id], handover: [], projects: [] });
   await lines.click();
   await out.keyboard.press('Meta+S');
   await expect(out.locator('[data-testid="editor-tab"][data-path="README.md"]')).not.toHaveAttribute('data-dirty', 'true');
@@ -572,7 +572,7 @@ test('a session window that goes: unsaved edits keep it; a crash, a closed main 
   await page.getByRole('menuitem', { name: 'Archive' }).click();
   await expect.poll(() => windowsOpen(app), { timeout: 15_000 }).toEqual([shown('main')]);
   await expect(sidebarRow(page, 'Berth notes')).toHaveCount(0);
-  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [] });
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [], projects: [] });
 
   await finish(front, 'session windows went every way');
 });

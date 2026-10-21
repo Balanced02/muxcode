@@ -18,9 +18,10 @@ import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { tildify } from '../../lib/format';
 import { DEFAULT_MODEL_VALUE, findModelOption, modelAvailableOn, modelOptionName } from '../../lib/models';
-import { openNewSessionBeside } from '../../lib/sessionWindows';
+import { openNewSessionBeside, showSessionWindow } from '../../lib/sessionWindows';
+import { isProjectOut } from '../../state/windowsStore';
 import { shortcutGlyph } from '../../lib/shortcuts';
-import { isSessionWindow } from '../../lib/windowMode';
+import { isProjectWindow, isSessionWindow } from '../../lib/windowMode';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import { useProject, useProjectsStore } from '../../state/projectsStore';
@@ -228,6 +229,11 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
       if (isSessionWindow()) {
         // In a session window the new session opens in a window of its own beside this one, on this desktop (DESIGN §6.20).
         void openNewSessionBeside(conversation.id);
+        return;
+      }
+      if (!isProjectWindow() && isProjectOut(project.id)) {
+        // The project is out in a window of its own (DESIGN §6.21): its new session is that window's, brought forward at it.
+        void showSessionWindow(conversation.id);
         return;
       }
       navigate({ name: 'session', conversationId: conversation.id, tab: 'chat' });

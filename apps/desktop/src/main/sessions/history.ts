@@ -85,6 +85,16 @@ export function tmpMirrorRoot(tmpdir: string, uid: number | undefined): string |
   return typeof uid === 'number' && Number.isInteger(uid) && uid >= 0 ? path.join(tmpdir, `claude-${uid}`) : undefined;
 }
 
+/** `todos/<sid>.json` and `todos/<sid>-agent-<id>.json` in one profile, found by listing `todos/` rather than by guessing agent ids. */
+async function todoFiles(profileRoot: string, sid: string): Promise<string[]> {
+  const dir = path.join(profileRoot, 'todos');
+  const names = await fsp.readdir(dir).catch(() => [] as string[]);
+  return names
+    .filter((n) => n === `${sid}.json` || (n.startsWith(`${sid}-agent-`) && n.endsWith('.json')))
+    .sort()
+    .map((n) => path.join(dir, n));
+}
+
 /**
  * Everything one Claude session keys to its own id inside one config dir, so retiring a session really retires it. The list is TF 3.1's
  * storage inventory read together with TF 3.7's description of the CLI's own retention sweep, which is the reference for what belongs to
@@ -97,10 +107,12 @@ export function tmpMirrorRoot(tmpdir: string, uid: number | undefined): string |
  *   projects/<slug>/<sid>.{desktop-released,ccr-tip,precompact,dir-sync}.json, <sid>.cast, <sid>.jsonl.compact.tmp.*
  *   file-history/<sid>/                                          pre-edit copies of the OWNER'S OWN source files (named apart: not conversation)
  *   tasks/<sid>/ , session-env/<sid>/ , debug/<sid>.txt
+ *   todos/<sid>.json , todos/<sid>-agent-*.json                  the legacy TodoWrite store (TF 3.1), still read by older profiles
  *   <tmpdir>/claude-<uid>/<slug>/<sid>                           the tmp mirror
  *
  * Deliberately NOT here, because they are not the session's alone: `projects/<slug>/memory/` (the project's auto memory), `history.jsonl`
- * (global prompt history), `.claude.json`, `sessions/<pid>.json` (a live-process registry the CLI prunes itself).
+ * (global prompt history), `.claude.json`, `sessions/<pid>.json` (a live-process registry the CLI prunes itself), and `shell-snapshots/`
+ * (`snapshot-<shell>-<ts>-<rand>.sh`: the owner's shell functions and aliases, named by no session id, so no file of it is one session's).
  *
  * Safety, applied to every path: it must sit inside `profileRoot` (or the tmp mirror root), the session id must be a usable single path
  * segment, and a symlinked entry is never followed or deleted — it is reported in `blocked`, which is also what the CLI's sweep does with
@@ -153,13 +165,15 @@ export async function sessionFootprint(
   await add(path.join(profileRoot, 'tasks', sid), 'other', profileRoot);
   await add(path.join(profileRoot, 'session-env', sid), 'other', profileRoot);
   await add(path.join(profileRoot, 'debug', `${sid}.txt`), 'other', profileRoot);
+  for (const p of await todoFiles(profileRoot, sid)) await add(p, 'other', profileRoot);
   if (tmpRoot && slug && slug !== '.' && slug !== '..') await add(path.join(tmpRoot, slug, sid), 'other', tmpRoot);
   return out;
 }
 
 /**
  * The footprint keyed by SESSION ID instead of by a transcript path: what the CLI's own uneven sweep leaves behind when the `.jsonl` is
- * already gone (TF 3.7) — `file-history/<sid>/`, `tasks/<sid>/`, `session-env/<sid>/`, `debug/<sid>.txt` and the tmp mirror's `<slug>/<sid>`.
+ * already gone (TF 3.7) — `file-history/<sid>/`, `tasks/<sid>/`, `session-env/<sid>/`, `debug/<sid>.txt`, `todos/<sid>*.json` and the tmp
+ * mirror's `<slug>/<sid>`.
  *
  * Nothing under `projects/` is listed: a session that still has a transcript belongs to `sessionFootprint`, which finds its sidecars by
  * reading the slug directory. The same safety applies — every path must sit inside its root, a symlink is reported and never followed, and
@@ -187,6 +201,7 @@ export async function orphanFootprint(sessionId: string, profileRoot: string, tm
   await add(path.join(profileRoot, 'tasks', sid), 'other', profileRoot);
   await add(path.join(profileRoot, 'session-env', sid), 'other', profileRoot);
   await add(path.join(profileRoot, 'debug', `${sid}.txt`), 'other', profileRoot);
+  for (const p of await todoFiles(profileRoot, sid)) await add(p, 'other', profileRoot);
   // The tmp mirror is keyed by slug as well as id, and with the transcript gone the slug is unknown: every slug dir is checked for it.
   if (tmpRoot) {
     for (const slug of await fsp.readdir(tmpRoot).catch(() => [] as string[])) {

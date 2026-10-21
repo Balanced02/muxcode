@@ -197,7 +197,7 @@ test('a quit called off by unsaved edits stops nothing and arms nothing; the nex
   await expect(ask).toHaveCount(0);
   // The clean one closed, this one stays; the session window's session is back here with its shell, and no other window opened.
   expect(await windowsOpen(app)).toEqual([{ ...shown('main'), edited: true }]);
-  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [] });
+  expect(await mux(page, 'windows.list')).toEqual({ popped: [], handover: [], projects: [] });
 
   // The other ways in run the same order and are called off the same way: launchd's SIGTERM at shutdown, and the quit Apple event.
   for (const [how, send] of [['SIGTERM', () => process.kill(proc.pid!, 'SIGTERM')], ['the quit Apple event', () => sendQuitAppleEvent(proc.pid!)]] as const) {

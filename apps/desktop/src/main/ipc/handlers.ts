@@ -10,7 +10,7 @@ import {
 } from '@shared/browser';
 import path from 'node:path';
 import { MENU_ACTIONS, type MenuAction, type MuxHandlers } from '@shared/ipc';
-import { parseSessionCarry, ROUTE_HASH_MAX_CHARS, sessionRouteHash, type WindowsList } from '@shared/sessionWindows';
+import { parseProjectCarries, parseSessionCarry, ROUTE_HASH_MAX_CHARS, sessionRouteHash, type WindowsList } from '@shared/sessionWindows';
 import type { AppSettings, BinaryInfo, DiscoveredSession, RemoteCaps } from '@shared/models';
 import { rankAccounts } from '@shared/usage/rank';
 import type { AccountService } from '../accounts/AccountService';
@@ -191,6 +191,19 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     if (!c) throw new Error(`Unknown session: ${id}`);
     return c;
   };
+  const projectOrThrow = (id: unknown) => {
+    const p = typeof id === 'string' ? store.getProject(id) : undefined;
+    if (!p) throw new Error(`Unknown project: ${typeof id === 'string' ? id : String(id)}`);
+    return p;
+  };
+  /**
+   * A project the store knows, or one removed while its window stays open for unsaved edits (still out, §5.10 project windows): that
+   * window can still be raised and asked to close, which the binding answers itself (a gone project's dock closes nothing).
+   */
+  const projectOrOut = (id: unknown): string => {
+    if (typeof id === 'string' && !store.getProject(id) && d.electron.windows?.list().projects.includes(id)) return id;
+    return projectOrThrow(id).id;
+  };
 
   /**
    * §5.10 Per window: only the scope that holds a terminal (the window, or the phone, that opened or took it over) types into it, sizes
@@ -215,8 +228,8 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
   };
   /**
    * Only the window that holds a session takes over what waits for it (terminal.adopt, windows.takeCarry) or leaves something for the
-   * next one (windows.stash): its own window when it is out, else the main window. So no window can take another's terminals, even
-   * while that one reloads.
+   * next one (windows.stash): its own window when it is out, else its project's window while that is out, else the main window. So no
+   * window can take another's terminals, even while that one reloads.
    */
   const assertHost = (conversationId: string) => {
     const w = d.electron.windows;
@@ -316,6 +329,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
           await sessions.releaseBrowser(c.id);   // after the stop: a tool call of the running process can't open a tab again (§5.19)
           d.electron.windows?.closeFor(c.id);    // §5.10: a session window of it closes, giving nothing back
         }));
+        d.electron.windows?.closeForProject(id);   // §5.10: its project window, if it is out, closes, giving nothing back
         store.removeProject(id);
         prompts.forgetProject(id);
       },
@@ -388,11 +402,13 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         await sessions.releaseBrowser(id);   // once the process has stopped, like archive
         d.electron.windows?.closeFor(id);    // §5.10: like archive, its session window closes, giving nothing back
         // The messages sent from this session's composer are its content too, so they go with its transcripts, and so do the files
-        // dropped or pasted into it (saveAttachment: the transcripts' @-mentions are all that pointed at them). Nothing else the app
-        // holds is the session's alone: an agent browser profile is the owner's and is shared between sessions (§5.19), a routine's
-        // run history is the routine's record of what it did, and the tool-image cache is content-addressed and shared (§5.8).
+        // dropped or pasted into it (saveAttachment: the transcripts' @-mentions are all that pointed at them) and the activity entries
+        // that name it. Its screenshots went inside sessions.remove, read out of the transcripts before they were unlinked. Nothing else
+        // the app holds is the session's alone: an agent browser profile is the owner's and is shared between sessions (§5.19), and a
+        // routine's run history is the routine's record of what it did.
         if (opts?.transcripts === true) {
           prompts.forgetConversation(conversation.projectId, id);
+          activity.forgetConversation(id);
           await d.attachments.removeConversation(id).catch((err: unknown) => console.warn('[attachments] could not remove', id, err));
         }
         return result;
@@ -836,6 +852,46 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       },
       async setInterruptible(on) {
         windowsOrThrow().setInterruptible?.(scope.owner, on === true);
+      },
+      // Project windows (§2d, DESIGN §6.21): a whole project out, and back. A route is the project's own (its page, or one of its
+      // sessions); the binding decides which, from the registry and the store.
+      async popOutProject(projectId, opts) {
+        const w = windowsOrThrow();
+        const project = projectOrThrow(projectId);
+        if (!d.settings().onboardingComplete) throw new Error('Finish setting up MuxCode first');
+        const o = isPlainPatch(opts) ? opts : {};
+        const carries = o.carries === undefined ? undefined : parseProjectCarries(o.carries);
+        if (carries === null) throw new Error('Bad project carries');
+        // Each carry is its session's: one of this project's that the calling window holds now (the binding drops one out on its own).
+        if (carries) {
+          for (const id of Object.keys(carries)) {
+            const c = store.getConversation(id);
+            if (!c || c.projectId !== project.id || c.archived) throw new Error('Bad project carries');
+            assertHost(c.id);
+          }
+        }
+        return w.popOutProject(scope.owner, project.id, {
+          ...(o.hash !== undefined ? { hash: assertAppRoute(o.hash) } : {}),
+          ...(o.at === 'cursor' ? { at: 'cursor' as const } : {}),
+          ...(o.outside === true ? { outside: true as const } : {}),
+          ...(carries ? { carries } : {}),
+        });
+      },
+      async dockProject(projectId, opts) {
+        const w = windowsOrThrow();
+        const id = projectOrOut(projectId);
+        const o = isPlainPatch(opts) ? opts : {};
+        const answer = await w.dockProject(id, {
+          show: o.show === true,
+          ...(o.hash !== undefined ? { hash: assertAppRoute(o.hash) } : {}),
+        });
+        return answer.refused ? { refused: true as const } : {};
+      },
+      async focusProject(projectId, opts) {
+        const w = windowsOrThrow();
+        const id = projectOrOut(projectId);
+        const hash = isPlainPatch(opts) ? opts.hash : undefined;
+        return w.focusProject(id, hash === undefined ? {} : { hash: assertAppRoute(hash) });
       },
     },
     remote: {

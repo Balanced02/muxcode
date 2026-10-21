@@ -11,7 +11,7 @@ import { AccountMonogram } from '../../ui/Account';
 import { Spinner } from '../../ui/Spinner';
 import type { InboxItem, RowLine } from '@shared/inbox/model';
 import { KIND_TONE, TILE_TONE, VERB_TONE, itemIcon } from './inboxStyles';
-import { useSessionHost } from '../../../state/windowsStore';
+import { useIsPopped, useSessionHost } from '../../../state/windowsStore';
 import { OwnWindowBadge } from '../../windows/OwnWindowBadge';
 
 export interface InboxRowProps {
@@ -72,6 +72,8 @@ export function InboxRow({
 }: InboxRowProps) {
   const idle = item.kind === 'idle' || item.kind === 'scheduled';
   const popped = useSessionHost(item.conversationId) === 'elsewhere';
+  // Elsewhere is its own window, or its project's (DESIGN §6.21).
+  const ownWindow = useIsPopped(item.conversationId);
   if (compact) {
     return (
       <span className="flex min-w-0 flex-1 items-center gap-[9px]">
@@ -113,7 +115,7 @@ export function InboxRow({
         <span className="flex min-w-0 items-center gap-2">
           <span className={cn('min-w-0 truncate text-[13px]', idle ? 'font-medium text-text-2' : 'font-semibold text-text')}>{item.summary.conversation.title}</span>
           <span className="shrink-0 text-[12px] text-text-3">{projectName}</span>
-          {popped && <OwnWindowBadge label="Own window" />}
+          {popped && <OwnWindowBadge label={ownWindow ? 'Own window' : 'Project window'} />}
           <span className="ml-auto shrink-0 font-mono text-[11px] text-text-3 tabular" data-testid="inbox-item-age">{time}</span>
           {account ? <AccountMonogram account={account} size={16} variant="outline" decorative /> : <span aria-hidden className="size-4 shrink-0" />}
         </span>

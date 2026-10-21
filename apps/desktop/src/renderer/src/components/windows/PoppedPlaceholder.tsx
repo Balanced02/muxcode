@@ -7,6 +7,8 @@
 // the session back here. Nothing else on this card, and no key pressed in the main window, ever switches desktop.
 // A session archived or deleted while it is out, whose window stays open for its unsaved edits (DESIGN §6.20 "Gone"), gives nothing
 // back: its card says so, and offers only [Show window] — no [Move back here], and no "Closing that window brings it back here".
+// A session out on its own whose project is out too (DESIGN §6.21), seen from the main window, goes back to its project's window, not
+// here: the card says so, and offers only [Show window].
 
 import { AppWindow, GitBranch } from 'lucide-react';
 import { useMemo } from 'react';
@@ -15,7 +17,9 @@ import { cn } from '../../lib/cn';
 import { moveBackHere, showSessionWindow } from '../../lib/sessionWindows';
 import { useAccount, useAccountsStore } from '../../state/accountsStore';
 import { useMissionStore } from '../../state/missionStore';
+import { isProjectWindow } from '../../lib/windowMode';
 import { useProject, useSummary } from '../../state/projectsStore';
+import { useIsProjectOut } from '../../state/windowsStore';
 import { useSessionStore } from '../../state/sessionStore';
 import { useUsageStore } from '../../state/usageStore';
 import { MISSION_TIME_LIMIT_CARDS } from '../mission/inbox/inboxLayout';
@@ -84,7 +88,7 @@ const LABEL: Record<Tone, string> = {
 };
 
 /** The session's classification, from the same live state the Inbox reads (this window's, else the summary's), re-read every 15 s. */
-function usePoppedItem(conversationId: string): InboxItem | undefined {
+export function usePoppedItem(conversationId: string): InboxItem | undefined {
   const summary = useSummary(conversationId);
   const live = useSessionStore((s) => s.sessions[conversationId]?.live);
   const accounts = useAccountsStore((s) => s.accounts);
@@ -100,9 +104,7 @@ function usePoppedItem(conversationId: string): InboxItem | undefined {
 
 export function PoppedPlaceholder({ conversationId }: { conversationId: string }) {
   const summary = useSummary(conversationId);
-  const project = useProject(summary?.conversation.projectId);
   const item = usePoppedItem(conversationId);
-  const account = useAccount(item?.accountId);
   const now = Date.now();
   const status = item ? poppedStatus(item, now) : undefined;
   // Archived or deleted while out (no longer listed once the list has loaded, or archived as this window knows it): its window is open
@@ -110,7 +112,9 @@ export function PoppedPlaceholder({ conversationId }: { conversationId: string }
   const gone = useSessionGone(conversationId) !== null;
   const known = useWindowConversation(conversationId);
   const title = (gone ? known : summary?.conversation)?.title.trim();
-  const agents = summary?.backgroundTasks?.running ?? 0;
+  // Its project is out in a window of its own: that is where it goes back, not this (main) window.
+  const project = useProject(summary?.conversation.projectId);
+  const homeElsewhere = useIsProjectOut(summary?.conversation.projectId) && !isProjectWindow();
   const heading = gone
     ? (title ? `“${title}” is no longer open in MuxCode` : 'This session is no longer open in MuxCode')
     : (title ? `“${title}” is in its own window` : 'This session is in its own window');
@@ -135,67 +139,20 @@ export function PoppedPlaceholder({ conversationId }: { conversationId: string }
             <p className="mt-1 text-[12.5px] leading-[1.55] text-text-2" data-testid="popped-lede">
               {gone
                 ? 'It was archived or deleted while it was out. Its window stays open for its unsaved edits, and nothing of it comes back here. Archived sessions are in Settings › Storage.'
-                : 'Its chat, files, terminals and browser are there. Closing that window brings it back here.'}
+                : homeElsewhere
+                  ? `Its chat, files, terminals and browser are there. Closing that window brings it back to ${project?.name.trim() ? `${project.name.trim()}’s` : 'its project’s'} window.`
+                  : 'Its chat, files, terminals and browser are there. Closing that window brings it back here.'}
             </p>
           </div>
         </div>
 
-        {status && (
-          <div
-            className="mx-5 flex flex-col gap-2 rounded-card border border-border-soft bg-bg px-3 py-[11px] light:border-border light:bg-surface-2"
-            data-testid="popped-status"
-            data-tone={status.tone}
-          >
-            <div className="flex items-center gap-2">
-              <span aria-hidden className={cn('size-[7px] shrink-0 rounded-full', DOT[status.tone])} />
-              <span className={cn('text-[10px] leading-3 font-semibold tracking-[0.06em] uppercase', LABEL[status.tone])}>{status.label}</span>
-              <span className="flex-1" />
-              {status.time && <span className="font-mono text-[11px] text-text-3">{status.time}</span>}
-            </div>
-            {status.headline && (
-              <div className="flex min-w-0 items-center gap-2">
-                <ClaudeMark size={16} className="shrink-0" />
-                <span className="truncate text-[12.5px] font-semibold text-text">{status.headline}</span>
-              </div>
-            )}
-            {status.detail && (
-              <div className={cn('truncate font-mono text-[11px] text-text-2', status.headline && 'pl-6')} title={status.detail}>{status.detail}</div>
-            )}
-            <div className={cn('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-text-3', (status.headline || status.detail) && 'pl-6')}>
-              {project && <span>{project.name}</span>}
-              {summary?.branch && (
-                <>
-                  <span aria-hidden className="text-text-4">·</span>
-                  <span className="flex items-center gap-1 font-mono">
-                    <GitBranch aria-hidden size={11} strokeWidth={2} />
-                    {summary.branch}
-                  </span>
-                </>
-              )}
-              {account && (
-                <>
-                  <span aria-hidden className="text-text-4">·</span>
-                  <span className="flex items-center gap-[5px]">
-                    <AccountMonogram account={account} size={16} decorative />
-                    <span className="font-mono">{account.alias}</span>
-                  </span>
-                </>
-              )}
-              {agents > 0 && (
-                <>
-                  <span aria-hidden className="text-text-4">·</span>
-                  <span>{agents} {agents === 1 ? 'agent' : 'agents'}</span>
-                </>
-              )}
-            </div>
-          </div>
-        )}
+        {status && <PoppedStatusBox conversationId={conversationId} status={status} />}
 
         <div className="flex flex-wrap items-center gap-2 px-5 pt-3.5 pb-4">
           <Button variant="primary" icon={AppWindow} onClick={() => void showSessionWindow(conversationId)} data-testid="popped-show-window">
             Show window
           </Button>
-          {!gone && (
+          {!gone && !homeElsewhere && (
             <Button variant="secondary" icon={AppWindowArrowIn} onClick={() => void moveBackHere(conversationId)} data-testid="popped-move-back">
               Move back here
             </Button>
@@ -205,5 +162,68 @@ export function PoppedPlaceholder({ conversationId }: { conversationId: string }
         </div>
       </section>
     </main>
+  );
+}
+
+/**
+ * The live box under the card's heading: the session's state as the Inbox reads it — a label with its dot and how long, what it waits for,
+ * then its project, branch, account and running agents. Shared with the main window's card for a session whose project is out
+ * (ProjectOutPlaceholder).
+ */
+export function PoppedStatusBox({ conversationId, status }: { conversationId: string; status: PoppedStatus }) {
+  const summary = useSummary(conversationId);
+  const project = useProject(summary?.conversation.projectId);
+  const item = usePoppedItem(conversationId);
+  const account = useAccount(item?.accountId);
+  const agents = summary?.backgroundTasks?.running ?? 0;
+  return (
+    <div
+      className="mx-5 flex flex-col gap-2 rounded-card border border-border-soft bg-bg px-3 py-[11px] light:border-border light:bg-surface-2"
+      data-testid="popped-status"
+      data-tone={status.tone}
+    >
+      <div className="flex items-center gap-2">
+        <span aria-hidden className={cn('size-[7px] shrink-0 rounded-full', DOT[status.tone])} />
+        <span className={cn('text-[10px] leading-3 font-semibold tracking-[0.06em] uppercase', LABEL[status.tone])}>{status.label}</span>
+        <span className="flex-1" />
+        {status.time && <span className="font-mono text-[11px] text-text-3">{status.time}</span>}
+      </div>
+      {status.headline && (
+        <div className="flex min-w-0 items-center gap-2">
+          <ClaudeMark size={16} className="shrink-0" />
+          <span className="truncate text-[12.5px] font-semibold text-text">{status.headline}</span>
+        </div>
+      )}
+      {status.detail && (
+        <div className={cn('truncate font-mono text-[11px] text-text-2', status.headline && 'pl-6')} title={status.detail}>{status.detail}</div>
+      )}
+      <div className={cn('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-text-3', (status.headline || status.detail) && 'pl-6')}>
+        {project && <span>{project.name}</span>}
+        {summary?.branch && (
+          <>
+            <span aria-hidden className="text-text-4">·</span>
+            <span className="flex items-center gap-1 font-mono">
+              <GitBranch aria-hidden size={11} strokeWidth={2} />
+              {summary.branch}
+            </span>
+          </>
+        )}
+        {account && (
+          <>
+            <span aria-hidden className="text-text-4">·</span>
+            <span className="flex items-center gap-[5px]">
+              <AccountMonogram account={account} size={16} decorative />
+              <span className="font-mono">{account.alias}</span>
+            </span>
+          </>
+        )}
+        {agents > 0 && (
+          <>
+            <span aria-hidden className="text-text-4">·</span>
+            <span>{agents} {agents === 1 ? 'agent' : 'agents'}</span>
+          </>
+        )}
+      </div>
+    </div>
   );
 }

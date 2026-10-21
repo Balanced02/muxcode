@@ -30,6 +30,8 @@ export interface ProjectsState {
   applyProjects(projects: Project[]): void;
   applySummaries(summaries: SessionSummary[]): void;
   addActivity(entry: ActivityEntry): void;
+  /** Drops the feed's entries about a session deleted with its transcripts (main drops them from activity.json too). */
+  forgetActivityOf(conversationId: string): void;
   applyConversation(conversation: Conversation): void;
 }
 
@@ -84,6 +86,11 @@ export const useProjectsStore = create<ProjectsState>()((set, get) => {
     addActivity(entry) {
       if (get().activity.some((a) => a.id === entry.id)) return;
       set({ activity: [entry, ...get().activity].sort((a, b) => b.ts - a.ts).slice(0, ACTIVITY_LIMIT) });
+    },
+
+    forgetActivityOf(conversationId) {
+      const activity = get().activity.filter((a) => a.conversationId !== conversationId);
+      if (activity.length !== get().activity.length) set({ activity });
     },
 
     applyConversation(conversation) {

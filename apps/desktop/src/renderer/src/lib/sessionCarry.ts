@@ -225,8 +225,34 @@ export async function popOutSession(conversationId: string, o: PopOutRequest = {
   }
 }
 
-/** What went with the session is no longer this window's (a pop-out that opened): cleared, never closed. */
-function leaveWindow(conversationId: string, carry: SessionCarry): void {
+/**
+ * Whether a carry holds anything that is the session's own — a draft, chips, a handoff, terminal tabs — beyond the window's docks and route
+ * and beyond its folder's state (the commit message and the open files, which every session in that folder shares): a project's move and
+ * its window's stash carry the sessions with such state (lib/projectWindows), the folder's state once per folder, and the session on
+ * screen for its route. Counting the folder's state here would make every session of a folder "have state" the moment one file is open,
+ * and a big project would then crowd main's carry store.
+ */
+export function carryHasOwnState(carry: SessionCarry): boolean {
+  return carry.draft.trim() !== '' || carry.attachments.length > 0 || !!carry.handoff || (carry.terminal?.tabs.length ?? 0) > 0;
+}
+
+/** Whether a carry holds its folder's state: the Git tab's commit message, or open files. */
+export function carryHasFolderState(carry: SessionCarry): boolean {
+  return !!carry.commitMessage || !!carry.editor?.openPaths.length;
+}
+
+/** The carry without its folder's state, for every session of a folder but the one that carries it (lib/projectWindows). */
+export function withoutFolderState(carry: SessionCarry): SessionCarry {
+  const { commitMessage: _c, editor: _e, ...rest } = carry;
+  void _c; void _e;
+  return rest;
+}
+
+/**
+ * What went with the session is no longer this window's (a pop-out that opened): cleared, never closed. `leaving`: every session that left
+ * with it (a project's move), none of which keeps the folder's commit message here.
+ */
+export function leaveWindow(conversationId: string, carry: SessionCarry, leaving?: ReadonlySet<string>): void {
   useTerminalStore.getState().forget(conversationId);
   const session = useSessionStore.getState();
   // Only what went: text typed during the round trip stays (and comes back joined when the session does).
@@ -237,8 +263,9 @@ function leaveWindow(conversationId: string, carry: SessionCarry): void {
   if (cwd && carry.commitMessage) {
     // The folder's commit message stays when another session this window still holds works in the same folder: it is theirs too.
     const popped = useWindowsStore.getState().popped;
+    const lists = { popped, projects: useWindowsStore.getState().projects };
     const shared = useProjectsStore.getState().summaries.some((s) => s.conversation.id !== conversationId && s.conversation.cwd === cwd
-      && hostsHere(s.conversation.id, popped));
+      && !leaving?.has(s.conversation.id) && hostsHere(s.conversation.id, lists));
     const git = useGitStore.getState();
     if (!shared && git.commitMessages[cwd] === carry.commitMessage) git.setCommitMessage(cwd, '');
   }
