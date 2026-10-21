@@ -6,6 +6,7 @@ import { ClipboardList, ShieldOff, type LucideProps } from 'lucide-react';
 import type { ComponentType } from 'react';
 import type { PermissionMode } from '@shared/models';
 import { MODE_META } from '@shared/permissionModes';
+import { effectiveModeFor, type AgentProvider } from '@shared/providers';
 import { cn } from '../../lib/cn';
 
 export interface PermissionBadgeInfo {
@@ -32,6 +33,8 @@ const TONE_ICON: Record<PermissionBadgeInfo['tone'], string> = {
 
 export interface PermissionModeBadgeProps {
   mode: PermissionMode | undefined;
+  /** The session's agent: a stored mode it lacks runs as Ask (effectiveModeFor), so a Grok session never shows Plan. Default Claude. */
+  provider?: AgentProvider;
   /** The mode is optimistic and not yet active — a bypass switch deferred to the next idle boundary (LiveSessionState.permissionModePending). */
   pending?: boolean;
   /** Cramped surfaces (sidebar row, Mission card): a square icon-only chip instead of icon + label. */
@@ -40,7 +43,8 @@ export interface PermissionModeBadgeProps {
 }
 
 /** Renders the Bypass / Plan badge, or nothing for the other modes. A `pending` badge is muted and says it starts after the task. */
-export function PermissionModeBadge({ mode, pending, iconOnly, className }: PermissionModeBadgeProps) {
+export function PermissionModeBadge({ mode: stored, provider, pending, iconOnly, className }: PermissionModeBadgeProps) {
+  const mode = stored && provider ? effectiveModeFor(provider, stored) : stored;
   const badge = permissionModeBadge(mode);
   if (!badge) return null;
   const { tone, label, Icon } = badge;

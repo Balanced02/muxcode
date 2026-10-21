@@ -13,6 +13,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { ButtonKey, ariaKeyShortcuts } from '../../ui/Kbd';
 import { Tooltip } from '../../ui/Tooltip';
 import { PermissionModeBadge, permissionModeBadge } from '../../session/PermissionModeBadge';
+import { providerOfSession } from '../../../lib/provider';
+import { GROK_NO_TERMINAL, PROVIDER_CAPS, effectiveModeFor } from '@shared/providers';
 import { KIND_LABEL, SECTION_LABEL, type InboxItem } from '@shared/inbox/model';
 import { BAR_TONE, CAPS_LABEL, KIND_TONE } from './inboxStyles';
 import { useIsPopped, useSessionHost } from '../../../state/windowsStore';
@@ -76,7 +78,10 @@ export function DetailHeader({
   item, titleId, titleRef, projectName, account, waiting, position, note, onDismissNote, onPrev, onNext, onOpen, onCopyResume, onDismissError, onBackToQueue,
 }: DetailHeaderProps) {
   const c = item.summary.conversation;
-  const mode = item.live?.permissionMode ?? c.permissionMode;
+  const provider = providerOfSession(item.live, c, account);
+  const mode = effectiveModeFor(provider, item.live?.permissionMode ?? c.permissionMode);
+  // A Grok session has no resume command (GROK_NO_TERMINAL): the item stays, greyed, saying why.
+  const resumeOff = PROVIDER_CAPS[provider].terminalCommand ? undefined : GROK_NO_TERMINAL;
   // Out in a window of its own (DESIGN §6.20): "Open session" is "Show window" (it raises that window), and the row says where it is.
   const popped = useSessionHost(item.conversationId) === 'elsewhere';
   // Elsewhere is its own window, or its project's (DESIGN §6.21).
@@ -126,7 +131,7 @@ export function DetailHeader({
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[200px]">
-              <DropdownMenuItem icon={Copy} onSelect={onCopyResume}>Copy resume command</DropdownMenuItem>
+              <DropdownMenuItem icon={Copy} disabled={!!resumeOff} description={resumeOff} onSelect={onCopyResume}>Copy resume command</DropdownMenuItem>
               {onDismissError && <DropdownMenuItem icon={X} onSelect={onDismissError}>Dismiss</DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>

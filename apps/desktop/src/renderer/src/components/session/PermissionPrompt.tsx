@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ComputerLevel } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
+import { useAppStore } from '../../state/appStore';
 import { useSessionStore, type PermissionDecision } from '../../state/sessionStore';
 import { selectAnyOverlayOpen, useUiStore } from '../../state/uiStore';
 import { useSessionChat } from './chat/SessionContext';
@@ -10,7 +11,7 @@ import {
   APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, answersDecision, computerAllowDecision, computerInitialLevel, denyDecision, keepPlanningDecision,
   skipQuestionsDecision,
 } from './permissionDecisions';
-import { EXIT_PLAN_MODE, oneKeyApprove, questionsOf } from '@shared/permissionRequest';
+import { denyNoteRefusal, EXIT_PLAN_MODE, oneKeyApprove, questionsOf } from '@shared/permissionRequest';
 import { latestAssistantText } from '@shared/inbox/digest';
 
 export interface PermissionPromptProps {
@@ -73,13 +74,19 @@ const DELIBERATE_SESSION_KEYS = { ...SESSION_KEYS, allow: undefined, approveAsk:
  * without a key when the CLI marks the request default_to_no (TF 5.5). When the pending request is
  * ExitPlanMode it renders a plan-approval card instead (PERMISSION_SPEC §C). The card is PermissionCard; this container owns the
  * session's keys and the answering.
+ *
+ * A Grok request's deny ends the turn (denyEndsTurn, TF 10.5): its Deny — the button or esc — carries the composer's text as the note,
+ * which main sends as the next message (grok design D26), and the draft is cleared once main has taken it, as Keep planning's is. A note
+ * that is a command MuxCode refuses on Grok is refused as the composer's send refuses it (the `warn` toast, D12): nothing is answered, and
+ * the card and the draft stay.
  */
 export function PermissionPrompt({ conversationId, requests }: PermissionPromptProps) {
   const respond = useSessionStore((s) => s.respondPermission);
   const items = useSessionStore((s) => s.sessions[conversationId]?.items);
   const draft = useSessionStore((s) => s.drafts[conversationId] ?? '');
   const setDraft = useSessionStore((s) => s.setDraft);
-  const { cwd } = useSessionChat();
+  const { cwd, providerAt } = useSessionChat();
+  const provider = providerAt?.() ?? 'claude';
   const request = requests[0];
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
@@ -99,12 +106,23 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
   const computerLevelRef = useRef(computerLevel);
   computerLevelRef.current = computerLevel;
 
+  // Latest feedback text for "Keep planning" (and a Grok deny's note) without re-binding the listener on every keystroke.
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
   const decide = async (decision: PermissionDecision) => {
     if (!request || busyRef.current) return;
+    const refused = request.denyEndsTurn && decision.behavior === 'deny' ? denyNoteRefusal(decision.message) : undefined;
+    if (refused) {
+      useAppStore.getState().pushNotice({ level: 'warn', message: refused });
+      return;
+    }
     busyRef.current = true;
     setBusy(true);
     try {
-      await respond(conversationId, request.requestId, decision);
+      const ok = await respond(conversationId, request.requestId, decision);
+      // A Grok deny took the composer's text as its note, and main sends it next: it must not stay behind to be sent a second time.
+      const note = draftRef.current.trim();
+      if (ok && request.denyEndsTurn && decision.behavior === 'deny' && note !== '' && decision.message === note) setDraft(conversationId, '');
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -112,9 +130,6 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
   };
   const decideRef = useRef(decide);
   decideRef.current = decide;
-  // Latest feedback text for "Keep planning" without re-binding the listener on every keystroke.
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
   // "Keep planning" sends the composer draft as the deny feedback, then clears it — otherwise the consumed text lingers in the composer
   // and can be accidentally re-sent as a normal message. (The generic Deny path uses a fixed message and never touches the draft.)
   const keepPlanning = async (): Promise<void> => {
@@ -166,7 +181,7 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
         return;
       }
       e.preventDefault();
-      void decideRef.current(e.key === 'Enter' ? allowDecision() : denyDecision());
+      void decideRef.current(e.key === 'Enter' ? allowDecision() : denyDecision(request.denyEndsTurn ? draftRef.current : undefined));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -198,6 +213,8 @@ export function PermissionPrompt({ conversationId, requests }: PermissionPromptP
       variant="session"
       keys={oneKeyApprove(request) ? SESSION_KEYS : DELIBERATE_SESSION_KEYS}
       conversationId={conversationId}
+      provider={provider}
+      {...(request.denyEndsTurn ? { denyNote: draft } : {})}
       computerLevel={computerLevel}
       onComputerLevel={(level) => setPicked({ requestId: request.requestId, level })}
       onDecide={(d) => void decide(d)}

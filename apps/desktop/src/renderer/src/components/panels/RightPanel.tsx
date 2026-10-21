@@ -1,10 +1,13 @@
 // Right panel (DESIGN §4, §5, §0 R2; A SrMh4 right column): Changes + commit box on top, then two docks below it in nested vertical
 // SplitPanes — the in-app browser (§5.19a, ⌘⇧J; 180 px .. 75 %) and the terminal (⌘J; 120 px .. 75 %), double-click resets. Terminal stays at the
 // bottom so its muscle memory is untouched; the browser sits between it and Changes. Each collapses to its own header row, and each
-// steps aside on its own session tab. The panel's width and visibility belong to AppShell.
+// steps aside on its own session tab. The panel's width and visibility belong to AppShell. A session whose provider has no agent browser
+// (a Grok session, DESIGN §6.22) has no browser dock at all, open or collapsed, as it has no Browser tab.
 import { AppWindowMac, ChevronUp, SquareTerminal } from 'lucide-react';
 import { useRef } from 'react';
+import { PROVIDER_CAPS } from '@shared/providers';
 import { cn } from '../../lib/cn';
+import { useSessionProvider } from '../../lib/provider';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useTerminalStore } from '../../state/terminalStore';
 import { PANE_SIZES, useUiStore } from '../../state/uiStore';
@@ -38,7 +41,8 @@ export function RightPanel({ conversationId }: RightPanelProps) {
   const gitTab = useUiStore((s) => s.route.name === 'session' && s.route.conversationId === conversationId && s.route.tab === 'git');
   // And on the Browser tab the browser is already on screen, full size: showing it twice would be two screencasts of one page.
   const browserTab = useUiStore((s) => s.route.name === 'session' && s.route.conversationId === conversationId && s.route.tab === 'browser');
-  const browserVisible = browserDockOpen && !browserTab;
+  const agentBrowser = PROVIDER_CAPS[useSessionProvider(conversationId)].agentBrowser;
+  const browserVisible = agentBrowser && browserDockOpen && !browserTab;
 
   return (
     <div ref={rootRef} className="flex min-h-0 flex-1 flex-col" data-testid="right-panel">
@@ -73,7 +77,7 @@ export function RightPanel({ conversationId }: RightPanelProps) {
         </SplitPane>
         {dockVisible && <TerminalView conversationId={conversationId} kind="shell" variant="dock" />}
       </SplitPane>
-      {!browserVisible && <CollapsedBrowserDock conversationId={conversationId} inBrowserTab={browserTab} />}
+      {agentBrowser && !browserVisible && <CollapsedBrowserDock conversationId={conversationId} inBrowserTab={browserTab} />}
       {!dockVisible && <CollapsedDock conversationId={conversationId} inTerminalTab={terminalTab} />}
     </div>
   );

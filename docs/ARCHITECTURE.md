@@ -42,6 +42,14 @@ conversation hits a usage limit, the user picks another account and the conversa
    helpers. Use the SDK package only for **types** (`import type`) and as the source of the **pinned CLI binary**.
    - Never send `systemPrompt` in `initialize`, so Claude Code's default prompt applies.
    - Always pass `--permission-mode` explicitly.
+   - **Grok** is talked to over ACP, `grok agent --no-leader stdio` and nothing else (no TUI, `-p`, `-r` or `--leader`), through
+     `AcpProcess` and `GrokDriver` (§5.4b, §5.4c). Never send `_meta.systemPromptOverride`, `rules`, `agentProfile` or `pluginDirs`;
+     always send boolean `_meta.yoloMode` and `_meta.autoMode` on `session/new|load|resume`, the ACP form of `--permission-mode`
+     (TF 10.7). The yolo watch stops a session whose always-approve differs from what MuxCode launched, and a start is refused while a
+     `~/.claude` or project (up to its repository root) `permissions.defaultMode` would approve tools that the session shows as Ask
+     (TF 10.7, 10.12). A session's starting
+     model and effort go in a `GROK_CONFIG` overlay, which writes nothing; `session/set_config_option`, which persists in the home
+     (TF 10.5), is sent only for the owner's own pick.
 6. **One writer per session.** A conversation segment has at most one live CLI process, whether chat or terminal. Before starting a
    process, confirm no other process holds that session id, by checking the app's own lock plus every managed profile's `sessions/*.json` with `kill(pid,0)`.
    The one holder MuxCode may stop is its own: a chat CLI an earlier run of MuxCode started, recorded in the crash registry and still the
@@ -76,6 +84,10 @@ conversation hits a usage limit, the user picks another account and the conversa
    **from its own place, `~/Applications/MuxCode Computer Helper.app`, never from inside MuxCode.app**: macOS names the OUTER app in the
    prompts of an app nested in another's bundle (measured 2026-09-27, TF 5.17), so MuxCode.app carries the helper only as a zip payload
    that setup installs.
+11. **Never start or resume a Grok session in a signed-out home** (grok design D13; TF 10.3, 10.4). Before any spawn, `<home>/auth.json`
+   is stat'ed — never opened (rule 1) — and a home without one starts nothing. After `initialize`, `_meta.defaultAuthMethodId` must be
+   `cached_token` before any `session/*` is sent. Only an id whose session folder this home holds (`grokSessionDirExists`) is resumed or
+   loaded: an unknown id is looked up on xAI's server and can start a sign-in by itself. `GrokDriver.start` enforces all three (§5.4c).
 
 ---
 
@@ -114,7 +126,7 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     usage/classify.ts         limit classification + normalization (pure) (TF 4.4, 4.5)
     usage/rank.ts             headroom ranking (pure) (TF 4.6)
     usage/format.ts           "resets in 2h 13m · 3:00 PM" etc. (pure)
-    usage/grokUsage.ts        windowsFromGrokBilling: a Grok home's weekly credits as the seven_day window (pure) (§5.7 · TF 10.8)
+    usage/grokUsage.ts        windowsFromGrokBilling: a Grok home's weekly credits as the seven_day window; classifyGrokTurn: a limit only when billing confirms (pure) (§5.7 · TF 10.8)
     chrome.ts                 Claude in Chrome: tool names, connected-browser parsing (pure) (§5.8 · TF 5.13)
     browser.ts                agent browser: BrowserProfile, statuses, site of a URL, profile names, the site suggestion; the in-app
                               browser's view, frame, activity, input and prompt types, their IPC guards, sizing and the address bar's
@@ -183,6 +195,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     grok/ids.ts               newGrokSessionId: the UUIDv7 MuxCode sends as session/new _meta.sessionId (§5.3b)
     grok/homeMutex.ts         one grok start at a time per Grok home (§5.3b)
     grok/probe.ts             probeGrokAccount: initialize + auth + billing in a Grok home, under its mutex (no session) (§5.5b)
+    grok/GrokDriver.ts        the Grok engine: one `grok agent --no-leader stdio` session as AgentEvents — start, turns, cards, yolo watch, credits, stop (§5.4c)
     grok/GrokLoginRunner.ts   `grok login --device-auth` in a pty, under the home's mutex: the URL, the code, the output (§5.6)
     grok/history.ts           grokSegmentReader: a Grok segment's updates.jsonl through the ACP reducer, summary.json's title; reads the session folder only (§5.8)
     accounts/rcParser.ts      shell rc CLAUDE_CONFIG_DIR discovery (TF 2)
@@ -614,6 +627,7 @@ export interface PermissionRequest {
   computer?: ComputerAccessRequest;    // MuxCode's own computer control card (§5.21): raised by the muxcode-computer server, never by the CLI; `promptKind` 'computer'
   createdAt?: number;                  // epoch ms MuxCode received it; a re-sent requestId keeps its first stamp (DESIGN §6.8 Inbox sorts on it)
   denyEndsTurn?: true;                 // Grok: denying ends the whole turn (TF 10.5). Clients say so; a typed note is queued as the next message (§2e)
+  fromSubagent?: true;                 // Grok: one of the session's subagents asked (`_meta['x.ai/requestingSessionId']` names another session, TF 10.12); clients label the card (§2e)
 }
 export interface LiveSessionState extends ProviderTagged {   // provider 'grok': from the latest segment, else the account (§2e)
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
@@ -634,7 +648,9 @@ export interface LiveSessionState extends ProviderTagged {   // provider 'grok':
   chrome?: ChromeSessionState;     // Claude in Chrome for the running process (TF 5.13); absent without one or when it runs without Chrome. §5.8
   browser?: AgentBrowserSessionState;   // the agent browser (§5.19): absent when the session has no profile
   computer?: ComputerSessionState;      // computer control (§5.21): grants, phase, action line, holdsLock, refused apps, connected; no pixels. Absent when off
+  inheritedPermissionMode?: InheritedPermissionMode;   // Grok only (grok design R1, TF 10.12): a non-default permissions.defaultMode in Claude's settings that Grok applies over ACP whatever MuxCode sends; clients show it beside the mode (§2e). Never bypass (the launch refuses that); absent when none, and always on Claude
 }
+export interface InheritedPermissionMode { mode: PermissionMode; source: 'user' | 'project' }   // user: ~/.claude/settings{,.local}.json; project: <cwd>/.claude/settings{,.local}.json
 export interface AgentBrowserSessionState {
   profileId: string;
   connected: boolean;              // the running process was started with the muxcode-browser server (false: no process, or a change waits for a restart)
@@ -1114,6 +1130,29 @@ export function candidateKeyOf(a: ProviderTagged & { configDir: string | null })
 export const GROK_SESSIONS_UNAVAILABLE: string;         // 'Grok sessions arrive in a later build': main's refusal and the pickers' reason
 export function grokSessionsUnavailable(...tagged: (ProviderTagged | null | undefined)[]): string | undefined;   // it, when any is Grok
 export const GROK_NO_TERMINAL: string;                  // why a Grok session has no Claude TUI, resume command or terminal handoff (D18)
+// The client gates of a Grok session (below), read by the Mac and the phone alike:
+export function sessionProvider(live: ProviderTagged | null | undefined, latestSegment: ProviderTagged | null | undefined, account: ProviderTagged | null | undefined): AgentProvider;   // the live tag, else the latest segment's, else the account's
+export function latestSegmentOf<S extends { index: number }>(segments: readonly S[] | null | undefined): S | undefined;
+export type ProviderFeature = 'images' | 'ultracode' | 'chrome' | 'agentBrowser' | 'computer' | 'backgroundAgents';   // PROVIDER_CAPS flags
+export function featureUnavailableReason(feature: ProviderFeature, provider: AgentProvider): string | undefined;   // the disabled control's reason, and main's refusal
+export function sessionModelSettings(c: Pick<Conversation, 'model' | 'effort' | 'ultracode' | 'agentSettings'> | null | undefined, provider: AgentProvider):
+  { model?: string; effort?: EffortLevel | null; ultracode: boolean };   // Claude: Conversation's fields; Grok: agentSettings.grok, ultracode false
+export function grokSlashRefusal(text: string): string | undefined;   // "MuxCode doesn't run /always-approve on Grok sessions: <why>."
+export function grokSlashMenu<C extends Pick<SlashCommandInfo, 'name' | 'aliases'>>(commands: readonly C[]): C[];   // less every refused name or alias
+// src/shared/permissionModes.ts
+export function modeDescriptionFor(m: PermissionMode, provider?: AgentProvider): string;   // MODE_META's; on Grok Ask and Bypass add "Switching restarts Grok."
+export function inheritedModeWarning(inherited: InheritedPermissionMode): string;   // "Grok also follows ~/.claude's default mode: Accept edits"
+export function inheritedModeRemedy(inherited: InheritedPermissionMode): string;    // "MuxCode can't turn it off over ACP: change permissions.defaultMode ("acceptEdits") in …"
+export function inheritedModeSentence(inherited: InheritedPermissionMode): string;  // the two, the whole warning (DESIGN §6.22)
+// src/shared/permissionRequest.ts
+export function requestAsker(r: Pick<PermissionRequest, 'fromSubagent'>, agent: string): string;   // "Grok" or "Grok's subagent"
+export function denyEndsTurnLine(o?: { agent?: string; note?: 'typed' | 'empty' | 'none' }): string;   // the line under a denyEndsTurn card
+export const DENY_ENDS_TURN_NOTED = 'Ends this turn — your note is sent next';
+export const PLAIN_DENY_MESSAGE = 'The user denied this tool use.';   // both clients' plain Deny: on a denyEndsTurn request, no note
+export function denyEndsTurnNote(message: unknown): string | undefined;   // the note a denyEndsTurn deny carries: trimmed, never empty or PLAIN_DENY_MESSAGE
+export function denyNoteRefusal(message: unknown): string | undefined;    // grokSlashRefusal of that note, else undefined
+// src/shared/modelNames.ts
+export function homeDefaultModel(models: readonly Pick<AccountModel, 'value' | 'isDefault'>[] | undefined): string | undefined;   // a Grok list's isDefault row; modelLabel and selectedModelValue fall back to it
 
 // src/shared/grok/paths.ts
 export const GROK_TRANSCRIPT_RE: RegExp;   // /\/sessions\/[^/]+\/<uuid>\/updates\.jsonl$/i
@@ -1142,7 +1181,10 @@ export function isGrokTranscriptPath(p: unknown): p is string;
   `AcpOptionSuggestion { type: 'acpOption' (ACP_OPTION_SUGGESTION); optionId; name; destination: 'session' }`. Only an `allow_always`
   option whose `optionId` ends in `-session` becomes one (`allow-edits-session`, "Yes, allow all edits during this session"): the other
   always-options write a grant into the home's `permission.toml` (TF 10.7, TF 10.12). It goes back as the answer's `updatedPermissions`
-  like any suggestion (`matchingPermissionSuggestions`, unchanged), and `suggestionsLabel` labels a lone one with its own trimmed `name`.
+  like any suggestion (`matchingPermissionSuggestions`, unchanged). `suggestionsLabel` reads "Allow for this session" for it, as for any
+  session-scoped suggestion, and `suggestionsHint` gives its own trimmed `name` ("Yes, allow all edits during this session") for the
+  button's tooltip. `offersLastingRule` is false for a request carrying any `acpOption` that is not a `-session` one
+  (`isSessionAcpOption`), so a client never offers one that would write `permission.toml`, whatever a stale request carries.
 - **The transcript path is the provider.** A Grok session's persisted ACP stream is
   `<GROK_HOME|~/.grok>/sessions/<encodeURIComponent(cwd)>/<sessionId>/updates.jsonl`, a long encoded name becoming a slug plus a hash
   (TF 10.4); a Claude transcript never ends in `updates.jsonl`. ConversationStore holds
@@ -1155,7 +1197,30 @@ export function isGrokTranscriptPath(p: unknown): p is string;
   are found within a provider only (`grok:principalId|teamId`). Weekly credits are the `seven_day` window, labelled "Weekly credits", on a
   snapshot tagged `provider: 'grok'`.
 - **Per-provider settings.** `Conversation.model`, `effort`, `ultracode`, `chrome`, `browserProfileId` and `computer` stay Claude's.
-  Grok's model and effort are `Conversation.agentSettings.grok`, which only a Grok session reads.
+  Grok's model and effort are `Conversation.agentSettings.grok`, which only a Grok session reads (`sessionModelSettings`). With nothing
+  chosen a Grok session opens on its home's default model (`AccountModel.isDefault`, `homeDefaultModel`).
+- **Client gates** (DESIGN §6.22). Both clients read `sessionProvider(live, latestSegmentOf(segments), account)` and draw a Grok
+  session's controls from `PROVIDER_CAPS.grok`; main refuses whatever a stale client still offers, with the same sentences:
+  - the mode chip, the mode sheet, the badges and ⇧Tab: Ask and Bypass only (Bypass still behind `allowBypassPermissions`), the other
+    four disabled with `permissionModeUnavailableReason`; a stored mode Grok lacks shows as the Ask it runs as (`effectiveModeFor`);
+  - images (Attach image, a pasted, picked or dropped image, an image chip kept from before), Ultracode (the effort control's top stop,
+    the palette's entry, `/effort ultracode`), Claude in Chrome, the agent browser (its tab and the right panel's browser dock are
+    hidden, the palette has no "Show the browser" and ⌘⇧J does nothing), computer control and the Agents tab (drawn, off, with its
+    reason): `featureUnavailableReason`; the Claude TUI and the copyable resume command: `GROK_NO_TERMINAL`;
+  - the model and effort controls read and set `agentSettings.grok` (main stores the pick there, `conversations.setModel` /
+    `setEffort`); the Mac's picker lists the session's own models (`conversations.listModels`) and has no "Use a specific model…" row;
+  - the "/" menu is `grokSlashMenu` of the session's list, and a refused command typed is refused with `grokSlashRefusal` before it is
+    sent;
+  - the permission card asks "Allow Grok to use Write?" ("Allow Grok's subagent …" for `fromSubagent`), and on a `denyEndsTurn` request
+    its deny carries the composer's text as the note — main sends it as the next message (grok design D26) — under the line
+    `denyEndsTurnLine` ("Ends this turn — your note is sent next" once a note is typed). The note is `denyEndsTurnNote(message)`: a
+    deny whose message is empty or `PLAIN_DENY_MESSAGE` (a plain Deny from either client, the Inbox's included) queues nothing. A note
+    is a message, so one that is a refused command is refused like a send: both clients check `denyNoteRefusal` before they answer
+    (the Mac with the `warn` toast, the phone on the card; the card and the note stay), and main refuses it before it queues anything;
+  - the session header drops "Saved locally" (Grok's own uploads are not known, TF 10.11 q11) and the running-agents pill, and shows
+    the inherited-mode chip when `LiveSessionState.inheritedPermissionMode` is set: `inheritedModeWarning` in short, and
+    `inheritedModeSentence` as its tooltip and accessible name, the mode menu's line and the phone's (its banner: the warning, then
+    `inheritedModeRemedy`).
 
 ## 3. Chat items (`src/shared/chat.ts`)
 
@@ -2390,7 +2455,156 @@ Implemented behaviour:
   on the next tick. After exit or `closeInput` nothing is written (`request` rejects `exit`/`not_sent`). `stop()` is EOF, then `graceMs`
   (default 4 s), then SIGTERM to the pid, then SIGKILL to the group 2 s later: Grok exits by itself 2.2–2.9 s after an idle EOF and about
   3.2 s after one with a permission pending (0 after EOF, 143 after SIGTERM, TF 10.12); the session/cancel and session/close before it are
-  the driver's. Exceptions thrown by the callbacks are caught and logged; the stream goes on.
+  the driver's (§5.4c). Exceptions thrown by the callbacks are caught and logged; the stream goes on.
+
+### 5.4c Grok engine (`grok/GrokDriver.ts`)
+One AcpProcess running exactly `grok agent --no-leader stdio` for one Grok session (grok design §4, D10-D14, D19-D21, D25-D27, R1;
+TF 10.3-10.8, 10.12): the `AgentDriver` member SessionManager runs as `Live.agent` (§5.8 agent seam). Grok's frames never leave it; it
+reports AgentEvents, and its process's end through `onExit`. Built and tested against fake-grok; SessionManager does not start one yet.
+```ts
+export const GROK_OPEN_TIMEOUT_MS = 60_000;          // session/new|resume|load (up to 13 setup phases first, TF 10.5)
+export const GROK_CONFIG_TIMEOUT_MS = 10_000;        // session/set_config_option
+export const GROK_CLOSE_TIMEOUT_MS = 1_000;          // session/close before EOF, errors ignored (D21)
+export const GROK_BILLING_TIMEOUT_MS = 15_000;       // _x.ai/billing
+export const GROK_BILLING_INTERVAL_MS = 60_000;      // the credits after a turn, at most this often (D14)
+export const GROK_FAILED_START_KILL_MS = 1_000;      // a failed start: stdin closed, then this long before SIGTERM (D13)
+export const GROK_EFFORT_LEVELS: readonly EffortLevel[];   // ['low', 'medium', 'high', 'xhigh'] (TF 10.5; `max` is Claude's only)
+export const GROK_CONFIG_ENV = 'GROK_CONFIG';
+export const INHERITED_SETTINGS_MAX_BYTES = 1_048_576;
+export const GROK_SIGNED_OUT_TEXT = 'Grok says this account is signed out';
+export type GrokStartFailure = 'signed_out' | 'protocol' | 'session_missing' | 'path_moved' | 'inherited_bypass' | 'spawn' | 'stopped' | 'failed';
+export class GrokStartError extends Error { readonly kind: GrokStartFailure }
+export interface GrokDriverOptions {
+  binary: string; configDir: string | null; home: string; baseEnv: Record<string, string | undefined>; accountId: string;
+  mode: 'new' | 'resume'; sessionId: string;             // new: MuxCode's UUIDv7 (D19); resume: the segment's claudeSessionId
+  grokCwd: string;                                       // byte for byte, never a realpath (TF 10.4)
+  transcriptWritten?: boolean;                           // resume: anything ever sent (default true); false lets a missing session open new with its id
+  permissionMode: PermissionMode; allowBypass: boolean;  // → launched.yolo (grokYoloFor)
+  model?: string; effort?: EffortLevel | null;           // Conversation.agentSettings.grok: what the session starts with (GROK_CONFIG)
+  transcript: () => TranscriptState; segmentIndex: () => number;   // live.tx: the ACP reducer runs on it
+  onEvent: (e: AgentEvent) => void;
+  onExit?: (e: AgentExit) => void;                       // the process ended after the session opened (SessionManager.processGone)
+  registry?: CliRegistrar; mutex?: HomeMutex; now?: () => number; billingIntervalMs?: number;
+}
+export class GrokDriver implements GrokDriverApi {
+  constructor(o: GrokDriverOptions);
+  start(): Promise<void>;                                // once; rejects GrokStartError, the process gone
+  readonly agentVersion?: string;                        // initialize `_meta.agentVersion`
+  get transcriptPath(): string | undefined;              // the session's updates.jsonl once open (a Grok transcript path, §2e)
+  get inheritedPermissionMode(): InheritedPermissionMode | undefined;   // R1, for LiveSessionState.inheritedPermissionMode (§2); set by start()
+  // + AgentDriverCore / GrokDriverApi (§5.8 agent seam): pid, exited, sessionId, exitGraceMs (4000), launched, prompt, interrupt, stop,
+  //   setModel, setEffort, models, answer, stderrTail, billing
+}
+export function grokYoloFor(mode: PermissionMode, allowBypass: boolean): boolean;   // GROK_BYPASS_VERIFIED && allowBypass && effective mode is bypassPermissions
+export function grokConfigOverlay(model: string | undefined, effort: EffortLevel | null | undefined): string | undefined;
+export interface InheritedSettingsMode { mode: string; file: string; scope: 'user' | 'project'; level?: number }   // as written; level: a project file's folder, 0 = grokCwd, 1 its parent, …
+export function readInheritedPermissionModes(home: string, cwd: string, grokHomes?: readonly string[]): Promise<InheritedSettingsMode[]>;
+export function inheritedModeVerdict(found: readonly InheritedSettingsMode[], yolo: boolean): { refuse?: string; inherited?: InheritedPermissionMode };
+// agent/types.ts
+export interface AgentExit { code: number | null; signal: NodeJS.Signals | null; exitedCleanly: boolean; crashText: string }
+```
+Implemented behaviour:
+- **Wiring.** SessionManager constructs the driver, sets `live.agent` to it, then awaits `start()`: the events `start()` emits (a lost
+  sign-in, the commands, the model, notices) reach `onAgentEvent`, which drops a driver the session does not run. `exited` is false while
+  it starts and true once the process is gone or the start failed. A rejected `start()` reports no `onExit`: the caller tears down. A
+  process gone before the session counts as open — after the open's answer, while its updates path is looked up or the owner's model
+  is set — is a failed start (`failed`, "Grok exited while the session opened" and the stderr tail), never a resolved one.
+- **start**, under the home's mutex (D14), the process ended within it on any failure (stdin closed, 1 s, SIGTERM, SIGKILL):
+  1. Preflight, nothing spawned. `<home>/auth.json` is stat'ed (never opened, §0 rule 1): none is an `auth_failed` event
+     ("Grok says this account is signed out") and `signed_out` (D13). A grokCwd that is not a folder is `path_moved` ("The folder this
+     Grok session ran in moved or was renamed (<grokCwd>)."). A resume runs only when the home holds the session
+     (`grokSessionDirExists`: an id it does not have is looked up on xAI's server and can start a sign-in, TF 10.3, 10.4); otherwise
+     `session_missing` ("This Grok session is no longer in its account's Grok home."), or — `transcriptWritten: false`, nothing was ever
+     sent — `session/new` with the same id. Then the R1 check below.
+  2. Spawn `GROK_AGENT_ARGS` in grokCwd with `buildChildEnv(baseEnv, { configDir, provider: 'grok' }, { home, extra: { GROK_CONFIG } })`,
+     the overlay only when a model or an effort is chosen: `{"models":{"default":<id>,"default_reasoning_effort":<level>}}` with the
+     chosen keys (a level in GROK_EFFORT_LEVELS). It opens session/new on them and writes nothing into the home (TF 10.12), so the home's
+     own default is never clobbered (D20). A spawn error is `spawn` ("Could not start grok: …"): one Node throws at once, and a missing
+     or non-executable binary (ENOENT, EACCES), which Node reports a tick later, after initialize was sent.
+  3. `initialize` (`GROK_INITIALIZE_PARAMS`, 30 s): `protocolVersion` other than 1 is `protocol`; `_meta.defaultAuthMethodId` other than
+     `cached_token` is `auth_failed` + `signed_out`, and no session/* is sent (D13). A version other than 1.0.62 is a warn `notice` once
+     the session is open (owner decision: warn and run).
+  4. Open, always with `_meta: { yoloMode: launched.yolo, autoMode: false }` (D11; yolo only for Bypass with the Settings opt-in, D10):
+     `session/new {cwd: grokCwd, mcpServers: [], _meta: {sessionId, …}}` (60 s); or `session/resume {sessionId, cwd: grokCwd, mcpServers:
+     [], _meta}`, and on -32601 / -32602 `session/load` with the same params, its replay (`_meta.isReplay`) dropped: history comes from
+     `updates.jsonl` (§5.8 Loading history). -32000 is `signed_out` (an `auth_failed` first); "Path not found." (-32603: another spelling
+     of the folder, TF 10.4) is `path_moved`. A new session answered with another id is followed: a `session_id` event with its path.
+     `transcriptPath` is the located `updates.jsonl` (the slug-plus-hash folder too), else where it will be.
+  5. A chosen model the session did not open on (a resume: whether resume and load take the overlay is untested, TF 10.12) is set with
+     `session/set_config_option {sessionId, configId: 'model', value}` when the session offers it, else a warn notice ("Grok doesn't offer
+     <id> on this account, so this session runs <current>."); the effort the same way (`reasoning_effort`, when the model takes it). That
+     write persists in the home (TF 10.5), and is only ever an owner's pick that differs from the session's value; a failure is a notice.
+  6. Ready: `model` and `effort_applied` (the config options' `currentValue`, never `model_changed.model_id`, TF 10.5), `context.window`
+     (the model's `totalContextTokens`), and the commands (initialize's `availableCommands`, refused ones left out, §2e).
+- **R1, the Claude permission settings Grok obeys over ACP** (TF 10.7, 10.12: with every compat cell off, and invisible to the yolo
+  watch). `readInheritedPermissionModes` reads `permissions.defaultMode` — and keeps no other key — of `<home>/.claude/settings.json`,
+  `<home>/.claude/settings.local.json` and the same two in the `.claude/` of grokCwd and, inside a git repository, of every folder above
+  it up to the repository root (Grok walks up to it, TF 10.7), never HOME or above (HOME's are the user's); both grokCwd as given and its
+  real path are walked. Folder trust is not visible, so a project's are read too; where exactly Grok stops is not captured, so this reads
+  the most it could. A missing, unreadable, non-JSON or over-1 MB file sets nothing, and a file whose name or real path is a credential's
+  (`isSecretPath`: `auth.json`, `*credential*`, …) or that resolves into a Grok home (the account's, `<home>/.grok`) is never opened (§0
+  rule 1): the real path is opened with O_NOFOLLOW and checked on the handle. A bypass-like mode (`bypassPermissions`,
+  `always-approve`, `yolo`, any case or punctuation) while MuxCode does not launch yolo refuses the start, nothing spawned: `inherited_bypass`, "MuxCode didn't start
+  Grok: ~/.claude/settings.json sets permissions.defaultMode to "bypassPermissions", which Grok follows, so it would run tools without
+  asking while this session shows Ask. Remove that setting to run Grok here." (a file in a folder above names it: ".claude/settings.json
+  in /Users/alex/Projects/harbor"; in Bypass it changes nothing and starts). Any other mode MuxCode has a name for (`acceptEdits`,
+  `plan`, `auto`, `dontAsk`, any case or punctuation) is the session's warning, the getter `inheritedPermissionMode` `{ mode, source:
+  'user' | 'project' }` that SessionManager copies to `LiveSessionState.inheritedPermissionMode`: the most specific such file's, by
+  Claude's precedence (the project's local file, the project's, a deeper folder before its parents, then the user's local file, the
+  user's). Ask (`default`) is not one of them, so a more specific Ask does not clear a less specific file's warning: whether a project's
+  file applies at all depends on folder trust (TF 10.12), which is not visible, so the warning may be what Grok runs.
+- **Turns.** `prompt(tx, parts)` sends one `session/prompt {sessionId, prompt: [{type:'text', text}, …]}`, a block per part (TF 10.12:
+  multi-block prompts work; text only, D25), with no timeout, and returns `echoAcpPrompt`'s user items (ids = the parts' uuids); undefined
+  once the session is gone or stopping, and a throw while a turn runs or for a refused slash command (`grokSlashRefusal`, §2e: "MuxCode
+  doesn't run /always-approve on Grok sessions: it would approve every tool while MuxCode shows Ask.", D12 — checked here again). Every `session/update`, `_x.ai/session_notification` and
+  `_x.ai/session/update` frame of this session (another session's — a subagent's —, replayed ones and a live `user_message_chunk`, which
+  is replay-only and would draw the echoed prompt twice, are dropped) goes through
+  `applyAcpUpdate` (agentName 'Grok', `grokToolView`): `items` (urgent unless every changed item is streaming), `title`, `context.tokens`
+  (`response_completed`), and `cost` (the process's sum of `turn_completed` costs). Text, a thought or a new call with no turn running is a
+  turn Grok started: `turn_started`, ended by its `turn_completed` (promptIds []). The driver also reads: `available_commands_update` →
+  `commands`; `config_option_update` → `model` / `effort_applied` / `context.window`; `current_mode_update` plan → a warn notice "Grok
+  entered plan mode; MuxCode shows it as Ask"; `background_tasks` → `background.running` (the count only, TF 10.9); `retry_state`
+  `is_rate_limited` / `rate_limit` / `_x.ai/session/prompt_complete.errorKind` → limit signals; `login_refused` and
+  `_x.ai/settings/update allow_access:false` → `auth_failed` (once per driver); `_x.ai/mcp/servers_updated` → `mcp_servers` (names and
+  status only); `interaction_resolved` → the card it names is withdrawn.
+- **Turn end** is the prompt's answer (it comes last, TF 10.5): `turn_ended { promptIds, stopReason (end_turn | cancelled | max_tokens |
+  max_turn_requests | refusal; anything newer reads end_turn), isError (not end_turn or cancelled, or a limit or transient), cancelledBy
+  ('permission_rejected' for PermissionRejected, else 'user' for a cancelled turn), answered (a message, thought or call arrived) }`.
+  A JSON-RPC error is `stopReason: 'error'` with its text; -32000 is `auth_failed` first and never a limit; an exit is no turn end
+  (`onExit`) — a prompt rejected because the process is going (its exit seen, its pipes not closed) stays the running turn, so the exit
+  is one mid-turn, never clean. A limit candidate (`grokLimitCandidate`: the signals, a JSON-RPC error's text, or a reply that is a
+  GROK_LIMIT_TEXTS line, `isGrokLimitReply`; the retry flag alone only on a turn that did not end normally — `retry_state` comes on every
+  retry attempt and a recovered one leaves an answered turn, TF 10.8) is confirmed with `_x.ai/billing` before the turn ends: `classifyGrokTurn` gives `limit` (a `seven_day` block) only at 100 %, else
+  `transient` with `errorText` — what Grok said plus "(this account's weekly credits: 40% used)" — for SessionManager's note (R3). Cards of
+  this session Grok still holds at the end are answered `cancelled` and withdrawn; a subagent's stay.
+- **Credits.** After every turn `_x.ai/billing` (15 s) at most once a minute, as a `usage` event `{ windows: windowsFromGrokBilling(…),
+  subscriptionType: the tier }` (none for a period that gives no window); a limit's confirmation is that read, sent before `turn_ended`.
+  A failed read — -32603 "Billing service error" passes in minutes (TF 10.12) — sends nothing. `billing(timeoutMs)` reads it now.
+  Not while stopping.
+- **Cards.** `session/request_permission` (its id may be 0, TF 10.5) is an `ask` event: `requestId 'acp-<driver>-<n>'`, `toolName` and
+  `input` from `normaliseGrokTool` over the call's frames merged with the request's `toolCall` (so Write's content and Bash's command show),
+  `toolUseId` = toolCallId, `title`, `denyEndsTurn: true`, and `suggestions` = only the `allow_always` options whose optionId ends in
+  `-session`, as `{type:'acpOption', optionId, name, destination:'session'}` (D27; the others write `permission.toml` in the home, TF 10.7,
+  and are neither shown nor accepted). `fromAgent` (and `fromSubagent: true` on the request) when
+  `_meta['x.ai/requestingSessionId']` names another session. `answer(id, {kind:'allow_once'|'reject_once'} | {optionId})` replies
+  `{outcome:{outcome:'selected', optionId}}`; Deny is `reject_once`, which ends Grok's turn (D26). An option the request does not offer
+  (or a lasting one that is not session-scoped) throws and the card stays; a request Grok no longer holds throws and is withdrawn. Every
+  other agent request is -32601 (AcpProcess). While stopping or after a fatal, a request is answered `cancelled` at once.
+- **interrupt** sends `session/cancel` (once per turn) and answers every card `{outcome:{outcome:'cancelled'}}` with an `ask_withdrawn`
+  (TF 10.12: Grok then ends the turn PermissionCancelled, or MidTurnAbort).
+- **The yolo watch** (D12). `_x.ai/sessions/changed` upserting this session with a boolean `yolo` other than `launched.yolo`, or any
+  `*yolo*` notification of this session carrying one (`yolo`, `yoloMode`, `enabled`, `value`, `on`), cancels the turn and its cards, emits
+  `fatal` ("Grok turned on always-approve while MuxCode runs this session in Ask, so MuxCode stopped it.") and stops the process.
+- **Model and effort mid-session** (D20): `setModel` / `setEffort` send `session/set_config_option` with a bare string (the object form is
+  -32602, TF 10.5) only when the value differs from the session's `currentValue`; an unoffered model or a level the model does not take
+  throws; `setEffort(null)` sends nothing. Both persist in the home (TF 10.5): only ever the owner's pick. `models()` is initialize's
+  catalog (`grokModelsFromState`, isDefault = what the session opens on), else the open's.
+- **stop** (D21), once: a turn or card pending → `interrupt` and up to `cancelWaitMs` for the turn's end; `session/close` (≤ 1 s, errors
+  ignored; skipped when the cancel went unanswered); then AcpProcess `stop` with max(graceMs, 4 s): EOF, SIGTERM, SIGKILL 2 s later. The
+  cancel and the close share max(1 s, cancelWaitMs + 0.5 s), so a dispose (cancelWaitMs 2 s) ends within 8.5 s, under the 10 s quit.
+  A stop before the spawn spawns nothing (`start` rejects `stopped`).
+- **onExit** once the session opened: `{ code, signal, exitedCleanly: a stop was asked, or code 0 with no turn running, crashText:
+  'Grok exited unexpectedly (code 1)' + the last 5 stderr lines (stderrForUi, redacted) }`.
 
 ### 5.5 `claude/probe.ts`
 ```ts
@@ -2886,6 +3100,19 @@ export function formatPct(pct: number | null): string;   // "12%", clamped 0–1
 export const GROK_WEEKLY_CREDITS_LABEL = 'Weekly credits';
 export interface GrokBilling { creditUsagePercent: number | null; periodType?: string; periodEnd: number | null; subscriptionTier?: string }   // epoch ms
 export function windowsFromGrokBilling(raw: unknown): { billing?: GrokBilling; windows: UsageWindow[]; error?: string };
+// limits (grok design R3): never observed on 1.0.62, so only a credits answer of 100 % makes one
+export const GROK_LIMIT_TEXTS: readonly string[];        // TF 10.8's limit and capacity texts, U+2019 apostrophes
+export const GROK_LIMIT_KEYWORDS: readonly string[];     // the binary's classifier keywords (status 429, insufficient_quota, …): error texts only
+export const GROK_LIMIT_ERROR_KINDS: ReadonlySet<string>;   // rate_limited, usage_pool_exhausted, usage_limit_reached, global_rate_limit, concurrency_limit, service_unavailable
+export const GROK_CREDITS_USED_UP = 'Weekly Grok credits used up';
+export interface GrokTurnSignals {
+  rateLimited?: boolean; errorKind?: string; errorText?: string; rpcError?: { code: number; message: string };
+  endedNormally?: boolean;   // end_turn or cancelled, with no JSON-RPC error and no errorKind
+}
+export function hasGrokLimitText(text: unknown): boolean;   // a text or keyword anywhere in an error text
+export function isGrokLimitReply(text: unknown): boolean;   // a reply that opens with a GROK_LIMIT_TEXTS sentence, or whose first line is a short one
+export function grokLimitCandidate(s: GrokTurnSignals): boolean;
+export function classifyGrokTurn(accountId: string, s: GrokTurnSignals, b: GrokBilling | undefined, now: number): { block?: LimitBlock; transient?: boolean };
 ```
 - **Weekly credits** (`windowsFromGrokBilling`, D9). An `_x.ai/billing` answer whose `currentPeriod.type` is `USAGE_PERIOD_TYPE_WEEKLY` is
   one window, `{ key: 'seven_day', label: 'Weekly credits', usedPct: creditUsagePercent clamped to 0–100 (null when absent), resetsAt:
@@ -2894,6 +3121,17 @@ export function windowsFromGrokBilling(raw: unknown): { billing?: GrokBilling; w
   period gives no window and `error` "Grok reports a <monthly> credit period MuxCode does not show yet" (no period: "Grok reports no credit
   period"); something that is not a billing answer gives no `billing` either. Lenient: unknown fields are ignored, nothing throws. The
   snapshot carrying it is tagged `provider: 'grok'`.
+- **Grok limits** (`classifyGrokTurn`, TF 10.8, grok design R3). No Grok limit has been seen, and a 503/529 overload reads as one, so a
+  turn is only a *candidate*: `retry_state.is_rate_limited` or a `rate_limit` update on a turn that did not end normally (grok sends
+  `retry_state` on every retry attempt, up to `max_retries` 8, so a retry it recovered from leaves an answered `end_turn` or
+  `cancelled` turn, which is no limit: `endedNormally`), a limit-shaped `prompt_complete.errorKind`, a GROK_LIMIT_TEXTS line or keyword
+  in an error's text (apostrophes and case folded), or a reply that is a GROK_LIMIT_TEXTS line (never a keyword: a reply about rate
+  limits is not one): a whole sentence may open the reply, a short label (`Rate limited`, `subscription:free-usage-exhausted`) counts
+  only as the reply's whole first line, a closing full stop, colon or `(HTTP 429)` aside, so "Rate limited endpoints should back off…"
+  is an answer. A candidate whose credits answer says `creditUsagePercent` ≥ 100 is the
+  account's limit: `{ kind: 'seven_day' (a non-weekly period: 'unknown'), scope: 'account', resetsAt: currentPeriod.end, message: 'Weekly
+  Grok credits used up' }`. Any other candidate — credits below 100, unknown or unread, a spending-cap text included — is `transient`: a
+  note and a retry, never a switch. Not a candidate: `{}`, whatever the credits say. The live driver confirms (§5.4c).
 
 Rules (implemented):
 - **Normalization (TF 4.4).** `rate_limit_event` utilization ×100 (may exceed 100), resetsAt epoch s → ms; get_usage/cache windows 0–100 as-is
@@ -3260,8 +3498,8 @@ segment and the account the session runs on (the latest segment's, else `account
 **The agent seam** (grok design D1-D3, §2, §5; `sessions/live.ts`, `agent/types.ts`, `sessions/segmentReaders.ts`). Where a second
 provider plugs in, with Claude's path as it was:
 - **Two engines, one at a time.** `Live.proc` is Claude's `ClaudeProcess`, set only by `spawnProcess` and cleared only by `onExit`.
-  `Live.agent` is another provider's `AgentDriver` — a closed union, `GrokDriverApi` today — never set beside it (§0 rule 6), and set by
-  nothing yet: the Grok spawn comes with Grok sessions. Every Claude control request is sent through `live.proc` or a `ClaudeProcess` the
+  `Live.agent` is another provider's `AgentDriver` — a closed union, `GrokDriverApi` today (`GrokDriver`, §5.4c) — never set beside it
+  (§0 rule 6), and set by nothing yet: the Grok spawn comes with Grok sessions. Every Claude control request is sent through `live.proc` or a `ClaudeProcess` the
   method was handed, so none can reach a driver.
 ```ts
 // agent/types.ts (main-only types)
@@ -3277,6 +3515,8 @@ export interface AgentDriverCore {
 }
 export interface GrokDriverApi extends AgentDriverCore { readonly provider: 'grok'; billing(timeoutMs: number): Promise<GrokBillingInfo | undefined> }
 export type AgentDriver = GrokDriverApi;                 // closed: a provider adds a member
+export interface AgentExit { code: number | null; signal: NodeJS.Signals | null;   // a driver's onExit, beside its events (§5.4c):
+  exitedCleanly: boolean; crashText: string }            //   processGone's input; a failed start rejects and reports none
 export interface TurnEnd { promptIds: string[]; stopReason: 'end_turn' | 'cancelled' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'error';
   isError: boolean; cancelledBy?: 'user' | 'permission_rejected'; errorText?: string; limit?: LimitBlock; transient?: boolean; answered: boolean }
 export type AgentEvent = { type: 'items'; changed: ChatItem[]; removed?: string[]; urgent: boolean } | { type: 'turn_started' }
@@ -3322,8 +3562,8 @@ export function finishSegmentItems(segment: Segment, items: ChatItem[], hasLimit
   `endTurn` (a turn's end: auth-ok, waiters, the phase, the turn notification, a queued respawn, the queue), `raiseAsk` and `withdrawAsk`
   (cards), `followSessionId` (the lock, the segment's id and path follow the engine's id), `authFailed` (§5.6), `processGone` (the engine is
   gone: lock, account, turn, cards, open items, the phase, the crash alert), `promptWritten` (a prompt went out: the turn binding and
-  notification, an ended segment reopened, the prompt title) and `resetProcessState` (what a new engine starts from). Nothing produces an
-  `AgentEvent` yet.
+  notification, an ended segment reopened, the prompt title) and `resetProcessState` (what a new engine starts from). `GrokDriver` (§5.4c)
+  produces `AgentEvent`s; SessionManager does not start one yet.
 - **Segment readers.** Every read of a segment's transcript goes through `readerFor(segment)`: the history (`loadConversationItems`
   with `o.readerFor`; without it, tests read every segment as Claude's), the history key (`historyKey` / `historyKeySync`: each segment's
   record plus its reader's `statKey` / `statKeySync`), `locateTranscript` (the reader's `locate`; the recorded path is corrected as before),
@@ -9991,8 +10231,8 @@ reference (every env var, control file and scenario); `tests/fixtures/fake-grok.
 - **Exit 64:** anything else not emulated — the TUI, `-p`, `-r`, `-c`, `agent` without `stdio`, `models`, `sessions …`, `inspect`, ….
 - **Logs.** `FAKE_GROK_LOG` gets `{event:'start', argv, cwd, grokHome, leakedKeys, autoUpdaterOff, compatOff, pid, envKeys}` per invocation
   (names, never values; `leakedKeys` = `CLAUDE*`, `ANTHROPIC_*`, `XAI_*`, `GROK_*`, `GROVE_*`, `OTEL_*`, `CODEX_HOME`, `AI_AGENT`,
-  `NODE_OPTIONS`, `DEBUG`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, minus `GROK_HOME`, `GROK_DISABLE_AUTOUPDATER` and the cells)
-  and `{event, exit, rule, pid}` for every 3, 64 and 97. `FAKE_GROK_WIRE_LOG` gets every stdin line verbatim.
+  `NODE_OPTIONS`, `DEBUG`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, minus `GROK_HOME`, `GROK_DISABLE_AUTOUPDATER`, the cells and a
+  `GROK_CONFIG` of MuxCode's shape) and `{event, exit, rule, pid}` for every 3, 64 and 97. `FAKE_GROK_WIRE_LOG` gets every stdin line verbatim.
 - **Home control files** (re-read on every use): `auth.json` (signed in when present; rewritten at every agent start, the rotation of
   TF 10.3), `.fake-logged-out`, `.fake-scenario`, `.fake-identity.json` (default `alex@example.com`, SuperGrok; `userBlockedReason`,
   `teamBlockedReasons` and `gate` make a refused account), `.fake-login-identity.json`, `.fake-billing.json` (`{pct, periodType, startMs,
@@ -10005,7 +10245,9 @@ reference (every env var, control file and scenario); `tests/fixtures/fake-grok.
   `_meta.defaultAuthMethodId` `cached_token` or null, the signed-in or signed-out model list, the commands with `/always-approve`, `/login`,
   `/logout`, `/import-claude` and `/settings`, `promptCapabilities.image:false`); `_x.ai/auth/check_subscription`, `_x.ai/auth/info` and
   `_x.ai/billing` have TF 10.3 / 10.8's shapes (billing -32000 signed out, -32603 "meter unavailable" on request). `session/new` honours
-  `_meta.sessionId` (any UUID, -32602 otherwise; `FAKE_GROK_OTHER_ID` answers another id), is -32000 signed out while still leaving a
+  `_meta.sessionId` (any UUID, -32602 otherwise; `FAKE_GROK_OTHER_ID` answers another id), opens on the `GROK_CONFIG` overlay's model
+  and effort when the env carries exactly MuxCode's shape, `{"models":{"default"?,"default_reasoning_effort"?}}` (a listed model, an
+  offered level; persisted nowhere, TF 10.12; any other `GROK_CONFIG` is a leaked key and ignored), is -32000 signed out while still leaving a
   `summary.json`, and writes `sessions/<encodeURIComponent(cwd)>/<id>/{summary.json, updates.jsonl}` (epoch-second timestamps; past 255
   bytes the folder is `<slug>-<sha256 16 hex>`, the fake's own form, with the cwd in `.cwd`); setup phases arrive before and after the
   reply, then `mcp_initialized`, `available_commands_update` and `model_changed`. `session/resume` and `session/load` need the same cwd
@@ -10032,10 +10274,17 @@ reference (every env var, control file and scenario); `tests/fixtures/fake-grok.
   `parallel` (a shell call and a web fetch from one response, `call-<x>-0` and `-1`, asked in turn; the fetch settles first, then the allowed
   shell call runs, so a replay sends the fetch first, as TF 10.12 captured; a refused fetch ends the turn after the shell call), `slow`,
   `limit` (`retry_state.is_rate_limited`, the U+2019 rate-limit text, `prompt_complete.errorKind:'rate_limited'`, billing at 100), `overload`
-  (the same candidate, the overload text, billing at 40; `FAKE_GROK_LIMIT_AS=error` makes either a JSON-RPC error), `auth_lost` (-32000 on
-  the prompt), `crash` (exit 1 mid-turn), `title` (`session_info_update`), `fs_request`, `subagent_ask` (another
-  `x.ai/requestingSessionId`), `yolo_flip` (`sessions/changed` reports the other `yolo`), `resume_unsupported` (`session/resume` -32601),
-  `background` (a non-empty `background_tasks`), `no_access` (`settings/update` `allow_access:false`).
+  (the same candidate, the overload text, billing at 40; `FAKE_GROK_LIMIT_AS=error` makes either a JSON-RPC error), `retried`
+  (`retry_state.is_rate_limited`, then the ordinary reply and `end_turn`), `retry_exhausted` (`Retrying` then `Exhausted`, then a JSON-RPC
+  error with no limit text), `limit_kind` (`errorKind:'rate_limited'` on an ordinary reply, nothing else), `parrot` (the reply is the
+  prompt), `auth_lost` (-32000 on the prompt), `crash` (exit 1 mid-turn), `title` (`session_info_update`), `fs_request`, `subagent_ask`
+  (another `x.ai/requestingSessionId`), `resolved_elsewhere` (a write asking, then its `interaction_resolved` 30 ms later), `yolo_flip`
+  (`sessions/changed` reports the other `yolo`), `resume_unsupported` (`session/resume` -32601), `background` (a non-empty
+  `background_tasks`), `no_access` (`settings/update` `allow_access:false`), `unprompted` (`ok`, then a turn grok starts by itself: a
+  message and its `turn_completed`, no prompt), `plan_mode` (`current_mode_update` plan), `model_switch` (`config_option_update` to
+  another model and effort), `login_refused` (`login_refused` with a remedy, then -32000). `FAKE_GROK_AGENT_VERSION` sets initialize's
+  `agentVersion`; `FAKE_GROK_EXIT_AFTER_OPEN=<code>` exits right after answering `session/new`, and with `FAKE_GROK_HOLD_PIPES_MS` a
+  grandchild holds the pipes that long, so the exit comes well before the close.
 - **home.mjs helpers** (`home.d.mts`): `FAKE_GROK_BIN`, `FAKE_GROK_VERSION`, `GROK_COMPAT_CELLS`, `grokHomeOf`, `addGrokHome(home, name | null,
   spec)` (`<home>/.grok` or `<home>/.grok-<name>`, a placeholder `auth.json` unless `signedIn: false`), `setGrokScenario`, `setGrokBilling`,
   `setGrokLoggedOut`, `setGrokIdentity`, `setGrokLoginIdentity`, `approveGrokLogin`, `fakeGrokEnv(home, { grokHome?, extra?, delayMs? })` (a

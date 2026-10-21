@@ -11,6 +11,8 @@ import { api } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { formatDuration, formatResetTime, tildify } from '../../lib/format';
 import { useAccountsStore } from '../../state/accountsStore';
+import { PROVIDER_CAPS } from '@shared/providers';
+import { useSessionProvider } from '../../lib/provider';
 import { useAppStore } from '../../state/appStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import {
@@ -65,6 +67,8 @@ export function TerminalView({ conversationId, kind, variant }: TerminalViewProp
   );
   const active = sessions.find((s) => s.key === group?.active) ?? sessions[0];
   const split = group?.split ? sessions.find((s) => s.key === group.split && s.key !== active?.key) : undefined;
+  // A Grok session has no Claude TUI (GROK_NO_TERMINAL, ARCHITECTURE §2e): only its shell is offered.
+  const claudeTui = PROVIDER_CAPS[useSessionProvider(conversationId)].claudeTui;
 
   const cwd = useProjectsStore((s) => s.summaries.find((x) => x.conversation.id === conversationId)?.conversation.cwd);
   const home = useAppStore((s) => s.appInfo?.home);
@@ -177,7 +181,7 @@ export function TerminalView({ conversationId, kind, variant }: TerminalViewProp
         action={
           <>
             <Button size="sm" variant="secondary" icon={Plus} onClick={() => void openTerminal('shell')}>New terminal</Button>
-            <Button size="sm" variant="ghost" icon={Asterisk} onClick={() => void openTerminal('claude')}>Open in Claude TUI</Button>
+            {claudeTui && <Button size="sm" variant="ghost" icon={Asterisk} onClick={() => void openTerminal('claude')}>Open in Claude TUI</Button>}
           </>
         }
       />
@@ -242,9 +246,11 @@ export function TerminalView({ conversationId, kind, variant }: TerminalViewProp
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-[230px]">
               <DropdownMenuItem icon={SquareTerminal} onSelect={() => void openTerminal('shell')}>New terminal</DropdownMenuItem>
-              <DropdownMenuItem icon={Asterisk} meta="claude" onSelect={() => void openTerminal('claude')}>
-                Open session in Claude TUI
-              </DropdownMenuItem>
+              {claudeTui && (
+                <DropdownMenuItem icon={Asterisk} meta="claude" onSelect={() => void openTerminal('claude')}>
+                  Open session in Claude TUI
+                </DropdownMenuItem>
+              )}
               {active && (
                 <>
                   <DropdownMenuSeparator />

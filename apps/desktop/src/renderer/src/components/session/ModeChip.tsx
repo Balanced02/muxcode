@@ -4,12 +4,20 @@
 // cycles modes (Composer forwards the keystroke through the imperative `cycle()` handle) exactly like Claude Code, with a small
 // toast of the new mode. The first switch into Bypass in a session asks for confirmation ("Don't ask again" persists
 // AppSettings.bypassConfirmed) before the mode change / respawn proceeds.
+//
+// On a Grok session (ARCHITECTURE §2e, DESIGN §6.22) the menu still lists all six, but only Ask and Bypass are offered — ACP opens a
+// session with `_meta.yoloMode` and nothing else that sets a mode (TF 10.7) — the other four disabled with their reason, and ⇧Tab cycles
+// Ask ↔ Bypass. A stored mode Grok does not have shows as the Ask it runs as (effectiveModeFor). When Claude's settings give Grok a
+// default mode of their own (LiveSessionState.inheritedPermissionMode, TF 10.12) the menu says so under the list.
 
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
-import { Check, ChevronDown, ClipboardList, Clock, Pencil, Shield, ShieldOff, ShieldX, Zap, type LucideProps } from 'lucide-react';
+import { Check, ChevronDown, ClipboardList, Clock, Pencil, Shield, ShieldOff, ShieldX, TriangleAlert, Zap, type LucideProps } from 'lucide-react';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ComponentType } from 'react';
 import type { PermissionMode } from '@shared/models';
-import { ALL_MODES, MODE_META, availableCycleModes, modeLabel, nextMode, type ModeAvailability } from '@shared/permissionModes';
+import {
+  ALL_MODES, MODE_META, availableCycleModes, inheritedModeSentence, modeDescriptionFor, modeLabel, nextMode, type ModeAvailability,
+} from '@shared/permissionModes';
+import { PROVIDER_CAPS, effectiveModeFor, permissionModeUnavailableReason, type AgentProvider } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { useAppStore } from '../../state/appStore';
 import { useSessionStore } from '../../state/sessionStore';
@@ -24,6 +32,8 @@ export interface ModeChipHandle {
 
 export interface ModeChipProps {
   conversationId: string;
+  /** The agent the session runs on (lib/provider): Grok offers Ask and Bypass only. Default Claude. */
+  provider?: AgentProvider;
 }
 
 const MODE_ICON: Record<PermissionMode, ComponentType<LucideProps>> = {
@@ -51,14 +61,16 @@ const ICON_TONE: Partial<Record<PermissionMode, string>> = {
 };
 const RISK_DOT: Record<'low' | 'medium' | 'high', string> = { low: 'bg-success', medium: 'bg-warning', high: 'bg-error' };
 
-/** Why a mode is not selectable right now (null = available). */
+/** Why a mode is not selectable right now (null = available): the provider's reason first (a Grok session has no Plan), then the opt-in. */
 function unavailableReason(mode: PermissionMode, a: ModeAvailability): string | null {
+  const provider = permissionModeUnavailableReason(mode, a.provider ?? 'claude');
+  if (provider) return provider;
   if (mode === 'bypassPermissions' && !a.allowBypass) return 'Enable in Settings › Permissions';
   if (mode === 'auto' && a.autoAvailable === false) return 'Not available on this plan or model';
   return null;
 }
 
-export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeChip({ conversationId }, ref) {
+export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeChip({ conversationId, provider = 'claude' }, ref) {
   const live = useSessionStore((s) => s.sessions[conversationId]?.live);
   const conversation = useSessionStore((s) => s.sessions[conversationId]?.conversation);
   const setPermissionMode = useSessionStore((s) => s.setPermissionMode);
@@ -66,12 +78,15 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
   const updateSettings = useAppStore((s) => s.updateSettings);
   const pushNotice = useAppStore((s) => s.pushNotice);
 
-  const mode: PermissionMode = live?.permissionMode ?? conversation?.permissionMode ?? 'default';
+  // The mode the session runs: a stored mode its provider lacks runs as Ask (effectiveModeFor) and stays stored for a later Claude segment.
+  const mode: PermissionMode = effectiveModeFor(provider, live?.permissionMode ?? conversation?.permissionMode ?? 'default');
+  const inherited = provider === 'grok' ? live?.inheritedPermissionMode : undefined;
+  const agent = PROVIDER_CAPS[provider].name;
   // B3: a permission-mode change (a bypass respawn, or a bypass-off drop) is queued for the next idle boundary and has NOT taken effect yet.
   const pending = !!live?.permissionModePending;
   const allowBypass = !!settings?.allowBypassPermissions;
   const bypassConfirmed = !!settings?.bypassConfirmed;
-  const availability = useMemo<ModeAvailability>(() => ({ allowBypass }), [allowBypass]);
+  const availability = useMemo<ModeAvailability>(() => ({ allowBypass, provider }), [allowBypass, provider]);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<{ mode: PermissionMode; toast: boolean } | null>(null);
@@ -89,6 +104,12 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
   const requestMode = useCallback(
     (next: PermissionMode, toast: boolean) => {
       if (next === mode) return;
+      // The palette can ask for any mode; a mode the provider lacks is refused here as main would refuse it.
+      const unsupported = permissionModeUnavailableReason(next, provider);
+      if (unsupported) {
+        pushNotice({ level: 'warn', message: unsupported, timeoutMs: 6000 });
+        return;
+      }
       if (next === 'bypassPermissions') {
         if (!allowBypass) {
           pushNotice({ level: 'warn', message: 'Turn on “Allow bypass permissions mode” in Settings › Permissions first', timeoutMs: 6000 });
@@ -102,7 +123,7 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
       }
       applyMode(next, toast);
     },
-    [mode, allowBypass, bypassConfirmed, applyMode, pushNotice],
+    [mode, provider, allowBypass, bypassConfirmed, applyMode, pushNotice],
   );
 
   const cycle = useCallback(() => {
@@ -188,7 +209,7 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
                         <span className="truncate">{meta.title}</span>
                         <span aria-hidden title={`${meta.risk} risk`} className={cn('size-1.5 shrink-0 rounded-full', RISK_DOT[meta.risk])} />
                       </span>
-                      <span className="text-[11px] leading-snug text-text-3">{reason ?? meta.description}</span>
+                      <span className="text-[11px] leading-snug text-text-3">{reason ?? modeDescriptionFor(m, provider)}</span>
                     </span>
                     <RadixMenu.ItemIndicator className="mt-[3px] shrink-0">
                       <Check size={13} strokeWidth={2.5} aria-hidden className="text-primary" />
@@ -197,6 +218,12 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
                 );
               })}
             </RadixMenu.RadioGroup>
+            {inherited && (
+              <div className="mt-1 flex items-start gap-1.5 border-t border-border px-2.5 pt-1.5 pb-0.5 text-[11px] leading-snug text-warning-text" data-testid="mode-menu-inherited">
+                <TriangleAlert size={12} aria-hidden className="mt-px shrink-0 text-warning" />
+                <span>{inheritedModeSentence(inherited)}</span>
+              </div>
+            )}
             <div className="mt-1 border-t border-border px-2.5 pt-1.5 pb-1 text-[10.5px] text-text-4">
               ⇧⇥ cycles {availableCycleModes(availability).map(modeLabel).join(' → ')}
             </div>
@@ -214,7 +241,7 @@ export const ModeChip = forwardRef<ModeChipHandle, ModeChipProps>(function ModeC
       >
         <div className="flex flex-col gap-3">
           <p>
-            Claude will run tools and edit files without asking. Only use Bypass in a sandbox or a worktree you can throw away.
+            {agent} will run tools and edit files without asking. Only use Bypass in a sandbox or a worktree you can throw away.
           </p>
           <Checkbox
             checked={dontAsk}

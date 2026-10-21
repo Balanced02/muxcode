@@ -4,6 +4,7 @@
 // and, when the session's account is limited, emits terminal.limit (the dock's Switch account banner). Placeholder paths only.
 
 import type { MuxApi } from '@shared/ipc';
+import { GROK_NO_TERMINAL, latestSegmentOf, providerOf } from '@shared/providers';
 import type { MockContext } from './context';
 import { MOCK_MAIN_CONVERSATION_ID } from './data';
 
@@ -96,6 +97,10 @@ export function createTerminalMock(ctx: MockContext): MuxApi['terminal'] {
     open: (conversationId, opts) => {
       const c = ctx.findConversation(conversationId);
       const kind = opts?.kind ?? 'shell';
+      // Like main's TerminalManager: a Grok session (its latest segment, or its account) has no Claude TUI (D18).
+      if (kind === 'claude' && (providerOf(latestSegmentOf(c.segments)) !== 'claude' || providerOf(ctx.accountById(ctx.currentAccountId(c))) !== 'claude')) {
+        return ctx.fail(GROK_NO_TERMINAL);
+      }
       if (kind === 'claude' && [...terminals.values()].some((t) => t.conversationId === conversationId && t.kind === 'claude')) {
         return ctx.fail('A Claude terminal is already open for this session');
       }

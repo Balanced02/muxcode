@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ComputerLevel } from '@shared/computer';
 import type { PermissionDecision } from '../../../../state/sessionStore';
 import { PermissionCard } from '../../../session/PermissionCard';
+import { useSessionChat } from '../../../session/chat/SessionContext';
 import {
   APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, computerAllowDecision, computerInitialLevel, denyDecision,
   keepPlanningDecision,
@@ -34,6 +35,8 @@ export function PermissionAction({ item, planText, note, onNoteUsed, nextTitle }
 }) {
   const inbox = useInbox();
   const request = item.request!;
+  // The agent the session runs on (InboxDetail's context): a Grok card asks about Grok, and says its deny ends the turn.
+  const provider = useSessionChat().providerAt?.() ?? 'claude';
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
 
@@ -114,6 +117,7 @@ export function PermissionAction({ item, planText, note, onNoteUsed, nextTitle }
       keys={keys}
       diffMaxHeight={360}
       conversationId={item.summary.conversation.id}
+      provider={provider}
       computerLevel={computerLevel}
       onComputerLevel={(level) => setPicked({ requestId: request.requestId, level })}
       onDecide={(d) => {

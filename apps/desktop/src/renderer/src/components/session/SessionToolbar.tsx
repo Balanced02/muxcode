@@ -21,6 +21,13 @@ export interface SessionToolbarProps {
   browserState?: 'live' | 'waiting';
   /** Right side (McpIndicator). */
   right?: ReactNode;
+  /** Tabs this session does not have (a Grok session's Browser, DESIGN §6.22): not drawn, and the arrow keys skip them. */
+  hidden?: readonly SessionTab[];
+  /**
+   * Tabs drawn but not openable, with why (a Grok session's Agents: "MuxCode can't show Grok's background work yet"): dimmed,
+   * aria-disabled, the reason as the tooltip; a click does nothing and the arrow keys skip them.
+   */
+  unavailable?: Partial<Record<SessionTab, string>>;
 }
 
 export const TAB_META: Record<SessionTab, { label: string; icon: LucideIcon }> = {
@@ -43,17 +50,20 @@ export const TAB_META: Record<SessionTab, { label: string; icon: LucideIcon }> =
  */
 const BROWSER_STATE_NAME = { live: ', Claude is using the browser', waiting: ', a page is waiting for you' } as const;
 
-export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCount, browserState, right }: SessionToolbarProps) {
+export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCount, browserState, right, hidden, unavailable }: SessionToolbarProps) {
   const refs = useRef<Partial<Record<SessionTab, HTMLButtonElement | null>>>({});
   const counts: Partial<Record<SessionTab, number | undefined>> = { git: gitCount, tasks: taskCount, agents: agentCount };
+  const shown = hidden?.length ? SESSION_TABS.filter((t) => !hidden.includes(t)) : SESSION_TABS;
+  // The arrow keys move between the tabs that open; the selected one counts even when it is not one of them (a route opened it).
+  const reachable = shown.filter((t) => t === tab || !unavailable?.[t]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const i = SESSION_TABS.indexOf(tab);
+    const i = reachable.indexOf(tab);
     let next: SessionTab | undefined;
-    if (e.key === 'ArrowRight') next = SESSION_TABS[(i + 1) % SESSION_TABS.length];
-    else if (e.key === 'ArrowLeft') next = SESSION_TABS[(i - 1 + SESSION_TABS.length) % SESSION_TABS.length];
-    else if (e.key === 'Home') next = SESSION_TABS[0];
-    else if (e.key === 'End') next = SESSION_TABS.at(-1);
+    if (e.key === 'ArrowRight') next = reachable[(i + 1) % reachable.length];
+    else if (e.key === 'ArrowLeft') next = reachable[(i - 1 + reachable.length) % reachable.length];
+    else if (e.key === 'Home') next = reachable[0];
+    else if (e.key === 'End') next = reachable.at(-1);
     if (!next) return;
     e.preventDefault();
     onTabChange(next);
@@ -63,12 +73,13 @@ export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCou
   return (
     <div className="@container/tabs flex h-9 shrink-0 items-center gap-1 border-b border-border px-3.5" data-testid="session-toolbar">
       <div role="tablist" aria-label="Session views" className="flex min-w-0 items-center gap-1" onKeyDown={onKeyDown}>
-        {SESSION_TABS.map((t) => {
+        {shown.map((t) => {
           const { label, icon: Icon } = TAB_META[t];
           const selected = t === tab;
           const count = counts[t];
+          const off = selected ? undefined : unavailable?.[t];
           return (
-            <Tooltip key={t} content={label} shortcut={shortcutGlyph(TAB_SHORTCUTS[t])}>
+            <Tooltip key={t} content={off ?? label} shortcut={off ? undefined : shortcutGlyph(TAB_SHORTCUTS[t])}>
               <button
                 ref={(el) => {
                   refs.current[t] = el;
@@ -78,13 +89,20 @@ export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCou
                 id={`session-tab-${t}`}
                 aria-selected={selected}
                 aria-controls="session-tabpanel"
+                aria-disabled={off ? true : undefined}
+                aria-description={off}
+                data-unavailable={off ? '' : undefined}
                 tabIndex={selected ? 0 : -1}
-                onClick={() => onTabChange(t)}
+                onClick={() => {
+                  if (!off) onTabChange(t);
+                }}
                 className={cn(
                   'inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-[7px] px-[9px] text-[12px] leading-none transition-colors duration-150',
                   selected
                     ? 'bg-surface-3 font-semibold text-text'
-                    : 'font-medium text-[color-mix(in_srgb,var(--mux-text-2)_90%,var(--mux-text-3))] hover:bg-surface-2 hover:text-text',
+                    : off
+                      ? 'cursor-default font-medium text-text-4 opacity-60'
+                      : 'font-medium text-[color-mix(in_srgb,var(--mux-text-2)_90%,var(--mux-text-3))] hover:bg-surface-2 hover:text-text',
                 )}
               >
                 {t === 'browser' && browserState && !selected ? (
@@ -106,7 +124,7 @@ export function SessionToolbar({ tab, onTabChange, gitCount, taskCount, agentCou
                 {/* `sr-only`, never `hidden`: the label is the tab's accessible name, and an icon-only tab that has lost its name is unusable. */}
                 <span className={selected ? undefined : '@max-[860px]/tabs:sr-only'}>{label}</span>
                 {t === 'browser' && browserState && !selected && <span className="sr-only">{BROWSER_STATE_NAME[browserState]}</span>}
-                {count !== undefined && count > 0 && <span className="font-mono text-[10px] font-normal text-text-4 tabular">{count}</span>}
+                {!off && count !== undefined && count > 0 && <span className="font-mono text-[10px] font-normal text-text-4 tabular">{count}</span>}
               </button>
             </Tooltip>
           );

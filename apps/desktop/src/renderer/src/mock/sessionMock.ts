@@ -7,6 +7,9 @@
 //   a denied and a failed call, notes, compact boundary, a summary handoff) for visual QA,
 // - the tool calls behind the pending permission requests of "Availability sync fix",
 // - scripted turns for `send`: streamed thinking and text, a Read, then an Edit, or a Bash call that waits for permission.
+// - a Grok session's own rules (`grok` scenario, ARCHITECTURE §2e): its model and effort in agentSettings.grok, the Claude-only setters
+//   and the resume command refused, its "/" list less what MuxCode refuses, a refused command refused in send and as a deny's note, and
+//   a deny that ends the turn with the note sent next (grok design D26).
 
 import type { ChatItem } from '@shared/chat';
 import type {
@@ -18,14 +21,20 @@ import { MAX_ATTACHMENT_BYTES, attachmentFileName, attachmentTooLargeMessage } f
 import { FILE_CHANGED_MESSAGE, newPathError } from '@shared/files';
 import type { MuxApi } from '@shared/ipc';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions, refuseSuppressedUpdates } from '@shared/permissions';
+import { denyEndsTurnNote, denyNoteRefusal } from '@shared/permissionRequest';
 import { CLEAR_BACKGROUND_MESSAGE, CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE } from '@shared/slashCommands';
+import {
+  featureUnavailableReason, GROK_NO_TERMINAL, grokSlashMenu, grokSlashRefusal, latestSegmentOf, permissionModeUnavailableReason, sessionProvider,
+  type ProviderFeature,
+} from '@shared/providers';
 import { effortForModel, findModelInfo, isEffortLevel, supportsUltracode } from '@shared/effort';
 import { historyWindow } from '@shared/transcript/window';
 import type { MockContext } from './context';
 import { createBackgroundMock } from './backgroundMock';
 import { mockWorktreePreview } from './gitMock';
 import {
-  HOUR, MIN, MOCK_ACCOUNT_IDS, MOCK_BROWSER_CONVERSATION_ID, MOCK_CHROME_BROWSERS, MOCK_CHROME_CONVERSATION_ID, MOCK_MAIN_CONVERSATION_ID,
+  HOUR, MIN, MOCK_ACCOUNT_IDS, MOCK_BROWSER_CONVERSATION_ID, MOCK_CHROME_BROWSERS, MOCK_CHROME_CONVERSATION_ID, MOCK_GROK_SLASH_COMMANDS,
+  MOCK_MAIN_CONVERSATION_ID,
 } from './data';
 
 type HandoffKeys = 'previewSwitch' | 'handoffPreview' | 'regenerateHandoffSummary' | 'continueOn';
@@ -147,8 +156,23 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
       : ['README.md', 'package.json', 'src/index.ts'];
   const entry = (path: string, type: FileEntry['type']): FileEntry => ({ path, name: path.split('/').at(-1)!, type, ...(type === 'file' ? { size: 1_024 + path.length * 37 } : {}) });
 
+  /** The session runs on Grok (its live tag, latest segment or account): main's Grok branches (§2e) apply. */
+  const isGrok = (c: Conversation): boolean => {
+    const latest = latestSegmentOf(c.segments);
+    return sessionProvider(data.live.get(c.id), latest, ctx.accountById(ctx.currentAccountId(c))) === 'grok';
+  };
+  /** A Claude-only setter on a Grok session: main's refusal (featureUnavailableReason), else undefined. */
+  const grokRefusal = (c: Conversation, feature: ProviderFeature): string | undefined => (isGrok(c) ? featureUnavailableReason(feature, 'grok') : undefined);
+
   /** Like SessionManager.syncEffort: the request clamped to the model; a "running" session applies it at once (no org cap in the mock). */
   const withEffort = (s: LiveSessionState, c: Conversation): LiveSessionState => {
+    if (isGrok(c)) {
+      // Grok's effort is agentSettings.grok's, read back from the session (config_option_update, TF 10.5).
+      const models = ctx.accountById(s.accountId)?.models;
+      const requested = effortForModel(c.agentSettings?.grok?.effort, models, s.model ?? c.agentSettings?.grok?.model ?? models?.find((m) => m.isDefault)?.value);
+      const running = s.pid !== undefined && s.phase !== 'closed';
+      return { ...s, effort: running ? { requested, applied: requested } : { requested } };
+    }
     const requested = effortForModel(c.effort, ctx.accountById(s.accountId)?.models, s.model ?? c.model);
     const running = s.pid !== undefined && s.phase !== 'closed';
     return { ...s, effort: running ? { requested, applied: requested } : { requested } };
@@ -535,6 +559,9 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     },
     send: (id, text, opts) => {
       const c = ctx.findConversation(id);
+      // Like main's Grok branch: a refused command never reaches grok (TF 10.7, TF 10.3).
+      const refused = isGrok(c) ? grokSlashRefusal(text) : undefined;
+      if (refused) return ctx.fail(refused);
       const state = ctx.liveState(c);
       const account = ctx.accountById(state.accountId);
       const busy = state.phase === 'running' || state.phase === 'starting' || state.phase === 'requires_action';
@@ -586,6 +613,14 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     },
     setModel: (id, model) => {
       const c = ctx.findConversation(id);
+      if (isGrok(c)) {
+        // A Grok session's model is agentSettings.grok's: the Claude model stays for a later Claude segment (§2e).
+        if (!ctx.accountById(ctx.currentAccountId(c))?.models?.some((m) => m.value === model)) return ctx.fail(`Grok doesn't offer ${model} on this account`);
+        c.agentSettings = { ...c.agentSettings, grok: { ...c.agentSettings?.grok, model } };
+        ctx.touch(c);
+        ctx.setLive(withEffort({ ...ctx.liveState(c), model }, c));
+        return ctx.reply(undefined);
+      }
       c.model = model;
       ctx.touch(c);
       ctx.setLive(withEffort({ ...ctx.liveState(c), model }, c));
@@ -593,7 +628,12 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     },
     // list_models control request: the session's selectable catalog. In the mock that is the account's initialize models (SessionManager
     // falls back to Account.models when there is no live process, and a local session's list_models equals initialize).
-    slashCommands: () => ctx.reply(MOCK_SLASH_COMMANDS.map((c) => ({ ...c }))),
+    slashCommands: (id) => {
+      // A Grok session lists grok's own commands, less the ones MuxCode refuses (main filters what it sends, §2e).
+      const c = id ? data.conversations.find((x) => x.id === id) : undefined;
+      if (c && isGrok(c)) return ctx.reply(grokSlashMenu(MOCK_GROK_SLASH_COMMANDS.map((x) => ({ ...x }))));
+      return ctx.reply(MOCK_SLASH_COMMANDS.map((x) => ({ ...x })));
+    },
     // Like AttachmentStore.save: the same name and cap rules, a content hash prefix (FNV-1a here: no crypto in a plain browser), nothing
     // written anywhere. The path is where main would have put it.
     saveAttachment: (id, file) => {
@@ -610,6 +650,15 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     setEffort: (id, effort) => {
       const c = ctx.findConversation(id);
       if (effort !== null && !isEffortLevel(effort)) return ctx.fail(`Unknown effort level: ${String(effort)}`);
+      if (isGrok(c)) {
+        const grok = { ...c.agentSettings?.grok };
+        if (effort) grok.effort = effort;
+        else delete grok.effort;
+        c.agentSettings = { ...c.agentSettings, grok };
+        ctx.touch(c);
+        ctx.setLive(withEffort(ctx.liveState(c), c));
+        return ctx.reply(undefined);
+      }
       if (effort) c.effort = effort;
       else delete c.effort;
       ctx.touch(c);
@@ -618,6 +667,8 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     },
     setUltracode: (id, on) => {
       const c = ctx.findConversation(id);
+      const grokOff = grokRefusal(c, 'ultracode');
+      if (grokOff) return ctx.fail(grokOff);
       const s = ctx.liveState(c);
       // Ultracode cannot run on a model without xhigh (the CLI's get_settings ultracodeAvailable is false, TF 5.10); main then reverts
       // the toggle with a warn notice. The mock refuses the call instead, which the renderer reports as a failed change.
@@ -632,6 +683,8 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     },
     setChrome: (id, on) => {
       const c = ctx.findConversation(id);
+      const grokOff = grokRefusal(c, 'chrome');
+      if (grokOff) return ctx.fail(grokOff);
       if (on) c.chrome = true;
       else delete c.chrome;
       ctx.touch(c);
@@ -655,6 +708,8 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     },
     setBrowserProfile: (id, profileId) => {
       const c = ctx.findConversation(id);
+      const grokOff = grokRefusal(c, 'agentBrowser');
+      if (grokOff) return ctx.fail(grokOff);
       if (profileId !== null && !ctx.data.browserProfiles.some((p) => p.id === profileId)) return ctx.fail('Unknown browser profile');
       if (profileId) c.browserProfileId = profileId;
       else delete c.browserProfileId;
@@ -666,6 +721,8 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     },
     setPermissionMode: (id, mode: PermissionMode) => {
       const c = ctx.findConversation(id);
+      const unsupported = isGrok(c) ? permissionModeUnavailableReason(mode, 'grok') : undefined;
+      if (unsupported) return ctx.fail(unsupported);
       c.permissionMode = mode;
       ctx.touch(c);
       ctx.setLive({ ...ctx.liveState(c), permissionMode: mode });
@@ -689,6 +746,24 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
         }
       }
       const rest = s.pendingPermissions.filter((p) => p.requestId !== requestId);
+      if (request.denyEndsTurn && decision.behavior === 'deny') {
+        // Grok's reject ends its whole turn (TF 10.5): the call is denied, a note says why the turn stopped, and the owner's note goes out
+        // as the next message once it has (grok design D26) — through the queue, where the owner can still see it. A plain deny's message
+        // is no note (denyEndsTurnNote), and a note that is a command MuxCode refuses is refused as send refuses it, the card still waiting.
+        const refused = denyNoteRefusal(decision.message);
+        if (refused) return ctx.fail(refused);
+        const segmentIndex = Math.max(0, c.segments.length - 1);
+        const denied = itemsOf(id).find((i): i is ToolItem => i.kind === 'tool_use' && i.toolUseId === request.toolUseId);
+        if (denied) ctx.pushItems(id, [{ ...denied, status: 'denied', result: { text: DENIED_TEXT, isError: true } }]);
+        ctx.pushItems(id, [{ kind: 'system_note', id: `note-${requestId}`, level: 'info', text: 'Grok stopped this turn because a tool was denied.', ts: ctx.now(), segmentIndex }]);
+        const note = denyEndsTurnNote(decision.message);
+        const queued = [...(s.queuedMessages ?? []), ...(note ? [{ id: ctx.uuid(), text: note, ts: ctx.now() }] : [])];
+        waiting.delete(requestId);
+        ctx.setLive({ ...s, pendingPermissions: rest, phase: rest.length ? 'requires_action' : 'idle', queuedMessages: queued.length ? queued : undefined });
+        ctx.touch(c);
+        flushQueue(c);
+        return ctx.reply(undefined);
+      }
       // A setMode update (an ExitPlanMode approval) changes the session's permission mode, like a CLI set_permission_mode.
       const setMode = decision.behavior === 'allow'
         ? (decision.updatedPermissions ?? []).find(
@@ -742,6 +817,7 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     },
     terminalCommand: (id) => {
       const c = ctx.findConversation(id);
+      if (isGrok(c)) return ctx.fail(GROK_NO_TERMINAL);   // like main (D18): never `claude --resume <grok id>` with a Grok home
       const seg = c.segments.at(-1);
       const account = ctx.findAccount(ctx.currentAccountId(c));
       // Default account: CLAUDE_CONFIG_DIR stays unset; others pass the exact dir, shell-quoted.

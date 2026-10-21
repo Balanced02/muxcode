@@ -85,7 +85,8 @@ import type * as GrokMutex from '../../src/main/grok/homeMutex';
 import type * as GrokProbe from '../../src/main/grok/probe';
 import type * as GrokLogin from '../../src/main/grok/GrokLoginRunner';
 import type * as GrokHistory from '../../src/main/grok/history';
-import type { SegmentReader } from '../../src/main/agent/types';
+import type { AgentDriver, AgentEvent, AgentExit, SegmentReader } from '../../src/main/agent/types';
+import type * as GrokDriverMod from '../../src/main/grok/GrokDriver';
 import type * as AcpTypes from '@shared/acp/types';
 import type * as GrokWire from '@shared/grok/wire';
 import type * as GrokUsage from '@shared/usage/grokUsage';
@@ -340,7 +341,9 @@ describe('ARCHITECTURE §2e providers', () => {
     expectTypeOf<Segment['transcriptPath']>().toEqualTypeOf<string>();
     expectTypeOf<Conversation['agentSettings']>().toEqualTypeOf<{ grok?: { model?: string; effort?: EffortLevel | null } } | undefined>();
     expectTypeOf<PermissionRequest['denyEndsTurn']>().toEqualTypeOf<true | undefined>();
+    expectTypeOf<PermissionRequest['fromSubagent']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<LiveSessionState['provider']>().toEqualTypeOf<'grok' | undefined>();
+    expectTypeOf<LiveSessionState['inheritedPermissionMode']>().toEqualTypeOf<{ mode: PermissionMode; source: 'user' | 'project' } | undefined>();
     expectTypeOf<UsageSnapshot['provider']>().toEqualTypeOf<'grok' | undefined>();
     expectTypeOf<SwitchPreview['unavailableModes']>().toEqualTypeOf<Partial<Record<HandoffMode, string>> | undefined>();
     expectTypeOf<SwitchPreview['regenerateUnavailable']>().toEqualTypeOf<string | undefined>();
@@ -376,6 +379,17 @@ describe('ARCHITECTURE §2e providers', () => {
     expectTypeOf<typeof Providers.GROK_REFUSED_SLASH>().toEqualTypeOf<ReadonlySet<string>>();
     expectTypeOf<typeof Providers.GROK_REFUSED_SLASH_RE>().toEqualTypeOf<RegExp>();
     expectTypeOf<typeof GrokPaths.isGrokTranscriptPath>().toEqualTypeOf<(p: unknown) => p is string>();
+    // The client gates of a Grok session (§2e, DESIGN §6.22), shared by the Mac and the phone.
+    expectTypeOf<typeof Providers.sessionProvider>().toEqualTypeOf<
+      (live: ProviderTagged | null | undefined, latestSegment: ProviderTagged | null | undefined, account: ProviderTagged | null | undefined) => AgentProvider>();
+    expectTypeOf<Providers.ProviderFeature>().toEqualTypeOf<'images' | 'ultracode' | 'chrome' | 'agentBrowser' | 'computer' | 'backgroundAgents'>();
+    expectTypeOf<typeof Providers.featureUnavailableReason>().toEqualTypeOf<(feature: Providers.ProviderFeature, provider: AgentProvider) => string | undefined>();
+    expectTypeOf<typeof Providers.grokSlashRefusal>().toEqualTypeOf<(text: string) => string | undefined>();
+    expectTypeOf<ReturnType<typeof Providers.sessionModelSettings>>().toEqualTypeOf<{ model?: string; effort?: EffortLevel | null; ultracode: boolean }>();
+    expectTypeOf<typeof PermissionModes.inheritedModeWarning>().toEqualTypeOf<(inherited: { mode: PermissionMode; source: 'user' | 'project' }) => string>();
+    expectTypeOf<typeof PermissionModes.inheritedModeRemedy>().toEqualTypeOf<(inherited: { mode: PermissionMode; source: 'user' | 'project' }) => string>();
+    expectTypeOf<typeof PermissionModes.inheritedModeSentence>().toEqualTypeOf<(inherited: { mode: PermissionMode; source: 'user' | 'project' }) => string>();
+    expectTypeOf<typeof Permissions.suggestionsHint>().toEqualTypeOf<(suggestions: readonly unknown[] | undefined) => string | undefined>();
 
     // unchanged on purpose (§2e): no new window key, terminal kind or channel
     expectTypeOf<WindowKey>().toEqualTypeOf<'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' | 'seven_day_overage_included' | `model:${string}`>();
@@ -882,6 +896,34 @@ describe('ARCHITECTURE §5.3b Grok binary, paths, ids, home mutex / §5.4b AcpPr
   });
 });
 
+describe('ARCHITECTURE §5.4c GrokDriver', () => {
+  it('matches', () => {
+    expectTypeOf<GrokDriverMod.GrokDriverOptions>().toEqualTypeOf<{
+      binary: string; configDir: string | null; home: string; baseEnv: Record<string, string | undefined>; accountId: string;
+      mode: 'new' | 'resume'; sessionId: string; grokCwd: string; transcriptWritten?: boolean;
+      permissionMode: PermissionMode; allowBypass: boolean; model?: string; effort?: EffortLevel | null;
+      transcript: () => Reducer.TranscriptState; segmentIndex: () => number;
+      onEvent: (e: AgentEvent) => void; onExit?: (e: AgentExit) => void;
+      registry?: Proc.CliRegistrar; mutex?: GrokMutex.HomeMutex; now?: () => number; billingIntervalMs?: number;
+    }>();
+    expectTypeOf<AgentExit>().toEqualTypeOf<{ code: number | null; signal: NodeJS.Signals | null; exitedCleanly: boolean; crashText: string }>();
+    expectTypeOf<GrokDriverMod.GrokDriver>().toExtend<AgentDriver>();
+    type D = GrokDriverMod.GrokDriver;
+    expectTypeOf<D['start']>().toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf<D['transcriptPath']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<D['inheritedPermissionMode']>().toEqualTypeOf<{ mode: PermissionMode; source: 'user' | 'project' } | undefined>();
+    expectTypeOf<GrokDriverMod.GrokStartError['kind']>().toEqualTypeOf<
+      'signed_out' | 'protocol' | 'session_missing' | 'path_moved' | 'inherited_bypass' | 'spawn' | 'stopped' | 'failed'>();
+    expectTypeOf<typeof GrokDriverMod.grokYoloFor>().toEqualTypeOf<(mode: PermissionMode, allowBypass: boolean) => boolean>();
+    expectTypeOf<typeof GrokDriverMod.grokConfigOverlay>().toEqualTypeOf<(model: string | undefined, effort: EffortLevel | null | undefined) => string | undefined>();
+    expectTypeOf<GrokDriverMod.InheritedSettingsMode>().toEqualTypeOf<{ mode: string; file: string; scope: 'user' | 'project'; level?: number }>();
+    expectTypeOf<typeof GrokDriverMod.readInheritedPermissionModes>().toEqualTypeOf<
+      (home: string, cwd: string, grokHomes?: readonly string[]) => Promise<GrokDriverMod.InheritedSettingsMode[]>>();
+    expectTypeOf<typeof GrokDriverMod.inheritedModeVerdict>().toEqualTypeOf<
+      (found: readonly GrokDriverMod.InheritedSettingsMode[], yolo: boolean) => { refuse?: string; inherited?: { mode: PermissionMode; source: 'user' | 'project' } }>();
+  });
+});
+
 describe('ARCHITECTURE §5.5b Grok probe / §5.6 GrokLoginRunner / §5.7 weekly credits', () => {
   it('matches', () => {
     expectTypeOf<GrokProbe.GrokProbeResult>().toEqualTypeOf<{
@@ -912,6 +954,12 @@ describe('ARCHITECTURE §5.5b Grok probe / §5.6 GrokLoginRunner / §5.7 weekly 
 
     expectTypeOf<GrokUsage.GrokBilling>().toEqualTypeOf<{ creditUsagePercent: number | null; periodType?: string; periodEnd: number | null; subscriptionTier?: string }>();
     expectTypeOf<typeof GrokUsage.windowsFromGrokBilling>().toEqualTypeOf<(raw: unknown) => { billing?: GrokUsage.GrokBilling; windows: UsageWindow[]; error?: string }>();
+    expectTypeOf<GrokUsage.GrokTurnSignals>().toEqualTypeOf<
+      { rateLimited?: boolean; errorKind?: string; errorText?: string; rpcError?: { code: number; message: string }; endedNormally?: boolean }>();
+    expectTypeOf<typeof GrokUsage.GROK_LIMIT_TEXTS>().toEqualTypeOf<readonly string[]>();
+    expectTypeOf<typeof GrokUsage.grokLimitCandidate>().toEqualTypeOf<(s: GrokUsage.GrokTurnSignals) => boolean>();
+    expectTypeOf<typeof GrokUsage.classifyGrokTurn>().toEqualTypeOf<
+      (accountId: string, s: GrokUsage.GrokTurnSignals, b: GrokUsage.GrokBilling | undefined, now: number) => { block?: LimitBlock; transient?: boolean }>();
   });
 });
 
@@ -1838,7 +1886,8 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
     expect(fnNames(await import('../../src/main/sessions/SessionManager'), ['SessionManager', 'stderrForUi'])).toEqual([]);
     expect(fnNames(await import('../../src/main/claude/stderrForUi'), ['stderrForUi', 'redactForUi'])).toEqual([]);
     expect(fnNames(await import('@shared/permissions'), ['matchingPermissionSuggestions', 'canonicalJson', 'offersLastingRule', 'refuseSuppressedUpdates'])).toEqual([]);
-    expect(fnNames(await import('@shared/permissionRequest'), ['oneKeyApprove'])).toEqual([]);
+    expect(fnNames(await import('@shared/permissionRequest'), ['oneKeyApprove', 'denyEndsTurnNote', 'denyNoteRefusal'])).toEqual([]);
+    expect((await import('@shared/permissionRequest')).PLAIN_DENY_MESSAGE).toBe('The user denied this tool use.');
     expect(fnNames(await import('../../src/main/pageLifecycle'), ['trackPageLifecycle'])).toEqual([]);
     expect(fnNames(await import('../../src/main/sessions/history'), ['loadConversationItems', 'crossesOrgBoundary'])).toEqual([]);
     // §5.8c: the sid-keyed footprint (what the CLI's own sweep leaves when the transcript is gone), the one deleter both removal paths

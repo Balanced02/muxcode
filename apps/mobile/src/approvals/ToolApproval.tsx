@@ -9,11 +9,16 @@
 // The canvas gives the body one shape: the call's own words in a #0A0B0D inset box at radius 8, in Geist Mono, and under it a
 // single row of two equal 44 pt buttons — Deny on #1A1C20, the affirmative in clay, or ringed in red and held. The tool's name
 // is not repeated here; it is the card's title line (`requestTitle`), which is where the canvas puts it.
+//
+// A Grok request (ARCHITECTURE §2e, DESIGN §6.22): its deny ends Grok's whole turn (denyEndsTurn, TF 10.5), so Deny carries the note the
+// owner typed in the composer below — the Mac sends it as the next message (grok design D26) — and the card says which it will do. Its
+// lasting answer is "Allow for this session", offered only for a session-scoped option (D27). A subagent's request says so.
 
 import { useMemo } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
 
 import { EDIT_TOOLS } from '@shared/transcript/tools';
+import { denyEndsTurnLine } from '@shared/permissionRequest';
 
 import { Button } from '../components/Button';
 import { Text } from '../components/Text';
@@ -25,7 +30,7 @@ import { allowDecision, alwaysAllow, denyDecision } from './decisions';
 import type { CardBodyProps } from './cardBody';
 import { asToolItem, requestCommand, requestPaths, requestTarget } from './present';
 
-export function ToolApproval({ request, cwd, busy, rules, answer }: CardBodyProps) {
+export function ToolApproval({ request, cwd, busy, rules, answer, feedback }: CardBodyProps) {
   const theme = useTheme();
   const danger = dangerOf(request);
   // What Allow is held for: the danger, else a default_to_no request (`deliberate`), which is held without ringing the card red.
@@ -37,6 +42,9 @@ export function ToolApproval({ request, cwd, busy, rules, answer }: CardBodyProp
   const paths = requestPaths(request, cwd);
   const command = requestCommand(request);
   const always = alwaysAllow(request, rules);
+  // Grok's deny ends the turn: it takes the composer's text as its note (the session screen hands it over as `feedback`).
+  const endsTurn = request.denyEndsTurn === true;
+  const note = endsTurn ? feedback?.text.trim() || undefined : undefined;
 
   // The canvas's payload box, and the one place the card says "dangerous" in words rather than in its border: a call that has to
   // be held prints its command in red, so the thing being allowed and the ring around the card agree at a glance.
@@ -87,10 +95,12 @@ export function ToolApproval({ request, cwd, busy, rules, answer }: CardBodyProp
         </Text>
       ) : null}
 
+      {request.fromSubagent ? <Text variant="meta">Asked by a subagent of this session.</Text> : null}
+
       {/* Deny first and on the left, as the canvas draws it: the safe answer is the one the thumb reaches without crossing the
           screen, and the two are the same width so neither reads as the default. */}
       <View style={styles.actions}>
-        <Button label="Deny" variant="secondary" size="regular" block busy={busy} onPress={() => answer(denyDecision())} />
+        <Button label="Deny" variant="secondary" size="regular" block busy={busy} onPress={() => answer(denyDecision(note))} />
         {hold ? (
           <HoldToConfirm label={HOLD_LABEL[hold]} block busy={busy} onConfirm={() => answer(allowDecision(), { danger: hold })} />
         ) : (
@@ -121,6 +131,12 @@ export function ToolApproval({ request, cwd, busy, rules, answer }: CardBodyProp
       ) : null}
 
       {always.state === 'locked' ? <Text variant="meta">{always.message}</Text> : null}
+
+      {endsTurn ? (
+        <Text variant="meta" {...(note ? { tone: 'warningText' as const } : {})}>
+          {denyEndsTurnLine({ note: feedback ? (note ? 'typed' : 'empty') : 'none' })}
+        </Text>
+      ) : null}
     </View>
   );
 }

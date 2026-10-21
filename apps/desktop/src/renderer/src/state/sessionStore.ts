@@ -9,12 +9,14 @@ import { create } from 'zustand';
 import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory, MuxApi, MuxEvent, SendOptions } from '@shared/ipc';
 import type { Conversation, EffortLevel, LiveSessionState, PermissionMode, PromptAttachment, TaskItem } from '@shared/models';
-import { effortChoiceState, type EffortChoice } from '@shared/effort';
+import { effortChoiceState, isUltracodeChoice, type EffortChoice } from '@shared/effort';
+import { featureUnavailableReason, latestSegmentOf, sessionProvider, type AgentProvider } from '@shared/providers';
 import { applyItemsEvent, removeItems, upsertItems } from '@shared/transcript/items';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { HISTORY_PAGE_ITEMS, countMessages as countItemsMessages } from '@shared/transcript/window';
 import { api, errorMessage } from '../lib/api';
 import { onMuxEvent } from '../lib/events';
+import { useAccountsStore } from './accountsStore';
 import { useAppStore, type LoadStatus } from './appStore';
 import { useProjectsStore } from './projectsStore';
 import { hostsHere } from './windowsStore';
@@ -344,7 +346,9 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
     async setModel(conversationId, model) {
       const e = get().sessions[conversationId];
       const prev = { conversation: e?.conversation, live: e?.live };
-      if (e) patch(conversationId, (x) => ({ conversation: x.conversation && { ...x.conversation, model }, live: x.live && { ...x.live, model } }));
+      // A Grok session's model is agentSettings.grok's (§2e): the Claude model it keeps for a later Claude segment stays as it is.
+      const grok = entryProvider(e) === 'grok';
+      if (e) patch(conversationId, (x) => ({ conversation: x.conversation && (grok ? withGrokSettings(x.conversation, { model }) : { ...x.conversation, model }), live: x.live && { ...x.live, model } }));
       try {
         await api.conversations.setModel(conversationId, model);
       } catch (err) {
@@ -356,7 +360,9 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
     async setEffort(conversationId, effort) {
       const e = get().sessions[conversationId];
       const prev = e?.conversation;
+      const grok = entryProvider(e) === 'grok';
       const withEffort = (c: Conversation): Conversation => {
+        if (grok) return withGrokSettings(c, { effort });
         const { effort: _drop, ...rest } = c;
         void _drop;
         return effort ? { ...rest, effort } : rest;
@@ -395,6 +401,16 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
     async setEffortChoice(conversationId, choice) {
       const { effort, ultracode } = effortChoiceState(choice);
       const e = get().sessions[conversationId];
+      // A Grok session has levels only: ultracode is Claude Code's (PROVIDER_CAPS), so a level is the one call, and Ultracode is refused here
+      // as main refuses setUltracode there (`/effort ultracode` typed into a Grok session's composer lands here).
+      if (entryProvider(e) === 'grok') {
+        if (isUltracodeChoice(choice)) {
+          useAppStore.getState().pushNotice({ level: 'warn', message: featureUnavailableReason('ultracode', 'grok')! });
+          return;
+        }
+        await get().setEffort(conversationId, effort);
+        return;
+      }
       const live = e?.live?.ultracode;
       // What ultracode is now, when this window positively knows (the session may not be open here): otherwise send it either way.
       const on: boolean | undefined = live?.applied ?? live?.requested ?? (e?.conversation ? !!e.conversation.ultracode : undefined);
@@ -416,6 +432,28 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
     },
   };
 });
+
+/**
+ * The agent an opened session runs on (@shared/providers sessionProvider): its live tag, its latest segment, else its account in the
+ * accounts store. Claude for an entry this window does not hold.
+ */
+function entryProvider(e: SessionEntry | undefined): AgentProvider {
+  if (!e) return 'claude';
+  const latest = latestSegmentOf(e.conversation?.segments);
+  const accountId = e.live?.accountId ?? latest?.accountId ?? e.conversation?.initialAccountId;
+  return sessionProvider(e.live, latest, useAccountsStore.getState().accounts.find((a) => a.id === accountId));
+}
+
+/** `c` with Grok's own model or effort changed (Conversation.agentSettings.grok, §2e); a null effort is the model's default, so no key. */
+function withGrokSettings(c: Conversation, change: { model?: string; effort?: EffortLevel | null }): Conversation {
+  const grok = { ...c.agentSettings?.grok };
+  if (change.model !== undefined) grok.model = change.model;
+  if ('effort' in change) {
+    if (change.effort) grok.effort = change.effort;
+    else delete grok.effort;
+  }
+  return { ...c, agentSettings: { ...c.agentSettings, grok } };
+}
 
 /** Route one MuxEvent into the session store. */
 export function applySessionEvent(e: MuxEvent): void {

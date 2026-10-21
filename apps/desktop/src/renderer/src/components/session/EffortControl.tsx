@@ -11,7 +11,8 @@
 // filled track, the thumb and the value label carry the `sheen` gradient (globals.css), the way Claude Code's own CLI shimmers the word.
 // Choices the model does not accept stay visible as dimmed ticks the thumb skips, each naming its reason on hover.
 //
-// Used by the session header's Model & effort picker and the New session popover.
+// Used by the session header's Model & effort picker and the New session popover. A Grok session's control has no Ultracode stop
+// (`ultracode={false}`): ultracode is Claude Code's own workflow orchestration (ARCHITECTURE §2e), so its scale ends at the last level.
 
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import type { EffortLevel } from '@shared/models';
@@ -33,6 +34,8 @@ export interface EffortControlProps {
   disabled?: boolean;
   /** Left of the header row, opposite the current choice's name; the default is the section label "Effort". */
   heading?: ReactNode;
+  /** The Ultracode stop at the top of the scale. Default true; false on a provider without it (a Grok session, PROVIDER_CAPS). */
+  ultracode?: boolean;
   'aria-label'?: string;
   className?: string;
 }
@@ -44,7 +47,7 @@ const INSET = THUMB / 2;
 /** `left`/`width` for a fraction of the track: the stops span the track minus one thumb width, offset by the thumb's radius. */
 const along = (fraction: number) => `calc(${INSET}px + ${fraction.toFixed(4)} * (100% - ${THUMB}px))`;
 
-export function EffortControl({ value, supported, onChange, modelName, defaultHint, disabled, heading, className, ...aria }: EffortControlProps) {
+export function EffortControl({ value, supported, onChange, modelName, defaultHint, disabled, heading, ultracode = true, className, ...aria }: EffortControlProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const thumbRef = useRef<HTMLSpanElement>(null);
   const [dragging, setDragging] = useState(false);
@@ -59,7 +62,7 @@ export function EffortControl({ value, supported, onChange, modelName, defaultHi
       const ok = supported.includes(level);
       return stop(level, ok, ok ? effortChoiceDescription(level) : `${effortChoiceLabel(level)} isn't available for ${modelName ?? 'this model'}`);
     }),
-    stop(ULTRACODE_CHOICE, ultraOk, ultraOk ? effortChoiceDescription(ULTRACODE_CHOICE) : 'Needs an xhigh-capable model'),
+    ...(ultracode ? [stop(ULTRACODE_CHOICE, ultraOk, ultraOk ? effortChoiceDescription(ULTRACODE_CHOICE) : 'Needs an xhigh-capable model')] : []),
   ];
   const enabled = stops.map((s) => s.enabled);
   // The value is already clamped to the model by its callers (@shared/effort effortChoiceOf); anything unknown parks on Default.
@@ -208,7 +211,11 @@ export function EffortControl({ value, supported, onChange, modelName, defaultHi
       {/* Only the ends are named: seven labels under a 312 px track is the crowding the pills had. */}
       <div className="flex items-center justify-between text-[10.5px] leading-none text-text-4">
         <span>{effortChoiceLabel(null)}</span>
-        <span className={cn(!ultraOk && 'opacity-50')}>{effortChoiceLabel(ULTRACODE_CHOICE)}</span>
+        {ultracode ? (
+          <span className={cn(!ultraOk && 'opacity-50')}>{effortChoiceLabel(ULTRACODE_CHOICE)}</span>
+        ) : (
+          <span className={cn(!stops.at(-1)!.enabled && 'opacity-50')}>{stops.at(-1)!.name}</span>
+        )}
       </div>
     </div>
   );

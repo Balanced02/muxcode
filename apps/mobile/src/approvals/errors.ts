@@ -7,6 +7,8 @@
 //
 // Pure TypeScript: no React and no React Native. The strings are what the tests assert.
 
+import type { PermissionRequest } from '@shared/models';
+import { denyNoteRefusal } from '@shared/permissionRequest';
 import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE, PERMISSION_UPDATE_MISMATCH } from '@shared/permissions';
 import { isRemoteError, type RemoteErrorCode } from '@protocol/frames';
 
@@ -126,6 +128,15 @@ function handlerProblem(message: string): AnswerProblem {
     };
   }
   return { title: 'That did not go through', detail: message.trim() || 'Your Mac refused the answer without saying why.', retry: true };
+}
+
+/**
+ * A Grok deny whose note opens with a command MuxCode refuses (D12): the note goes out as the next message (D26), so it is refused here,
+ * before the round trip, in the Mac's words — the composer refuses the same text — and the card and the note stay. Undefined otherwise.
+ */
+export function refusedNoteProblem(request: Pick<PermissionRequest, 'denyEndsTurn'>, decision: { behavior: string; message?: string }): AnswerProblem | undefined {
+  const refused = request.denyEndsTurn === true && decision.behavior === 'deny' ? denyNoteRefusal(decision.message) : undefined;
+  return refused ? { title: 'That note was not sent', detail: `${refused} Nothing was sent; the card is still waiting.` } : undefined;
 }
 
 /** Nothing to answer through: the socket is not up. */

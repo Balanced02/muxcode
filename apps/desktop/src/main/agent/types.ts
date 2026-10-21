@@ -54,6 +54,19 @@ export interface GrokDriverApi extends AgentDriverCore {
 /** A closed union: a provider adds a member. */
 export type AgentDriver = GrokDriverApi;
 
+/**
+ * How a driver's process ended once its session was open (the driver's `onExit`, beside its events: SessionManager.processGone's input,
+ * as ClaudeProcess's exit is onExit's). A start that fails rejects instead and reports no exit.
+ */
+export interface AgentExit {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  /** MuxCode asked for it (stop), or the process exited 0 with no turn running; otherwise it is an error. */
+  exitedCleanly: boolean;
+  /** "Grok exited unexpectedly (code 1)" and the last stderr lines, redacted: the session's lastError when not clean. */
+  crashText: string;
+}
+
 /** How a turn ended, as the driver saw it (grok design §4.5). */
 export interface TurnEnd {
   /** The PromptPart uuids this turn ran; [] = a turn the agent started by itself. */

@@ -8,11 +8,13 @@
 import type { ComputerLevel } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
 import { computerCardModel, grantSuggestionFor } from '../../lib/computer';
-import { offersLastingRule, suggestionsLabel } from '@shared/permissions';
-import { requestVerb } from '@shared/permissionRequest';
+import { offersLastingRule, suggestionsHint, suggestionsLabel } from '@shared/permissions';
+import { PLAIN_DENY_MESSAGE, requestAsker, requestVerb } from '@shared/permissionRequest';
+import type { AgentProvider } from '@shared/providers';
 import type { PermissionDecision } from '../../state/sessionStore';
 
-export const DENY_MESSAGE = 'The user denied this tool use.';
+/** A plain deny's message (@shared's, the phone's too): on a Grok request it is no note, so nothing is sent next. */
+export const DENY_MESSAGE = PLAIN_DENY_MESSAGE;
 /** Approve the plan and auto-accept edits from here (allow + setMode acceptEdits, TF plan answers). */
 export const APPROVE_AUTO_ACCEPT: PermissionDecision = { behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] };
 /** Approve the plan but keep asking before edits (allow + setMode default). */
@@ -20,7 +22,12 @@ export const APPROVE_ASK: PermissionDecision = { behavior: 'allow', updatedPermi
 /** "Keep planning" with nothing typed: Claude is told to refine the plan first. */
 export const KEEP_PLANNING_MESSAGE = 'Keep planning — refine the plan first.';
 
-export function requestTitle(r: PermissionRequest): string {
+/**
+ * The card's question. A Grok request always asks "Allow Grok to use Write?" ("Allow Grok's subagent to use …" for a subagent's,
+ * PermissionRequest.fromSubagent): its own title is the tool call's ("Execute `npm test`"), which the target row already says.
+ */
+export function requestTitle(r: PermissionRequest, provider: AgentProvider = 'claude'): string {
+  if (provider === 'grok') return `Allow ${requestAsker(r, 'Grok')} to use ${requestVerb(r)}?`;
   return r.title?.trim() || `Allow Claude to use ${requestVerb(r)}?`;
 }
 
@@ -48,6 +55,11 @@ export function alwaysAllowLabel(r: PermissionRequest): string | undefined {
   return offersLastingRule(r) ? suggestionsLabel(r.suggestions) : undefined;
 }
 
+/** What that button allows in the agent's own words, for its tooltip: a Grok option's name ("Yes, allow all edits during this session"). */
+export function alwaysAllowHint(r: PermissionRequest): string | undefined {
+  return offersLastingRule(r) ? suggestionsHint(r.suggestions) : undefined;
+}
+
 /**
  * A computer card's allow (plan §5.1): exactly one of the request's own grant suggestions, for the chosen level. Main rejects a plain
  * allow ("Pick what Claude may do in <App>"), so a computer request is never answered with allowDecision().
@@ -61,7 +73,11 @@ export function computerInitialLevel(r: PermissionRequest | undefined): Computer
   return r?.computer ? computerCardModel(r.computer).initial : undefined;
 }
 
-/** Deny; a typed note replaces the fixed message so Claude reads what to do instead. */
+/**
+ * Deny; a typed note replaces the fixed message so Claude reads what to do instead. On a request whose deny ends the turn
+ * (denyEndsTurn, Grok) main sends the note as the next message instead (grok design D26; `denyEndsTurnNote`), so a note that is a
+ * command MuxCode refuses is refused before it is sent (`denyNoteRefusal`).
+ */
 export function denyDecision(message?: string): PermissionDecision {
   return { behavior: 'deny', message: message?.trim() || DENY_MESSAGE };
 }

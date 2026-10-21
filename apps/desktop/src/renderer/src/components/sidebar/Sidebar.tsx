@@ -22,6 +22,8 @@ import { isWindowDrag } from '../../lib/fileDrop';
 import { formatRoute, routeConversationId } from '../../lib/router';
 import { shortcutGlyph } from '../../lib/shortcuts';
 import { useAccountsStore } from '../../state/accountsStore';
+import { GROK_NO_TERMINAL, PROVIDER_CAPS } from '@shared/providers';
+import { providerOfSession } from '../../lib/provider';
 import { useRoutinesStore } from '../../state/routinesStore';
 import { useAppStore, type NewNotice } from '../../state/appStore';
 import { useProjectsStore } from '../../state/projectsStore';
@@ -569,6 +571,9 @@ export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWor
   const elsewhere = useSessionHost(conversation.id) === 'elsewhere';
   const inProjectWindow = !popped && elsewhere;
   const blocked = popped || inProjectWindow ? undefined : popOutBlocker(conversation.id);
+  // A Grok session has no resume command (GROK_NO_TERMINAL, ARCHITECTURE §2e): listed, greyed, saying why.
+  const account = useAccountsStore((s) => s.accounts.find((a) => a.id === (conversation.segments.at(-1)?.accountId ?? conversation.initialAccountId)));
+  const resumeOff = PROVIDER_CAPS[providerOfSession(undefined, conversation, account)].terminalCommand ? undefined : GROK_NO_TERMINAL;
   return (
     <>
       {popped ? (
@@ -619,7 +624,7 @@ export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWor
       >
         Open in terminal
       </DropdownMenuItem>
-      <DropdownMenuItem icon={Copy} onSelect={() => void copyResumeCommand(conversation.id)}>
+      <DropdownMenuItem icon={Copy} disabled={!!resumeOff} description={resumeOff} onSelect={() => void copyResumeCommand(conversation.id)}>
         Copy resume command
       </DropdownMenuItem>
       <DropdownMenuSeparator />

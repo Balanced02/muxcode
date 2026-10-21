@@ -35,7 +35,7 @@ import { ToolApproval } from './ToolApproval';
 import { sendAnswer } from './answer';
 import { dangerOf, gatePrompt, type DangerKind } from './danger';
 import { approvalKind, approvalQuestions, denyDecision, isSensitive, type PermissionDecision } from './decisions';
-import type { AnswerProblem } from './errors';
+import { refusedNoteProblem, type AnswerProblem } from './errors';
 import { requestDetail, requestTitle, requestVerb } from './present';
 
 export interface AnsweredEvent {
@@ -142,6 +142,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
     (decision: PermissionDecision, o?: { danger?: DangerKind }) => {
       const requestId = request.requestId;
       if (inFlight.current === requestId) return;
+      // A Grok deny's note goes out as the next message (D26): one that is a command MuxCode refuses stops here, the card and the note kept.
+      const refused = refusedNoteProblem(request, decision);
+      if (refused) {
+        setOutcome({ requestId, problem: refused });
+        return;
+      }
       inFlight.current = requestId;
       setBusyFor(requestId);
       setOutcome(undefined);
@@ -166,7 +172,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
           setOutcome({ requestId, sent: { behavior: decision.behavior, ...(result.note !== undefined ? { note: result.note } : {}) } });
           // "Keep planning" consumed the screen's text box. Cleared only now: text cleared before the Mac took it would be text
           // the owner has to type again.
-          if (kind === 'plan' && decision.behavior === 'deny') feedback?.onConsumed();
+          // A Grok deny took it as its note (denyEndsTurn), which the Mac sends next: cleared the same way, once it is taken.
+          if (decision.behavior === 'deny' && (kind === 'plan' || (request.denyEndsTurn === true && decision.message === feedback?.text.trim()))) feedback?.onConsumed();
           onAnswered?.({ conversationId, requestId, behavior: decision.behavior, decision });
           return;
         }
@@ -286,7 +293,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
   return (
     <View style={styles.withNote}>
       {card}
-      <DenyNote requestId={request.requestId} busy={busy} disabled={!respond.enabled} onDeny={(note) => answer(denyDecision(note))} />
+      <DenyNote
+        requestId={request.requestId} busy={busy} disabled={!respond.enabled} endsTurn={request.denyEndsTurn === true} onDeny={(note) => answer(denyDecision(note))}
+      />
     </View>
   );
 }
@@ -296,7 +305,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
  * never held. The text is tagged with the request it was typed for and read only while that request is still the one on the card,
  * so auto-advance can never send a note to the request that replaced it (the desktop's rule, ARCHITECTURE §6).
  */
-function DenyNote({ requestId, busy, disabled, onDeny }: { requestId: string; busy: boolean; disabled: boolean; onDeny(note: string): void }) {
+function DenyNote({ requestId, busy, disabled, endsTurn, onDeny }: {
+  requestId: string; busy: boolean; disabled: boolean; endsTurn: boolean; onDeny(note: string): void;
+}) {
   const theme = useTheme();
   const [draft, setDraft] = useState<{ requestId: string; text: string }>({ requestId, text: '' });
   const text = draft.requestId === requestId ? draft.text : '';
@@ -308,9 +319,10 @@ function DenyNote({ requestId, busy, disabled, onDeny }: { requestId: string; bu
         value={text}
         onChangeText={(value) => setDraft({ requestId, text: value })}
         editable={!busy && !disabled}
-        placeholder="Or deny with a note for Claude…"
+        // A Grok deny ends its turn, and the note is sent as the next message (denyEndsTurn, grok design D26).
+        placeholder={endsTurn ? 'Or deny with a note — it is sent as your next message…' : 'Or deny with a note for Claude…'}
         placeholderTextColor={theme.colours.text4}
-        accessibilityLabel="Deny with a note for Claude"
+        accessibilityLabel={endsTurn ? 'Deny with a note, sent as your next message' : 'Deny with a note for Claude'}
         multiline
         style={[styles.noteInput, { color: theme.colours.text, fontFamily: type.fontFamily, fontSize: type.fontSize - 0.5 }]}
       />

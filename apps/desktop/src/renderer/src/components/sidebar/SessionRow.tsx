@@ -20,6 +20,8 @@ import { useUiStore } from '../../state/uiStore';
 import { useWindowsStore } from '../../state/windowsStore';
 import { AccountMonogram } from '../ui/Account';
 import { PermissionModeBadge, permissionModeBadge } from '../session/PermissionModeBadge';
+import { providerOfSession } from '../../lib/provider';
+import { effectiveModeFor } from '@shared/providers';
 import { OwnWindowBadge } from '../windows/OwnWindowBadge';
 import { SessionStatusMark } from './SessionStatusMark';
 import { SESSION_MARK_LABEL, sessionMark } from './sidebarModel';
@@ -111,7 +113,8 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
 
   const ago = timeAgo(conversation.updatedAt, now);
   const agents = summary.backgroundTasks?.running ?? 0;
-  const mode = summary.live?.permissionMode ?? conversation.permissionMode;
+  // The mode the session runs: a Grok session never shows a Plan it cannot be in (effectiveModeFor, ARCHITECTURE §2e).
+  const mode = effectiveModeFor(providerOfSession(summary.live, conversation, account), summary.live?.permissionMode ?? conversation.permissionMode);
   const modeBadge = permissionModeBadge(mode);
   const label = [
     title,

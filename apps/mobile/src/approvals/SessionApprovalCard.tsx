@@ -20,7 +20,7 @@ export interface SessionApprovalCardProps {
   items: readonly ChatItem[];
   access: RemoteAccess;
   connected: boolean;
-  /** The composer's draft, which "Keep planning" sends as its feedback — the same box the desktop uses. */
+  /** The composer's draft, which "Keep planning" sends as its feedback, and a Grok deny as its note — the same box the desktop uses. */
   draft?: string;
   /** Called once that draft has been sent, so the screen can clear it. */
   onDraftConsumed?(): void;
@@ -31,6 +31,8 @@ export function SessionApprovalCard({ conversationId, requests, cwd, items, acce
   const request = requests[0];
   if (!request) return null;
   const isPlan = request.toolName === 'ExitPlanMode';
+  // Grok's deny ends the turn and takes the composer's text as the note sent next (denyEndsTurn, grok design D26).
+  const takesDraft = isPlan || request.denyEndsTurn === true;
   return (
     <ApprovalCard
       conversationId={conversationId}
@@ -41,7 +43,7 @@ export function SessionApprovalCard({ conversationId, requests, cwd, items, acce
       connected={connected}
       // Only the plan card reads the transcript, so only it pays for the scan.
       {...(isPlan ? { planText: latestPlanText(items) } : {})}
-      {...(isPlan && draft !== undefined && onDraftConsumed ? { feedback: { text: draft, onConsumed: onDraftConsumed } } : {})}
+      {...(takesDraft && draft !== undefined && onDraftConsumed ? { feedback: { text: draft, onConsumed: onDraftConsumed } } : {})}
       {...(onAnswered ? { onAnswered } : {})}
     />
   );

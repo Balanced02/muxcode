@@ -3,10 +3,18 @@
 // account's CLI models (with descriptions) and an Effort control with the choices that model accepts (others disabled, with a tooltip):
 // Default, the levels, and Ultracode. When the running CLI applies another level than the one sent (an organisation cap), it says
 // "Applied: High (capped)".
+//
+// A Grok session (ARCHITECTURE §2e, DESIGN §6.22) reads and sets its own pair, `agentSettings.grok` (sessionModelSettings), so the
+// Claude model survives a trip through Grok. Its list is the session's (conversations.listModels: the running Grok's configOptions, else
+// the account's probed list), fetched when the popover opens; with nothing chosen it runs the home's default (`isDefault`). Its effort
+// scale has no Ultracode stop, and there is no "Use a specific model…" row: Grok takes only the models it lists (TF 10.5).
 
 import { Check, ChevronDown, Plus, RotateCw } from 'lucide-react';
-import { useState } from 'react';
-import type { Account, Conversation, LiveSessionState } from '@shared/models';
+import { useEffect, useState } from 'react';
+import type { Account, AccountModel, Conversation, LiveSessionState } from '@shared/models';
+import { homeDefaultModel } from '@shared/modelNames';
+import { PROVIDER_CAPS, sessionModelSettings, type AgentProvider } from '@shared/providers';
+import { api } from '../../lib/api';
 import { effortChoiceDescription, effortChoiceLabel, effortLabel, isUltracodeChoice } from '@shared/effort';
 import { cn } from '../../lib/cn';
 import { effortChoice, effortView, ultracodeView } from '../../lib/effort';
@@ -21,9 +29,12 @@ export interface ModelEffortPickerProps {
   conversation?: Conversation;
   live?: LiveSessionState;
   account?: Account;
+  /** The agent the session runs on (SessionView's currentProviderOf). Default Claude. */
+  provider?: AgentProvider;
 }
 
-export function ModelEffortPicker({ conversationId, conversation, live, account }: ModelEffortPickerProps) {
+export function ModelEffortPicker({ conversationId, conversation, live, account, provider = 'claude' }: ModelEffortPickerProps) {
+  const grok = provider === 'grok';
   const setModel = useSessionStore((s) => s.setModel);
   const setEffortChoice = useSessionStore((s) => s.setEffortChoice);
   // "Use a specific model…": run a model id the CLI accepts but the catalog doesn't advertise (passed to --model verbatim by setModel).
@@ -38,14 +49,36 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
   };
   const refreshAccount = useAccountsStore((s) => s.refresh);
   const refreshing = useAccountsStore((s) => (account ? !!s.refreshing[account.id] : false));
+  // Grok: the session's own list, asked for each time the popover opens (the account's probed list until it answers).
+  const [open, setOpen] = useState(false);
+  const [sessionModels, setSessionModels] = useState<{ conversationId: string; list: AccountModel[] }>();
+  useEffect(() => {
+    if (!grok || !open) return;
+    let current = true;
+    api.conversations.listModels(conversationId).then(
+      (list) => {
+        if (current && list.length > 0) setSessionModels({ conversationId, list });
+      },
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [grok, open, conversationId]);
   // Models come only from the session account's CLI initialize response; the running model from system/init (live.model).
-  const models = account?.models ?? [];
-  const chosen = conversation?.model;
+  const accountModels = (grok && sessionModels?.conversationId === conversationId ? sessionModels.list : undefined) ?? account?.models;
+  const models = accountModels ?? [];
+  const settings = sessionModelSettings(conversation, provider);
+  const chosen = settings.model;
   const running = live?.model;
   const name = modelLabel(chosen, running, models);
   const selected = selectedModelValue(chosen, models);
-  const effort = effortView({ models: account?.models, model: chosen ?? running, requested: conversation?.effort, live });
-  const ultra = ultracodeView({ models: account?.models, model: chosen ?? running, requested: conversation?.ultracode, live });
+  // The model the levels are read for: a Grok session with nothing chosen runs its home's default model, not a `default` row.
+  const effortModel = chosen ?? running ?? (grok ? homeDefaultModel(models) : undefined);
+  const effort = effortView({ models: accountModels, model: effortModel, requested: settings.effort, live });
+  const ultra = grok
+    ? { supported: false, requested: false, on: false }
+    : ultracodeView({ models: accountModels, model: chosen ?? running, requested: conversation?.ultracode, live });
   // Ultracode is the last choice of the Effort control, not a level: it is only checked on a model that can actually run it — a stored
   // preference on an xhigh-incapable model shows its plain level instead (the Ultracode segment is disabled with its reason).
   const choice = effortChoice(effort, ultra);
@@ -60,7 +93,10 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
     : effort.supported.length === 0
       ? { tone: 'muted' as const, text: `${modelName} has no effort setting.` }
       : effort.capped
-        ? { tone: 'warning' as const, text: `Applied: ${effort.applied ? effortLabel(effort.applied) : 'none'} (capped)`, title: "Claude Code runs a lower level: the organisation's effort limit for this model." }
+        ? {
+            tone: 'warning' as const, text: `Applied: ${effort.applied ? effortLabel(effort.applied) : 'none'} (capped)`,
+            title: grok ? 'Grok runs a lower level than the one MuxCode set for this model.' : "Claude Code runs a lower level: the organisation's effort limit for this model.",
+          }
         : effort.loweredForModel && effort.requested && effort.effective
           ? { tone: 'warning' as const, text: `${effortLabel(effort.requested)} isn't available for ${modelName}; ${effortLabel(effort.effective)} is used.` }
           : effort.effective
@@ -68,7 +104,7 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
             : { tone: 'muted' as const, text: effort.applied ? `The model's default (${effortLabel(effort.applied)}).` : "The model's default effort." };
 
   return (
-    <Popover>
+    <Popover onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -131,7 +167,7 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
               )}
             </>
           )}
-          {specificOpen ? (
+          {grok ? null : specificOpen ? (
             <div className="flex flex-col gap-1.5 px-2.5 pt-1.5 pb-1" data-testid="specific-model">
               <input
                 autoFocus
@@ -184,6 +220,7 @@ export function ModelEffortPicker({ conversationId, conversation, live, account 
             aria-label="Effort"
             value={choice}
             supported={effort.supported}
+            ultracode={PROVIDER_CAPS[provider].ultracode}
             modelName={modelName}
             defaultHint={effort.applied && effort.requested === null ? `The model's default (${effortLabel(effort.applied)})` : undefined}
             onChange={(picked) => void setEffortChoice(conversationId, picked)}

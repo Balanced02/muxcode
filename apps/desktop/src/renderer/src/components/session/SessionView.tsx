@@ -1,12 +1,13 @@
 // Active session (DESIGN §5, §6.1; A SrMh4, B smqda): header 52 (title/meta, model, Session account), toolbar 36 (Chat Files
 // Git Tasks Terminal · MCP), the availability banner, then the tab: transcript + permission card + composer for Chat, or the
-// Files / Git / Tasks / Terminal views.
+// Files / Git / Tasks / Terminal views. A Grok session (ARCHITECTURE §2e, DESIGN §6.22) keeps what is the agent's own out: no Computer,
+// browser or Chrome indicators, no Browser tab, and an Agents tab that says why it does not open (PROVIDER_CAPS).
 
-import { CircleAlert, RotateCw } from 'lucide-react';
+import { AppWindowMac, Bot, CircleAlert, RotateCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { ChatItem } from '@shared/chat';
 import type { Segment } from '@shared/models';
-import { providerOf } from '@shared/providers';
+import { PROVIDER_CAPS, featureUnavailableReason, providerOf } from '@shared/providers';
 import type { SessionTab } from '../../lib/router';
 import { useAccount } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
@@ -133,21 +134,30 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
   const repoName = (project?.path ?? conversation?.cwd ?? '').replace(/\/+$/, '').split('/').at(-1);
 
   const disabledReason = composerDisabledReason(phase, availability, account?.alias);
+  const caps = PROVIDER_CAPS[currentProvider];
+  const agentsOff = featureUnavailableReason('backgroundAgents', currentProvider);
+  const browserOff = featureUnavailableReason('agentBrowser', currentProvider);
 
   return (
     <SessionChatProvider value={chatContext}>
       {/* On the Chat tab the whole column is the file drop zone and takes type-to-focus for the composer (ChatSurface). */}
       <ChatSurface enabled={tab === 'chat'} className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="session-view">
-        <SessionHeader conversationId={conversationId} conversation={conversation} items={items} earlier={earlier} live={live} account={account} loading={loadingItems} />
+        <SessionHeader
+          conversationId={conversationId} conversation={conversation} items={items} earlier={earlier} live={live} account={account} loading={loadingItems}
+          provider={currentProvider}
+        />
         <SessionToolbar
           tab={tab}
           onTabChange={(t) => navigate({ name: 'session', conversationId, tab: t })}
           gitCount={gitCount}
           taskCount={openTasks}
           agentCount={agentCount}
-          browserState={conversation?.browserProfileId ? (browserPresence.waiting ? 'waiting' : browserPresence.live ? 'live' : undefined) : undefined}
+          browserState={conversation?.browserProfileId && caps.agentBrowser ? (browserPresence.waiting ? 'waiting' : browserPresence.live ? 'live' : undefined) : undefined}
+          {...(browserOff ? { hidden: ['browser'] as const } : {})}
+          {...(agentsOff ? { unavailable: { agents: agentsOff } } : {})}
           right={(
             <>
+              {caps.computer && (
               <ComputerIndicator
                 conversationId={conversationId}
                 enabled={conversation?.computer === true}
@@ -155,6 +165,8 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
                 pending={pending}
                 running={!!live && live.phase !== 'closed' && live.pid !== undefined}
               />
+              )}
+              {(caps.chrome || caps.agentBrowser) && (
               <BrowserIndicator
                 conversationId={conversationId}
                 chromeEnabled={conversation?.chrome === true}
@@ -164,11 +176,12 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
                 running={!!live && live.phase !== 'closed' && live.pid !== undefined}
                 account={account}
               />
+              )}
               <McpIndicator account={account} cwd={conversation?.cwd} liveServers={live?.mcpServers} />
             </>
           )}
         />
-        <ComputerBanner conversationId={conversationId} computer={live?.computer} />
+        {caps.computer && <ComputerBanner conversationId={conversationId} computer={live?.computer} />}
         {showBanner && (
           <AvailabilityBanner
             ref={bannerRef}
@@ -230,11 +243,22 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           {tab === 'files' && <FilesTab cwd={conversation?.cwd} />}
           {tab === 'git' && <GitTab cwd={conversation?.cwd} sessionTitle={conversation?.title} />}
           {tab === 'tasks' && <TasksTab tasks={tasks} loading={loadingItems} />}
-          {tab === 'agents' && (
+          {tab === 'agents' && (agentsOff ? (
+            // ⌘6 still routes here on a Grok session: the tab says why there is nothing to show rather than an empty Agents view.
+            <div className="flex min-h-0 flex-1 flex-col" data-testid="agents-unavailable">
+              <EmptyState className="flex-1" icon={Bot} title="No Agents view on Grok sessions">{agentsOff}</EmptyState>
+            </div>
+          ) : (
             <AgentsTab conversationId={conversationId} account={account} chosenModel={conversation?.model} runningModel={live?.model} sendBlock={disabledReason} />
-          )}
+          ))}
           {tab === 'terminal' && <TerminalView conversationId={conversationId} kind="shell" variant="tab" />}
-          {tab === 'browser' && <BrowserView conversationId={conversationId} variant="tab" />}
+          {tab === 'browser' && (browserOff ? (
+            <div className="flex min-h-0 flex-1 flex-col" data-testid="browser-unavailable">
+              <EmptyState className="flex-1" icon={AppWindowMac} title="No agent browser on Grok sessions">{browserOff}</EmptyState>
+            </div>
+          ) : (
+            <BrowserView conversationId={conversationId} variant="tab" />
+          ))}
         </div>
       </ChatSurface>
     </SessionChatProvider>

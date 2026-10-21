@@ -75,6 +75,23 @@ export const MOCK_GROK_MODELS: NonNullable<Account['models']> = [
   { value: 'grok-4.7', displayName: 'Grok 4.7', description: 'The default model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
   { value: 'grok-4.5', displayName: 'Grok 4.5', description: 'An older model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'] },
 ];
+/**
+ * The `grok` scenario's Grok session (ARCHITECTURE §2e, DESIGN §6.22): "Reminder copy pass" in Tempo on grok-personal, one Grok segment,
+ * a finished Write, and a second Write waiting on its permission card (Grok's deny ends the turn) — and ~/.claude's default mode
+ * inherited, so the header's warning shows.
+ */
+export const MOCK_GROK_CONVERSATION_ID = 'conv-grok-reminders';
+/** Its Grok session id: a UUIDv7, the shape MuxCode picks for session/new (grok design D19). */
+export const MOCK_GROK_SESSION_ID = '00000000-0000-7000-8000-00000000a001';
+/** The Grok slash commands the `grok` scenario's session lists (initialize availableCommands, TF 10.5), refused ones included: clients filter. */
+export const MOCK_GROK_SLASH_COMMANDS = [
+  { name: 'compact', description: 'Summarise the conversation to free up context' },
+  { name: 'init', description: 'Create an AGENTS.md for this project' },
+  { name: 'review', description: 'Review the pending changes' },
+  { name: 'always-approve', description: 'Approve every tool call without asking', argumentHint: 'on|off' },
+  { name: 'login', description: 'Sign in to xAI' },
+  { name: 'import-claude', description: "Import Claude Code's settings" },
+] as const;
 /** Agent browser profiles (§5.19): conv-calendar-import drives "Harbor tools". */
 export const MOCK_BROWSER_PROFILE_IDS = { harborTools: 'bprof-harbor-tools', clientPortal: 'bprof-client-portal' } as const;
 export const MOCK_BROWSER_CONVERSATION_ID = 'conv-calendar-import';
@@ -534,6 +551,47 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
           windows: [{ key: 'seven_day', label: 'Weekly credits', usedPct: 23, resetsAt: t0 + 4 * DAY + 6 * HOUR }],
         },
       });
+      // A Grok session on it (§2e, DESIGN §6.22): its own segment (provider, the Grok transcript path, the exact cwd), its model and effort
+      // in agentSettings.grok (`model` above stays Claude's), a finished Write, and a second waiting on Grok's permission card.
+      const tempo = projectPath(P.tempo);
+      const startedAt = t0 - 26 * MIN;
+      const grokHome = `${HOME}/.grok-personal`;
+      conversations.push({
+        ...conv(MOCK_GROK_CONVERSATION_ID, P.tempo, 'Reminder copy pass', MOCK_GROK_ACCOUNT_ID, 1, { permissionMode: 'default', agentSettings: { grok: { model: 'grok-4.7', effort: 'high' } } }),
+        segments: [{
+          id: 'seg-grok-a001-0', index: 0, provider: 'grok', accountId: MOCK_GROK_ACCOUNT_ID, configDir: grokHome, claudeSessionId: MOCK_GROK_SESSION_ID,
+          grokCwd: tempo, transcriptPath: `${grokHome}/sessions/${encodeURIComponent(tempo)}/${MOCK_GROK_SESSION_ID}/updates.jsonl`, startedAt,
+        }],
+      });
+      const g = (n: number) => startedAt + n * 20_000;
+      const sid = MOCK_GROK_SESSION_ID;
+      const changelog = '## Unreleased\n\n- Reminders now say when they will repeat ("Every Monday at 9:00").\n';
+      const strings = 'export const reminderCopy = {\n  title: "Remind me",\n  repeat: (rule: string) => `Repeats ${rule}`,\n};\n';
+      items.set(MOCK_GROK_CONVERSATION_ID, [
+        { kind: 'user', id: `acp:${sid}:u0`, text: 'Add a changelog line for the reminder repeat copy, then tidy the reminder strings.', ts: g(0), segmentIndex: 0 },
+        { kind: 'assistant_text', id: `acp:${sid}:t:p0:0`, text: "I'll add the changelog entry first.", ts: g(1), segmentIndex: 0 },
+        {
+          kind: 'tool_use', id: 'acp:tool:call-grok-write-0', toolUseId: 'call-grok-write-0', name: 'Write', status: 'done', ts: g(2), segmentIndex: 0,
+          input: { file_path: `${tempo}/CHANGELOG.md`, content: changelog },
+          result: { text: 'Wrote CHANGELOG.md', isError: false, structured: { type: 'create', filePath: `${tempo}/CHANGELOG.md`, originalFile: '' } },
+        },
+        { kind: 'assistant_text', id: `acp:${sid}:t:p0:1`, text: 'Added the entry under **Unreleased**. Now the reminder strings.', ts: g(3), segmentIndex: 0 },
+        {
+          kind: 'tool_use', id: 'acp:tool:call-grok-write-1', toolUseId: 'call-grok-write-1', name: 'Write', status: 'running', ts: g(4), segmentIndex: 0,
+          input: { file_path: `${tempo}/src/reminders/copy.ts`, content: strings },
+        },
+      ]);
+      live.set(MOCK_GROK_CONVERSATION_ID, baseLive(MOCK_GROK_CONVERSATION_ID, {
+        provider: 'grok', phase: 'requires_action', pid: 48_630, model: 'grok-4.7', effort: { requested: 'high', applied: 'high' },
+        contextTokens: 18_400, contextWindow: 256_000, inheritedPermissionMode: { mode: 'acceptEdits', source: 'user' },
+        pendingPermissions: [{
+          requestId: 'acp-1-0', toolName: 'Write', toolUseId: 'call-grok-write-1', title: 'Write `src/reminders/copy.ts`', createdAt: g(4),
+          input: { file_path: `${tempo}/src/reminders/copy.ts`, content: strings },
+          // Only a session-scoped allow_always option is offered (grok design D27), and Grok's deny ends the turn (TF 10.5).
+          suggestions: [{ type: 'acpOption', optionId: 'allow-edits-session', name: 'Yes, allow all edits during this session', destination: 'session' }],
+          denyEndsTurn: true,
+        }],
+      }));
       break;
     }
     case 'onboarding': {

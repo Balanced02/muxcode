@@ -8,7 +8,7 @@ import {
 } from '@shared/providers';
 import { isGrokTranscriptPath } from '@shared/grok/paths';
 import { ALL_MODES, availableCycleModes, nextMode } from '@shared/permissionModes';
-import { ACP_OPTION_SUGGESTION, matchingPermissionSuggestions, suggestionsLabel } from '@shared/permissions';
+import { ACP_OPTION_SUGGESTION, matchingPermissionSuggestions, offersLastingRule, suggestionsHint, suggestionsLabel } from '@shared/permissions';
 
 const SID = '00000000-0000-7000-8000-000000000000';
 const GROK_PATH = `/Users/alex/.grok/sessions/${encodeURIComponent('/Users/alex/Projects/harbor')}/${SID}/updates.jsonl`;
@@ -160,12 +160,25 @@ describe('isGrokTranscriptPath', () => {
 describe('Grok permission suggestions (acpOption)', () => {
   const option = { type: ACP_OPTION_SUGGESTION, optionId: 'allow-edits-session', name: 'Yes, allow all edits during this session', destination: 'session' };
 
-  it("a lone acpOption is labelled with Grok's own words; anything else keeps today's labels", () => {
-    expect(suggestionsLabel([option])).toBe('Yes, allow all edits during this session');
+  it("an acpOption reads 'Allow for this session' like any session-scoped suggestion; Grok's own words are its hint", () => {
+    expect(suggestionsLabel([option])).toBe('Allow for this session');
     expect(suggestionsLabel([{ ...option, name: '  ' }])).toBe('Allow for this session');
     expect(suggestionsLabel([option, { ...option, optionId: 'other' }])).toBe('Allow for this session');
     expect(suggestionsLabel([])).toBe('Always allow');
     expect(suggestionsLabel(undefined)).toBe('Always allow');
+    expect(suggestionsHint([option])).toBe('Yes, allow all edits during this session');
+    expect(suggestionsHint([{ ...option, name: '  ' }])).toBeUndefined();
+    expect(suggestionsHint([option, option])).toBeUndefined();
+    expect(suggestionsHint([{ type: 'addRules', destination: 'session' }])).toBeUndefined();
+  });
+
+  it('only a -session option is ever offered: one that would write permission.toml makes the request offer nothing (D27)', () => {
+    expect(offersLastingRule({ suggestions: [option] })).toBe(true);
+    expect(offersLastingRule({ suggestions: [{ ...option, optionId: 'always-allow' }] })).toBe(false);
+    expect(offersLastingRule({ suggestions: [{ ...option, optionId: 'allow-always-domain' }] })).toBe(false);
+    expect(offersLastingRule({ suggestions: [option, { ...option, optionId: 'reject-always' }] })).toBe(false);
+    // A Claude request's suggestions are untouched by the rule.
+    expect(offersLastingRule({ suggestions: [{ type: 'addRules', destination: 'localSettings', rules: [], behavior: 'allow' }] })).toBe(true);
   });
 
   it('is answered like any suggestion: only an exact echo matches', () => {

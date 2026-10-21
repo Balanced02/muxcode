@@ -11,12 +11,17 @@
 // Once both Mac-side gates are open, the phone's own one closes over it: bypass is held, not tapped, behind a face
 // (REMOTE.md §3.4 gate 2). That gate is `src/approvals` — the same `confirmBypass` and `HoldToConfirm` a dangerous permission
 // answer passes through — because entering bypass and allowing `rm -rf` deserve exactly the same friction.
+//
+// A Grok session (ARCHITECTURE §2e, DESIGN §6.22) lists the six too, but only Ask and Bypass can be picked — the other four say why,
+// in the Mac's words — and switching between the two restarts Grok. When Claude's settings give Grok a default mode of their own
+// (LiveSessionState.inheritedPermissionMode, TF 10.12) the sheet says so under the list.
 
 import { useEffect, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
-import { ALL_MODES, MODE_META } from '@shared/permissionModes';
-import type { PermissionMode } from '@shared/models';
+import { ALL_MODES, MODE_META, inheritedModeSentence, modeDescriptionFor } from '@shared/permissionModes';
+import type { InheritedPermissionMode, PermissionMode } from '@shared/models';
+import { PROVIDER_CAPS, effectiveModeFor, type AgentProvider } from '@shared/providers';
 
 import { BYPASS_HOLD_LABEL, BYPASS_NOTE, HoldToConfirm, confirmBypass } from '../../approvals';
 import { gate } from '../../auth';
@@ -38,6 +43,10 @@ export interface ModeSheetProps {
   /** Re-runs the cold sync, for a Mac setting the owner has just changed. */
   onRefresh(): void;
   onNotice(message: string): void;
+  /** The agent the session runs on (sessionProvider). Default Claude. */
+  provider?: AgentProvider;
+  /** `LiveSessionState.inheritedPermissionMode`: the mode Grok also follows from Claude's settings. */
+  inherited?: InheritedPermissionMode;
 }
 
 /** A risk word beside the row, so "Auto" and "Bypass" do not read like two equally ordinary choices. */
@@ -47,8 +56,10 @@ const RISK_BADGE: Readonly<Record<'low' | 'medium' | 'high', string | undefined>
   high: 'Risky',
 };
 
-export function ModeSheet({ open, onClose, current, pending, access, settings, onPick, onRefresh, onNotice }: ModeSheetProps) {
-  const bypass = permissionModeControl('bypassPermissions', access, settings);
+export function ModeSheet({ open, onClose, current: stored, pending, access, settings, onPick, onRefresh, onNotice, provider = 'claude', inherited }: ModeSheetProps) {
+  // A stored mode the provider lacks runs as Ask (effectiveModeFor): that is the row checked.
+  const current = effectiveModeFor(provider, stored);
+  const bypass = permissionModeControl('bypassPermissions', access, settings, provider);
   /** The bypass row was tapped: the hold appears under the list rather than the tap doing it. */
   const [arming, setArming] = useState(false);
   const [holding, setHolding] = useState(false);
@@ -84,18 +95,18 @@ export function ModeSheet({ open, onClose, current, pending, access, settings, o
       subtitle={
         pending
           ? 'A change is already queued; it takes effect when the current turn ends.'
-          : 'What Claude may do before it asks you.'
+          : `What ${PROVIDER_CAPS[provider].name} may do before it asks you.`
       }
     >
       {ALL_MODES.map((mode) => {
         const meta = MODE_META[mode];
-        const state = permissionModeControl(mode, access, settings);
+        const state = permissionModeControl(mode, access, settings, provider);
         const badge = RISK_BADGE[meta.risk];
         return (
           <OptionRow
             key={mode}
             title={meta.title}
-            description={meta.description}
+            description={modeDescriptionFor(mode, provider)}
             selected={mode === current}
             {...(badge ? { badge } : {})}
             {...(state.enabled ? {} : { unavailable: state.reason ?? 'Not available from this phone.' })}
@@ -110,6 +121,12 @@ export function ModeSheet({ open, onClose, current, pending, access, settings, o
           />
         );
       })}
+
+      {inherited ? (
+        <Text variant="secondary" tone="warningText">
+          {inheritedModeSentence(inherited)}
+        </Text>
+      ) : null}
 
       {/* Bypass's own explanation, once, under the list. "Check again" is the cold sync: the IPC contract has no
           `settings.changed` event, so a gate the owner has just opened at the Mac is learnt by asking again. */}

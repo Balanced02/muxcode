@@ -314,7 +314,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - **Notice slot (MuxCode addition):** one notice may sit 8 px above the card, inside the composer's column, so it shares the card's width
     and centring: on a session's Chat tab the background time-limit notice (§6.1). When a permission card is up the notice moves above that
     card instead, so the card that needs a decision stays next to the input. Mission Control's reply box has no notice.
-  - Placeholder "Ask Claude to change something…" (13.5 text-3).
+  - Placeholder "Ask Claude to change something…" (13.5 text-3). On a Grok session it names Grok, the image icon is off with its reason
+    and the "/" menu leaves out the commands MuxCode refuses there (§6.22).
   - Footer: attach, `@` mention and image icons; mono `repo · branch`; spacer; the **permission mode chip**; `● claude-work` AccountLabel; a 26 px `primary` send button (radius `control`, 8) with an up-arrow. **The send button never leaves its place:** while a turn runs it is **Queue** (announced unavailable until something is typed, drawn at full strength), it shows a spinner while a send is in flight, and the **stop square** (26 px `surface-3`) sits to its **left**. So a second click on Send or Queue — a double click, or a turn that has just started — lands on the same button and never on Stop. Stop's tooltip reads "Stop this turn — background agents keep running" (esc): it stops the turn, never the agents and workflows running in the background, which have their own Stop in the Agents tab (§6.1). While the process is still starting the button already reads Queue, but there is no Stop (and esc stops nothing): no turn runs yet.
   - **"/" command menu (MuxCode addition; ARCHITECTURE §6, TF 5.6):** typing "/" at the start of the input opens a popover above the card, like
     the `@` file list (same surface, radius, 420 px): a "COMMANDS" header (10.5/600 caps text-3, a spinner while loading) and 32 px rows with
@@ -383,7 +384,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - **Type to focus (MuxCode addition; §7):** on a session's Chat tab, typing while nothing that takes text has the focus goes to the
     composer — no click first. The first character lands in it, after the draft (nothing is selected or replaced), and "/" and "@" open
     their menus as if typed in the box.
-- **Permission mode chip** (MuxCode addition, composer footer left of the AccountLabel; ARCHITECTURE §6, TF 5.9):
+- **Permission mode chip** (MuxCode addition, composer footer left of the AccountLabel; ARCHITECTURE §6, TF 5.9). A Grok session offers Ask
+  and Bypass only, the other four disabled with their reason, and ⇧Tab cycles the two (§6.22):
   - `surface-2` + `border` pill, radius 6, a 12 px lucide icon plus the mode's short label 11/500 (icon + label from `permissionModes.MODE_META`).
   - Colour by mode: **Ask** (default) muted text-2; **Accept edits** / **Auto** / **Don't ask** in a `warning` tint; **Plan** in `purple`;
     **Bypass** in `error` with a `shield-off` icon.
@@ -399,7 +401,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     the current task finishes.", or "…when the background work finishes."). The pending look clears the moment the restart runs. Turning
     bypass off in Settings takes effect at once (the running process leaves bypass); it shows pending, with "Bypass permissions turns off
     when …", only when that live switch fails, until the restart without the gate flag.
-- **Model & effort popover** (MuxCode addition, the session-header model pill; ARCHITECTURE §5 header right · §6.1 · §5.8):
+- **Model & effort popover** (MuxCode addition, the session-header model pill; ARCHITECTURE §5 header right · §6.1 · §5.8). A Grok
+  session's lists Grok's models and has no Ultracode stop and no "Use a specific model…" row (§6.22):
   - The header pill reads `<model> · <effort>` ("Opus · High"), or just the model name when the model has no effort setting or
     nothing is chosen; a chevron opens the popover. While ultracode is on the effort half reads **Ultracode** ("Opus · Ultracode")
     rather than "Extra high", because that is the choice the owner made. The name is the CLI's row name, which carries no version ("Sonnet"
@@ -541,6 +544,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - **A request Claude Code asks to have confirmed deliberately** (`default_to_no`, ARCHITECTURE §6, TF 5.5) is laid out the way Claude Code's
     own dialog lays it out: **Deny esc** first (secondary) and the card's default, then **Allow** (secondary, no key), and under the buttons
     "Claude Code asks you to confirm this one deliberately." (11.5, text-3). ↵ does nothing; esc still denies; a click allows.
+  - **A Grok request** (§6.22) asks "Allow Grok to use Write?", offers **Allow for this session** only for a session-scoped option, and,
+    because Grok's deny ends its whole turn, says so under the buttons; a note typed in the composer goes as the next message.
 - **Plan card (MuxCode addition; ARCHITECTURE §6, TF 5.9):** when the pending permission is an `ExitPlanMode` request, the prompt becomes a
   distinct plan card in `purple`/planMode rather than the generic tool prompt. It renders the plan markdown (from the assistant's last message,
   since the tool input carries no plan) and three actions, each with a keyboard shortcut: **Approve & auto-accept edits** (primary — switches the
@@ -560,7 +565,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   "Don't ask again" checkbox. The mode only changes after confirming (a session restart may follow, shown as the normal starting state).
 - **Mode badges (MuxCode addition):** the session header shows a subtle badge when the session runs in **Bypass** (`error` tint, `shield-off`) or
   **Plan** (`purple`); the same badge appears on the sidebar Session row and the Mission Control card (see §6.8). Other modes show only the
-  composer chip.
+  composer chip. A Grok session's badge follows the mode it runs: a Plan stored from a Claude segment runs (and reads) as Ask there.
+- **Grok sessions** (MuxCode addition): the header, toolbar, composer and cards of a session on a Grok account leave out or disable what
+  Grok does not have, each with its reason — §6.22.
 - **Availability banner** (B `smqda` style):
   - Pinned under the toolbar when the session account is limited or disconnected, with an hourglass icon.
   - Title: "claude-work isn't available for new requests".
@@ -2317,6 +2324,54 @@ pages opening in the main window; nothing reopens at launch.
 - **The menus**: a project window has the main window's menu (its sidebar toggle, Session › Open in New Window for the session on its
   screen, ⌘⇧O likewise); the app's pages go to the main window; the Window menu adds **Move Back to Main Window** (no shortcut), greyed
   once the project was removed. The Inbox and the "N need you" pill say "Project window" for a session one holds.
+
+### 6.22 Grok sessions (MuxCode addition; ARCHITECTURE §2e, TF §10)
+
+A session on a Grok account — its latest segment's `provider`, else its account's — is drawn by the same screens as a Claude one. What
+Grok over ACP does not have is left out, or drawn disabled with its reason; nothing is silently missing. Every client reads one rule,
+`sessionProvider` and `PROVIDER_CAPS` (ARCHITECTURE §2e), and main refuses whatever a stale client still offers, in the same words.
+
+| Where | On a Grok session |
+|---|---|
+| Transcript | Grok's turns carry the Grok mark (§6.1). |
+| Composer | "Ask Grok to change something…", "Grok is working — ↵ queues a message, ⌘↵ sends now", accessible name "Message Grok". **Attach image** stays in the footer, dimmed (40%), not pressable, its tooltip "Attach image — Grok can't read images yet" (`promptCapabilities.image` is false, TF 10.5). A dropped, picked or pasted image is refused with the error toast "Couldn't attach image.png" and that reason; other files still attach as chips. An image chip kept from before is drawn in the `warning` tint (`warning-soft` fill, `warning`/40 border, `warning-text`), and a send with it is refused: "Grok can't read images yet. Remove the image to send this message." |
+| "/" menu | Grok's own commands less those MuxCode refuses there: `/always-approve`, `/yolo`, `/login`, `/logout`, `/import-claude`, `/settings`, and any whose name says approve, auth, login, logout or permission. Typed anyway, a `warn` toast "MuxCode doesn't run /always-approve on Grok sessions: it would approve every tool while MuxCode shows Ask." and the draft stays. `/effort ultracode` is refused the same way ("Ultracode is Claude Code's workflow orchestration; Grok doesn't have it"). |
+| Permission mode chip | The menu lists the six; only **Ask** and **Bypass** can be picked (Bypass still behind Settings › Permissions), their descriptions ending "Switching restarts Grok." The other four are disabled with "Grok over ACP has no Accept edits mode", "Grok's plan mode is not supported yet", "Grok's auto mode is not supported yet" and "Grok over ACP has no Don't ask mode". ⇧Tab cycles Ask ↔ Bypass (nothing without the opt-in). A mode Grok lacks, stored from a Claude segment, shows as Ask. The bypass confirmation reads "Grok will run tools and edit files without asking." |
+| Model & effort | The pill names the Grok model ("Grok 4.7 · High"); the list is the session's own (Grok's models, the running one checked); with nothing chosen the home's default model is the one checked. No "Use a specific model…" row. The effort dragger has no Ultracode stop: its scale ends at Max, dimmed when the model does not advertise it, and the right-hand end label reads "Max". |
+| Toolbar | No Computer chip, no browser or Chrome indicator, no Browser tab, and no browser dock in the right panel, open or collapsed (⌘⇧J does nothing there). The **Agents** tab stays in its place, dimmed (60%, `text-4`), not openable and skipped by the arrow keys, its tooltip "MuxCode can't show Grok's background work yet"; ⌘6 lands on an empty state saying the same ("No Agents view on Grok sessions"). |
+| Header | No "Saved locally" (what Grok uploads is not known, TF 10.11 q11) and no running-agents pill; the inherited-mode chip (below). |
+| Terminal and menus | No "Open in Claude TUI"; "Copy resume command" (the sidebar row menu, the Inbox's "…") greyed with "A Grok session doesn't run in a terminal: a second Grok process on it could not be detected". |
+| Palette | No "Set effort: Ultracode" and no "Show the browser"; the four modes Grok lacks listed disabled with their reason. |
+
+**Permission card.** The title asks "Allow Grok to use Write?", or "Allow Grok's subagent to use Write?" when one of the session's
+subagents asked. The buttons are **Allow** ↵, **Allow for this session** only when Grok offers a session-scoped option
+(`allow-edits-session`; its tooltip is Grok's own wording, "Yes, allow all edits during this session" — an option that would write a
+lasting grant into the Grok home is never offered), and **Deny** esc. Grok's deny ends its whole turn and its answer has no room for a
+note (TF 10.5), so a line under the buttons (11.5, text-3) says what Deny will do: "Deny ends Grok's turn. Type a note below first to tell
+Grok what to do instead; it is sent as your next message." Once the composer holds text the line reads **"Ends this turn — your note is
+sent next"** in `warning-text`, and Deny — the button or esc — sends that text as the next message: it waits in the queue until the
+stopped turn has ended, and the composer empties. A note that is a command MuxCode refuses there ("/always-approve on") is refused as a
+send of it is, with the same `warn` toast: nothing is answered, and the card and the text stay. In the Inbox the card's line is "Deny
+ends Grok's turn.", and its reply box says "Denies the command, which ends Grok's turn — your note is sent next", placeholder "Tell Grok
+what to do instead; sent as your next message" (a refused command is refused the same way there). Plan and question cards never appear
+on a Grok session.
+
+**Inherited mode.** Grok also obeys a `permissions.defaultMode` from `~/.claude/settings.json` or `settings.local.json` (or a trusted
+project's `.claude/settings{,.local}.json`), whatever MuxCode sends (TF 10.12). When main reports one
+(`LiveSessionState.inheritedPermissionMode`), the header shows a chip just right of the mode badge: 18 px, radius 6, `warning-soft` fill,
+`warning`/30 border, a 10 px triangle-alert in `warning` and "Also follows ~/.claude: Accept edits" 10.5/600 `warning-text` (".claude"
+for the project's), at most 220 px; icon-only on a narrow header. Its tooltip and accessible name say it whole: "Grok also follows
+~/.claude's default mode: Accept edits. MuxCode can't turn it off over ACP: change permissions.defaultMode ("acceptEdits") in
+~/.claude/settings.json or settings.local.json." The mode menu repeats that whole sentence under its list, in `warning-text` with the same glyph.
+An inherited Bypass never shows: the session refuses to start instead.
+
+**Phone (§6.17).** The same gates and the same words: the mode sheet greys the four modes with their reasons and its subtitle reads "What
+Grok may do before it asks you."; the Thinking sheet has no Ultracode row and lists the levels the model advertises; the composer reads
+"Ask Grok to change something…" and refuses the same commands with the same toast; the approval card's Deny carries the composer's text
+and its last line is the same sentence as the Mac's (a note that is a refused command is refused on the card, "That note was not sent"
+with the Mac's sentence, and the card and the note stay), and a subagent's card says "Asked by a subagent of this session."; the
+inherited mode is a `warning` banner under the header (the warning as its title, "MuxCode can't turn it off over ACP: …" under it), and
+the mode sheet repeats the whole sentence; there is no Agents button.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

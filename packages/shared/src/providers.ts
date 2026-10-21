@@ -6,7 +6,7 @@
 // ACP (`grok agent --no-leader stdio`, TF 10.5), which has no `acceptEdits`, `dontAsk`, plan cards or question cards, and whose deny
 // ends the turn (TF 10.5, TF 10.7). Clients gate on `PROVIDER_CAPS[providerOf(…)]`; main refuses whatever a stale client still offers.
 
-import type { HandoffMode, PermissionMode } from './models';
+import type { Conversation, EffortLevel, HandoffMode, PermissionMode, SlashCommandInfo } from './models';
 
 export type AgentProvider = 'claude' | 'grok';
 
@@ -102,6 +102,58 @@ export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
   },
 };
 
+/**
+ * The provider a session runs on now: Grok when its live state says so, else its latest segment's, else its account's (LiveSessionState's
+ * own rule). An untagged live state is not read as Claude's: main tags it only when it knows, and a session that has not started yet
+ * has a live state too. Every client gates a session's controls on `PROVIDER_CAPS[sessionProvider(…)]`.
+ */
+export function sessionProvider(
+  live: ProviderTagged | null | undefined, latestSegment: ProviderTagged | null | undefined, account: ProviderTagged | null | undefined,
+): AgentProvider {
+  return live?.provider === 'grok' ? 'grok' : providerOf(latestSegment ?? account);
+}
+
+/** The segment with the highest index (the newest run of the conversation), else undefined. */
+export function latestSegmentOf<S extends { index: number }>(segments: readonly S[] | null | undefined): S | undefined {
+  let latest: S | undefined;
+  for (const s of segments ?? []) if (!latest || s.index > latest.index) latest = s;
+  return latest;
+}
+
+/** The controls a provider without them leaves out or disables: each is a `PROVIDER_CAPS` flag. */
+export type ProviderFeature = 'images' | 'ultracode' | 'chrome' | 'agentBrowser' | 'computer' | 'backgroundAgents';
+
+/** Why each Claude-only control is off on a Grok session, worded for its disabled control and for main's refusal. */
+const GROK_FEATURE_REASONS: Readonly<Record<ProviderFeature, string>> = {
+  images: "Grok can't read images yet",                                            // initialize promptCapabilities.image:false (TF 10.5)
+  ultracode: "Ultracode is Claude Code's workflow orchestration; Grok doesn't have it",
+  chrome: "Claude in Chrome isn't available on Grok sessions",
+  agentBrowser: "The agent browser isn't available on Grok sessions yet",          // its MCP server is Claude's (§5.19)
+  computer: "Computer control isn't available on Grok sessions yet",               // its MCP server is Claude's (§5.21)
+  backgroundAgents: "MuxCode can't show Grok's background work yet",               // its shape is unknown (TF 10.9)
+};
+
+/** Why `feature` is off on a session of `provider` (its disabled control's reason), or undefined when the provider has it. */
+export function featureUnavailableReason(feature: ProviderFeature, provider: AgentProvider): string | undefined {
+  if (PROVIDER_CAPS[provider][feature]) return undefined;
+  return (provider === 'grok' ? GROK_FEATURE_REASONS[feature] : undefined) ?? `Not available on ${PROVIDER_CAPS[provider].name} sessions`;
+}
+
+/**
+ * The model, effort and ultracode a session's controls read and change. `Conversation.model`, `effort` and `ultracode` are Claude's; a
+ * Grok session's are `agentSettings.grok` (so a Claude → Grok → Claude round trip keeps the Claude model), and ultracode is Claude Code's
+ * own, never Grok's. A model absent = nothing chosen: the session opens on its home's default (`AccountModel.isDefault`).
+ */
+export function sessionModelSettings(
+  c: Pick<Conversation, 'model' | 'effort' | 'ultracode' | 'agentSettings'> | null | undefined, provider: AgentProvider,
+): { model?: string; effort?: EffortLevel | null; ultracode: boolean } {
+  if (provider === 'grok') {
+    const grok = c?.agentSettings?.grok;
+    return { ...(grok?.model ? { model: grok.model } : {}), ...(grok?.effort !== undefined ? { effort: grok.effort } : {}), ultracode: false };
+  }
+  return { ...(c?.model ? { model: c.model } : {}), ...(c?.effort !== undefined ? { effort: c.effort } : {}), ultracode: c?.ultracode === true };
+}
+
 /** Why each unsupported mode is off on Grok, worded for the disabled menu row and main's refusal. */
 const GROK_MODE_REASONS: Readonly<Partial<Record<PermissionMode, string>>> = {
   acceptEdits: 'Grok over ACP has no Accept edits mode',                           // TF 10.7: ACP has no knob for it
@@ -164,4 +216,32 @@ export function refusedGrokSlash(text: string): string | undefined {
   if (!m) return undefined;
   const name = m[1]!.toLowerCase();
   return GROK_REFUSED_SLASH.has(name) || GROK_REFUSED_SLASH_RE.test(name) ? name : undefined;
+}
+
+/** Why MuxCode refuses each named command on a Grok session, said after "MuxCode doesn't run /x on Grok sessions:". */
+const GROK_SLASH_REASONS: Readonly<Record<string, string>> = {
+  'always-approve': 'it would approve every tool while MuxCode shows Ask',              // TF 10.7
+  yolo: 'it would approve every tool while MuxCode shows Ask',
+  login: "sign in from Accounts, where you can see grok's own sign-in",                  // TF 10.3: no background sign-in
+  logout: 'disconnect the account from Accounts instead',
+  'import-claude': "it would copy a Claude profile's permissions, hooks and MCP servers into the Grok home",
+  settings: "it edits the Grok home's own permissions",
+};
+
+/**
+ * What a client and main say to a refused Grok command (refusedGrokSlash): "MuxCode doesn't run /always-approve on Grok sessions: it
+ * would approve every tool while MuxCode shows Ask." Undefined when `text` does not open with one.
+ */
+export function grokSlashRefusal(text: string): string | undefined {
+  const name = refusedGrokSlash(text);
+  if (name === undefined) return undefined;
+  return `MuxCode doesn't run /${name} on Grok sessions: ${GROK_SLASH_REASONS[name] ?? 'it could change approvals or the sign-in'}.`;
+}
+
+/**
+ * A Grok session's "/" menu: its commands less every one MuxCode refuses, by name or alias. Main filters the list it sends already; a
+ * client filters again, so a stale or hand-made list never offers one.
+ */
+export function grokSlashMenu<C extends Pick<SlashCommandInfo, 'name' | 'aliases'>>(commands: readonly C[]): C[] {
+  return commands.filter((c) => ![c.name, ...(c.aliases ?? [])].some((n) => refusedGrokSlash(`/${n}`) !== undefined));
 }

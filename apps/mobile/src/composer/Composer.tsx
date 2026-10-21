@@ -36,6 +36,7 @@ import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react
 import type { MuxHandlers } from '@protocol/channels';
 import { basename, composePrompt } from '@shared/mentions';
 import { rankSlashCommands, type NativeSlash } from '@shared/slashCommands';
+import { PROVIDER_CAPS, grokSlashMenu, grokSlashRefusal, type AgentProvider } from '@shared/providers';
 import type { FileEntry, LiveSessionState, PromptAttachment, PromptHistoryEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
 import type { SendOptions } from '@shared/ipc';
 
@@ -87,12 +88,18 @@ export interface ComposerProps {
   /** `/model`, `/effort` and `/rename` go through MuxCode's own controls, which the screen owns. */
   onNativeCommand(action: NativeCommand): Promise<void>;
   now: number;
+  /**
+   * The agent the session runs on (ARCHITECTURE §2e): its name in the copy, and on Grok the commands MuxCode refuses there are left out of
+   * "/" and refused typed, with the Mac's sentence (grokSlashRefusal). The phone takes no images, so nothing else changes. Default Claude.
+   */
+  provider?: AgentProvider;
 }
 
 export function Composer({
   conversationId, cwd, live, connected, archived, controls, api, draft, onDraftChange, awaitingPermission, onNotice,
-  onNativeCommand, now,
+  onNativeCommand, now, provider = 'claude',
 }: ComposerProps) {
+  const agent = PROVIDER_CAPS[provider].name;
   const theme = useTheme();
   const inputRef = useRef<TextInput>(null);
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
@@ -114,6 +121,7 @@ export function Composer({
     draft,
     attachments,
     queued,
+    agent,
   };
   const blocked = sendBlocker(conditions) ?? (controls.send.enabled ? undefined : controls.send.reason);
 
@@ -182,7 +190,11 @@ export function Composer({
     };
   }, [slashOpen, api, conversationId]);
 
-  const slashResults = useMemo(() => (slash ? rankSlashCommands(commands ?? [], slash.query) : []), [slash, commands]);
+  // A Grok session never offers a command MuxCode refuses there (the Mac filters what it sends; this is the phone's own line).
+  const slashResults = useMemo(
+    () => (slash ? rankSlashCommands(provider === 'grok' ? grokSlashMenu(commands ?? []) : commands ?? [], slash.query) : []),
+    [slash, commands, provider],
+  );
 
   // ---- editing ----------------------------------------------------------------------------------------------------------
   const applyEdit = useCallback(
@@ -255,6 +267,12 @@ export function Composer({
       if (!api || !canSend(conditions)) return;
       const typed = draft;
       const chips = attachments;
+      // A command MuxCode refuses on Grok is refused here, before the round trip, and the draft stays (the Mac refuses it the same way).
+      const refused = provider === 'grok' ? grokSlashRefusal(typed) : undefined;
+      if (refused) {
+        onNotice(refused);
+        return;
+      }
       // MuxCode runs /model, /effort, /rename and /clear itself, so its record of the session agrees with the CLI's; /exit is
       // refused with the phone's own wording (composer/parsing.ts).
       //
@@ -290,7 +308,7 @@ export function Composer({
         setBusy(false);
       }
     },
-    [api, conditions, draft, attachments, conversationId, onNativeCommand, onDraftChange, onNotice, record],
+    [api, conditions, draft, attachments, conversationId, onNativeCommand, onDraftChange, onNotice, record, provider],
   );
 
   const interrupt = useCallback(async () => {
@@ -416,8 +434,7 @@ export function Composer({
           ) : null}
           {running ? (
             <Text variant="meta" tone="text4">
-              Claude is working. Send queues your message; the return arrow sends it now. Stop stops this turn; background agents keep
-              running.
+              {`${agent} is working. Send queues your message; the return arrow sends it now. Stop stops this turn; background agents keep running.`}
             </Text>
           ) : null}
         </View>
@@ -477,7 +494,7 @@ export function Composer({
             onContentSizeChange={(e) => setInputHeight(e.nativeEvent.contentSize.height)}
             multiline
             editable={blocked === undefined}
-            accessibilityLabel="Message Claude"
+            accessibilityLabel={`Message ${agent}`}
             placeholder={composerPlaceholder(conditions)}
             placeholderTextColor={theme.colours.text4}
             style={[

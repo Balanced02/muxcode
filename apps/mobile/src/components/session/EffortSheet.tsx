@@ -9,7 +9,9 @@
 // CLI would silently downgrade — which on a phone would look like a control that did not take.
 
 import { effortLabel, supportedLevelsFor, type EffortChoice } from '@shared/effort';
+import { homeDefaultModel } from '@shared/modelNames';
 import type { AccountModel, EffortLevel } from '@shared/models';
+import { PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
 
 import { Text } from '../Text';
 import { CapabilityNote, OptionRow } from '../sheets/OptionRow';
@@ -34,20 +36,24 @@ export interface EffortSheetProps {
   onPickEffort(level: EffortLevel | null): Promise<void>;
   onSetUltracode(on: boolean): Promise<void>;
   onNotice(message: string): void;
+  /** The agent the session runs on: a Grok session's list has no Ultracode row (ARCHITECTURE §2e). Default Claude. */
+  provider?: AgentProvider;
 }
 
 export function EffortSheet({
   open, onClose, models, model, effort, applied, ultracode, appliedUltracode, effortControl, ultracodeControl, onPickEffort,
-  onSetUltracode, onNotice,
+  onSetUltracode, onNotice, provider,
 }: EffortSheetProps) {
-  const options = effortOptions({ models, model, effort, applied, ultracode, appliedUltracode, effortControl, ultracodeControl });
-  const noLevels = supportedLevelsFor(models, model).length === 0;
+  const options = effortOptions({
+    models, model, effort, applied, ultracode, appliedUltracode, effortControl, ultracodeControl, ...(provider ? { provider } : {}),
+  });
+  const noLevels = supportedLevelsFor(models, model ?? (provider === 'grok' ? homeDefaultModel(models) : undefined)).length === 0;
 
   // The sheet closes on the press, so the calls run behind it — and a refusal from the Mac (a channel it made unreachable, a call it failed) comes
   // back as a notice on the session screen rather than as a row that quietly stayed where it was.
   const pick = (choice: EffortChoice) => {
     // Planned against the ultracode the rows show (the CLI's, when the Mac reports it), not the stored request alone.
-    const steps = effortPickSteps(choice, { ultracode, appliedUltracode });
+    const steps = effortPickSteps(choice, { ultracode, appliedUltracode, ...(provider ? { provider } : {}) });
     const apply = async () => {
       for (const step of steps) {
         if (step.kind === 'effort') await onPickEffort(step.level);
@@ -70,7 +76,7 @@ export function EffortSheet({
       subtitle={
         lowered
           ? `Your Mac reports this session is actually sending ${applied ? effortLabel(applied) : "the model's default"}.`
-          : 'How hard Claude thinks before it answers.'
+          : `How hard ${PROVIDER_CAPS[provider ?? 'claude'].name} thinks before it answers.`
       }
     >
       {!effortControl.enabled && effortControl.reason ? <CapabilityNote reason={effortControl.reason} /> : null}

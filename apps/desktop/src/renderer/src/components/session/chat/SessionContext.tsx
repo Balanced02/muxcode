@@ -1,7 +1,7 @@
 // Per-session values the transcript parts read without prop drilling (cwd for relative paths, the user's monogram, the banner).
 
 import { createContext, useContext, useEffect, useState } from 'react';
-import { providerOf, type AgentProvider, type ProviderTagged } from '@shared/providers';
+import { sessionProvider, type AgentProvider, type ProviderTagged } from '@shared/providers';
 
 export interface SessionChatContext {
   conversationId: string;
@@ -34,10 +34,11 @@ export function segmentProviders(grokSegments: readonly number[], latestIndex: n
 
 /**
  * The agent a session runs on now: Grok when the live state says so, else the latest segment's, else the account's (LiveSessionState's
- * own rule, §2e). An untagged live state is not read as Claude's: main tags it only when it knows, and every open session has one.
+ * own rule, §2e; @shared/providers sessionProvider, which the phone runs too). An untagged live state is not read as Claude's: main tags
+ * it only when it knows, and every open session has one.
  */
 export function currentProviderOf(live: ProviderTagged | undefined, latestSegment: ProviderTagged | undefined, account: ProviderTagged | undefined): AgentProvider {
-  return live?.provider === 'grok' ? 'grok' : providerOf(latestSegment ?? account);
+  return sessionProvider(live, latestSegment, account);
 }
 
 /** First letter of the git user name, uppercased; "Y" (you) when unknown. */

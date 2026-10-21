@@ -28,8 +28,9 @@ import {
   ULTRACODE_CHOICE, type EffortChoice,
 } from '@shared/effort';
 import { formatClock } from '@shared/format';
-import { DEFAULT_MODEL_VALUE, modelLabel, selectedModelValue } from '@shared/modelNames';
+import { DEFAULT_MODEL_VALUE, homeDefaultModel, modelLabel, selectedModelValue } from '@shared/modelNames';
 import type { AccountModel, EffortLevel, PermissionMode } from '@shared/models';
+import { PROVIDER_CAPS, featureUnavailableReason, permissionModeUnavailableReason, type AgentProvider } from '@shared/providers';
 
 /** One control's answer: usable, or not usable and why. */
 export interface ControlState {
@@ -106,10 +107,16 @@ export interface MacSettings {
  * `bypassPermissions` is the only mode with anything to say: it needs the device's `bypass` capability **and** the Mac's own
  * opt-in, and the two failures have different answers — arm a capability on the devices list, or turn a setting on in Settings.
  * The other five are free, `dontAsk` included: it maps to *deny* at runtime, so it only ever increases safety (guards.ts).
+ *
+ * A Grok session has Ask and Bypass only (ARCHITECTURE §2e): the other four answer with the Mac's own reason ("Grok over ACP has no
+ * Accept edits mode"), which no capability would change.
  */
-export function permissionModeControl(mode: PermissionMode, ctx: ControlContext, settings: MacSettings = {}): ControlState {
+export function permissionModeControl(mode: PermissionMode, ctx: ControlContext, settings: MacSettings = {}, provider: AgentProvider = 'claude'): ControlState {
   const base = controlFor('conversations:setPermissionMode', ctx);
-  if (!base.enabled || mode !== 'bypassPermissions') return base;
+  if (!base.enabled) return base;
+  const unsupported = permissionModeUnavailableReason(mode, provider);
+  if (unsupported) return { enabled: false, reason: unsupported };
+  if (mode !== 'bypassPermissions') return base;
   if (!hasCap('bypass', ctx)) return { enabled: false, reason: capMessage('bypass'), cap: 'bypass' };
   if (settings.allowBypassPermissions !== true) return { enabled: false, reason: BYPASS_OFF_MESSAGE };
   return OK;
@@ -214,6 +221,11 @@ export interface EffortChoiceState {
   ultracode?: boolean;
   /** `LiveSessionState.ultracode.applied`: what the CLI reports. Wins when known. */
   appliedUltracode?: boolean;
+  /**
+   * The agent the session runs on. A Grok session's `model`, `effort` come from `agentSettings.grok` (sessionModelSettings), it has no
+   * ultracode (Claude Code's own, PROVIDER_CAPS), and with no model known it reads its home's default (`isDefault`). Default Claude.
+   */
+  provider?: AgentProvider;
 }
 
 /** The above, plus the two channels the sheet's rows are judged against. */
@@ -244,8 +256,14 @@ const NO_XHIGH = "This session's model cannot do extra-high effort, so ultracode
  * model change: the owner's settings file can have ultracode running that the conversation never stored, and a model that cannot run it
  * takes the owner's own off while the preference stays stored (ARCHITECTURE §5.8).
  */
-export function ultracodeNow(o: { ultracode?: boolean; appliedUltracode?: boolean }): boolean {
+export function ultracodeNow(o: { ultracode?: boolean; appliedUltracode?: boolean; provider?: AgentProvider }): boolean {
+  if (o.provider !== undefined && !PROVIDER_CAPS[o.provider].ultracode) return false;
   return o.appliedUltracode !== undefined ? o.appliedUltracode : o.ultracode === true;
+}
+
+/** The model the Thinking choices are read for: the session's, else (a Grok session with nothing chosen) its home's default. */
+function choiceModel(o: EffortChoiceState): string | undefined {
+  return o.model ?? (o.provider === 'grok' ? homeDefaultModel(o.models) : undefined);
 }
 
 /**
@@ -254,7 +272,7 @@ export function ultracodeNow(o: { ultracode?: boolean; appliedUltracode?: boolea
  * model that cannot do xhigh is not the answer either — `effortChoiceOf` renders it as the plain level it really is.
  */
 export function currentEffortChoice(o: EffortChoiceState): EffortChoice {
-  const levels = supportedLevelsFor(o.models, o.model);
+  const levels = supportedLevelsFor(o.models, choiceModel(o));
   return effortChoiceOf({
     effort: o.applied !== undefined ? o.applied : o.effort ?? null,
     ultracode: ultracodeNow(o),
@@ -271,9 +289,9 @@ export function effortChipLabel(o: EffortChoiceState): string {
   return choice === null ? 'Default thinking' : effortChoiceLabel(choice);
 }
 
-/** The Thinking sheet's rows: the model's default, the levels that model accepts, then ultracode. */
+/** The Thinking sheet's rows: the model's default, the levels that model accepts, then ultracode (never on a Grok session, §2e). */
 export function effortOptions(ctx: EffortChoiceContext): EffortOption[] {
-  const levels = supportedLevelsFor(ctx.models, ctx.model);
+  const levels = supportedLevelsFor(ctx.models, choiceModel(ctx));
   // Ultracode iff xhigh (`supportsUltracode`), read off the same list the level rows come from: a phone that has not seen the
   // account's models yet offers every level, and an Ultracode row greyed out beside an Extra high row that is not would be a
   // rule the owner cannot see. The Mac refuses what the account cannot run, and the refusal comes back as a notice.
@@ -299,8 +317,13 @@ export function effortOptions(ctx: EffortChoiceContext): EffortOption[] {
   return [
     row(null, blocked(on)),
     ...levels.map((level) => row(level, blocked(on))),
-    row(ULTRACODE_CHOICE, blocked(true) ?? (capable ? undefined : NO_XHIGH)),
+    ...(ctx.provider === undefined || PROVIDER_CAPS[ctx.provider].ultracode ? [row(ULTRACODE_CHOICE, blocked(true) ?? (capable ? undefined : NO_XHIGH))] : []),
   ];
+}
+
+/** Why `/effort ultracode` is refused on this session (a Grok one: the Mac's own sentence), else undefined. */
+export function ultracodeRefusal(provider: AgentProvider | undefined): string | undefined {
+  return provider === undefined ? undefined : featureUnavailableReason('ultracode', provider);
 }
 
 /** One control call a pick makes. The wire is unchanged: still `setEffort` and `setUltracode`, never an 'ultracode' level. */
@@ -312,7 +335,7 @@ export type EffortPickStep = { kind: 'effort'; level: EffortLevel | null } | { k
  * goes **off before** a lower level lands, and the level goes to xhigh **before** ultracode goes on. A pick interrupted between
  * the two therefore leaves the weaker setting, never a session claiming ultracode while it thinks at low.
  */
-export function effortPickSteps(choice: EffortChoice, current: { ultracode?: boolean; appliedUltracode?: boolean }): EffortPickStep[] {
+export function effortPickSteps(choice: EffortChoice, current: { ultracode?: boolean; appliedUltracode?: boolean; provider?: AgentProvider }): EffortPickStep[] {
   const next = effortChoiceState(choice);
   const on = ultracodeNow(current);
   const effort: EffortPickStep = { kind: 'effort', level: next.effort };

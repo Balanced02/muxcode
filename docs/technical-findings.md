@@ -4295,7 +4295,7 @@ prefixed `_x.ai/` and every frame shape below is undocumented or wrongly documen
   - `~/.cursor/...`, and the project's `.claude/` and `.cursor/`
   - `.mcp.json`, unless the Claude import marker is set [D: 07-mcp-servers.md]
 - **Permission rules and `defaultMode`** come from `~/.claude/settings.json`, `~/.claude/settings.local.json` and the project's
-  `.claude/settings*.json` [D: 22-permissions-and-safety.md]. No compat cell covers them: with all ten cells off, an ACP session still
+  `.claude/settings*.json`, "walking up to the repo root" from the launch folder [D: 22-permissions-and-safety.md]. No compat cell covers them: with all ten cells off, an ACP session still
   ran with `~/.claude/settings.json` `defaultMode:"acceptEdits"`, in a folder `grok inspect` reported trusted (§10.12) [R]. Whether it
   applies in an untrusted folder was not tested.
 - **`grok inspect` also checks** `/Library/Application Support/ClaudeCode/managed-settings.json` [E].
@@ -4721,6 +4721,14 @@ The reply was `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected"
     `session/new` on that model and effort, and wrote nothing into the home (§10.12) [R].
 - **Usage reports a different id** from the catalog: `grok-4.7` shows up as `grok-4.7-build` in `modelUsage` and `chat_history`, and
   `grok-4.5` as `grok-4.5-build` [R].
+- **Wrapper consequence: two ways to pick a model, one of which writes the home.**
+  - The model and effort a session **starts** with go in the `GROK_CONFIG` overlay of that process's env (§10.12): `session/new` opens on
+    them and nothing is written into the home, so an imported home's own default (what the owner's TUI opens on) is never changed.
+  - `session/set_config_option` (and `session/set_model`) **persist** the choice across processes: it becomes the home's default for every
+    later session, the owner's TUI included. A wrapper sends it only for a pick the owner makes mid-session, and only when it differs from
+    the session's `currentValue`.
+  - Whether `session/resume` and `session/load` take the overlay or the session's stored model is untested (§10.12): a resumed session whose
+    stored model differs from the owner's pick needs `set_config_option`, with the persistence that brings.
 
 **Reasoning effort:**
 - **The model menus offer** `xhigh | high | medium | low`, default `high` [R].
@@ -4808,7 +4816,11 @@ The reply was `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected"
     - `GROK_DEFAULT_SELECTED_PERMISSION` [D: 05-configuration.md]
     - an admin lock, `[ui] disable_bypass_permissions_mode = true` in `requirements.toml` [D: 22-permissions-and-safety.md]
   - **Claude settings:** `defaultMode` and allow, ask and deny rules from `~/.claude/settings*.json` and the project's
-    `.claude/settings*.json` are honoured [D: 22-permissions-and-safety.md]. Over ACP, `~/.claude/settings.json`
+    `.claude/settings*.json` are honoured, the project's read in every folder from the launch folder up to the repository root
+    (`<project>/.claude/settings.json` and `settings.local.json` "(walking up to the repo root)") [D: 22-permissions-and-safety.md]. Where
+    that walk stops is documented only for hooks: outside a repository only the launch folder, and likewise for a repository rooted at
+    a filesystem root, at or above `/tmp`, or (for a launch inside HOME) at HOME or above [D: 10-hooks.md]; whether settings follow the
+    same bounds is not captured [I]. Over ACP, `~/.claude/settings.json`
     `defaultMode:"acceptEdits"` applied even with an explicit `yoloMode:false` and every compat cell off, and `sessions/changed.yolo`
     stayed `false`; that folder was trusted (`projectTrusted:true`). A project's `.claude/settings.json` in an untrusted folder did not
     apply (§10.12) [R]. User-level settings in an untrusted folder were not tested.

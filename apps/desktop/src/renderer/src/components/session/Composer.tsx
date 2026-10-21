@@ -8,6 +8,8 @@ import { cn } from '../../lib/cn';
 import { pastedFiles } from '../../lib/fileDrop';
 import { caretOnFirstLine, caretOnLastLine, caretRowEdges, historyStep, NOT_BROWSING, sameDraft, snapshotOf, type HistoryBrowse, type HistoryStep } from '../../lib/historyBrowse';
 import { activeSlash, namesCommand, nativeSlashAction, rankSlashCommands, startsCommand } from '../../lib/slashCommands';
+import { PROVIDER_CAPS, featureUnavailableReason, grokSlashMenu, grokSlashRefusal } from '@shared/providers';
+import { useSessionProvider } from '../../lib/provider';
 import { useAppStore } from '../../state/appStore';
 import { useSessionStore } from '../../state/sessionStore';
 import { useUiStore } from '../../state/uiStore';
@@ -73,6 +75,11 @@ const MAX_TEXTAREA_PX = 220;
  * repo · branch, the session AccountLabel, and a send button with Stop beside it while a turn runs. ↵ sends, ⇧↵ adds a newline.
  * @ opens a files.search popover; picking a file adds a chip, and chips are sent as a trailing line of @-mentions. ↑ / ↓ on the first / last
  * row walk the messages sent before (prompts.history), like the Claude Code CLI.
+ *
+ * On a Grok session (ARCHITECTURE §2e, DESIGN §6.22) it speaks of Grok ("Ask Grok to change something…"), takes no images — Attach image
+ * is disabled with its reason, and a dropped, picked or pasted image is refused with a notice, other files still attaching (TF 10.5:
+ * promptCapabilities.image false) — leaves the commands MuxCode refuses out of the "/" menu and refuses them typed (grokSlashRefusal), and
+ * its mode chip offers Ask and Bypass only.
  */
 export function Composer({ conversationId, cwd, account, repoName, branch, running, canStop = running, awaitingPermission, disabledReason, busy, layout = 'session', notice, onEscape }: ComposerProps) {
   const draft = useSessionStore((s) => s.drafts[conversationId] ?? '');
@@ -95,6 +102,10 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   const imageInputRef = useRef<HTMLInputElement>(null);
   const modeChipRef = useRef<ModeChipHandle>(null);
   const disabled = !!disabledReason;
+  // The agent the session runs on: its name in the copy, and what it cannot take (PROVIDER_CAPS).
+  const provider = useSessionProvider(conversationId, account);
+  const agent = PROVIDER_CAPS[provider].name;
+  const imagesOff = featureUnavailableReason('images', provider);
 
   // A new session's composer takes the focus once it renders (NewSessionPopover → focusComposer).
   const focusRequest = useUiStore((s) => (s.composerFocusRequest?.conversationId === conversationId ? s.composerFocusRequest.seq : 0));
@@ -203,7 +214,11 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     };
   }, [slashActive, conversationId]);
 
-  const slashResults = useMemo(() => (slash ? rankSlashCommands(commands ?? [], slash.query) : []), [slash, commands]);
+  // A Grok session's menu never offers a command MuxCode refuses there (main filters its list already; this is the client's own line).
+  const slashResults = useMemo(
+    () => (slash ? rankSlashCommands(provider === 'grok' ? grokSlashMenu(commands ?? []) : commands ?? [], slash.query) : []),
+    [slash, commands, provider],
+  );
   // Arrowing to an entry makes ↵ take it even when only its description matched (see onKeyDown).
   const [menuNavigated, setMenuNavigated] = useState(false);
   useEffect(() => {
@@ -290,6 +305,16 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     if (!canSend) return;
     const typed = draft;
     const chips = attachments;
+    // Grok: what it cannot take never leaves the composer, and the draft stays to be edited (main refuses both the same way).
+    const refusal = provider === 'grok' ? grokSlashRefusal(draft) : undefined;
+    if (refusal) {
+      useAppStore.getState().pushNotice({ level: 'warn', message: refusal });
+      return;
+    }
+    if (imagesOff && chips.some((a) => a.kind === 'image')) {
+      useAppStore.getState().pushNotice({ level: 'warn', message: `${imagesOff}. Remove the image to send this message.` });
+      return;
+    }
     // /model, /effort, /rename and /clear run through MuxCode's own controls; /exit is refused (lib/slashCommands).
     //
     // The chip guard is why the others are gated: "@src/app.ts /model opus" is a message, not a command. /clear is the exception,
@@ -477,7 +502,12 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
   const onFiles = (e: ChangeEvent<HTMLInputElement>, kind: ComposerAttachment['kind']) => {
     for (const file of Array.from(e.target.files ?? [])) {
       const path = api.pathForFile(file) || file.name;
-      addAttachment({ path, kind: kind === 'image' || file.type.startsWith('image/') ? 'image' : 'file' });
+      const image = kind === 'image' || file.type.startsWith('image/');
+      if (image && imagesOff) {
+        useAppStore.getState().pushNotice({ level: 'error', message: `Couldn't attach ${file.name}`, detail: imagesOff });
+        continue;
+      }
+      addAttachment({ path, kind: image ? 'image' : 'file' });
     }
     e.target.value = '';
     textareaRef.current?.focus();
@@ -497,7 +527,15 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     if (disabled || files.length === 0) return;
     const id = conversationId;
     textareaRef.current?.focus();
-    const { added, failed } = await resolveAttachments(id, files);
+    // Grok takes no images: each is refused with the reason (a pasted screenshot too), and the other files still attach.
+    const accepted = imagesOff ? files.filter((f) => !f.type.startsWith('image/')) : files;
+    if (imagesOff) {
+      for (const f of files) {
+        if (!accepted.includes(f)) useAppStore.getState().pushNotice({ level: 'error', message: `Couldn't attach ${f.name || 'the pasted image'}`, detail: imagesOff });
+      }
+    }
+    if (accepted.length === 0) return;
+    const { added, failed } = await resolveAttachments(id, accepted);
     if (mountedFor.current !== id) return;   // another session by now: its chips are not this one's
     for (const a of added) addAttachment(a);
     for (const f of failed) useAppStore.getState().pushNotice({ level: 'error', message: `Couldn't attach ${f.name}`, detail: f.message });
@@ -600,13 +638,20 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
             )}
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-1.5" aria-label="Attached files">
-                {attachments.map((a) => (
+                {attachments.map((a) => {
+                  // An image chip a Grok session cannot send (one kept from before the session moved to Grok): marked, and the send says so.
+                  const refused = a.kind === 'image' ? imagesOff : undefined;
+                  return (
                   <span
                     key={a.path}
-                    className="inline-flex h-[22px] max-w-[240px] min-w-0 items-center gap-[5px] rounded-chip border border-border bg-surface px-[7px] font-mono text-[10.5px] text-text-2 light:bg-surface-2"
-                    title={a.path}
+                    className={cn(
+                      'inline-flex h-[22px] max-w-[240px] min-w-0 items-center gap-[5px] rounded-chip border px-[7px] font-mono text-[10.5px]',
+                      refused ? 'border-warning/40 bg-warning-soft text-warning-text' : 'border-border bg-surface text-text-2 light:bg-surface-2',
+                    )}
+                    title={refused ? `${a.path} — ${refused}` : a.path}
                     data-testid="composer-chip"
                     data-kind={a.kind}
+                    data-unavailable={refused ? '' : undefined}
                   >
                     {a.kind === 'image' ? <ImageIcon size={11} aria-hidden className="shrink-0 text-text-3" /> : <FileCode size={11} aria-hidden className="shrink-0 text-text-3" />}
                     <span className="truncate">{attachmentLabel(a.path)}</span>
@@ -619,7 +664,8 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
                       <X size={10} aria-hidden />
                     </button>
                   </span>
-                ))}
+                  );
+                })}
               </div>
             )}
             <textarea
@@ -627,9 +673,9 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               value={draft}
               rows={1}
               disabled={disabled}
-              aria-label="Message Claude"
+              aria-label={`Message ${agent}`}
               data-permission-keys="composer"
-              placeholder={disabledReason ?? (running ? 'Claude is working — ↵ queues a message, ⌘↵ sends now' : 'Ask Claude to change something…')}
+              placeholder={disabledReason ?? (running ? `${agent} is working — ↵ queues a message, ⌘↵ sends now` : `Ask ${agent} to change something…`)}
               onChange={onChange}
               onKeyDown={onKeyDown}
               onPaste={onPaste}
@@ -653,7 +699,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 <ToolbarIcon icon={Paperclip} label="Attach file" disabled={disabled} onClick={() => fileInputRef.current?.click()} />
                 <ToolbarIcon icon={AtSign} label="Mention a file" disabled={disabled} onClick={insertAt} />
-                <ToolbarIcon icon={ImageIcon} label="Attach image" disabled={disabled} onClick={() => imageInputRef.current?.click()} />
+                <ToolbarIcon icon={ImageIcon} label="Attach image" disabled={disabled} unavailable={imagesOff} onClick={() => imageInputRef.current?.click()} />
                 {context && (
                   <>
                     <span aria-hidden className="h-3 w-px shrink-0 bg-border" />
@@ -670,7 +716,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-2.5">
-                <ModeChip conversationId={conversationId} ref={modeChipRef} />
+                <ModeChip conversationId={conversationId} provider={provider} ref={modeChipRef} />
                 {account && <UsagePopover conversationId={conversationId} account={account} />}
                 {/* Stop sits LEFT of the send button, which never unmounts: a second click on Send / Queue (a double click, a turn that
                     started meanwhile) can never land on Stop. Stop stops this turn; background agents and workflows keep running (TF 5.8). */}
@@ -853,15 +899,24 @@ function QueuedAction({ icon: Icon, label, onClick }: { icon: typeof Paperclip; 
   );
 }
 
-function ToolbarIcon({ icon: Icon, label, onClick, disabled }: { icon: typeof Paperclip; label: string; onClick(): void; disabled?: boolean }) {
+/**
+ * A footer icon button. `unavailable` (the session's agent lacks it: images on Grok) keeps it hoverable — aria-disabled rather than
+ * disabled, so its tooltip can give the reason — and dimmed, and a click does nothing.
+ */
+function ToolbarIcon({ icon: Icon, label, onClick, disabled, unavailable }: {
+  icon: typeof Paperclip; label: string; onClick(): void; disabled?: boolean; unavailable?: string;
+}) {
   return (
-    <Tooltip content={label}>
+    <Tooltip content={unavailable ? `${label} — ${unavailable}` : label}>
       <button
         type="button"
         aria-label={label}
         disabled={disabled}
-        onClick={onClick}
-        className="-m-1 flex size-[22px] shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors duration-150 hover:bg-surface-3 hover:text-text disabled:pointer-events-none disabled:opacity-40"
+        aria-disabled={unavailable ? true : undefined}
+        aria-description={unavailable}
+        data-unavailable={unavailable ? '' : undefined}
+        onClick={unavailable ? undefined : onClick}
+        className="-m-1 flex size-[22px] shrink-0 items-center justify-center rounded-[6px] text-text-3 transition-colors duration-150 hover:bg-surface-3 hover:text-text disabled:pointer-events-none disabled:opacity-40 aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-text-3"
       >
         <Icon size={14} strokeWidth={2} aria-hidden />
       </button>

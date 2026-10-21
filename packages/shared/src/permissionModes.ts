@@ -7,7 +7,7 @@
 //    default. bypassPermissions sits right after plan; dontAsk is menu-only (NOT in the cycle).
 //  - Valid settings.defaultPermissionMode = default | acceptEdits | plan | auto ONLY (bypassPermissions & dontAsk are not valid defaults).
 
-import type { PermissionMode } from './models';
+import type { InheritedPermissionMode, PermissionMode } from './models';
 import { PROVIDER_CAPS, type AgentProvider } from './providers';
 
 export type { PermissionMode } from './models';
@@ -116,6 +116,38 @@ export function nextMode(current: PermissionMode, a: ModeAvailability): Permissi
 /** The human label for a mode (MODE_META title). */
 export function modeLabel(m: PermissionMode): string {
   return MODE_META[m].title;
+}
+
+/**
+ * A mode's one-line description on a session of `provider`: MODE_META's, and on Grok, for a mode it takes by restarting (Ask and Bypass:
+ * `_meta.yoloMode` is only sent when a session opens, TF 10.7), that switching restarts Grok. A Claude session's are unchanged.
+ */
+export function modeDescriptionFor(m: PermissionMode, provider?: AgentProvider): string {
+  const description = MODE_META[m].description;
+  return provider === 'grok' && PROVIDER_CAPS.grok.permissionModes[m] === 'restart' ? `${description} Switching restarts Grok.` : description;
+}
+
+/**
+ * The warning a Grok session shows when Claude settings' `permissions.defaultMode` applies to it over ACP (LiveSessionState
+ * .inheritedPermissionMode, grok design R1, TF 10.12): "Grok also follows ~/.claude's default mode: Accept edits".
+ */
+export function inheritedModeWarning(inherited: InheritedPermissionMode): string {
+  const where = inherited.source === 'project' ? "this project's .claude" : "~/.claude's";
+  return `Grok also follows ${where} default mode: ${modeLabel(inherited.mode)}`;
+}
+
+/** What the owner can do about it, the warning's second sentence: "MuxCode can't turn it off over ACP: change permissions.defaultMode …". */
+export function inheritedModeRemedy(inherited: InheritedPermissionMode): string {
+  const where = inherited.source === 'project' ? "the project's .claude/settings.json or settings.local.json" : '~/.claude/settings.json or settings.local.json';
+  return `MuxCode can't turn it off over ACP: change permissions.defaultMode ("${inherited.mode}") in ${where}.`;
+}
+
+/**
+ * The whole warning (DESIGN §6.22): inheritedModeWarning, then inheritedModeRemedy. The Mac's chip says it as its tooltip and accessible
+ * name, and the mode menu and the phone's mode sheet repeat it.
+ */
+export function inheritedModeSentence(inherited: InheritedPermissionMode): string {
+  return `${inheritedModeWarning(inherited)}. ${inheritedModeRemedy(inherited)}`;
 }
 
 /** True when `v` is one of the six PermissionMode values. */

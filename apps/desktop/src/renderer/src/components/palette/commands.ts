@@ -15,7 +15,10 @@ import type { ComponentType } from 'react';
 import type { Account, AccountUsageState, PermissionMode, Project, SessionSummary } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
 import { EFFORT_LEVELS, ULTRACODE_CHOICE, effortChoiceDescription, effortChoiceLabel, isUltracodeChoice, type EffortChoice } from '@shared/effort';
-import { ALL_MODES, MODE_META, modeLabel, nextMode } from '@shared/permissionModes';
+import { ALL_MODES, MODE_META, modeDescriptionFor, modeLabel, nextMode } from '@shared/permissionModes';
+import { PROVIDER_CAPS, effectiveModeFor, permissionModeUnavailableReason, sessionModelSettings, type AgentProvider } from '@shared/providers';
+import { homeDefaultModel } from '@shared/modelNames';
+import { providerOfSession } from '../../lib/provider';
 import { DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, nearestZoomStep, zoomPercent } from '@shared/zoom';
 import { api, errorMessage } from '../../lib/api';
 import { effortChoice, effortView, ultracodeView } from '../../lib/effort';
@@ -144,13 +147,19 @@ async function continueOnBestAccount(c: PaletteContext, conversationId: string, 
  * model's default. Choices the session's model does not accept are listed disabled (`meta` says why, per the CLI's per-model clamp —
  * shared/effort.ts; ultracode needs an xhigh-capable model). Nothing when the model has no effort setting at all (e.g. Haiku). Runs
  * `sessionStore.setEffortChoice`, which stores the pick as effort + ultracode (a live process picks both up via apply_flag_settings).
+ * A Grok session lists its own levels (agentSettings.grok) and no Ultracode: that is Claude Code's (ARCHITECTURE §2e).
  */
-function effortCommands(summary: SessionSummary, current: Account | undefined): PaletteCommand[] {
+function effortCommands(summary: SessionSummary, current: Account | undefined, provider: AgentProvider): PaletteCommand[] {
   const conversationId = summary.conversation.id;
-  const chosen = summary.conversation.model;
+  const grok = provider === 'grok';
+  const settings = sessionModelSettings(summary.conversation, provider);
+  const chosen = settings.model;
   const running = summary.live?.model;
-  const view = effortView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.effort, live: summary.live });
-  const ultra = ultracodeView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.ultracode, live: summary.live });
+  const model = chosen ?? running ?? (grok ? homeDefaultModel(current?.models) : undefined);
+  const view = effortView({ models: current?.models, model, requested: settings.effort, live: summary.live });
+  const ultra = grok
+    ? { supported: false, requested: false, on: false }
+    : ultracodeView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.ultracode, live: summary.live });
   if (view.supported.length === 0) return []; // the session's model takes no effort level
   const choice = effortChoice(view, ultra);
   const modelName = modelLabel(chosen, running, current?.models);
@@ -168,7 +177,7 @@ function effortCommands(summary: SessionSummary, current: Account | undefined): 
     run: supported ? set(picked) : () => {},
   });
   const out: PaletteCommand[] = EFFORT_LEVELS.map((level) => entry(level, view.supported.includes(level)));
-  out.push(entry(ULTRACODE_CHOICE, ultra.supported));
+  if (PROVIDER_CAPS[provider].ultracode) out.push(entry(ULTRACODE_CHOICE, ultra.supported));
   out.push({ ...entry(null, true), keywords: ['effort', 'reasoning', 'model default'], meta: choice === null ? 'Current effort' : "The model's default" });
   return out;
 }
@@ -176,11 +185,12 @@ function effortCommands(summary: SessionSummary, current: Account | undefined): 
 /**
  * Permission-mode commands for a session (DESIGN §6.6, PERMISSION_SPEC §D6): every mode as "Permission mode: <label>" (bypass
  * disabled with a reason unless allowed), plus "Cycle permission mode ⇧⇥" (mirrors the composer ⇧Tab). Runs
- * `api.conversations.setPermissionMode`; main enforces the availability gate and any respawn.
+ * `api.conversations.setPermissionMode`; main enforces the availability gate and any respawn. A Grok session's modes it lacks are listed
+ * disabled with their reason, and its cycle is Ask ↔ Bypass (ARCHITECTURE §2e).
  */
-function permissionModeCommands(summary: SessionSummary, allowBypass: boolean, bypassConfirmed: boolean): PaletteCommand[] {
+function permissionModeCommands(summary: SessionSummary, allowBypass: boolean, bypassConfirmed: boolean, provider: AgentProvider): PaletteCommand[] {
   const conversationId = summary.conversation.id;
-  const current = summary.live?.permissionMode ?? summary.conversation.permissionMode;
+  const current = effectiveModeFor(provider, summary.live?.permissionMode ?? summary.conversation.permissionMode);
   // Switching to Bypass goes through the same first-switch confirmation the composer chip uses (uiStore.requestBypassConfirm), so the
   // palette can't enter Bypass without the "Switch to Bypass?" dialog; every other mode switches directly (main enforces the gate).
   const switchTo = (mode: PermissionMode) => () => {
@@ -192,19 +202,20 @@ function permissionModeCommands(summary: SessionSummary, allowBypass: boolean, b
   };
   const out: PaletteCommand[] = ALL_MODES.map((mode) => {
     const meta = MODE_META[mode];
-    const disabled = mode === 'bypassPermissions' && !allowBypass;
+    const unsupported = permissionModeUnavailableReason(mode, provider);
+    const disabled = !!unsupported || (mode === 'bypassPermissions' && !allowBypass);
     return {
       id: `set-permission-mode:${mode}`,
       section: 'session',
       label: `Permission mode: ${meta.title}`,
       keywords: ['permission', 'mode', 'safety', 'ask', meta.title.toLowerCase()],
-      meta: disabled ? 'Enable in Settings › Permissions' : current === mode ? 'Current mode' : meta.description,
+      meta: unsupported ?? (disabled ? 'Enable in Settings › Permissions' : current === mode ? 'Current mode' : modeDescriptionFor(mode, provider)),
       icon: Shield,
       disabled,
       run: disabled ? () => {} : switchTo(mode),
     };
   });
-  const upcoming = nextMode(current, { allowBypass });
+  const upcoming = nextMode(current, { allowBypass, provider });
   out.push({
     id: 'cycle-permission-mode',
     section: 'session',
@@ -307,6 +318,7 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
   }
   if (summary && conversationId) {
     const phase = summary.live?.phase;
+    const provider = providerOfSession(summary.live, summary.conversation, current);
     out.push({
       id: 'summarise-handoff',
       section: 'session',
@@ -329,19 +341,22 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
         revealRightPanel();
       },
     });
-    out.push({
-      id: 'show-browser',
-      section: 'session',
-      label: 'Show the browser',
-      keywords: ['chrome', 'page', 'mirror', 'dock', 'watch'],
-      icon: AppWindowMac,
-      shortcut: shortcutGlyph('browserDock'),
-      run: () => {
-        if (c.route.name !== 'session') ui().navigate({ name: 'session', conversationId, tab: 'chat' });
-        ui().setBrowserDockOpen(true);
-        revealRightPanel();
-      },
-    });
+    // A Grok session has no agent browser (DESIGN §6.22): no dock to show.
+    if (PROVIDER_CAPS[provider].agentBrowser) {
+      out.push({
+        id: 'show-browser',
+        section: 'session',
+        label: 'Show the browser',
+        keywords: ['chrome', 'page', 'mirror', 'dock', 'watch'],
+        icon: AppWindowMac,
+        shortcut: shortcutGlyph('browserDock'),
+        run: () => {
+          if (c.route.name !== 'session') ui().navigate({ name: 'session', conversationId, tab: 'chat' });
+          ui().setBrowserDockOpen(true);
+          revealRightPanel();
+        },
+      });
+    }
     const files = summary.changes?.files ?? 0;
     out.push({
       id: 'show-git-changes',
@@ -382,8 +397,8 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
         run: turn ? () => useSessionStore.getState().interrupt(conversationId) : () => {},
       });
     }
-    out.push(...effortCommands(summary, current));
-    out.push(...permissionModeCommands(summary, !!useAppStore.getState().settings?.allowBypassPermissions, !!useAppStore.getState().settings?.bypassConfirmed));
+    out.push(...effortCommands(summary, current, provider));
+    out.push(...permissionModeCommands(summary, !!useAppStore.getState().settings?.allowBypassPermissions, !!useAppStore.getState().settings?.bypassConfirmed, provider));
     if (!sessionWindow) {
       const blocked = c.popOutBlocked;
       out.push({

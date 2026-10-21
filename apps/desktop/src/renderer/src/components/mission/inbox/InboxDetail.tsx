@@ -6,6 +6,9 @@ import { useEffect, useMemo, useState, type Ref } from 'react';
 import type { Account, Project } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
 import { modelLabel } from '../../../lib/models';
+import { providerOfSession } from '../../../lib/provider';
+import { PROVIDER_CAPS } from '@shared/providers';
+import { useAppStore } from '../../../state/appStore';
 import { useMissionStore } from '../../../state/missionStore';
 import { useSessionEntry, useSessionStore, useSessionTasks } from '../../../state/sessionStore';
 import { useUiStore } from '../../../state/uiStore';
@@ -17,6 +20,7 @@ import { SessionChatProvider } from '../../session/chat/SessionContext';
 import { Composer } from '../../session/Composer';
 import { denyDecision, keepPlanningDecision } from '../../session/permissionDecisions';
 import { latestAssistantText } from '@shared/inbox/digest';
+import { denyNoteRefusal } from '@shared/permissionRequest';
 import { ActionCard } from './ActionCard';
 import { ClaudeSaid } from './ClaudeSaid';
 import { DecisionNote } from './DecisionNote';
@@ -99,9 +103,15 @@ export function InboxDetail(props: InboxDetailProps) {
   const submitNote = async () => {
     const text = note.trim();
     if (!text || noteBusy || staleNote) return;
+    const plan = item.kind === 'plan';
+    // A Grok deny's note goes out as the next message (D26): a command MuxCode refuses there is refused here, and the note stays.
+    const refused = !plan && item.request?.denyEndsTurn ? denyNoteRefusal(text) : undefined;
+    if (refused) {
+      useAppStore.getState().pushNotice({ level: 'warn', message: refused });
+      return;
+    }
     setNoteBusy(true);
     try {
-      const plan = item.kind === 'plan';
       const ok = await inbox.submitDecision(item, plan ? keepPlanningDecision(text) : denyDecision(text), {
         ...requestRecord(item, plan ? 'Kept planning' : 'Denied with note'),
       });
@@ -128,7 +138,12 @@ export function InboxDetail(props: InboxDetailProps) {
     if (sendingHere) useMissionStore.getState().setLastDecision({ conversationId: id, at: Date.now() });
   }, [sendingHere, id]);
 
-  const chatContext = useMemo(() => ({ conversationId: id, cwd: c.cwd, userInitial: 'Y', focusBanner: () => false }), [id, c.cwd]);
+  // The agent the session runs on: a Grok request's card and its note speak of Grok (DESIGN §6.22).
+  const provider = providerOfSession(item.live, c, account);
+  const chatContext = useMemo(
+    () => ({ conversationId: id, cwd: c.cwd, userInitial: 'Y', focusBanner: () => false, providerAt: () => provider }),
+    [id, c.cwd, provider],
+  );
 
   return (
     <SessionChatProvider value={chatContext}>
@@ -183,6 +198,8 @@ export function InboxDetail(props: InboxDetailProps) {
                 onEscape={inbox.focusQueue}
                 stale={staleNote}
                 replaced={noteReplaced}
+                agent={PROVIDER_CAPS[provider].name}
+                endsTurn={item.request?.denyEndsTurn === true}
                 onSendAsMessage={() => void sendAsMessage()}
                 busy={noteBusy}
               />

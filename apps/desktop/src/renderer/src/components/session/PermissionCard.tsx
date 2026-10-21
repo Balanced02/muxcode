@@ -3,11 +3,16 @@
 // session, ↵ / esc) and Mission Control's inbox (a / ⇧A / d) own the keys and the answering; both build decisions with
 // permissionDecisions.ts, so the card is the same card on both surfaces. A request the CLI marks default_to_no (TF 5.5) is drawn the
 // CLI's way: Deny first and the default, the approving buttons not primary and without a key.
+//
+// A Grok request (DESIGN §6.22) asks "Allow Grok to use Write?" (or its subagent), offers Allow for this session only for a session-scoped
+// option (grok design D27), and — since Grok's deny ends the whole turn (denyEndsTurn, TF 10.5) — says so under its buttons; the note
+// typed below goes as the next message (D26).
 
 import { ClipboardList, ShieldAlert } from 'lucide-react';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import type { ComputerAccessRequest, ComputerLevel } from '@shared/computer';
 import type { PermissionRequest } from '@shared/models';
+import { PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
 import { computerCardModel } from '../../lib/computer';
 import { cn } from '../../lib/cn';
 import type { PermissionDecision } from '../../state/sessionStore';
@@ -18,10 +23,11 @@ import { Markdown } from '../ui/Markdown';
 import { TOOL_TARGET_TONE, TOOL_VERB_TONE, toolIcon } from './chat/ToolCard';
 import { EDIT_TOOLS, editHunks, hunksToPatch, inputOf, relativePath, toolTarget } from './chat/toolInfo';
 import {
-  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowLabel, computerAllowDecision, denyDecision, requestDetail, requestTitle,
+  APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowHint, alwaysAllowLabel, computerAllowDecision, denyDecision,
+  requestDetail, requestTitle,
 } from './permissionDecisions';
 import { ComputerAccessCard } from './ComputerAccessCard';
-import { EXIT_PLAN_MODE, asToolItem, oneKeyApprove, requestTarget, requestVerb } from '@shared/permissionRequest';
+import { EXIT_PLAN_MODE, asToolItem, denyEndsTurnLine, oneKeyApprove, requestTarget, requestVerb } from '@shared/permissionRequest';
 
 /** A command preview is for reading, not for a heredoc of a whole file. */
 const COMMAND_PREVIEW_CHARS = 4_000;
@@ -58,6 +64,13 @@ export interface PermissionCardProps {
   /** A computer card's chosen level (the container's, so its keys allow the same level); the card keeps its own when absent. */
   computerLevel?: ComputerLevel;
   onComputerLevel?(level: ComputerLevel): void;
+  /** The agent the session runs on: a Grok card asks "Allow Grok to use …?" and names a subagent's request. Default Claude. */
+  provider?: AgentProvider;
+  /**
+   * What a deny carries on a request whose deny ends the turn (denyEndsTurn, Grok): the session's composer draft, which main sends as the
+   * next message (grok design D26). Undefined where the card has no note of its own (the inbox, whose reply box sends one).
+   */
+  denyNote?: string;
 }
 
 export function PermissionCard(props: PermissionCardProps) {
@@ -200,7 +213,7 @@ function PlanCard({ request, waiting, busy, planText, variant: surface, keys, on
   );
 }
 
-function ToolPermissionCard({ request, waiting, busy, cwd, variant: surface, keys, onDecide, aside, diffMaxHeight = 260 }: PermissionCardProps) {
+function ToolPermissionCard({ request, waiting, busy, cwd, variant: surface, keys, onDecide, aside, diffMaxHeight = 260, provider = 'claude', denyNote }: PermissionCardProps) {
   const { titleId, root } = useCardAria(surface, 'permission');
   const tool = useMemo(() => asToolItem(request), [request]);
   const Icon = toolIcon(request.toolName);
@@ -208,10 +221,14 @@ function ToolPermissionCard({ request, waiting, busy, cwd, variant: surface, key
   const isEdit = EDIT_TOOLS.has(request.toolName);
   const command = request.toolName === 'Bash' && typeof input.command === 'string' ? input.command : '';
   const verb = requestVerb(request);
-  const title = requestTitle(request);
+  const title = requestTitle(request, provider);
   const detail = requestDetail(request);
   const always = alwaysAllowDecision(request);
   const alwaysLabel = alwaysAllowLabel(request);
+  const alwaysHint = alwaysAllowHint(request);
+  // Grok's deny ends the turn (TF 10.5): the deny carries the note typed below, which main sends next, and the card says so.
+  const endsTurn = request.denyEndsTurn === true;
+  const noteState = denyNote === undefined ? 'none' : denyNote.trim() ? 'typed' : 'empty';
   // default_to_no (TF 5.5): Deny first and the default (↵ on a queue row focuses it), Allow neither primary nor on a key.
   const deliberate = !oneKeyApprove(request);
   const preview = command.length > COMMAND_PREVIEW_CHARS ? `${command.slice(0, COMMAND_PREVIEW_CHARS)}\n…` : command;
@@ -219,7 +236,7 @@ function ToolPermissionCard({ request, waiting, busy, cwd, variant: surface, key
   // sample's "$ npm run …" block, in place of the verb + target row). The session keeps a short one on the target row.
   const inboxCommand = surface === 'inbox' && command !== '';
   const denyButton = (
-    <DecisionButton surface={surface} variant={deliberate ? 'secondary' : 'ghost'} glyph={keys.deny} primaryAction={deliberate} disabled={busy} onClick={() => onDecide(denyDecision())} data-testid={surface === 'inbox' ? 'inbox-deny' : undefined}>
+    <DecisionButton surface={surface} variant={deliberate ? 'secondary' : 'ghost'} glyph={keys.deny} primaryAction={deliberate} disabled={busy} onClick={() => onDecide(denyDecision(endsTurn ? denyNote : undefined))} data-testid={surface === 'inbox' ? 'inbox-deny' : undefined}>
       Deny
     </DecisionButton>
   );
@@ -281,7 +298,10 @@ function ToolPermissionCard({ request, waiting, busy, cwd, variant: surface, key
             Allow
           </DecisionButton>
           {always && alwaysLabel && (
-            <DecisionButton surface={surface} variant="secondary" glyph={deliberate ? undefined : keys.always} disabled={busy} onClick={() => onDecide(always)} data-testid={surface === 'inbox' ? 'inbox-always' : undefined}>
+            <DecisionButton
+              surface={surface} variant="secondary" glyph={deliberate ? undefined : keys.always} disabled={busy} onClick={() => onDecide(always)}
+              title={alwaysHint} data-testid={surface === 'inbox' ? 'inbox-always' : 'permission-always'}
+            >
               {alwaysLabel}
             </DecisionButton>
           )}
@@ -289,6 +309,12 @@ function ToolPermissionCard({ request, waiting, busy, cwd, variant: surface, key
           {aside && <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-text-4">{aside}</span>}
         </div>
         {deliberate && <DeliberateNote />}
+        {endsTurn && (
+          <p className={cn('text-[11.5px] leading-snug', noteState === 'typed' ? 'text-warning-text' : 'text-text-3')} data-testid="permission-deny-ends-turn" aria-live="polite">
+            {/* Only Grok's deny ends the turn today, so a card that was not told its provider still names Grok (the line's default). */}
+            {denyEndsTurnLine({ ...(PROVIDER_CAPS[provider].denyEndsTurn ? { agent: PROVIDER_CAPS[provider].name } : {}), note: noteState })}
+          </p>
+        )}
       </div>
     </CardFrame>
   );

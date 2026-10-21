@@ -21,6 +21,8 @@ import { useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
 import { AccountTag } from '../ui/Account';
 import { PermissionModeBadge, permissionModeBadge } from '../session/PermissionModeBadge';
+import { providerOfSession } from '../../lib/provider';
+import { effectiveModeFor } from '@shared/providers';
 import { Button } from '../ui/Button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../ui/DropdownMenu';
 import { IconButton } from '../ui/IconButton';
@@ -351,7 +353,7 @@ export function SessionCard({ summary, account, now, projectName, onOpen }: Sess
   const idle = s.status === 'idle';
   const activity = activityLine(s);
   const agents = s.backgroundTasks?.running ?? 0;
-  const mode = s.live?.permissionMode ?? s.conversation.permissionMode;
+  const mode = effectiveModeFor(providerOfSession(s.live, s.conversation, account), s.live?.permissionMode ?? s.conversation.permissionMode);
   const modeBadge = permissionModeBadge(mode);
   const changes = s.changes && s.changes.files > 0 ? `${s.changes.files} ${s.changes.files === 1 ? 'file' : 'files'} · +${s.changes.additions} ${MINUS}${s.changes.deletions}` : '';
   const stats = s.status === 'awaiting' && s.activity?.kind === 'question' ? 'paused on question' : changes;

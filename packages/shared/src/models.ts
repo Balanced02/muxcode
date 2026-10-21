@@ -475,6 +475,11 @@ export interface PermissionRequest {
   createdAt?: number;                  // epoch ms MuxCode received the can_use_tool request (Mission Control "waiting", oldest first); a re-sent request keeps its first stamp. Optional: older data and phones may lack it
   /** Grok: denying ends the whole turn (TF 10.5). Clients say so; a typed note is queued as the next message. Only `true` is sent. */
   denyEndsTurn?: true;
+  /**
+   * Grok: one of the session's subagents asked, not the session itself (`_meta['x.ai/requestingSessionId']` names another session,
+   * TF 10.12). Clients label the card ("Allow Grok's subagent to use …"). Only `true` is sent.
+   */
+  fromSubagent?: true;
 }
 /** `provider: 'grok'` when the session runs on Grok: from the latest segment, else the account (§2e); absent = Claude. */
 export interface LiveSessionState extends ProviderTagged {
@@ -505,6 +510,19 @@ export interface LiveSessionState extends ProviderTagged {
   browser?: AgentBrowserSessionState;
   /** Computer control for this session (§5.21): the grants, what Claude is doing, whether it holds the one-session lock. No pixels. */
   computer?: ComputerSessionState;
+  /**
+   * Grok only (grok design R1, TF 10.12): a non-default `permissions.defaultMode` in Claude's settings that Grok applies over ACP whatever
+   * MuxCode sends — `~/.claude/settings.json` or `settings.local.json` (`user`), or the project's `.claude/settings{,.local}.json`
+   * (`project`). Clients show it as a warning beside the mode ("Grok also follows ~/.claude's default mode: Accept edits"). An inherited
+   * bypass never gets here: the launch refuses it. Absent when there is none, and always on a Claude session.
+   */
+  inheritedPermissionMode?: InheritedPermissionMode;
+}
+
+/** LiveSessionState.inheritedPermissionMode: the mode, and which settings it came from (the user's ~/.claude, or the project's .claude). */
+export interface InheritedPermissionMode {
+  mode: PermissionMode;
+  source: 'user' | 'project';
 }
 
 export interface AgentBrowserSessionState {

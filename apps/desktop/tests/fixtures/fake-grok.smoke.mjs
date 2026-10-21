@@ -630,6 +630,25 @@ await test('set_config_option: an object value is -32602; a string persists in t
   await a.acp.exited;
 });
 
+await test('GROK_CONFIG: session/new opens on its model and effort, persists nothing, and is not a leaked key', async () => {
+  const a = await opened({ env: { GROK_CONFIG: JSON.stringify({ models: { default: 'grok-4.5', default_reasoning_effort: 'low' } }) } });
+  const r = await a.acp.request('session/new', NEW(a.cwd, SID));
+  assert.equal(r.result.configOptions.find((c) => c.id === 'model').currentValue, 'grok-4.5');
+  assert.equal(r.result.configOptions.find((c) => c.id === 'reasoning_effort').currentValue, 'low');
+  assert.equal(fs.existsSync(path.join(a.g.dir, '.fake-model')), false);
+  assert.equal(fs.existsSync(path.join(a.g.dir, '.fake-effort')), false);
+  assert.deepEqual(readGrokLog(a.log)[0].leakedKeys, []);
+  a.acp.eof();
+  await a.acp.exited;
+  // Anything else in it is not MuxCode's overlay: a leaked key, and ignored.
+  const b = await opened({ env: { GROK_CONFIG: JSON.stringify({ models: { default: 'grok-4.5' }, ui: { permission_mode: 'always-approve' } }) } });
+  const r2 = await b.acp.request('session/new', NEW(b.cwd, SID));
+  assert.equal(r2.result.configOptions.find((c) => c.id === 'model').currentValue, 'grok-4.7');
+  assert.deepEqual(readGrokLog(b.log)[0].leakedKeys, ['GROK_CONFIG']);
+  b.acp.eof();
+  await b.acp.exited;
+});
+
 await test('resume needs the same cwd string; resume_unsupported; load replays with isReplay', async () => {
   const a = await opened();
   await a.acp.request('session/new', NEW(a.cwd, SID));

@@ -12,6 +12,8 @@ import type { McpServerInfo, PermissionMode } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
 import { ULTRACODE_CHOICE, effortChoiceDescription, effortChoiceOf, effortChoiceState, effortLabel, isUltracodeChoice, type EffortChoice } from '@shared/effort';
 import { DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
+import { homeDefaultModel } from '@shared/modelNames';
+import { PROVIDER_CAPS, providerOf } from '@shared/providers';
 import { effortView } from '../../lib/effort';
 import { EffortControl } from '../session/EffortControl';
 import { api, errorMessage } from '../../lib/api';
@@ -159,12 +161,16 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
 
   const selected = accounts.find((a) => a.id === accountId);
   const selectedModels = selected?.models;
+  // A Grok account's session has no Ultracode (Claude Code's own, ARCHITECTURE §2e): the effort scale ends at its last level.
+  const ultracodeOffered = PROVIDER_CAPS[providerOf(selected)].ultracode;
 
-  // The model list is the chosen account's own: keep the pick when that account offers it, else its plan default.
+  // The model list is the chosen account's own: keep the pick when that account offers it, else its plan default (a Grok home's own
+  // default model, which its list marks rather than lists as `default`).
   useEffect(() => {
     if (!open) return;
     const list = selectedModels ?? [];
-    setModel((m) => (m && list.some((x) => x.value === m) ? m : list.some((x) => x.value === DEFAULT_MODEL_VALUE) ? DEFAULT_MODEL_VALUE : list[0]?.value));
+    setModel((m) => (m && list.some((x) => x.value === m) ? m
+      : list.some((x) => x.value === DEFAULT_MODEL_VALUE) ? DEFAULT_MODEL_VALUE : homeDefaultModel(list) ?? list[0]?.value));
   }, [open, accountId, selectedModels]);
   const chosenModel = model && model !== DEFAULT_MODEL_VALUE ? model : undefined;
   const chosenModelName = chosenModel ? modelOptionName(findModelOption(selectedModels, chosenModel) ?? { value: chosenModel }) : undefined;
@@ -173,7 +179,7 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   // only counts on a model that can run it — changing the model to an xhigh-incapable one leaves the clamped level behind, not ultracode.
   const effortRequest = effortPick === undefined ? settings?.defaultEffort : effortChoiceState(effortPick).effort;
   const effort = effortView({ models: selectedModels, model: chosenModel, requested: effortRequest });
-  const ultracode = isUltracodeChoice(effortPick) && effort.supported.includes('xhigh');
+  const ultracode = ultracodeOffered && isUltracodeChoice(effortPick) && effort.supported.includes('xhigh');
   const effortValue = effortChoiceOf({ effort: effort.effective, ultracode, supported: effort.supported });
   const effortModelName = chosenModelName ?? modelOptionName(findModelOption(selectedModels, DEFAULT_MODEL_VALUE) ?? { value: 'the default model' });
   const branchError = worktree ? branchNameError(branch.trim(), branches?.local ?? []) : undefined;
@@ -397,6 +403,7 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
                 supported={effort.supported}
                 modelName={effortModelName}
                 disabled={!selected}
+                ultracode={ultracodeOffered}
                 onChange={setEffortPick}
               />
               {effort.supported.length === 0 ? (

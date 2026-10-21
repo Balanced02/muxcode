@@ -31,6 +31,8 @@ export interface ComposerConditions {
   draft: string;
   attachments?: readonly PromptAttachment[];
   queued?: readonly QueuedMessage[];
+  /** Who the session runs on, for the copy ("Grok is working…", ARCHITECTURE §2e). Default "Claude". */
+  agent?: string;
 }
 
 /** A turn is running, so a message joins the queue instead of starting one. */
@@ -116,8 +118,9 @@ export function composerPlaceholder(c: ComposerConditions): string {
   const blocked = sendBlocker(c);
   if (blocked) return blocked;
   if (c.awaitingPermission) return 'Answer the request above, or send a message anyway…';
-  if (isRunning(c)) return 'Claude is working — your message is queued…';
-  return 'Ask Claude to change something…';
+  const agent = c.agent ?? 'Claude';
+  if (isRunning(c)) return `${agent} is working — your message is queued…`;
+  return `Ask ${agent} to change something…`;
 }
 
 /** "Queued", or "Next" for the message an older CLI's send now is already sending ahead of the rest (QueuedMessage.interrupt). */

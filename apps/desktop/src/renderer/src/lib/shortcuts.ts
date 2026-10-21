@@ -9,10 +9,12 @@ import { useEffect, useRef } from 'react';
 import type { SessionTab } from './router';
 import { routeProjectId } from './router';
 import { DEFAULT_UI_SCALE } from '@shared/zoom';
+import { PROVIDER_CAPS } from '@shared/providers';
 import { useAppStore } from '../state/appStore';
 import { useProjectsStore } from '../state/projectsStore';
 import { BACK_ROUTES, selectAnyOverlayOpen, selectRightPanelVisible, useUiStore } from '../state/uiStore';
 import { goBack } from './back';
+import { sessionProviderNow } from './provider';
 import { mostRecentProjectId } from '../components/sidebar/sidebarModel';
 import { liveConversationId } from '../state/windowsStore';
 import { popOutSession } from './sessionCarry';
@@ -201,6 +203,8 @@ export function runDefaultShortcut(id: ShortcutId): void {
       }
       return ui.toggleTerminal();
     case 'browserDock':
+      // A Grok session has no agent browser, so no dock (DESIGN §6.22): the key does nothing there, rather than flip the dock unseen.
+      if (ui.route.name === 'session' && !PROVIDER_CAPS[sessionProviderNow(ui.route.conversationId)].agentBrowser) return;
       // Same reveal rule as ⌘J: on a session with the right panel hidden, open the dock AND the panel rather than toggling unseen.
       if (ui.route.name === 'session' && ui.route.tab !== 'browser' && !selectRightPanelVisible(ui)) {
         ui.setBrowserDockOpen(true);

@@ -13,6 +13,7 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import { MODE_META } from '@shared/permissionModes';
 import type { AccountModel, EffortLevel, PermissionMode } from '@shared/models';
+import { effectiveModeFor, type AgentProvider } from '@shared/providers';
 
 import { useTheme } from '../../theme';
 import { Text } from '../Text';
@@ -35,22 +36,25 @@ export interface SessionControlsProps {
   permissionMode: PermissionMode;
   /** A mode change queued for the next idle boundary has not taken effect yet. */
   permissionModePending?: boolean;
+  /** The agent the session runs on: a Grok session's chips read its own model and levels, and never Ultracode or Plan (§2e). */
+  provider?: AgentProvider;
   onOpenModel(): void;
   onOpenEffort(): void;
   onOpenMode(): void;
 }
 
 export function SessionControlsRow({
-  controls, models, model, chosenModel, runningModel, effort, applied, ultracode, appliedUltracode, permissionMode, permissionModePending,
-  onOpenModel, onOpenEffort, onOpenMode,
+  controls, models, model, chosenModel, runningModel, effort, applied, ultracode, appliedUltracode, permissionMode: storedMode, permissionModePending,
+  onOpenModel, onOpenEffort, onOpenMode, provider,
 }: SessionControlsProps) {
+  const permissionMode = provider ? effectiveModeFor(provider, storedMode) : storedMode;
   const theme = useTheme();
   const modelName = modelChipLabel({
     ...(models ? { models } : {}), ...(chosenModel ? { chosen: chosenModel } : {}), ...(runningModel ? { running: runningModel } : {}),
   });
   // The thinking chip reads whatever the sheet behind it would show as chosen — "Ultracode" when the CLI runs it *and* this session's
   // model can, else the effective level — so a stored preference the model cannot honour never shows up as the value.
-  const thinking = effortChipLabel({ models, model, effort, applied, ultracode, appliedUltracode });
+  const thinking = effortChipLabel({ models, model, effort, applied, ultracode, appliedUltracode, ...(provider ? { provider } : {}) });
 
   return (
     <ScrollView

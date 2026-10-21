@@ -13,6 +13,7 @@ import { isAgentBrowserTool } from './browser';
 import { isChromeTool } from './chrome';
 import { plural } from './format';
 import type { PermissionRequest } from './models';
+import { grokSlashRefusal } from './providers';
 import { relativePath, toolTarget, toolVerb, type ToolItem } from './transcript/tools';
 
 /** ExitPlanMode is answered with a plan CARD (host answers, PERMISSION_SPEC §C), not the generic tool prompt. */
@@ -69,4 +70,48 @@ export function requestTarget(r: PermissionRequest, cwd?: string): string {
   if (r.paths?.length) return plural(r.paths.length, 'file');
   if (r.blockedPath) return relativePath(r.blockedPath, cwd);
   return toolTarget(asToolItem(r), cwd);
+}
+
+/** Who asks, as a card names it: the agent ("Grok"), or one of its subagents ("Grok's subagent", PermissionRequest.fromSubagent). */
+export function requestAsker(r: Pick<PermissionRequest, 'fromSubagent'>, agent: string): string {
+  return r.fromSubagent === true ? `${agent}'s subagent` : agent;
+}
+
+/**
+ * The line under a card whose deny ends the agent's whole turn (PermissionRequest.denyEndsTurn: Grok's reject, TF 10.5; grok design
+ * D26). ACP's answer has no room for a note, so the one the owner typed goes as the next message. `note`: `typed` when the card's note
+ * field has text, `empty` when it has none yet, `none` when the card has no note field of its own (the inbox's reply box says it there).
+ */
+export function denyEndsTurnLine(o: { agent?: string; note?: 'typed' | 'empty' | 'none' } = {}): string {
+  const agent = o.agent ?? 'Grok';
+  if (o.note === 'typed') return DENY_ENDS_TURN_NOTED;
+  if (o.note === 'empty') return `Deny ends ${agent}'s turn. Type a note below first to tell ${agent} what to do instead; it is sent as your next message.`;
+  return `Deny ends ${agent}'s turn.`;
+}
+
+/** denyEndsTurnLine with a note typed. */
+export const DENY_ENDS_TURN_NOTED = 'Ends this turn — your note is sent next';
+
+/**
+ * What a plain Deny says, from either client (their `denyDecision` with no note). On a request whose deny ends the turn
+ * (denyEndsTurn) it is no note: main queues nothing after it (grok design D26).
+ */
+export const PLAIN_DENY_MESSAGE = 'The user denied this tool use.';
+
+/**
+ * The note a deny of a denyEndsTurn request carries, which main sends as the next message (grok design D26): the deny's message,
+ * trimmed; undefined when it is empty or the plain deny's own (PLAIN_DENY_MESSAGE).
+ */
+export function denyEndsTurnNote(message: unknown): string | undefined {
+  const text = typeof message === 'string' ? message.trim() : '';
+  return text !== '' && text !== PLAIN_DENY_MESSAGE ? text : undefined;
+}
+
+/**
+ * Why that note can't be sent: it opens with a command MuxCode refuses on Grok (grokSlashRefusal's sentence, D12), else undefined. The
+ * note goes out as a message, so both clients check it before they answer, as their composers check a send, and the card stays.
+ */
+export function denyNoteRefusal(message: unknown): string | undefined {
+  const note = denyEndsTurnNote(message);
+  return note === undefined ? undefined : grokSlashRefusal(note);
 }

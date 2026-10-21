@@ -19,6 +19,7 @@ import {
   offersLastingRule,
   suggestionsLabel,
 } from '@shared/permissions';
+import { PLAIN_DENY_MESSAGE } from '@shared/permissionRequest';
 import { capMessage } from '@protocol/policy';
 
 import type { ControlState } from '../session/controls';
@@ -35,8 +36,11 @@ export {
   EXIT_PLAN_MODE, promptKind as approvalKind, questionsOf as approvalQuestions, type PromptKind as ApprovalKind,
 } from '@shared/permissionRequest';
 
-/** What Claude is told when the owner denies. The renderer's own words, so a deny reads the same from either client. */
-export const DENY_MESSAGE = 'The user denied this tool use.';
+/**
+ * What Claude is told when the owner denies: @shared's PLAIN_DENY_MESSAGE, the renderer's too, so a deny reads the same from either
+ * client — and on a Grok request it is no note, so the Mac sends nothing next (grok design D26).
+ */
+export const DENY_MESSAGE = PLAIN_DENY_MESSAGE;
 /** The deny that means "not yet": the plan card's third button, when the owner typed no feedback of their own. */
 export const KEEP_PLANNING_MESSAGE = 'Keep planning — refine the plan first.';
 

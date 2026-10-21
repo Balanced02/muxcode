@@ -38,7 +38,8 @@ export function modelOptionName(m: Named): string {
  * The name a session's model goes by (the Mac's header pill and palette, the phone's model chip). A chosen model is named by its row —
  * the exact value, or the row a stored `X[1m]` became (listedModelValue) — else by the id itself: a model typed into "Use a specific
  * model…" is never shown as a same-family row (claude-sonnet-5 is not "Sonnet", which runs Sonnet 5.5 on 2.1.284). With nothing chosen:
- * the plan default row, else the running model's row (a system/init id), else the raw running model ("Default" when nothing is known).
+ * the plan default row, else the running model's row (a system/init id), else the home's default row (a Grok list's `isDefault`, which
+ * a Claude list never has), else the raw running model ("Default" when nothing is known).
  */
 export function modelLabel(chosen: string | undefined, running: string | undefined, models: readonly AccountModel[] | undefined): string {
   if (chosen) {
@@ -46,15 +47,24 @@ export function modelLabel(chosen: string | undefined, running: string | undefin
     const row = models?.find((m) => m.value === listed);
     return row ? modelOptionName(row) : chosen;
   }
-  const row = findModelInfo(models, DEFAULT_MODEL_VALUE) ?? findModelInfo(models, running);
+  const row = findModelInfo(models, DEFAULT_MODEL_VALUE) ?? findModelInfo(models, running) ?? models?.find((m) => m.isDefault === true);
   return row ? modelOptionName(row) : running ?? 'Default';
 }
 
 /**
- * The row a model list checks: the chosen model's (listedModelValue; an id the list lacks checks none), else the plan default row when
- * listed. Never the running model's row: with nothing chosen the session runs the plan default, whatever id that resolves to today.
+ * The model a session with nothing chosen opens on when its list says so: the row marked `isDefault` (a Grok home's
+ * `modelState.currentModelId`, TF 10.5), else undefined (a Claude list, whose plan default is the `default` row itself).
  */
-export function selectedModelValue(chosen: string | undefined, models: readonly Named[] | undefined): string | undefined {
+export function homeDefaultModel(models: readonly Pick<AccountModel, 'value' | 'isDefault'>[] | undefined): string | undefined {
+  return models?.find((m) => m.isDefault === true)?.value;
+}
+
+/**
+ * The row a model list checks: the chosen model's (listedModelValue; an id the list lacks checks none), else the plan default row when
+ * listed, else the home's default row (homeDefaultModel: a Grok list). Never the running model's row: with nothing chosen the session
+ * runs the plan default, whatever id that resolves to today.
+ */
+export function selectedModelValue(chosen: string | undefined, models: readonly (Named & Pick<AccountModel, 'isDefault'>)[] | undefined): string | undefined {
   if (chosen) return listedModelValue(models, chosen);
-  return models?.some((m) => m.value === DEFAULT_MODEL_VALUE) ? DEFAULT_MODEL_VALUE : undefined;
+  return models?.some((m) => m.value === DEFAULT_MODEL_VALUE) ? DEFAULT_MODEL_VALUE : homeDefaultModel(models);
 }

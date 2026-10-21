@@ -28,8 +28,9 @@ export interface CardBodyProps {
    */
   onOpenSession?(): void;
   /**
-   * A text box that already exists elsewhere on the screen, to use as "Keep planning" feedback instead of the card's own. The
-   * session screen passes its composer draft, which is literally what the desktop does — there, the two are the same box.
+   * A text box that already exists elsewhere on the screen, to use as "Keep planning" feedback instead of the card's own — and as the
+   * note a Grok deny carries (denyEndsTurn). The session screen passes its composer draft, which is literally what the desktop does —
+   * there, the two are the same box.
    * `onConsumed` fires only after the Mac has taken the answer, so text is never cleared into the void.
    */
   feedback?: { text: string; onConsumed(): void };

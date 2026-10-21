@@ -1,8 +1,10 @@
-import { Pencil } from 'lucide-react';
+import { Pencil, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory } from '@shared/ipc';
-import type { Account, Conversation, LiveSessionState } from '@shared/models';
+import type { Account, Conversation, InheritedPermissionMode, LiveSessionState } from '@shared/models';
+import { inheritedModeSentence, modeLabel } from '@shared/permissionModes';
+import { PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { useElementWidth } from '../../lib/elementWidth';
 import { formatTokens } from '../../lib/format';
@@ -28,6 +30,12 @@ export interface SessionHeaderProps {
   account?: Account;
   /** The transcript is still loading: no message count yet ("0 messages" would read as lost history). */
   loading?: boolean;
+  /**
+   * The agent the session runs on (SessionView's currentProviderOf). A Grok session's header drops what is Claude's alone (DESIGN §6.22):
+   * "Saved locally" (Grok's own uploads are not known, TF 10.11 q11) and the running-agents pill (its background work is not shown), and
+   * shows the inherited-mode warning when main reports one. Default Claude.
+   */
+  provider?: AgentProvider;
 }
 
 /**
@@ -37,12 +45,14 @@ export interface SessionHeaderProps {
 export const SESSION_HEADER_NARROW_WIDTH = 640;
 
 /** Header 52 (DESIGN §5, §6.1; A SrMh4): title (rename in place) + meta · model pill · Session account chip (⌘⇧A). */
-export function SessionHeader({ conversationId, conversation, items, earlier, live, account, loading }: SessionHeaderProps) {
+export function SessionHeader({ conversationId, conversation, items, earlier, live, account, loading, provider = 'claude' }: SessionHeaderProps) {
   const openSwitcher = useUiStore((s) => s.openSwitcher);
   const messages = countMessages(items, earlier);
   const context = live?.contextTokens;
   const [ref, width] = useElementWidth<HTMLElement>();
   const narrow = width > 0 && width < SESSION_HEADER_NARROW_WIDTH;
+  const caps = PROVIDER_CAPS[provider];
+  const inherited = provider === 'grok' ? live?.inheritedPermissionMode : undefined;
 
   return (
     <header ref={ref} className="flex h-[52px] shrink-0 items-center gap-3 border-b border-border px-4" data-testid="session-header" data-narrow={narrow || undefined}>
@@ -63,17 +73,22 @@ export function SessionHeader({ conversationId, conversation, items, earlier, li
               <span>{formatTokens(context)} context</span>
             </>
           )}
-          <span aria-hidden className="text-text-4">·</span>
-          <span className="truncate">Saved locally</span>
+          {provider === 'claude' && (
+            <>
+              <span aria-hidden className="text-text-4">·</span>
+              <span className="truncate">Saved locally</span>
+            </>
+          )}
         </div>
       </div>
 
-      <PermissionModeBadge mode={live?.permissionMode ?? conversation?.permissionMode} pending={live?.permissionModePending} />
+      <PermissionModeBadge mode={live?.permissionMode ?? conversation?.permissionMode} provider={provider} pending={live?.permissionModePending} />
+      {inherited && <InheritedModeChip inherited={inherited} iconOnly={narrow} />}
 
-      {!narrow && <AgentsPill conversationId={conversationId} />}
+      {!narrow && caps.backgroundAgents && <AgentsPill conversationId={conversationId} />}
 
-      {/* Model & effort (the model list and effort levels come from the session account's CLI initialize response). */}
-      <ModelEffortPicker conversationId={conversationId} conversation={conversation} live={live} account={account} />
+      {/* Model & effort (the model list and effort levels come from the session account's CLI initialize response, or Grok's session). */}
+      <ModelEffortPicker conversationId={conversationId} conversation={conversation} live={live} account={account} provider={provider} />
 
       <AccountChip
         variant="session"
@@ -84,6 +99,31 @@ export function SessionHeader({ conversationId, conversation, items, earlier, li
         title="Switch account for this session"
       />
     </header>
+  );
+}
+
+/**
+ * The inherited-mode warning (DESIGN §6.22; grok design R1, TF 10.12): Claude settings' `permissions.defaultMode` applies to a Grok session
+ * over ACP whatever MuxCode sends, so the header says Grok follows it too — `warning` tint, the mode's name, the whole sentence as its
+ * tooltip and accessible name. Icon-only on a narrow header.
+ */
+export function InheritedModeChip({ inherited, iconOnly }: { inherited: InheritedPermissionMode; iconOnly?: boolean }) {
+  const text = inheritedModeSentence(inherited);
+  return (
+    <span
+      role="note"
+      aria-label={text}
+      title={text}
+      data-testid="inherited-mode-chip"
+      data-mode={inherited.mode}
+      className={cn(
+        'inline-flex h-[18px] max-w-[220px] shrink-0 items-center gap-1 rounded-chip border border-warning/30 bg-warning-soft text-[10.5px] font-semibold whitespace-nowrap text-warning-text',
+        iconOnly ? 'size-[18px] justify-center px-0' : 'px-1.5',
+      )}
+    >
+      <TriangleAlert size={10} strokeWidth={2.2} aria-hidden className="shrink-0 text-warning" />
+      {!iconOnly && <span className="truncate">Also follows {inherited.source === 'project' ? '.claude' : '~/.claude'}: {modeLabel(inherited.mode)}</span>}
+    </span>
   );
 }
 

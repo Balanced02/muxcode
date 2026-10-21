@@ -2,7 +2,8 @@
 // (respondPermission deny + message), or plan feedback (keep planning + message). Plain text: attachments, mode and account do not
 // apply to a deny message. ↵ sends, ⇧↵ adds a line, esc goes back to the queue. When the request was answered elsewhere the note is
 // kept and can still go to Claude as an ordinary message — also when the session has asked again since: a note never answers a request
-// it was not written for.
+// it was not written for. A Grok request's deny ends Grok's turn (denyEndsTurn, TF 10.5), so its note is sent as the next message
+// instead (grok design D26), and the box says that.
 
 import { CornerDownLeft, Send } from 'lucide-react';
 import { useLayoutEffect, useRef } from 'react';
@@ -23,9 +24,13 @@ export interface DecisionNoteProps {
   replaced?: boolean;
   onSendAsMessage(): void;
   busy?: boolean;
+  /** Who reads the note ("Claude", "Grok"). Default Claude. */
+  agent?: string;
+  /** The request's deny ends the agent's turn (PermissionRequest.denyEndsTurn): the note goes as the next message. */
+  endsTurn?: boolean;
 }
 
-export function DecisionNote({ mode, value, onChange, onSubmit, onEscape, stale, replaced, onSendAsMessage, busy }: DecisionNoteProps) {
+export function DecisionNote({ mode, value, onChange, onSubmit, onEscape, stale, replaced, onSendAsMessage, busy, agent = 'Claude', endsTurn }: DecisionNoteProps) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
     const el = ref.current;
@@ -43,7 +48,8 @@ export function DecisionNote({ mode, value, onChange, onSubmit, onEscape, stale,
         <span className="text-[11.5px] font-normal text-text-3">
           {replaced
             ? 'Written for the previous request — send it as a message, or edit it to use it here'
-            : stale ? 'The request is no longer waiting — send your note as a message instead' : plan ?'Keeps planning and sends your note to Claude' : 'Denies the command and sends your note to Claude instead'}
+            : stale ? 'The request is no longer waiting — send your note as a message instead' : plan ? 'Keeps planning and sends your note to Claude'
+              : endsTurn ? `Denies the command, which ends ${agent}'s turn — your note is sent next` : `Denies the command and sends your note to ${agent} instead`}
         </span>
       </div>
       <div className="mt-2 flex flex-col gap-2 rounded-modal border border-border bg-surface px-3.5 pt-[11px] pb-[9px] transition-colors duration-150 focus-within:border-[color-mix(in_srgb,var(--mux-primary)_45%,var(--mux-border-strong))] light:shadow-[0_1px_2px_rgb(20_20_18/0.04)]">
@@ -52,8 +58,8 @@ export function DecisionNote({ mode, value, onChange, onSubmit, onEscape, stale,
           value={value}
           rows={1}
           data-inbox-reply=""
-          aria-label={plan ? 'Plan feedback' : 'Note to Claude'}
-          placeholder={plan ? 'What should Claude change in the plan?' : 'Tell Claude what to do instead — e.g. run it against the test database first…'}
+          aria-label={plan ? 'Plan feedback' : `Note to ${agent}`}
+          placeholder={plan ? 'What should Claude change in the plan?' : endsTurn ? `Tell ${agent} what to do instead; sent as your next message` : `Tell ${agent} what to do instead — e.g. run it against the test database first…`}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;

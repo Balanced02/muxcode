@@ -35,7 +35,7 @@
 //   FAKE_GROK_LOG       one JSON line per invocation: {event:'start', argv, cwd, grokHome (GROK_HOME or null), leakedKeys, autoUpdaterOff,
 //                       compatOff, pid, envKeys (names only)}. leakedKeys = CLAUDE* | ANTHROPIC_* | XAI_* | GROK_* | GROVE_* | OTEL_* |
 //                       CODEX_HOME | AI_AGENT | NODE_OPTIONS | DEBUG | DISABLE_TELEMETRY | DISABLE_ERROR_REPORTING, minus GROK_HOME,
-//                       GROK_DISABLE_AUTOUPDATER and the compat cells (D23).
+//                       GROK_DISABLE_AUTOUPDATER, the compat cells (D23) and a GROK_CONFIG of MuxCode's shape (below).
 //   FAKE_GROK_WIRE_LOG  every stdin line, verbatim.
 //
 // Home control files (in GROK_HOME, else $HOME/.grok; re-read on every use)
@@ -64,13 +64,19 @@
 //   TF 10.12 never saw; for decoder tests only), FAKE_GROK_PROTOCOL_VERSION, FAKE_GROK_CLOSE_MS (session/close reply, default 30),
 //   FAKE_GROK_SLOW_MS (default 150), FAKE_GROK_WRITE_FILE (default probe.txt), FAKE_GROK_EDIT_FILE (default src/app.ts),
 //   FAKE_GROK_LIMIT_AS=error (limit/overload end the prompt with a JSON-RPC error instead of a result), FAKE_GROK_EXIT_ON_START=<code>
-//   (+ FAKE_GROK_EXIT_MESSAGE), FAKE_GROK_ALLOWED_ROOT.
+//   (+ FAKE_GROK_EXIT_MESSAGE), FAKE_GROK_ALLOWED_ROOT, FAKE_GROK_AGENT_VERSION (initialize's `_meta.agentVersion`, default 1.0.62),
+//   FAKE_GROK_EXIT_AFTER_OPEN=<code> (exit with it right after answering session/new and its after-phases; with
+//   FAKE_GROK_HOLD_PIPES_MS=<ms> a grandchild keeps stdout and stderr open that long, so the client sees the exit long before the close).
+//   GROK_CONFIG          the overlay MuxCode starts a session's model and effort with (TF 10.12): exactly
+//                        `{"models":{"default"?,"default_reasoning_effort"?}}` is honoured by session/new (a listed model, an offered
+//                        level) and written nowhere (.fake-model / .fake-effort stay as they are); any other value is a leaked key.
 //
 // ACP (one JSON-RPC 2.0 object per line; the agent's own request ids start at 0, TF 10.5)
 //   initialize                   authMethods and _meta.defaultAuthMethodId ('cached_token' | null) follow the home; modelState, the
 //                                commands (with /always-approve, /login, /logout, /import-claude, /settings), promptCapabilities.image:false
 //   _x.ai/auth/check_subscription, _x.ai/auth/info, _x.ai/billing   TF 10.3 / 10.8 shapes; billing is -32000 signed out
-//   session/new                  honours _meta.sessionId (any UUID; -32602 otherwise); -32000 signed out, still leaving summary.json;
+//   session/new                  honours _meta.sessionId (any UUID; -32602 otherwise); opens on GROK_CONFIG's model and effort, else
+//                                the home's; -32000 signed out, still leaving summary.json;
 //                                writes sessions/<encodeURIComponent(cwd)>/<id>/{summary.json, updates.jsonl} (epoch-second timestamps);
 //                                past 255 bytes the folder is `<slug>-<sha256 16 hex>` with the cwd in `.cwd`. Setup phases before and
 //                                after the reply, then mcp_initialized, available_commands_update, model_changed (TF 10.12).
@@ -97,10 +103,16 @@
 //   parallel (a shell call and a web fetch from one response, asked in turn; the fetch settles first, then the shell call runs) ·
 //   slow (a chunk every FAKE_GROK_SLOW_MS until cancelled) · limit (retry_state is_rate_limited, the U+2019 rate-limit text,
 //   prompt_complete errorKind rate_limited, billing at 100) · overload (the same candidate with the overload text, billing at 40) ·
+//   retried (retry_state is_rate_limited, then the ordinary reply and end_turn: a retry grok recovered from) · retry_exhausted
+//   (retry_state Retrying then Exhausted, then a JSON-RPC error with no limit text) · limit_kind (prompt_complete errorKind
+//   rate_limited on an ordinary reply, nothing else) · parrot (the reply is the prompt, verbatim) ·
 //   auth_lost (-32000 on the prompt) · crash (exit 1 mid-turn) · title (session_info_update + session_summary_generated) ·
 //   fs_request (asks fs/read_text_file, expects -32601) · subagent_ask (a write whose requestingSessionId is another session) ·
+//   resolved_elsewhere (a write asking, then interaction_resolved for it 30 ms later, as when another client answered) ·
 //   yolo_flip (sessions/changed reports the other yolo) · resume_unsupported · background (a non-empty background_tasks) ·
-//   no_access (settings/update allow_access:false)
+//   no_access (settings/update allow_access:false) · unprompted (ok, then 40 ms after the answer a turn grok starts by itself: a
+//   message and its turn_completed, no prompt) · plan_mode (current_mode_update plan, then ok) · model_switch (config_option_update to
+//   grok-4.6 and low, then ok) · login_refused (login_refused with a remedy, then -32000 on the prompt)
 //
 // Placeholders only (ARCHITECTURE §0 rule 9). Everything is written under the temp HOME / GROK_HOME the guard allows.
 
@@ -108,6 +120,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 
 const env = process.env;
 const ARGV = process.argv.slice(2);
@@ -236,8 +249,27 @@ function appendLog(line) {
   }
 }
 
+/**
+ * The GROK_CONFIG overlay as MuxCode sends it (TF 10.12): `{"models":{"default"?: <id>, "default_reasoning_effort"?: <level>}}` and
+ * nothing else, at least one of the two a non-empty string. Anything else is undefined (and counts as a leaked key).
+ */
+function muxcodeOverlay() {
+  const raw = env.GROK_CONFIG;
+  if (raw === undefined) return undefined;
+  let v;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!isObject(v) || Object.keys(v).length !== 1 || !isObject(v.models)) return undefined;
+  const keys = Object.keys(v.models);
+  if (keys.length === 0 || keys.some((k) => (k !== 'default' && k !== 'default_reasoning_effort') || typeof v.models[k] !== 'string' || !v.models[k])) return undefined;
+  return v.models;
+}
+
 function leakedKeys() {
-  const allowed = new Set(['GROK_HOME', 'GROK_DISABLE_AUTOUPDATER', ...COMPAT_CELLS]);
+  const allowed = new Set(['GROK_HOME', 'GROK_DISABLE_AUTOUPDATER', ...COMPAT_CELLS, ...(muxcodeOverlay() ? ['GROK_CONFIG'] : [])]);
   const dropped = new Set(['CODEX_HOME', 'AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING']);
   return Object.keys(env)
     .filter((k) => (/^(CLAUDE|ANTHROPIC_|XAI_|GROK_|GROVE_|OTEL_)/.test(k) && !allowed.has(k)) || dropped.has(k))
@@ -394,6 +426,16 @@ function homeModel() {
   const persisted = readText(homeFile('.fake-model'))?.trim();
   const models = modelList();
   return models.some((m) => m.modelId === persisted) ? persisted : models[0].modelId;
+}
+/** GROK_CONFIG's `models.default` when it is a listed model: what session/new opens on, persisted nowhere (TF 10.12). */
+function overlayModel() {
+  const id = muxcodeOverlay()?.default;
+  return id !== undefined && modelList().some((m) => m.modelId === id) ? id : undefined;
+}
+/** GROK_CONFIG's `models.default_reasoning_effort` when it is a level the models offer (TF 10.12). */
+function overlayEffort() {
+  const level = muxcodeOverlay()?.default_reasoning_effort;
+  return EFFORTS.includes(level) ? level : undefined;
 }
 function homeEffort() {
   const persisted = readText(homeFile('.fake-effort'))?.trim();
@@ -680,7 +722,7 @@ function initializeMethod(params) {
     },
     authMethods,
     _meta: {
-      currentWorkingDirectory: process.cwd(), agentVersion: VERSION, agentId: uuid(), agentInstanceId: uuid(), hostname: 'fake-host',
+      currentWorkingDirectory: process.cwd(), agentVersion: env.FAKE_GROK_AGENT_VERSION || VERSION, agentId: uuid(), agentInstanceId: uuid(), hostname: 'fake-host',
       grokShell: true, defaultAuthMethodId: signed ? 'cached_token' : null,
       modelState: { currentModelId: homeModel(), availableModels: modelList() },
       mcpServers: [], availableCommands: COMMANDS, cancelRewind: true, sessionRecap: true, voiceMode: true,
@@ -768,7 +810,7 @@ function sessionNew(params) {
   const { name, long } = cwdDirName(cwd);
   const cwdDir = path.join(homeFile('sessions'), name);
   const s = {
-    sid, cwd, dir: path.join(cwdDir, sid), yolo: meta.yoloMode, auto: meta.autoMode, model: homeModel(), effort: homeEffort(),
+    sid, cwd, dir: path.join(cwdDir, sid), yolo: meta.yoloMode, auto: meta.autoMode, model: overlayModel() ?? homeModel(), effort: overlayEffort() ?? homeEffort(),
     prompts: 0, turn: undefined, grants: new Set(), title: undefined,
   };
   setupPhase('auth');
@@ -793,7 +835,19 @@ function sessionNew(params) {
     for (const phase of ['git_discovery', 'finalize_response', 'tool_overrides', 'response_ready']) setupPhase(phase);
     notify('_x.ai/mcp/servers_updated', { servers: [] });
     afterOpen(s);
+    if (env.FAKE_GROK_EXIT_AFTER_OPEN !== undefined) exitAfterOpen();
   });
+}
+
+/**
+ * FAKE_GROK_EXIT_AFTER_OPEN: grok dies just after the open's answer (TF 10.12: the after-phases run then). With FAKE_GROK_HOLD_PIPES_MS a
+ * grandchild keeps the pipes open meanwhile, as an MCP server grok started would: the client sees the exit, and the close only later.
+ */
+function exitAfterOpen() {
+  const hold = intEnv('FAKE_GROK_HOLD_PIPES_MS', 0);
+  if (hold > 0) spawn(process.execPath, ['-e', `setTimeout(() => {}, ${hold})`], { stdio: ['ignore', 'inherit', 'inherit'] });
+  err('fake-grok: exited right after the session opened\n');
+  finish(Number(env.FAKE_GROK_EXIT_AFTER_OPEN) || 0);
 }
 
 function openExisting(params, method) {
@@ -1047,6 +1101,8 @@ async function permission(turn, call) {
   };
   const ask = askClient('session/request_permission', params);
   waitingPermission = { turn, toolCallId: call.toolCallId, toolName: call.toolName };
+  // Answered by another client (resolved_elsewhere): grok says so; MuxCode withdraws its card and answers it cancelled.
+  if (call.resolvedElsewhereMs !== undefined) setTimeout(resolved, call.resolvedElsewhereMs);
   const answer = await turn.race(ask.promise);
   waitingPermission = undefined;
   if (answer === CANCELLED) {
@@ -1115,6 +1171,7 @@ async function fileTool(turn, o) {
   const answer = await permission(turn, {
     toolCallId, kind: 'edit', title: `${label} \`${abs}\``, rawInput: { variant: label, ...rawInput }, toolName: o.tool, toolKind,
     toolInput: { path: abs }, options: EDIT_OPTIONS, grant: 'edits', requestingSessionId: o.requestingSessionId,
+    resolvedElsewhereMs: o.resolvedElsewhereMs,
   });
   if (answer.kind !== 'allow_once' && answer.kind !== 'allow_always') {
     toolNotRun(turn, toolCallId, o.tool, answer.kind === 'reject_once' || answer.kind === 'reject_always' ? 'rejected' : 'cancelled');
@@ -1227,6 +1284,16 @@ function limitSignals(turn) {
   });
 }
 
+/** A turn grok starts by itself after `turn` (a background task's result, TF 10.9): a message and its turn_completed, no prompt. */
+function selfStartedTurn(turn) {
+  const own = new Turn(turn.s);
+  chunk(own, 'agent_message_chunk', 'The background build finished: all green.');
+  own.flush();
+  const completed = { sessionUpdate: 'turn_completed', prompt_id: own.promptId, stop_reason: 'end_turn', usage: usageOf(turn.s.model), elapsed_ms: 5 };
+  emitUpdate('_x.ai/session_notification', turn.s.sid, completed, frameMeta());
+  persist(turn.s, '_x.ai/session/update', completed, frameMeta());
+}
+
 const SCENARIOS = {
   async ok(turn, texts) {
     if (!(await say(turn, `Echo: ${texts.join('\n\n')}`))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
@@ -1247,6 +1314,7 @@ const SCENARIOS = {
   cancelled_outcome: (turn) => fetchTool(turn),
   parallel: (turn) => parallelTools(turn),
   subagent_ask: (turn) => fileTool(turn, { tool: 'write', file: env.FAKE_GROK_WRITE_FILE || 'probe.txt', content: 'hi', requestingSessionId: uuidv7() }),
+  resolved_elsewhere: (turn) => fileTool(turn, { tool: 'write', file: env.FAKE_GROK_WRITE_FILE || 'probe.txt', content: 'hi', resolvedElsewhereMs: 30 }),
   async slow(turn) {
     const every = intEnv('FAKE_GROK_SLOW_MS', 150);
     for (let i = 0; i < 400; i++) {
@@ -1265,6 +1333,23 @@ const SCENARIOS = {
     limitSignals(turn);
     await say(turn, OVERLOAD_TEXT);
     return { stopReason: 'end_turn', errorKind: 'rate_limited', errorText: OVERLOAD_TEXT };
+  },
+  async retried(turn, texts) {
+    limitSignals(turn);
+    return SCENARIOS.ok(turn, texts);
+  },
+  async retry_exhausted(turn) {
+    limitSignals(turn);
+    emitUpdate('_x.ai/session_notification', turn.s.sid, { sessionUpdate: 'retry_state', state: 'Exhausted' });
+    throw new RpcError(-32603, 'Internal error', 'upstream request failed after 8 attempts');
+  },
+  async limit_kind(turn) {
+    await say(turn, 'The request did not complete.');
+    return { stopReason: 'end_turn', errorKind: 'rate_limited' };
+  },
+  async parrot(turn, texts) {
+    if (!(await say(turn, texts.join('\n\n')))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
+    return { stopReason: 'end_turn' };
   },
   async auth_lost() {
     throw new RpcError(-32000, 'Authentication required');
@@ -1295,6 +1380,28 @@ const SCENARIOS = {
   yolo_flip: (turn, texts) => SCENARIOS.ok(turn, texts),
   resume_unsupported: (turn, texts) => SCENARIOS.ok(turn, texts),
   no_access: (turn, texts) => SCENARIOS.ok(turn, texts),
+  async unprompted(turn, texts) {
+    const outcome = await SCENARIOS.ok(turn, texts);
+    setTimeout(() => {
+      if (sessions.get(turn.s.sid) === turn.s && !turn.s.turn) selfStartedTurn(turn);
+    }, 40);
+    return outcome;
+  },
+  async plan_mode(turn, texts) {
+    emitUpdate('session/update', turn.s.sid, { sessionUpdate: 'current_mode_update', currentModeId: 'plan' }, frameMeta(turn));
+    return SCENARIOS.ok(turn, texts);
+  },
+  async model_switch(turn, texts) {
+    // Grok moved the session to another model and effort by itself (TF 10.5: config_option_update carries the whole list).
+    turn.s.model = 'grok-4.6';
+    turn.s.effort = 'low';
+    emitUpdate('session/update', turn.s.sid, { sessionUpdate: 'config_option_update', configOptions: configOptions(turn.s) }, frameMeta(turn));
+    return SCENARIOS.ok(turn, texts);
+  },
+  async login_refused(turn) {
+    emitUpdate('_x.ai/session_notification', turn.s.sid, { sessionUpdate: 'login_refused', remedy: 'Run grok login to sign in again.' });
+    throw new RpcError(-32000, 'Authentication required');
+  },
   async background(turn, texts) {
     const bg = { sessionUpdate: 'background_tasks', tasks: [{ taskId: 'task-1', kind: 'shell', status: 'running', description: 'npm run dev' }] };
     emitUpdate('_x.ai/session_notification', turn.s.sid, bg, frameMeta(turn));

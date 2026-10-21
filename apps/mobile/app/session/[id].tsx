@@ -17,6 +17,9 @@
 //     feedback and then clears it — the same behaviour as the desktop, where it is literally the same text box. The card itself
 //     is `src/approvals`; this screen supplies the queue, the transcript the plan is read from, and the capability snapshot its
 //     own toolbar is already drawn from, and it answers nothing itself.
+//   - **A Grok session** (ARCHITECTURE §2e, DESIGN §6.22) reads its own model and effort (`agentSettings.grok`), offers Ask and Bypass
+//     only, has no Ultracode and no Agents wall, and — when Claude's settings give Grok a default mode of their own (TF 10.12) — says so
+//     in a banner. Every gate reads `sessionProvider`, the rule the Mac's controls read.
 //   - **A background command's time limit** sits at the top of the bottom stack (src/session/BackgroundLimitNotice), above the
 //     permission card and the chips, as the Mac's notice sits above the composer: it is about one command, and it sits where the
 //     owner types the answer. Not with the banners under the header, which are about the whole session.
@@ -29,6 +32,8 @@ import { Keyboard, KeyboardAvoidingView, Platform, Pressable, StyleSheet, View }
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { EffortLevel, PermissionMode } from '@shared/models';
+import { inheritedModeRemedy, inheritedModeWarning } from '@shared/permissionModes';
+import { PROVIDER_CAPS, latestSegmentOf, sessionModelSettings, sessionProvider } from '@shared/providers';
 
 import { SessionApprovalCard } from '../../src/approvals';
 import { BackgroundLimitNotice } from '../../src/session/BackgroundLimitNotice';
@@ -41,7 +46,7 @@ import { SessionControlsRow } from '../../src/components/session/SessionControls
 import { SessionMenu } from '../../src/components/session/SessionMenu';
 import { SwitchSheet } from '../../src/components/session/SwitchSheet';
 import { Composer, type NativeCommand } from '../../src/composer/Composer';
-import { effortPickSteps, sessionControls, type ControlContext } from '../../src/session/controls';
+import { effortPickSteps, sessionControls, ultracodeRefusal, type ControlContext } from '../../src/session/controls';
 import { LiveRemote } from '../../src/session/live';
 import { useAccess, useCatalogue, useConversation, useRemoteStatus, useRemoteStore, useSummary } from '../../src/session/remote';
 import { buildRows, type TranscriptRow } from '../../src/session/rows';
@@ -135,15 +140,21 @@ function SessionView() {
   const live = view.live;
   const pending = live?.pendingPermissions ?? [];
   const limit = live?.limit;
+  // The agent the session runs on: the live tag, the latest segment, the account (the Mac's rule, @shared/providers).
+  const provider = sessionProvider(live ?? summary?.live, latestSegmentOf(conversation?.segments), account);
+  const caps = PROVIDER_CAPS[provider];
+  // What the model and effort controls read: Claude's Conversation fields, or a Grok session's agentSettings.grok.
+  const settings = sessionModelSettings(conversation, provider);
   // The live process is authoritative while it runs; the stored conversation is what a cold session shows.
-  const model = live?.model ?? conversation?.model;
+  const model = live?.model ?? settings.model;
   const permissionMode = live?.permissionMode ?? conversation?.permissionMode ?? 'default';
   const state = summary ? sessionStatus(summary, { accounts: catalogue.accounts, usage: catalogue.usage, now }) : undefined;
   // The worktree's branch, else the cwd's — read exactly as the sessions list reads it, so the two screens never disagree.
   const branch = summary?.branch ?? conversation?.worktree?.branch;
   // Background work the session has run or is running: the way into its Agents wall (docs/REMOTE.md §7).
   const background = summary?.backgroundTasks ?? live?.backgroundTasks;
-  const hasAgents = (background?.total ?? 0) > 0;
+  // A Grok session's background work is not shown yet (its shape is unknown, TF 10.9): no way into a wall.
+  const hasAgents = caps.backgroundAgents && (background?.total ?? 0) > 0;
 
   const refresh = useCallback(() => {
     setRefreshing(true);
@@ -178,7 +189,10 @@ function SessionView() {
       // `/effort <choice>` makes the sheet's own ordered pick (effortPickSteps), so a typed level turns ultracode off just as
       // tapping that row does, and `/effort ultracode` is the Ultracode row.
       if (action.kind === 'effort') {
-        for (const step of effortPickSteps(action.choice, { ultracode: conversation?.ultracode, appliedUltracode: live?.ultracode?.applied })) {
+        // `/effort ultracode` on a Grok session: refused here with the Mac's own sentence, never half-sent.
+        const refused = action.choice === 'ultracode' ? ultracodeRefusal(provider) : undefined;
+        if (refused) throw new Error(refused);
+        for (const step of effortPickSteps(action.choice, { ultracode: conversation?.ultracode, appliedUltracode: live?.ultracode?.applied, provider })) {
           if (step.kind === 'effort') await setEffort(step.level);
           else await setUltracode(step.on);
         }
@@ -191,7 +205,7 @@ function SessionView() {
       }
       return rename(action.title);
     },
-    [api, conversationId, controls, conversation?.ultracode, live?.ultracode?.applied, setModel, setEffort, setUltracode, rename],
+    [api, conversationId, controls, conversation?.ultracode, live?.ultracode?.applied, provider, setModel, setEffort, setUltracode, rename],
   );
 
   // Phase 4 put a banner here saying a request was waiting and that the answer happened at the Mac. It is gone: the card below
@@ -204,6 +218,14 @@ function SessionView() {
         title="This account has hit its limit"
         detail="The session is paused until the window resets, or until you continue it on another account."
         {...(summary ? { meta: limitLine(summary, { accounts: catalogue.accounts, now }) } : {})}
+      />
+    ) : null,
+    provider === 'grok' && live?.inheritedPermissionMode ? (
+      <Banner
+        key="inherited"
+        tone="warning"
+        title={inheritedModeWarning(live.inheritedPermissionMode)}
+        detail={inheritedModeRemedy(live.inheritedPermissionMode)}
       />
     ) : null,
     live?.phase === 'error' && live.lastError ? (
@@ -357,14 +379,15 @@ function SessionView() {
             controls={controls}
             {...(account?.models ? { models: account.models } : {})}
             {...(model ? { model } : {})}
-            {...(conversation?.model ? { chosenModel: conversation.model } : {})}
+            {...(settings.model ? { chosenModel: settings.model } : {})}
             {...(live?.model ? { runningModel: live.model } : {})}
-            {...(conversation?.effort !== undefined ? { effort: conversation.effort } : {})}
+            {...(settings.effort !== undefined ? { effort: settings.effort } : {})}
             {...(live?.effort?.applied !== undefined ? { applied: live.effort.applied } : {})}
-            {...(conversation?.ultracode !== undefined ? { ultracode: conversation.ultracode } : {})}
-            {...(live?.ultracode?.applied !== undefined ? { appliedUltracode: live.ultracode.applied } : {})}
+            {...(conversation?.ultracode !== undefined && caps.ultracode ? { ultracode: conversation.ultracode } : {})}
+            {...(live?.ultracode?.applied !== undefined && caps.ultracode ? { appliedUltracode: live.ultracode.applied } : {})}
             permissionMode={permissionMode}
             {...(live?.permissionModePending ? { permissionModePending: true } : {})}
+            provider={provider}
             onOpenModel={() => setSheet('model')}
             onOpenEffort={() => setSheet('effort')}
             onOpenMode={() => setSheet('mode')}
@@ -386,6 +409,7 @@ function SessionView() {
             onNotice={warn}
             onNativeCommand={runNativeCommand}
             now={now}
+            provider={provider}
           />
         </View>
       </KeyboardAvoidingView>
@@ -395,7 +419,7 @@ function SessionView() {
         onClose={() => setSheet('none')}
         conversationId={conversationId}
         api={api}
-        {...(conversation?.model ? { chosen: conversation.model } : {})}
+        {...(settings.model ? { chosen: settings.model } : {})}
         control={controls.model}
         onPick={setModel}
         onNotice={warn}
@@ -405,11 +429,12 @@ function SessionView() {
         onClose={() => setSheet('none')}
         {...(account?.models ? { models: account.models } : {})}
         {...(model ? { model } : {})}
-        {...(conversation?.effort !== undefined ? { effort: conversation.effort } : {})}
+        {...(settings.effort !== undefined ? { effort: settings.effort } : {})}
         {...(live?.effort?.applied !== undefined ? { applied: live.effort.applied } : {})}
-        {...(conversation?.ultracode !== undefined ? { ultracode: conversation.ultracode } : {})}
-        {...(live?.ultracode?.applied !== undefined ? { appliedUltracode: live.ultracode.applied } : {})}
+        {...(conversation?.ultracode !== undefined && caps.ultracode ? { ultracode: conversation.ultracode } : {})}
+        {...(live?.ultracode?.applied !== undefined && caps.ultracode ? { appliedUltracode: live.ultracode.applied } : {})}
         effortControl={controls.effort}
+        provider={provider}
         ultracodeControl={controls.ultracode}
         onPickEffort={setEffort}
         onSetUltracode={setUltracode}
@@ -422,6 +447,8 @@ function SessionView() {
         {...(live?.permissionModePending ? { pending: true } : {})}
         access={controlContext}
         settings={catalogue.settings ?? {}}
+        provider={provider}
+        {...(provider === 'grok' && live?.inheritedPermissionMode ? { inherited: live.inheritedPermissionMode } : {})}
         onPick={setMode}
         onRefresh={() => void store.refresh()}
         onNotice={warn}

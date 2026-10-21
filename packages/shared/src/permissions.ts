@@ -31,13 +31,12 @@ export const ALWAYS_ALLOW_SUPPRESSED_MESSAGE = 'Claude Code asks about this ever
 /**
  * The label of the button that sends a request's suggestions back: "Always allow", or — when every suggestion only lasts for the session
  * (`destination: 'session'`, like Claude in Chrome's site rules, TF 5.13) — "Allow for this session", naming the site of a single
- * `ClaudeInChromeDomain` rule, or of an agent browser site approval (`muxcodeBrowserSite`, TF 5.14) that is the only suggestion. A lone
- * Grok option (`acpOption`) is labelled with Grok's own words for it.
+ * `ClaudeInChromeDomain` rule, or of an agent browser site approval (`muxcodeBrowserSite`, TF 5.14) that is the only suggestion. A Grok
+ * option (`acpOption`) is always session-scoped, so it reads "Allow for this session" too; what it allows, in Grok's own words, is
+ * `suggestionsHint`.
  */
 export function suggestionsLabel(suggestions: readonly unknown[] | undefined): string {
   const list = Array.isArray(suggestions) ? suggestions : [];
-  const only = list.length === 1 ? list[0] : undefined;
-  if (isPlainObject(only) && only.type === ACP_OPTION_SUGGESTION && typeof only.name === 'string' && only.name.trim() !== '') return only.name.trim();
   const sessionOnly = list.length > 0 && list.every((s) => isPlainObject(s) && s.destination === 'session');
   const hosts = list
     .flatMap((s) => (isPlainObject(s) && Array.isArray(s.rules) ? s.rules : []))
@@ -87,7 +86,26 @@ export function matchingExitPlanModeSuggestions(updates: readonly unknown[], sug
  * levels, never a rule. Main drops a suppressed request's suggestions as well; this is the clients' own check, for data that kept them.
  */
 export function offersLastingRule(r: Pick<PermissionRequest, 'computer' | 'suppressAlwaysAllowRule' | 'suggestions'>): boolean {
-  return !r.computer && r.suppressAlwaysAllowRule !== true && Array.isArray(r.suggestions) && r.suggestions.length > 0;
+  if (r.computer || r.suppressAlwaysAllowRule === true || !Array.isArray(r.suggestions) || r.suggestions.length === 0) return false;
+  // A Grok option is offered only while it lasts for the session alone (grok design D27): main keeps only those, and a client never
+  // offers one that would write a grant into the home's permission.toml, should a stale or hand-made request carry it.
+  return r.suggestions.every((s) => !isPlainObject(s) || s.type !== ACP_OPTION_SUGGESTION || isSessionAcpOption(s));
+}
+
+/** A Grok option MuxCode may offer: an `acpOption` whose `optionId` ends in `-session` (TF 10.12: `allow-edits-session`). */
+export function isSessionAcpOption(s: unknown): s is AcpOptionSuggestion {
+  return isPlainObject(s) && s.type === ACP_OPTION_SUGGESTION && typeof s.optionId === 'string' && s.optionId.endsWith('-session')
+    && typeof s.name === 'string' && s.destination === 'session';
+}
+
+/**
+ * What a lasting answer allows, in the agent's own words, for the button's tooltip: a lone Grok option's `name` ("Yes, allow all edits
+ * during this session", TF 10.12), else undefined.
+ */
+export function suggestionsHint(suggestions: readonly unknown[] | undefined): string | undefined {
+  const list = Array.isArray(suggestions) ? suggestions : [];
+  const only = list.length === 1 ? list[0] : undefined;
+  return isPlainObject(only) && only.type === ACP_OPTION_SUGGESTION && typeof only.name === 'string' && only.name.trim() !== '' ? only.name.trim() : undefined;
 }
 
 /**
