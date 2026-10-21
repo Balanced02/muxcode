@@ -260,6 +260,22 @@ describe('scanSystem edge cases', () => {
     expect(broken.orphanKeychainServices).toEqual([]);
   });
 
+  it('a Grok account accounts for no keychain item: its null is ~/.grok, not the default profile, and its dir has no item (TF 10.3)', async () => {
+    const grokDir = h.path('.grok-team');
+    const keychain = fakeKeychain([{ service: 'Claude Code-credentials' }, { service: credentialsServiceName(grokDir) }]);
+    const grok = [
+      { id: 'grok-1', alias: 'grok', configDir: null, provider: 'grok' },
+      { id: 'grok-2', alias: 'grok-team', configDir: grokDir, provider: 'grok' },
+    ] as Account[];
+    const result = await scanSystemWith(deps({ keychain, existingAccounts: grok }), { now: () => NOW });
+    expect(result.candidates).toEqual([]);   // no ~/.claude, so nothing else knows the plain item either
+    expect(result.orphanKeychainServices).toEqual(['Claude Code-credentials', credentialsServiceName(grokDir)].sort());
+    // The same homes as Claude accounts are what the two items belong to.
+    const claude = grok.map(({ provider: _p, ...a }) => a as Account);
+    const again = await scanSystemWith(deps({ keychain, existingAccounts: claude }), { now: () => NOW });
+    expect(again.orphanKeychainServices).toEqual([]);
+  });
+
   it('a failing auth status (missing binary) falls back to files; an injected runner is used when given', async () => {
     writeDefaultProfile(h.home, { account: { email: 'alex@example.com' } });
     const keychain = fakeKeychain([{ service: 'Claude Code-credentials' }]);

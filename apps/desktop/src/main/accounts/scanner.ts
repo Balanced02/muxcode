@@ -18,6 +18,7 @@ import type {
   ScanResult, UsageSnapshot,
 } from '@shared/models';
 import { windowsFromUsageBody } from '@shared/usage/classify';
+import { providerOf } from '@shared/providers';
 import type { KeychainProbe } from '../claude/keychain';
 import { CLAUDE_SERVICE_RE, credentialsServiceName } from '../claude/keychain';
 import { assertValidConfigDir } from '../env/childEnv';
@@ -404,7 +405,8 @@ export async function scanSystemWith(d: ScanDeps, x: ScanExtras): Promise<ScanRe
     warnings.push(...flagWarnings(flags));
 
     const sessions = exists && !invalidReason ? await countSessions(dir) : { count: 0 };
-    const existing = d.existingAccounts.find((a) => a.configDir === configDir);
+    // A Claude profile is matched only by a Claude account: a Grok account's `null` is ~/.grok, not this default profile (§2e).
+    const existing = d.existingAccounts.find((a) => a.configDir === configDir && providerOf(a) === 'claude');
     const candidate: ScanCandidate = {
       key: draft.key, configDir, origins: draft.origins.length > 0 ? draft.origins : [{ kind: 'discoveredDir' }], exists, keychainService,
       identity, proposedAlias: '', kind: accountKind(identity), status, flags, sessionCount: sessions.count, warnings,
@@ -466,8 +468,9 @@ export async function scanSystemWith(d: ScanDeps, x: ScanExtras): Promise<ScanRe
     for (const s of draft.spellings) addKnown(s);
   }
   for (const s of extraSpellings) addKnown(s);
-  for (const a of d.existingAccounts) addKnown(a.configDir);
-  const hasDefault = drafts.has(DEFAULT_CANDIDATE_KEY) || d.existingAccounts.some((a) => a.configDir === null);
+  const claudeAccounts = d.existingAccounts.filter((a) => providerOf(a) === 'claude');   // a Grok home has no keychain item (TF 10.3)
+  for (const a of claudeAccounts) addKnown(a.configDir);
+  const hasDefault = drafts.has(DEFAULT_CANDIDATE_KEY) || claudeAccounts.some((a) => a.configDir === null);
   const orphans = new Set<string>();
   for (const { service } of services) {
     const m = /-([0-9a-f]{8})$/.exec(service);

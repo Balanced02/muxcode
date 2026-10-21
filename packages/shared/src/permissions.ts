@@ -17,16 +17,27 @@ export function canonicalJson(value: unknown): string {
 
 export const PERMISSION_UPDATE_MISMATCH = 'Permission update does not match the CLI suggestions';
 
+/**
+ * A Grok permission request's lasting option, offered as a suggestion (ARCHITECTURE §2e). Only an `allow_always` option whose `optionId`
+ * ends in `-session` becomes one ("Yes, allow all edits during this session", `allow-edits-session`): the other always-options write a
+ * grant into the home's permission.toml (TF 10.7, TF 10.12). Echoed back as the answer's updatedPermissions like any suggestion.
+ */
+export const ACP_OPTION_SUGGESTION = 'acpOption';
+export interface AcpOptionSuggestion { type: 'acpOption'; optionId: string; name: string; destination: 'session' }
+
 /** Main's (and the mock's) refusal of any lasting answer to a request the CLI marked `suppress_always_allow_rule` (TF 5.5). */
 export const ALWAYS_ALLOW_SUPPRESSED_MESSAGE = 'Claude Code asks about this every time, so it can only be allowed once.';
 
 /**
  * The label of the button that sends a request's suggestions back: "Always allow", or — when every suggestion only lasts for the session
  * (`destination: 'session'`, like Claude in Chrome's site rules, TF 5.13) — "Allow for this session", naming the site of a single
- * `ClaudeInChromeDomain` rule, or of an agent browser site approval (`muxcodeBrowserSite`, TF 5.14) that is the only suggestion.
+ * `ClaudeInChromeDomain` rule, or of an agent browser site approval (`muxcodeBrowserSite`, TF 5.14) that is the only suggestion. A lone
+ * Grok option (`acpOption`) is labelled with Grok's own words for it.
  */
 export function suggestionsLabel(suggestions: readonly unknown[] | undefined): string {
   const list = Array.isArray(suggestions) ? suggestions : [];
+  const only = list.length === 1 ? list[0] : undefined;
+  if (isPlainObject(only) && only.type === ACP_OPTION_SUGGESTION && typeof only.name === 'string' && only.name.trim() !== '') return only.name.trim();
   const sessionOnly = list.length > 0 && list.every((s) => isPlainObject(s) && s.destination === 'session');
   const hosts = list
     .flatMap((s) => (isPlainObject(s) && Array.isArray(s.rules) ? s.rules : []))

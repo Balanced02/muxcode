@@ -55,6 +55,12 @@ describe('settingsPatch', () => {
       expect(refusal(() => run({ agentPageSnapshots: v }, device('rules', 'write', 'shell', 'bypass'))), String(v)).toBe('REMOTE_DENIED');
     }
     expect(refusal(() => run({ claudeBinary: 'custom' }, device('rules', 'write', 'shell', 'bypass')))).toBe('REMOTE_DENIED');
+    // Which executable the Mac runs and where a new account's home is created, for each provider (ARCHITECTURE §2e): pinned by name, so
+    // moving one to another bucket fails here and not only in review.
+    for (const key of ['customBinaryPath', 'newAccountDirPrefix', 'grokBinary', 'customGrokBinaryPath', 'newGrokAccountDirPrefix'] as const) {
+      expect(SETTINGS_NEVER, key).toContain(key);
+      expect(refusal(() => run({ [key]: '/opt/homebrew/bin/grok' }, device('rules', 'write', 'shell', 'bypass'))), key).toBe('REMOTE_DENIED');
+    }
   });
 
   it('needs `rules` for the permission fields, and nothing less', () => {

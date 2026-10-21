@@ -14,6 +14,7 @@
 import type { Account, ScanCandidate, ScanResult } from '@shared/models';
 import type { LoginAttemptInfo, MuxApi } from '@shared/ipc';
 import { ACCOUNT_COLORS, ALIAS_RE, accountMonogram } from '@shared/accounts';
+import { GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
 import { parseHash } from '../lib/router';
 import type { MockContext } from './context';
 import { DAY, MIN, accountFlags, usageSnapshot } from './data';
@@ -236,6 +237,8 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
 
     accounts: {
       beginLogin: (opts) => {
+        // AccountService refuses a Grok sign-in until this build has one (§2e), before anything else.
+        if (opts.provider !== undefined) return ctx.fail(opts.provider === 'grok' ? GROK_SIGN_IN_UNAVAILABLE : `Unknown provider ${JSON.stringify(opts.provider)}`);
         // AccountService rejects an unusable email hint before creating anything (LoginRunner.isValidEmailHint).
         if (opts.emailHint !== undefined && !(opts.emailHint.length <= 320 && EMAIL_HINT_RE.test(opts.emailHint))) {
           return ctx.fail(`Not a usable email address for sign-in: ${JSON.stringify(opts.emailHint)}`);

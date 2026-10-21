@@ -120,6 +120,22 @@ describe('settings defaults (§5.1c)', () => {
       .toEqual({ ...NOTIFICATION_DEFAULTS, badge: false });
   });
 
+  it('Grok binary and home prefix (§2e): never defaulted, kept only when valid, cleared by undefined', () => {
+    const d = defaultSettings(HOME, () => false);
+    // A settings.json without them stays as it was: no key is added, so its bytes do not change.
+    for (const key of ['grokBinary', 'customGrokBinaryPath', 'newGrokAccountDirPrefix']) expect(key in d, key).toBe(false);
+    expect(migrateSettings({}, d)).toEqual(d);
+    const set = migrateSettings({ grokBinary: 'custom', customGrokBinaryPath: '/opt/homebrew/bin/grok', newGrokAccountDirPrefix: '/Volumes/Work/grok-' }, d);
+    expect(set).toEqual({ ...d, grokBinary: 'custom', customGrokBinaryPath: '/opt/homebrew/bin/grok', newGrokAccountDirPrefix: '/Volumes/Work/grok-' });
+    expect(migrateSettings({ grokBinary: 'system' }, d).grokBinary).toBe('system');
+    // 'bundled' is Claude's only: no grok ships inside MuxCode.
+    const bad = migrateSettings({ grokBinary: 'bundled', customGrokBinaryPath: 'bin/grok', newGrokAccountDirPrefix: '~/.grok-' }, d);
+    expect(bad).toEqual(d);
+    expect(migrateSettings({ newGrokAccountDirPrefix: '/tmp/g\0x' }, d)).toEqual(d);
+    const cleared = migrateSettings({ ...set, grokBinary: undefined, customGrokBinaryPath: undefined, newGrokAccountDirPrefix: undefined }, d);
+    expect(cleared).toEqual(d);
+  });
+
   it('defaultEffort: a known level or null (model default); anything else and a cleared key fall back to null', () => {
     const d = defaultSettings(HOME, () => false);
     expect(d.defaultEffort).toBeNull();

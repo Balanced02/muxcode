@@ -10,6 +10,9 @@
 // A new account from beginLogin carries `needsNaming` until accounts.update(alias), confirmNaming or an import answers it (persisted).
 // A session turn's `authentication_failed` marks the account `signInLost` (markSignInLost, persisted): every read then says needs_signin
 // with its reason, whatever `auth status` derives (TF 1.6: it only checks locally), until a verified re-login or clearSignInLost.
+// Grok accounts (§2e) live in one in-memory list with the Claude ones but persist apart, in <userData>/grok-accounts.json: an older build
+// rebuilds accounts.json from the fields it knows (normalizeAccount), which would turn a Grok home into a Claude profile and probe it with
+// `claude`. Lookups by configDir name the provider too, since `null` is ~/.claude for one and ~/.grok for the other.
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -22,7 +25,8 @@ import type {
 } from '@shared/models';
 import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
 import { ALIAS_RE, accountMonogram, signInLossLine } from '@shared/accounts';
-import type { JsonStore } from '../store/jsonStore';
+import { GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS, providerOf, type AgentProvider } from '@shared/providers';
+import { JsonStore } from '../store/jsonStore';
 import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
 import { commandsFromList, probeAccount, type ProbeResult } from '../claude/probe';
 import { MAX_TIMER_MS } from '../claude/ClaudeProcess';
@@ -36,7 +40,7 @@ import { accountKind, colorForIndex, planLabel, proposeAlias, slugForDir } from 
 import { APP_ALIAS_MARKER, findAliasLines, installShellAlias, previewShellAlias, rcFileFor, renameShellAlias, shellKind } from './shellAlias';
 import type { ActivityLog } from '../activity/ActivityLog';
 
-/** On-disk shape of accounts.json. */
+/** On-disk shape of accounts.json (Claude accounts) and of grok-accounts.json (Grok accounts, each with `provider: 'grok'`). */
 export interface AccountsFile {
   version: 1;
   accounts: Account[];
@@ -44,10 +48,11 @@ export interface AccountsFile {
 
 export interface AccountPatch { alias?: string; color?: string; tierWeight?: number }
 
-export interface BeginLoginOptions { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId }
+export interface BeginLoginOptions { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' }
 
 export interface AccountServiceOptions {
-  store: JsonStore<AccountsFile>;                       // <userData>/accounts.json
+  store: JsonStore<AccountsFile>;                       // <userData>/accounts.json: Claude accounts only
+  grokStore?: JsonStore<AccountsFile>;                  // <userData>/grok-accounts.json: Grok accounts only; default: beside `store`
   home: string;                                         // paths.homeDir()
   user: string;                                         // paths.osUser() (keychain account attribute)
   probeCwd: string;                                     // paths.probeDir()
@@ -74,6 +79,9 @@ export interface AccountServiceOptions {
 /** `claude auth logout` gets this long (it POSTs a token revoke, TF 1.9). */
 export const LOGOUT_TIMEOUT_MS = 30_000;
 
+/** The file Grok accounts persist in, beside accounts.json (§5.6). An older build never opens it. */
+export const GROK_ACCOUNTS_FILE = 'grok-accounts.json';
+
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const STATUSES: ReadonlySet<AccountStatus> = new Set<AccountStatus>(['ready', 'needs_signin', 'plaintext_credentials', 'subscription_overridden', 'duplicate', 'error']);
 const FINAL_LOGIN_STATES: ReadonlySet<LoginAttemptInfo['state']> = new Set(['success', 'error', 'cancelled']);
@@ -99,8 +107,20 @@ function isObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v);
 }
 
-function identityKey(identity: AccountIdentity): string | undefined {
-  return identity.accountUuid ? `${identity.accountUuid}|${identity.organizationUuid ?? ''}` : undefined;
+/**
+ * Who an account is signed in as, for duplicate detection. Claude: `accountUuid|organizationUuid`. Grok: `grok:principalId|teamId` (the
+ * same two fields, TF 10.3), so a Grok identity can never collide with a Claude one.
+ */
+function identityKey(a: Pick<Account, 'identity' | 'provider'>): string | undefined {
+  const { identity } = a;
+  if (!identity.accountUuid) return undefined;
+  const key = `${identity.accountUuid}|${identity.organizationUuid ?? ''}`;
+  return providerOf(a) === 'grok' ? `grok:${key}` : key;
+}
+
+/** The same home of the same provider: an exact configDir AND the provider, since `null` is ~/.claude for Claude and ~/.grok for Grok. */
+function sameHome(a: Pick<Account, 'configDir' | 'provider'>, configDir: string | null, provider: AgentProvider): boolean {
+  return a.configDir === configDir && providerOf(a) === provider;
 }
 
 /** `Claude Max` / `claude_max` / `max` -> `max` (auth status and initialize spell the subscription differently). */
@@ -167,6 +187,13 @@ function normalizeAccount(raw: unknown, index: number, now: number): Account | u
   return a;
 }
 
+/** A grok-accounts.json entry: normalizeAccount, then `provider: 'grok'` whatever the entry said (the file is the provider). */
+function normalizeGrokAccount(raw: unknown, index: number, now: number): Account | undefined {
+  const a = normalizeAccount(raw, index, now);
+  if (a) a.provider = 'grok';
+  return a;
+}
+
 /**
  * What every read of an account returns: a copy, with a lost sign-in shown over the status a refresh derived (§5.6). `error` (an invalid
  * dir, a re-login as someone else) keeps its own wording; accounts.json keeps the derived status, so clearing the mark restores it.
@@ -184,23 +211,77 @@ export class AccountService extends EventEmitter {
   // emits 'changed' (Account[])            -> MuxEvent accounts.changed
   // emits 'login'   (LoginAttemptInfo)     -> MuxEvent login.changed
   private readonly o: AccountServiceOptions;
+  private readonly grokStore: JsonStore<AccountsFile>;
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly logins = new Map<string, LoginContext>();
   private lastScan?: ScanResult;
+  /** Every account, Claude ones first, then Grok ones (`add` keeps that order). Persisted partitioned by provider (`persist`). */
+  private all: Account[] = [];
+  /** grok-accounts.json as last loaded or handed to its store: the file is written only when the Grok accounts really changed. */
+  private grokJson = JSON.stringify({ version: 1, accounts: [] });
+  /**
+   * Hand-edited accounts.json entries `load` moved to grok-accounts.json while that file could not be written: accounts.json keeps them,
+   * raw, until a write of grok-accounts.json succeeds (`confirmMoves`), so an account is always in at least one file on disk.
+   */
+  private pendingMoves: unknown[] = [];
 
   constructor(o: AccountServiceOptions) {
     super();
     this.o = o;
+    this.grokStore = o.grokStore ?? new JsonStore<AccountsFile>({
+      path: path.join(path.dirname(o.store.path), GROK_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }),
+    });
     this.now = o.now ?? Date.now;
     this.newId = o.newId ?? randomUUID;
     o.login.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
   }
 
   private get accounts(): Account[] {
-    const file = this.o.store.get();
-    if (!isObject(file) || !Array.isArray(file.accounts)) this.o.store.set({ version: 1, accounts: [] });
-    return this.o.store.get().accounts;
+    return this.all;
+  }
+
+  /** Adds a new account at the end of its provider's part of the list: Claude accounts stay ahead of Grok ones. */
+  private add(a: Account): void {
+    const firstGrok = providerOf(a) === 'grok' ? -1 : this.all.findIndex((x) => providerOf(x) === 'grok');
+    if (firstGrok === -1) this.all.push(a);
+    else this.all.splice(firstGrok, 0, a);
+  }
+
+  /**
+   * Hands each file its own accounts: accounts.json gets the Claude ones exactly as before (so its bytes are what an older build wrote
+   * and reads back), grok-accounts.json the Grok ones, and only when they changed — a Claude-only install never gets the file. Until
+   * grok-accounts.json is on disk, accounts.json also keeps the raw entries `load` moved out of it (`pendingMoves`).
+   */
+  private persist(): void {
+    const grok: AccountsFile = { version: 1, accounts: this.all.filter((a) => providerOf(a) === 'grok') };
+    if (this.pendingMoves.length > 0) {
+      // A moved account forgotten since is not kept: the next load would bring it back.
+      const ids = new Set(grok.accounts.map((a) => a.id));
+      this.pendingMoves = this.pendingMoves.filter((e) => isObject(e) && ids.has(e.id as string));
+    }
+    this.o.store.set({ version: 1, accounts: [...this.all.filter((a) => providerOf(a) === 'claude'), ...this.pendingMoves as Account[]] });
+    const json = JSON.stringify(grok);
+    if (json !== this.grokJson) {
+      this.grokJson = json;
+      this.grokStore.set(grok);
+    } else if (this.grokStore.isDirty) {
+      // A failed write leaves the store dirty with no save scheduled (JsonStore.flush): retry it with this change, as accounts.json is.
+      this.grokStore.scheduleSave();
+    }
+    if (this.pendingMoves.length > 0) void this.confirmMoves();
+  }
+
+  /** Writes grok-accounts.json now; once it is on disk, accounts.json is rewritten without the entries `load` moved there. */
+  private async confirmMoves(): Promise<void> {
+    if (!(await this.grokStore.flush().then(() => true, () => false)) || this.pendingMoves.length === 0) return;
+    this.pendingMoves = [];
+    this.persist();
+  }
+
+  /** Refuses a Grok account on a path that runs `claude` or reads a Claude profile; Grok's own branches come with Grok sign-in (§2e). */
+  private claudeOnly(a: Account, what: string): void {
+    if (providerOf(a) === 'grok') throw new Error(`${a.alias} is a Grok account, and this build can't ${what} a Grok account yet`);
   }
 
   private get home(): string {
@@ -208,7 +289,7 @@ export class AccountService extends EventEmitter {
   }
 
   private changed(): void {
-    this.o.store.scheduleSave();
+    this.persist();
     this.emit('changed', this.list());
   }
 
@@ -218,23 +299,51 @@ export class AccountService extends EventEmitter {
     return a;
   }
 
-  /** Loads accounts.json. Call once before anything else. */
+  /**
+   * Loads accounts.json and grok-accounts.json into one list. Call once before anything else. Claude entries go through normalizeAccount
+   * exactly as before; Grok entries get `provider: 'grok'` from the file they are in. An accounts.json entry that says `provider: 'grok'`
+   * (hand-edited) is moved to grok-accounts.json. A repeated id keeps its first entry, Claude first.
+   */
   async load(): Promise<void> {
-    const raw = (await this.o.store.load()) as unknown;
-    const list = isObject(raw) && Array.isArray(raw.accounts) ? raw.accounts : [];
+    const [raw, grokRaw] = (await Promise.all([this.o.store.load(), this.grokStore.load()])) as unknown[];
+    const entries = (file: unknown): unknown[] => (isObject(file) && Array.isArray(file.accounts) ? file.accounts : []);
     const now = this.now();
     const seen = new Set<string>();
     const accounts: Account[] = [];
-    for (const entry of list) {
+    const moved: unknown[] = [];
+    for (const entry of entries(raw)) {
+      if (isObject(entry) && entry.provider === 'grok') {
+        moved.push(entry);
+        continue;
+      }
       const a = normalizeAccount(entry, accounts.length, now);
       if (!a || seen.has(a.id)) continue;
       seen.add(a.id);
       accounts.push(a);
     }
+    const grok: Account[] = [];
+    for (const entry of [...entries(grokRaw), ...moved]) {
+      const a = normalizeGrokAccount(entry, accounts.length + grok.length, now);
+      if (!a || seen.has(a.id)) continue;
+      seen.add(a.id);
+      grok.push(a);
+    }
+    this.all = [...accounts, ...grok];
+    const nextGrok: AccountsFile = { version: 1, accounts: grok };
+    this.grokJson = JSON.stringify(nextGrok);
+    // A missing grok-accounts.json loads as its default, which equals an empty list: nothing is written for a Claude-only install.
+    if (this.grokJson !== JSON.stringify(grokRaw)) this.grokStore.set(nextGrok);
+    // A moved entry must be on disk in its new file before accounts.json is rewritten without it. If the write fails, accounts.json keeps
+    // it (pendingMoves) through every later persist, until a retry of grok-accounts.json succeeds.
+    if (moved.length > 0 && !(await this.grokStore.flush().then(() => true, () => false))) {
+      this.pendingMoves = moved;
+      return;
+    }
     const next: AccountsFile = { version: 1, accounts };
     if (JSON.stringify(next) !== JSON.stringify(raw)) this.o.store.set(next);
   }
 
+  /** Every account: the Claude ones first, then the Grok ones. */
   list(): Account[] {
     return this.accounts.map(view);
   }
@@ -244,9 +353,9 @@ export class AccountService extends EventEmitter {
     return a ? view(a) : undefined;
   }
 
-  /** Exact byte-for-byte configDir match; null = default profile. */
-  findByConfigDir(configDir: string | null): Account | undefined {
-    const a = this.accounts.find((x) => x.configDir === configDir);
+  /** Exact byte-for-byte configDir match of that provider's accounts; null = the provider's default home (~/.claude, ~/.grok). */
+  findByConfigDir(configDir: string | null, provider: AgentProvider = 'claude'): Account | undefined {
+    const a = this.accounts.find((x) => sameHome(x, configDir, provider));
     return a ? view(a) : undefined;
   }
 
@@ -282,8 +391,9 @@ export class AccountService extends EventEmitter {
       seenKeys.add(c.key);
       if (typeof s.alias !== 'string' || !ALIAS_RE.test(s.alias)) throw new Error(`Alias ${JSON.stringify(s.alias)} must be 1–32 lowercase letters, digits or '-'`);
       if (s.color !== undefined && !HEX_COLOR_RE.test(s.color)) throw new Error(`Colour ${JSON.stringify(s.color)} must be #RRGGBB`);
+      if (providerOf(c) === 'grok') throw new Error("Importing a Grok account isn't available in this build yet");
       if (c.configDir !== null) assertValidConfigDir(c.configDir, this.home);
-      const existing = this.accounts.find((a) => a.configDir === c.configDir);
+      const existing = this.accounts.find((a) => sameHome(a, c.configDir, providerOf(c)));
       if (existing) finalAliases.set(existing.id, s.alias);
       else newAliases.push(s.alias);
       return { s, c, existing };
@@ -311,7 +421,7 @@ export class AccountService extends EventEmitter {
       this.applyCandidate(account, c, scan.scannedAt);
       const shellAlias = await this.shellAliasFromOrigins(c.origins, shell);
       if (shellAlias) account.shellAlias = shellAlias;
-      this.accounts.push(account);
+      this.add(account);
       this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
     }
     this.recomputeDuplicates();
@@ -461,16 +571,19 @@ export class AccountService extends EventEmitter {
     a.lastCheckedAt = this.now();
   }
 
-  /** Marks later accounts sharing accountUuid + organizationUuid with an earlier one as `duplicate`; clears stale duplicates. */
+  /**
+   * Marks later accounts sharing accountUuid + organizationUuid with an earlier one of the same provider as `duplicate`; clears stale
+   * duplicates. A Claude and a Grok account never match (identityKey).
+   */
   private recomputeDuplicates(): void {
     const first = new Map<string, Account>();
     for (const a of this.accounts) {
-      const key = identityKey(a.identity);
+      const key = identityKey(a);
       const original = key ? first.get(key) : undefined;
       if (key && !original) first.set(key, a);
       if (original && (a.status === 'ready' || a.status === 'duplicate')) {
         a.status = 'duplicate';
-        a.statusDetail = `Same Claude account as ${original.alias}`;
+        a.statusDetail = `Same ${PROVIDER_CAPS[providerOf(a)].name} account as ${original.alias}`;
       } else if (!original && a.status === 'duplicate') {
         a.status = 'ready';
         delete a.statusDetail;
@@ -481,6 +594,7 @@ export class AccountService extends EventEmitter {
   /** accounts.refresh: auth status + initialize probe (identity, models, flags, status). */
   async refresh(id: AccountId): Promise<Account> {
     const a = this.find(id);
+    this.claudeOnly(a, 'check');
     const inspection = await this.inspect(a.configDir);
     const probe = inspection.status === 'needs_signin' || inspection.status === 'error' ? undefined : await this.runProbe(a.configDir);
     const current = this.accounts.find((x) => x.id === id);
@@ -566,6 +680,7 @@ export class AccountService extends EventEmitter {
   /** accounts.removeAppOwned: appOwned only. `claude auth logout` with childEnv, then rm -rf the dir and its `.lock` sibling. */
   async removeAppOwned(id: AccountId): Promise<void> {
     const a = this.find(id);
+    this.claudeOnly(a, 'remove');
     if (!a.appOwned || a.configDir === null) {
       throw new Error(`${a.alias} was not created by MuxCode, so MuxCode will not log it out or delete it. Use Forget to remove it from the app.`);
     }
@@ -678,6 +793,7 @@ export class AccountService extends EventEmitter {
   /** accounts.beginLogin: new account (creates dir 0700) or re-login of `reloginAccountId` in its existing dir. */
   async beginLogin(opts: BeginLoginOptions): Promise<LoginAttemptInfo> {
     const o = opts ?? {};
+    if (o.provider !== undefined) throw new Error(o.provider === 'grok' ? GROK_SIGN_IN_UNAVAILABLE : `Unknown provider ${JSON.stringify(o.provider)}`);
     if (o.emailHint !== undefined && o.emailHint !== '' && !isValidEmailHint(o.emailHint)) {
       throw new Error(`${JSON.stringify(o.emailHint)} is not a usable email address`);
     }
@@ -685,6 +801,7 @@ export class AccountService extends EventEmitter {
     let info: LoginAttemptInfo;
     if (o.reloginAccountId !== undefined) {
       const a = this.find(o.reloginAccountId);
+      this.claudeOnly(a, 'sign in to');
       if ([...this.logins.values()].some((c) => c.configDir === a.configDir && !FINAL_LOGIN_STATES.has(c.info.state))) {
         throw new Error(`A sign-in is already running for ${a.alias}`);
       }
@@ -765,7 +882,7 @@ export class AccountService extends EventEmitter {
         needsNaming: true,
       };
       this.applyInspection(account, inspection, probe);
-      this.accounts.push(account);
+      this.add(account);
     }
     this.recomputeDuplicates();
     const hint = ctx.emailHint?.toLowerCase();
@@ -838,6 +955,7 @@ export class AccountService extends EventEmitter {
   /** accounts.previewShellAlias: null for the default profile (configDir null). aliasName defaults to the account alias. */
   async previewShellAlias(accountId: AccountId, aliasName?: string): Promise<ShellAliasPreview | null> {
     const a = this.find(accountId);
+    this.claudeOnly(a, 'add a shell alias for');
     if (a.configDir === null) return null;
     const name = aliasName ?? a.alias;
     if (!ALIAS_RE.test(name)) throw new Error(`Alias ${JSON.stringify(name)} must be 1–32 lowercase letters, digits or '-'`);
@@ -848,6 +966,7 @@ export class AccountService extends EventEmitter {
   /** accounts.installShellAlias: installs `<alias>` for the account (rejects for the default profile), stores Account.shellAlias, emits 'changed'. */
   async installShellAlias(accountId: AccountId): Promise<ShellAliasInfo> {
     const a = this.find(accountId);
+    this.claudeOnly(a, 'add a shell alias for');
     if (a.configDir === null) throw new Error('The default profile needs no shell alias: plain `claude` already uses it');
     const install = this.o.shellAliases?.install ?? installShellAlias;
     const info = await install({ aliasName: a.alias, configDir: a.configDir, home: this.home, shell: this.o.baseEnv().SHELL });
@@ -862,6 +981,8 @@ export class AccountService extends EventEmitter {
   /** accounts.mcpServers: listMcpServers for the account's profile (+ cwd); caches the cwd-less list in Account.mcpServers. */
   async mcpServers(accountId: AccountId, cwd?: string): Promise<McpServerInfo[]> {
     const a = this.find(accountId);
+    // listMcpServers reads a Claude profile, and a Grok `null` would read ~/.claude's. A Grok home's own servers are not listed yet.
+    if (providerOf(a) === 'grok') return [];
     const list = this.o.listMcpServers ?? listMcpServers;
     const servers = await list({ configDir: a.configDir, home: this.home, cwd });
     if (cwd === undefined) {
@@ -874,9 +995,10 @@ export class AccountService extends EventEmitter {
     return servers;
   }
 
-  /** Writes pending changes. */
+  /** Writes pending changes of both files; grok-accounts.json first while accounts.json still holds entries moved to it. */
   async flush(): Promise<void> {
-    await this.o.store.flush();
+    if (this.pendingMoves.length > 0) await this.confirmMoves();
+    await Promise.all([this.o.store.flush(), this.grokStore.flush()]);
   }
 
   /** Cancels running logins and flushes. */

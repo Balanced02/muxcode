@@ -4,6 +4,8 @@
 // `conversations.rename`, `conversations.archive`; SessionManager uses createConversation (conversations.create, §5.8) and the segment API;
 // services.ts tags the sessions routine runs started before `Conversation.routineId` existed (tagRoutineRuns, §5.17).
 // Every getter returns a copy, so callers cannot change stored state without going through the mutators.
+// Grok (§2e): a Grok segment carries `provider: 'grok'` and `grokCwd`; only 'grok' is ever stored, so a Claude record is byte-identical
+// to an older build's. The store holds `(provider === 'grok') === isGrokTranscriptPath(transcriptPath)` for every segment it keeps.
 
 import { EventEmitter } from 'node:events';
 import { promises as fsp } from 'node:fs';
@@ -11,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { AccountId, Conversation, EffortLevel, PermissionMode, Project, Segment, SegmentEndReason, WorktreeInfo } from '@shared/models';
 import { isEffortLevel } from '@shared/effort';
+import { isGrokTranscriptPath } from '@shared/grok/paths';
 import type { ProjectPatch } from '@shared/ipc';
 import { JsonStore } from '../store/jsonStore';
 
@@ -19,7 +22,7 @@ export type { ProjectPatch };
 export interface ProjectsFile { version: 1; projects: Project[] }
 export interface ConversationsFile { version: 1; conversations: Conversation[] }
 
-export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId' | 'computer'>>;
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId' | 'computer' | 'agentSettings'>>;
 
 export interface NewConversationInput {
   projectId: string;
@@ -36,6 +39,7 @@ export interface NewConversationInput {
   browserProfileId?: string;         // the agent browser profile (§5.19); undefined: none
   computer?: boolean;                // true: computer control for the session (§5.21); false/undefined: not stored (off)
   routineId?: string;                // the routine whose run creates it (§5.17; SessionManager.create's `internal`); stored only when non-empty
+  agentSettings?: Conversation['agentSettings'];   // other providers' model/effort (§2e); stored only when something valid is set
 }
 
 export type NewSegmentInput = Omit<Segment, 'id' | 'index'>;
@@ -92,6 +96,47 @@ function sanitizeProjectPatch(patch: unknown): Record<string, unknown> {
 /** An agent browser profile id (BrowserProfiles ids: uuids). */
 const isProfileId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(v);
 
+type AgentSettings = NonNullable<Conversation['agentSettings']>;
+
+/**
+ * The valid part of `Conversation.agentSettings` (§2e), or undefined when nothing valid is left: `grok.model` a non-empty string,
+ * `grok.effort` a level or null (the model's default). `onlyKnown` (a patch) keeps nothing else; a load keeps a key a newer build added
+ * as it found it, the way it keeps any other field it does not know.
+ */
+function cleanAgentSettings(v: unknown, o: { onlyKnown?: boolean } = {}): AgentSettings | undefined {
+  if (!isObject(v)) return undefined;
+  const out: Record<string, unknown> = {};
+  if (!o.onlyKnown) for (const [k, x] of Object.entries(v)) if (k !== 'grok' && isObject(x)) out[k] = x;
+  if (isObject(v.grok)) {
+    const grok: NonNullable<AgentSettings['grok']> = {};
+    if (nonEmptyString(v.grok.model)) grok.model = v.grok.model;
+    if (v.grok.effort === null || isEffortLevel(v.grok.effort)) grok.effort = v.grok.effort;
+    if (Object.keys(grok).length > 0) out.grok = grok;
+  }
+  return Object.keys(out).length > 0 ? (out as AgentSettings) : undefined;
+}
+
+const isAbsoluteString = (v: unknown): v is string => typeof v === 'string' && path.isAbsolute(v) && !v.includes('\0');
+
+/**
+ * Why a segment cannot be stored, or undefined: a provider other than 'grok' (absent is Claude), a provider its transcript path
+ * disagrees with (src/shared/grok/paths.ts), a `grokCwd` that is not an absolute path on a Grok segment, or one on a Claude segment.
+ * `requireGrokCwd` (a new segment): a Grok segment must name the cwd its session was opened with, which resume repeats byte for byte.
+ */
+function segmentProviderError(s: Partial<Segment>, o: { requireGrokCwd: boolean }): string | undefined {
+  if (s.provider !== undefined && s.provider !== 'grok') return `Unknown segment provider ${JSON.stringify(s.provider)}`;
+  const grok = s.provider === 'grok';
+  if (grok !== isGrokTranscriptPath(s.transcriptPath)) {
+    return grok
+      ? `A Grok segment's transcript must be its session's updates.jsonl, not ${JSON.stringify(s.transcriptPath)}`
+      : `A Claude segment's transcript can't be a Grok session's updates.jsonl (${JSON.stringify(s.transcriptPath)})`;
+  }
+  if (!grok && s.grokCwd !== undefined) return 'Only a Grok segment has a grokCwd';
+  if (grok && s.grokCwd !== undefined && !isAbsoluteString(s.grokCwd)) return `A Grok segment's grokCwd must be an absolute path, not ${JSON.stringify(s.grokCwd)}`;
+  if (grok && o.requireGrokCwd && s.grokCwd === undefined) return 'A Grok segment needs the absolute cwd its session was opened with (grokCwd)';
+  return undefined;
+}
+
 /** The valid part of a ConversationPatch (same rules; `title` and `permissionMode` cannot be cleared; `cwd`/`segments`/ids never pass). */
 function sanitizeConversationPatch(patch: unknown): Record<string, unknown> {
   const src = isObject(patch) ? patch : {};
@@ -124,6 +169,11 @@ function sanitizeConversationPatch(patch: unknown): Record<string, unknown> {
   if ('chrome' in src) out.chrome = src.chrome === true ? true : undefined;   // like ultracode: only `true` is stored
   if ('browserProfileId' in src) out.browserProfileId = isProfileId(src.browserProfileId) ? src.browserProfileId : undefined;
   if ('computer' in src) out.computer = src.computer === true ? true : undefined;   // like chrome: only `true` is stored
+  if ('agentSettings' in src) {
+    // null (or undefined, or nothing valid left) clears it; a value that is not an object is ignored.
+    if (src.agentSettings == null) out.agentSettings = undefined;
+    else if (isObject(src.agentSettings)) out.agentSettings = cleanAgentSettings(src.agentSettings, { onlyKnown: true });
+  }
   if ('worktree' in src) {
     if (src.worktree == null) out.worktree = undefined;
     else if (isWorktreeInfo(src.worktree)) {
@@ -179,6 +229,8 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
       origin: c.origin === 'imported' ? 'imported' as const : 'app' as const,
       segments: (Array.isArray(c.segments) ? c.segments : [])
         .filter((s): s is Segment => isObject(s) && typeof s.id === 'string' && typeof s.claudeSessionId === 'string' && typeof s.index === 'number')
+        .map(migrateSegment)
+        .filter((s) => (s.provider === 'grok') === isGrokTranscriptPath(s.transcriptPath))
         .sort((a, b) => a.index - b.index),
     }));
   // §9.4 titleSource: only 'auto' | 'user' survive a load (absent means 'auto').
@@ -197,7 +249,24 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
   }
   for (const c of conversations) if ('browserProfileId' in c && !isProfileId(c.browserProfileId)) delete c.browserProfileId;
   for (const c of conversations) if ('routineId' in c && !nonEmptyString(c.routineId)) delete c.routineId;   // a routine id, or absent
+  for (const c of conversations) {
+    if (!('agentSettings' in c)) continue;
+    const settings = cleanAgentSettings(c.agentSettings);   // §2e: only what is valid, and nothing at all rather than an empty object
+    if (settings) c.agentSettings = settings;
+    else delete c.agentSettings;
+  }
   return { version: 1, conversations };
+}
+
+/**
+ * A stored segment's provider fields (§2e): `provider` survives only as 'grok' (absent is Claude, and an older build never writes it), and
+ * `grokCwd` only as an absolute string on a Grok segment. The caller then drops a segment whose provider and transcript path disagree,
+ * as it drops one without a session id: the readers that go by the path and the code that goes by the provider must never disagree.
+ */
+function migrateSegment(s: Segment): Segment {
+  if ('provider' in s && s.provider !== 'grok') delete s.provider;
+  if ('grokCwd' in s && !(s.provider === 'grok' && isAbsoluteString(s.grokCwd))) delete s.grokCwd;
+  return s;
 }
 
 export class ConversationStore extends EventEmitter {
@@ -397,6 +466,8 @@ export class ConversationStore extends EventEmitter {
     if (isProfileId(input.browserProfileId)) c.browserProfileId = input.browserProfileId;
     if (input.computer === true) c.computer = true;
     if (nonEmptyString(input.routineId)) c.routineId = input.routineId;
+    const agentSettings = cleanAgentSettings(input.agentSettings, { onlyKnown: true });
+    if (agentSettings) c.agentSettings = agentSettings;
     this.conversations.push(c);
     return this.touch(c);
   }
@@ -509,25 +580,38 @@ export class ConversationStore extends EventEmitter {
 
   // ---- segments ----
 
-  /** Appends a segment with the next index and a new id; emits 'conversation'. */
+  /**
+   * Appends a segment with the next index and a new id; emits 'conversation'. Throws, storing nothing, for a segment whose provider and
+   * transcript path disagree (§2e: a Grok segment is `provider: 'grok'` + its updates.jsonl + an absolute `grokCwd`; a Claude one has none).
+   */
   appendSegment(conversationId: string, segment: NewSegmentInput): Segment {
     const c = this.conversation(conversationId);
     const index = c.segments.reduce((max, s) => Math.max(max, s.index), -1) + 1;
     const s = { ...clone(segment), id: this.newId(), index } as Segment;
     for (const k of Object.keys(s) as (keyof Segment)[]) if (s[k] === undefined) delete s[k];
+    const error = segmentProviderError(s, { requireGrokCwd: true });
+    if (error) throw new Error(error);
     c.segments.push(s);
     this.touch(c);
     return clone(s);
   }
 
-  /** Patches a segment (`id`/`index` are fixed; a key present with undefined clears an optional field). */
+  /**
+   * Patches a segment (`id`/`index` are fixed; a key present with undefined clears an optional field). Throws, changing nothing, when the
+   * result would break the provider/path invariant (appendSegment).
+   */
   updateSegment(conversationId: string, segmentId: string, patch: Partial<NewSegmentInput>): Segment {
     const c = this.conversation(conversationId);
     const s = this.segment(c, segmentId);
     const next: Record<string, any> = { ...patch };
     delete next.id;
     delete next.index;
-    applyPatch(s as unknown as Record<string, any>, next, ['accountId', 'configDir', 'claudeSessionId', 'transcriptPath', 'startedAt']);
+    const required = ['accountId', 'configDir', 'claudeSessionId', 'transcriptPath', 'startedAt'];
+    const after = clone(s);
+    applyPatch(after as unknown as Record<string, any>, next, required);
+    const error = segmentProviderError(after, { requireGrokCwd: false });
+    if (error) throw new Error(error);
+    applyPatch(s as unknown as Record<string, any>, next, required);
     this.touch(c);
     return clone(s);
   }

@@ -13,7 +13,7 @@ import type { Routine } from '@shared/routines';
 import type { BrowserActivity, BrowserCursor } from '@shared/browser';
 import type { FuseState } from '@shared/computer';
 import type { SessionCarry, WindowsList } from '@shared/sessionWindows';
-import { AccountService, type AccountsFile } from './accounts/AccountService';
+import { AccountService, GROK_ACCOUNTS_FILE, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
 import { ActivityLog, type ActivityFile } from './activity/ActivityLog';
@@ -540,6 +540,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // 8. accounts
   const accounts = new AccountService({
     store: new JsonStore<AccountsFile>({ path: path.join(userData, 'accounts.json'), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
+    // Grok accounts persist apart (§2e, §5.6): an older build rebuilds accounts.json from the fields it knows and never opens this file.
+    grokStore: new JsonStore<AccountsFile>({ path: path.join(userData, GROK_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
     home, user: o.user ?? osUser(), probeCwd, binary, baseEnv: baseEnvFn, settings, keychain: o.keychain ?? systemKeychain, login,
     openExternal: (url) => o.electron.openExternal(url), updateSettings, activity,
     gitInfo: () => git.info(), discoverRepos: () => repos.discover(),

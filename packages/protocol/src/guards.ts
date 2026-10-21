@@ -62,6 +62,8 @@ export const SETTINGS_NEVER = [
   // Computer control (ARCHITECTURE §5.21) is switched on, set up and widened only at the Mac; a phone turns a SESSION's off with
   // conversations:setComputer (free) and stops it with computer:stop.
   'computerControl', 'computerNewSessions', 'computerSetupDone',
+  // Which grok runs and where a new Grok home is created (ARCHITECTURE §2e): the same reasons as claudeBinary and newAccountDirPrefix.
+  'grokBinary', 'customGrokBinaryPath', 'newGrokAccountDirPrefix',
 ] as const satisfies readonly (keyof AppSettings)[];
 
 type ClassifiedSetting = (typeof SETTINGS_FREE)[number] | (typeof SETTINGS_NEEDS_RULES)[number] | (typeof SETTINGS_NEVER)[number];

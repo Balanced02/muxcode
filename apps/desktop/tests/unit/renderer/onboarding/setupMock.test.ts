@@ -2,6 +2,7 @@
 // AccountService-like validation it mirrors. Node environment, placeholder data only.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LoginAttemptInfo, MuxEvent } from '@shared/ipc';
+import { GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
 import { createMockContext } from '../../../../src/renderer/src/mock/context';
 import { createMockMux } from '../../../../src/renderer/src/mock/mockMux';
 import { createSetupMock } from '../../../../src/renderer/src/mock/setupMock';
@@ -111,6 +112,14 @@ describe('setup mock: sign-in attempts', () => {
     await flush(1500);
     expect((await mux.accounts.list()).find((x) => x.id === ops.id)?.status).toBe('ready');
     expect(c.attemptId).not.toBe(b.attemptId);
+  });
+
+  it("refuses a Grok sign-in in main's words, before any attempt starts (ARCHITECTURE §2e)", async () => {
+    const mux = createMockMux({ loginDelayMs: 1000 });
+    const seen = loginEvents(mux);
+    await expect(mux.accounts.beginLogin({ provider: 'grok' })).rejects.toThrow(GROK_SIGN_IN_UNAVAILABLE);
+    await expect(mux.accounts.beginLogin({ provider: 'codex' as never })).rejects.toThrow('Unknown provider "codex"');
+    expect(seen).toEqual([]);
   });
 });
 

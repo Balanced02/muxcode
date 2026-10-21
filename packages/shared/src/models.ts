@@ -2,6 +2,7 @@
 // All timestamps are epoch milliseconds.
 
 import type { ComputerAccessRequest, ComputerSessionState } from './computer';
+import type { ProviderTagged } from './providers';
 
 export type AccountId = string;
 /**
@@ -25,6 +26,8 @@ export interface AccountModel {
   supportsEffort?: boolean;               // false: the model takes no effort level (e.g. Haiku)
   supportedEffortLevels?: EffortLevel[];  // the levels the model accepts
   supportsAdaptiveThinking?: boolean;
+  /** Grok only: the model the session opens on (initialize `modelState.currentModelId` at probe time, TF 10.5). Only `true` is stored. */
+  isDefault?: true;
 }
 
 export interface AccountIdentity {
@@ -59,11 +62,21 @@ export interface AccountFlags {
   keychainItem: boolean;           // Claude Code-credentials[-h8] exists (attribute check)
 }
 
-export interface Account {
+/**
+ * One connected account of a provider (§2e). `provider` absent = Claude; a Grok account carries `provider: 'grok'` and lives in
+ * `grok-accounts.json`, never in `accounts.json` (§5.6). Its identity maps from xAI's own fields: `accountUuid` = principalId,
+ * `organizationUuid` = teamId, `organizationName` = team_name, `subscriptionType` = subscription_tier (TF 10.3); its flags are all
+ * false and it has no keychain item.
+ */
+export interface Account extends ProviderTagged {
   id: AccountId;
   alias: string;
   color: string;                   // hex
-  configDir: string | null;        // null = default profile (CLAUDE_CONFIG_DIR unset)
+  /**
+   * The provider's home, byte for byte: Claude → CLAUDE_CONFIG_DIR, Grok → GROK_HOME. null = that provider's default home (~/.claude,
+   * ~/.grok) with the variable UNSET, so a lookup by configDir always names the provider too (AccountService.findByConfigDir).
+   */
+  configDir: string | null;
   origins: AccountOrigin[];
   appOwned: boolean;               // only app-created dirs can be logged out / deleted by the app
   identity: AccountIdentity;
@@ -126,12 +139,12 @@ export interface BinaryInfo {
   systemPath?: string; systemVersion?: string | null; warning?: string;
 }
 
-export interface ScanCandidate {
+export interface ScanCandidate extends ProviderTagged {
   key: string;                     // stable key: configDir ?? '<default>'
   configDir: string | null;
   origins: AccountOrigin[];
   exists: boolean;
-  keychainService: string;
+  keychainService: string;        // '' for a Grok candidate (no keychain item, TF 10.3)
   identity: AccountIdentity;
   authStatus?: AuthStatus;
   proposedAlias: string;
@@ -158,6 +171,7 @@ export interface ScanResult {
   git: GitInstallInfo;
   recentRepos: RecentRepo[];       // RecentRepos.discover() (top 20)
   reposRoot?: string;              // the settings.reposRoots entry holding the most repos ("14 in ~/Projects")
+  grokBinary?: BinaryInfo;         // the grok CLI found (§2e); present only with MUXCODE_EXPERIMENTAL_GROK=1
 }
 
 // ---- usage ----
@@ -165,7 +179,8 @@ export type WindowKey =
   | 'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' | 'seven_day_overage_included' | `model:${string}`;
 export interface UsageWindow { key: WindowKey; label: string; usedPct: number | null; resetsAt: number | null; }
 export type UsageSource = 'live' | 'probe' | 'cache' | 'transcript';
-export interface UsageSnapshot {
+/** `provider: 'grok'` tags a Grok account's snapshot (weekly credits as the `seven_day` window, §2e); absent = Claude. */
+export interface UsageSnapshot extends ProviderTagged {
   accountId: AccountId; windows: UsageWindow[]; observedAt: number; source: UsageSource;
   extraUsageEnabled?: boolean; subscriptionType?: string; error?: string;
 }
@@ -385,11 +400,20 @@ export interface RemoveStaleResult {
 export type HandoffMode = 'full_history' | 'summary' | 'clean';
 
 export type SegmentEndReason = 'limit_5h' | 'limit_week' | 'limit_model' | 'manual' | 'auth' | 'closed';
-export interface Segment {
+/**
+ * One run of the conversation on one account. `provider: 'grok'` marks a Grok segment, and ConversationStore holds
+ * `(provider === 'grok') === isGrokTranscriptPath(transcriptPath)` (src/shared/grok/paths.ts), so the readers that go by the path and the
+ * code that goes by the provider can never disagree (§2e).
+ */
+export interface Segment extends ProviderTagged {
   id: string; index: number;
   accountId: AccountId; configDir: string | null;
+  /** The agent CLI's session id, Claude's or Grok's (the name is kept: an older build drops a segment without it). */
   claudeSessionId: string;
-  transcriptPath: string;          // absolute; basename `<claudeSessionId>.jsonl`
+  /** Absolute. claude: <profile>/projects/<slug>/<sid>.jsonl · grok: <GROK_HOME|~/.grok>/sessions/<encodeURIComponent(grokCwd)>/<sid>/updates.jsonl (TF 10.4) */
+  transcriptPath: string;
+  /** Grok only: the exact cwd string given to session/new; resume and load repeat it byte for byte (TF 10.4). Absolute. */
+  grokCwd?: string;
   startedAt: number; endedAt?: number; endReason?: SegmentEndReason;
   forkedFromSegmentId?: string;
   firstTurnCacheCreationTokens?: number;
@@ -421,6 +445,11 @@ export interface Conversation {
   browserProfileId?: string;       // the agent browser profile the session drives (§5.19); set at creation from settings.defaultBrowserProfileId
   computer?: boolean;              // computer control for this session (§5.21): the chat's process declares muxcode-computer. Only true is stored; set at creation from settings.computerControl && settings.computerNewSessions
   routineId?: string;              // the routine whose run created it (§5.17); set only in main (RoutineService, and the startup backfill, which gives a gone routine's runs `removed:<name>`). Listed on the Routines page's Runs tab, not in its project's groups
+  /**
+   * Other providers' choices (§2e): `model`, `effort`, `ultracode`, `chrome`, `browserProfileId` and `computer` above stay Claude's, so a
+   * Claude → Grok → Claude round trip keeps the Claude model. Only set keys are stored.
+   */
+  agentSettings?: { grok?: { model?: string; effort?: EffortLevel | null } };
 }
 
 export interface DiscoveredSession {
@@ -444,8 +473,11 @@ export interface PermissionRequest {
   defaultToNo?: boolean;               // can_use_tool default_to_no: confirmed deliberately — Deny first and the default, never allowed by one key or tap (TF 5.5)
   computer?: ComputerAccessRequest;    // MuxCode's own computer control card (§5.21): raised by the muxcode-computer server, never by the CLI; answered with one ComputerGrantSuggestion
   createdAt?: number;                  // epoch ms MuxCode received the can_use_tool request (Mission Control "waiting", oldest first); a re-sent request keeps its first stamp. Optional: older data and phones may lack it
+  /** Grok: denying ends the whole turn (TF 10.5). Clients say so; a typed note is queued as the next message. Only `true` is sent. */
+  denyEndsTurn?: true;
 }
-export interface LiveSessionState {
+/** `provider: 'grok'` when the session runs on Grok: from the latest segment, else the account (§2e); absent = Claude. */
+export interface LiveSessionState extends ProviderTagged {
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
   accountId: AccountId; pid?: number; model?: string; permissionMode: PermissionMode;
   contextTokens?: number; costUsd?: number;
@@ -544,6 +576,10 @@ export interface SwitchPreview {
   warnings: string[];
   warningKinds?: SwitchWarningKind[];   // warningKinds[i] is the kind of warnings[i] (same length and order)
   effort?: SwitchEffort;           // the effort the session uses on the target (warning kind 'effort' when lowered)
+  /** Modes the target cannot take, with the reason a disabled card shows (handoffModeUnavailableReason, §2e); recommendedMode is never one of them. */
+  unavailableModes?: Partial<Record<HandoffMode, string>>;
+  /** Set when the target cannot host the handoff summary's regenerate turn (a Grok target, §2e): why. */
+  regenerateUnavailable?: string;
 }
 
 // ---- handoff (continue with another account; DESIGN §6.3) ----
@@ -731,6 +767,9 @@ export interface AppSettings {
   computerControl?: boolean;       // default false: Settings › Computer control's master switch "Let Claude use apps on this Mac" (§5.21)
   computerNewSessions?: boolean;   // default false: new sessions start with computer control on (Conversation.computer)
   computerSetupDone?: boolean;     // default false: the first-run setup (helper, Screen Recording, a test screenshot) was finished
+  grokBinary?: 'system' | 'custom';   // default 'system' (undefined reads as 'system'): which grok runs Grok sessions (§2e)
+  customGrokBinaryPath?: string;      // absolute; used when grokBinary is 'custom'
+  newGrokAccountDirPrefix?: string;   // default "<home>/.grok-" (undefined: resolved at use): where Add Grok account creates a GROK_HOME
 }
 
 /** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */
@@ -827,4 +866,5 @@ export interface AppInfo {
   name: 'MuxCode'; version: string; platform: string;
   home: string; userDataDir: string; binary: BinaryInfo; settings: AppSettings;
   git?: GitInstallInfo;            // GitService.info(), cached
+  grokBinary?: BinaryInfo;         // the grok CLI found (§2e); present only with MUXCODE_EXPERIMENTAL_GROK=1
 }

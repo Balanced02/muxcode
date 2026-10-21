@@ -8,6 +8,7 @@
 //  - Valid settings.defaultPermissionMode = default | acceptEdits | plan | auto ONLY (bypassPermissions & dontAsk are not valid defaults).
 
 import type { PermissionMode } from './models';
+import { PROVIDER_CAPS, type AgentProvider } from './providers';
 
 export type { PermissionMode } from './models';
 
@@ -80,15 +81,21 @@ export const MODE_META: Readonly<Record<PermissionMode, ModeMeta>> = {
   },
 };
 
-/** Availability derived from settings (allowBypassPermissions) plus any live derivation of auto support. */
+/** Availability derived from settings (allowBypassPermissions) plus any live derivation of auto support, and the session's provider. */
 export interface ModeAvailability {
   allowBypass: boolean;
   autoAvailable?: boolean;   // only false removes auto; undefined/true keep it
+  provider?: AgentProvider;  // undefined = Claude. A mode the provider does not support (PROVIDER_CAPS, §2e) is never offered
 }
 
-/** CYCLE_ORDER minus bypassPermissions (unless allowBypass) and minus auto (only when autoAvailable === false). */
+/**
+ * CYCLE_ORDER minus bypassPermissions (unless allowBypass), minus auto (only when autoAvailable === false), and minus every mode the
+ * provider does not support (a Grok session cycles Ask ↔ Bypass only, ARCHITECTURE §2e).
+ */
 export function availableCycleModes(a: ModeAvailability): PermissionMode[] {
+  const caps = PROVIDER_CAPS[a.provider === 'grok' ? 'grok' : 'claude'].permissionModes;
   return CYCLE_ORDER.filter((m) => {
+    if (caps[m] === 'unsupported') return false;
     if (m === 'bypassPermissions') return !!a.allowBypass;
     if (m === 'auto') return a.autoAvailable !== false;
     return true;
@@ -102,7 +109,7 @@ export function availableCycleModes(a: ModeAvailability): PermissionMode[] {
 export function nextMode(current: PermissionMode, a: ModeAvailability): PermissionMode {
   const avail = availableCycleModes(a);
   const i = avail.indexOf(current);
-  if (i === -1) return avail[0]!;              // avail always contains default/acceptEdits/plan
+  if (i === -1) return avail[0]!;              // avail always contains default
   return avail[(i + 1) % avail.length]!;
 }
 

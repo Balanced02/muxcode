@@ -3,7 +3,7 @@
 // (probeArgs); stdin is closed afterwards and the process is given 3 s to exit before it is killed. Never throws: every failure, including a
 // bad configDir, is `ok: false`. A ProbeTracker lets the quit end the probes still running (ARCHITECTURE §5.10).
 
-import type { AccountModel, BinaryInfo, SlashCommandInfo } from '@shared/models';
+import type { AccountModel, BinaryInfo, SlashCommandInfo, UsageSnapshot } from '@shared/models';
 import { EFFORT_LEVELS } from '@shared/effort';
 import type { GetUsageResponse, InitializeResponse } from '@shared/protocol';
 import { buildChildEnv } from '../env/childEnv';
@@ -66,6 +66,11 @@ export interface ProbeResult {
   models?: AccountModel[];
   commands?: SlashCommandInfo[];   // initialize.commands (the probe's neutral cwd: no project commands, no MCP prompts)
   usage?: GetUsageResponse;
+  /**
+   * The usage a probe read, already as a snapshot (provider-neutral, §2e): a Grok probe's weekly credits come from `_x.ai/billing`, not
+   * from Claude's get_usage. UsageMonitor prefers it over `usage` when present. A Claude probe never sets it.
+   */
+  snapshot?: UsageSnapshot;
 }
 
 /** probeCommands: the CLI's command list for a project (initialize.commands), or why it couldn't be read. */

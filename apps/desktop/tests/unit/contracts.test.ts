@@ -18,7 +18,7 @@ import type {
 } from '@shared/models';
 import type {
   AccountModel, ChromeBrowser, ChromeSessionState, EditableFile, EffortLevel, FileStamp, FileVersion, FileWriteOptions, GitCommitOptions, PromptAttachment, PromptHistoryEntry, PromptHistoryInput, QueuedMessage,
-  SlashCommandInfo, SwitchEffort, SwitchWarningKind, TerminalKind,
+  ScanCandidate, SlashCommandInfo, SwitchEffort, SwitchWarningKind, TerminalKind, WindowKey,
 } from '@shared/models';
 import type { EffortLevel as SdkEffortLevel, SDKControlInitializeResponse } from '@anthropic-ai/claude-agent-sdk';
 import type * as Effort from '@shared/effort';
@@ -59,6 +59,12 @@ import type * as Classify from '@shared/usage/classify';
 import { USAGE_LIMIT_ERROR_PREFIXES } from '@shared/usage/classify';
 import type * as Rank from '@shared/usage/rank';
 import type * as Format from '@shared/usage/format';
+import type { AgentProvider, ProviderCaps, ProviderTagged } from '@shared/providers';
+import type * as Providers from '@shared/providers';
+import { GROK_BYPASS_VERIFIED, PROVIDER_CAPS, handoffModes } from '@shared/providers';
+import type * as GrokPaths from '@shared/grok/paths';
+import type * as PermissionModes from '@shared/permissionModes';
+import type * as Permissions from '@shared/permissions';
 
 import type * as Paths from '../../src/main/paths';
 import type * as Settings from '../../src/main/settings';
@@ -126,6 +132,7 @@ type ModelEntry = {
   value: string; displayName?: string; description?: string;
   resolvedModel?: string;   // the id the row runs today (`sonnet` → claude-sonnet-5-5 on CLI 2.1.284, TF 5.6)
   supportsEffort?: boolean; supportedEffortLevels?: ('low' | 'medium' | 'high' | 'xhigh' | 'max')[]; supportsAdaptiveThinking?: boolean;
+  isDefault?: true;         // Grok only: initialize modelState.currentModelId at probe time (§2e)
 };
 
 describe('ARCHITECTURE §3 reducer', () => {
@@ -278,6 +285,84 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<typeof Mission.missionStatus>().toEqualTypeOf<
       (live: LiveSessionState | undefined, o: { lastTurnOk: boolean; hasUncommittedChanges: boolean; backgroundTasks?: { running: number } }) => MissionStatus>();
     expectTypeOf<typeof Mission.missionActivity>().toEqualTypeOf<(items: ChatItem[], live: LiveSessionState | undefined) => SessionActivity | undefined>();
+  });
+});
+
+describe('ARCHITECTURE §2e providers', () => {
+  it('matches', () => {
+    // Claude is the absence of a tag: only 'grok' is ever stored, so every Claude record and payload is byte-identical (§2e)
+    expectTypeOf<AgentProvider>().toEqualTypeOf<'claude' | 'grok'>();
+    expectTypeOf<ProviderTagged>().toEqualTypeOf<{ provider?: 'grok' }>();
+    expectTypeOf<Account['provider']>().toEqualTypeOf<'grok' | undefined>();
+    expectTypeOf<Segment['provider']>().toEqualTypeOf<'grok' | undefined>();
+    expectTypeOf<Segment['grokCwd']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<Segment['claudeSessionId']>().toEqualTypeOf<string>();
+    expectTypeOf<Segment['transcriptPath']>().toEqualTypeOf<string>();
+    expectTypeOf<Conversation['agentSettings']>().toEqualTypeOf<{ grok?: { model?: string; effort?: EffortLevel | null } } | undefined>();
+    expectTypeOf<PermissionRequest['denyEndsTurn']>().toEqualTypeOf<true | undefined>();
+    expectTypeOf<LiveSessionState['provider']>().toEqualTypeOf<'grok' | undefined>();
+    expectTypeOf<UsageSnapshot['provider']>().toEqualTypeOf<'grok' | undefined>();
+    expectTypeOf<SwitchPreview['unavailableModes']>().toEqualTypeOf<Partial<Record<HandoffMode, string>> | undefined>();
+    expectTypeOf<SwitchPreview['regenerateUnavailable']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<AccountModel['isDefault']>().toEqualTypeOf<true | undefined>();
+    expectTypeOf<ScanCandidate['provider']>().toEqualTypeOf<'grok' | undefined>();
+    expectTypeOf<ScanResult['grokBinary']>().toEqualTypeOf<BinaryInfo | undefined>();
+    expectTypeOf<AppInfo['grokBinary']>().toEqualTypeOf<BinaryInfo | undefined>();
+    expectTypeOf<Pick<AppSettings, 'grokBinary' | 'customGrokBinaryPath' | 'newGrokAccountDirPrefix'>>().toEqualTypeOf<{
+      grokBinary?: 'system' | 'custom'; customGrokBinaryPath?: string; newGrokAccountDirPrefix?: string }>();
+    expectTypeOf<LoginAttemptInfo>().toEqualTypeOf<{
+      attemptId: string; configDir: string; state: 'starting' | 'awaiting_browser' | 'awaiting_code' | 'verifying' | 'success' | 'error' | 'cancelled';
+      url?: string; error?: string; accountId?: string; provider?: 'grok'; userCode?: string; outputTail?: string }>();
+    expectTypeOf<Parameters<MuxApi['accounts']['beginLogin']>[0]>().toEqualTypeOf<{
+      alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' }>();
+    expectTypeOf<PermissionModes.ModeAvailability>().toEqualTypeOf<{ allowBypass: boolean; autoAvailable?: boolean; provider?: AgentProvider }>();
+    expectTypeOf<Permissions.AcpOptionSuggestion>().toEqualTypeOf<{ type: 'acpOption'; optionId: string; name: string; destination: 'session' }>();
+    expectTypeOf<typeof Permissions.ACP_OPTION_SUGGESTION>().toEqualTypeOf<'acpOption'>();
+
+    expectTypeOf<typeof Providers.providerOf>().toEqualTypeOf<(x: ProviderTagged | null | undefined) => AgentProvider>();
+    expectTypeOf<Providers.ModeSupport>().toEqualTypeOf<'live' | 'restart' | 'unsupported'>();
+    expectTypeOf<ProviderCaps>().toEqualTypeOf<{
+      name: 'Claude' | 'Grok'; permissionModes: Readonly<Record<PermissionMode, Providers.ModeSupport>>;
+      sendNow: boolean; images: boolean; ultracode: boolean; chrome: boolean; agentBrowser: boolean; computer: boolean; backgroundAgents: boolean;
+      planCard: boolean; questionCard: boolean; denyEndsTurn: boolean; claudeTui: boolean; terminalCommand: boolean; regenerateOnTarget: boolean;
+      renameInCli: boolean; autoCompactPct: boolean }>();
+    expectTypeOf<typeof Providers.PROVIDER_CAPS>().toEqualTypeOf<Readonly<Record<AgentProvider, ProviderCaps>>>();
+    expectTypeOf<typeof Providers.permissionModeUnavailableReason>().toEqualTypeOf<(mode: PermissionMode, provider: AgentProvider) => string | undefined>();
+    expectTypeOf<typeof Providers.effectiveModeFor>().toEqualTypeOf<(provider: AgentProvider, stored: PermissionMode) => PermissionMode>();
+    expectTypeOf<typeof Providers.handoffModes>().toEqualTypeOf<(from: AgentProvider | undefined, to: AgentProvider) => readonly HandoffMode[]>();
+    expectTypeOf<typeof Providers.handoffModeUnavailableReason>().toEqualTypeOf<
+      (mode: HandoffMode, from: AgentProvider | undefined, to: AgentProvider, toAlias: string) => string | undefined>();
+    expectTypeOf<typeof Providers.refusedGrokSlash>().toEqualTypeOf<(text: string) => string | undefined>();
+    expectTypeOf<typeof Providers.GROK_REFUSED_SLASH>().toEqualTypeOf<ReadonlySet<string>>();
+    expectTypeOf<typeof Providers.GROK_REFUSED_SLASH_RE>().toEqualTypeOf<RegExp>();
+    expectTypeOf<typeof GrokPaths.isGrokTranscriptPath>().toEqualTypeOf<(p: unknown) => p is string>();
+
+    // unchanged on purpose (§2e): no new window key, terminal kind or channel
+    expectTypeOf<WindowKey>().toEqualTypeOf<'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' | 'seven_day_overage_included' | `model:${string}`>();
+    expectTypeOf<TerminalKind>().toEqualTypeOf<'shell' | 'claude'>();
+  });
+
+  it('the provider tables', () => {
+    // TF 10.12 proved yoloMode on new/resume/load both ways, so Grok offers Ask and Bypass (still behind the Settings opt-in)
+    expect(GROK_BYPASS_VERIFIED).toBe(true);
+    expect(PROVIDER_CAPS).toEqual({
+      claude: {
+        name: 'Claude',
+        permissionModes: { default: 'live', acceptEdits: 'live', plan: 'live', auto: 'live', bypassPermissions: 'restart', dontAsk: 'live' },
+        sendNow: true, images: true, ultracode: true, chrome: true, agentBrowser: true, computer: true, backgroundAgents: true, planCard: true,
+        questionCard: true, denyEndsTurn: false, claudeTui: true, terminalCommand: true, regenerateOnTarget: true, renameInCli: true, autoCompactPct: true,
+      },
+      grok: {
+        name: 'Grok',
+        permissionModes: { default: 'restart', acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', bypassPermissions: 'restart', dontAsk: 'unsupported' },
+        sendNow: false, images: false, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false, planCard: false,
+        questionCard: false, denyEndsTurn: true, claudeTui: false, terminalCommand: false, regenerateOnTarget: false, renameInCli: false, autoCompactPct: false,
+      },
+    });
+    expect(handoffModes('claude', 'claude')).toEqual(['full_history', 'summary', 'clean']);
+    expect(handoffModes('claude', 'grok')).toEqual(['summary', 'clean']);
+    expect(handoffModes('grok', 'claude')).toEqual(['summary', 'clean']);
+    expect(handoffModes('grok', 'grok')).toEqual(['summary', 'clean']);
   });
 });
 
@@ -676,7 +761,8 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
       account?: { email?: string; organization?: string; subscriptionType?: string; apiProvider?: string };
       models?: ModelEntry[];
       commands?: SlashCommandInfo[];
-      usage?: GetUsageResponse }>();
+      usage?: GetUsageResponse;
+      snapshot?: UsageSnapshot }>();   // provider-neutral usage (a Grok probe's weekly credits, §2e); preferred over `usage` when set
     expectTypeOf<typeof Probe.commandsFromList>().toEqualTypeOf<(commands: unknown) => SlashCommandInfo[] | undefined>();
     expectTypeOf<typeof Probe.probeAccount>().toEqualTypeOf<(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
       baseEnv: Env; cwd: string; usage: boolean; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.ProbeResult>>();
@@ -740,9 +826,11 @@ describe('ARCHITECTURE §5.6 accounts', () => {
 
     expectTypeOf<Accounts.AccountsFile>().toEqualTypeOf<{ version: 1; accounts: Account[] }>();
     expectTypeOf<Accounts.AccountPatch>().toEqualTypeOf<{ alias?: string; color?: string; tierWeight?: number }>();
-    expectTypeOf<Accounts.BeginLoginOptions>().toEqualTypeOf<{ alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId }>();
+    expectTypeOf<Accounts.BeginLoginOptions>().toEqualTypeOf<{ alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' }>();
+    expectTypeOf<typeof Accounts.GROK_ACCOUNTS_FILE>().toEqualTypeOf<'grok-accounts.json'>();
     expectTypeOf<Accounts.AccountServiceOptions>().toEqualTypeOf<{
       store: Store.JsonStore<Accounts.AccountsFile>;
+      grokStore?: Store.JsonStore<Accounts.AccountsFile>;   // <userData>/grok-accounts.json (§2e); default: beside `store`
       home: string; user: string; probeCwd: string;
       binary: () => BinaryInfo; baseEnv: () => Env; settings: () => AppSettings;
       keychain: Keychain.KeychainProbe; login: Login.LoginRunner; openExternal: (url: string) => Promise<void>;
@@ -759,7 +847,7 @@ describe('ARCHITECTURE §5.6 accounts', () => {
     expectTypeOf<A['load']>().toEqualTypeOf<() => Promise<void>>();
     expectTypeOf<A['list']>().toEqualTypeOf<() => Account[]>();
     expectTypeOf<A['get']>().toEqualTypeOf<(id: AccountId) => Account | undefined>();
-    expectTypeOf<A['findByConfigDir']>().toEqualTypeOf<(configDir: string | null) => Account | undefined>();
+    expectTypeOf<A['findByConfigDir']>().toEqualTypeOf<(configDir: string | null, provider?: AgentProvider) => Account | undefined>();
     expectTypeOf<A['scan']>().toEqualTypeOf<MuxApi['setup']['scan']>();
     expectTypeOf<A['importCandidates']>().toEqualTypeOf<MuxApi['setup']['importCandidates']>();
     expectTypeOf<A['update']>().toEqualTypeOf<(id: AccountId, patch: Accounts.AccountPatch) => Promise<Account>>();
@@ -851,10 +939,11 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<Conversations.ConversationsFile>().toEqualTypeOf<{ version: 1; conversations: Conversation[] }>();
     expectTypeOf<Conversations.ProjectPatch>().toEqualTypeOf<ProjectPatch>();
     expectTypeOf<Conversations.ConversationPatch>().toEqualTypeOf<
-      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId' | 'computer'>>>();
+      Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId' | 'computer' | 'agentSettings'>>>();
     expectTypeOf<Conversations.NewConversationInput>().toEqualTypeOf<{ projectId: string; cwd?: string; title?: string;
       model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo;
-      effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean; browserProfileId?: string; computer?: boolean; routineId?: string }>();
+      effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean; browserProfileId?: string; computer?: boolean; routineId?: string;
+      agentSettings?: { grok?: { model?: string; effort?: EffortLevel | null } } }>();
     expectTypeOf<Conversations.NewSegmentInput>().toEqualTypeOf<Omit<Segment, 'id' | 'index'>>();
     expectTypeOf<Conversations.ConversationStoreOptions>().toEqualTypeOf<{ dir: string; debounceMs?: number; now?: () => number; newId?: () => string;
       realpath?: (p: string) => Promise<string> }>();
@@ -1552,6 +1641,11 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
       agentActivity.READ_WINDOW_LINES, agentActivity.READ_LINE_CHARS, agentActivity.READ_CONTEXT_BEFORE]).toEqual([2048, 400, 1200, 16, 10, 160, 300, 8, 40, 160, 3]);
     expect(fnNames(await import('@shared/transcript/testSummary'), ['testSummary'])).toEqual([]);
     expect(fnNames(accounts, ['crossesOrgBoundary'])).toEqual([]);
+    // §2e providers: pure, so they load in plain node like every shared helper
+    expect(fnNames(await import('@shared/providers'), [
+      'providerOf', 'permissionModeUnavailableReason', 'effectiveModeFor', 'handoffModes', 'handoffModeUnavailableReason', 'refusedGrokSlash',
+    ])).toEqual([]);
+    expect(fnNames(await import('@shared/grok/paths'), ['isGrokTranscriptPath'])).toEqual([]);
     const browser = await import('@shared/browser');
     expect(fnNames(browser, [
       'isAgentBrowserTool', 'browserActionLabel', 'cleanProfileName', 'siteOf',

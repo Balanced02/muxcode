@@ -110,5 +110,9 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (bool(r.computerControl)) out.computerControl = r.computerControl;
   if (bool(r.computerNewSessions)) out.computerNewSessions = r.computerNewSessions;
   if (bool(r.computerSetupDone)) out.computerSetupDone = r.computerSetupDone;
+  // Grok (§2e): never defaulted, so a settings.json without them stays as it was; each kept only when valid.
+  if (r.grokBinary === 'system' || r.grokBinary === 'custom') out.grokBinary = r.grokBinary;
+  if (absPath(r.customGrokBinaryPath)) out.customGrokBinaryPath = r.customGrokBinaryPath;
+  if (absPath(r.newGrokAccountDirPrefix)) out.newGrokAccountDirPrefix = r.newGrokAccountDirPrefix;
   return out;
 }

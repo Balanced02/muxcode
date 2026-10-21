@@ -1,0 +1,133 @@
+// Agent providers (docs/ARCHITECTURE.md §2e): which CLI runs a session, and what each one can do. Pure TS: no node/electron imports, so
+// the renderer, the phone and main read one table.
+//
+// Claude is the absence of a tag: only `provider: 'grok'` is ever stored, on an Account, a Segment, a ScanCandidate, a UsageSnapshot or
+// a LiveSessionState, so every Claude record and payload stays byte-identical to what an older build wrote (and reads). Grok runs over
+// ACP (`grok agent --no-leader stdio`, TF 10.5), which has no `acceptEdits`, `dontAsk`, plan cards or question cards, and whose deny
+// ends the turn (TF 10.5, TF 10.7). Clients gate on `PROVIDER_CAPS[providerOf(…)]`; main refuses whatever a stale client still offers.
+
+import type { HandoffMode, PermissionMode } from './models';
+
+export type AgentProvider = 'claude' | 'grok';
+
+/** Absent = Claude. Only 'grok' is ever stored, so every Claude record and payload stays byte-identical. */
+export interface ProviderTagged { provider?: 'grok' }
+
+/** The provider a tagged record belongs to: 'grok' only for a literal `provider: 'grok'`, anything else (absent, junk) is Claude. */
+export const providerOf = (x: ProviderTagged | null | undefined): AgentProvider => (x?.provider === 'grok' ? 'grok' : 'claude');
+
+/**
+ * Grok's always-approve (`_meta.yoloMode`) round trip is proven: the Phase 0 capture (TF 10.12) saw it honoured on `session/new`,
+ * `session/resume` and `session/load`, in both directions, and read back in `_x.ai/sessions/changed.yolo`. So a Grok session may run
+ * Bypass — still only behind the Settings opt-in (`allowBypassPermissions`), exactly as a Claude session.
+ */
+export const GROK_BYPASS_VERIFIED = true;
+
+/** What a build without Grok sign-in says to `accounts.beginLogin({ provider: 'grok' })`; main and the renderer mock say the same. */
+export const GROK_SIGN_IN_UNAVAILABLE = "Adding a Grok account isn't available in this build yet";
+
+/** How a provider takes a permission mode: switched in the running process, by a restart at the next idle boundary, or not at all. */
+export type ModeSupport = 'live' | 'restart' | 'unsupported';
+
+export interface ProviderCaps {
+  name: 'Claude' | 'Grok';
+  permissionModes: Readonly<Record<PermissionMode, ModeSupport>>;
+  sendNow: boolean;            // grok false: ⌘↵ queues at the front and cancels the turn (SessionManager's send-now fallback)
+  images: boolean;             // grok false (initialize promptCapabilities.image:false, TF 10.5)
+  ultracode: boolean; chrome: boolean; agentBrowser: boolean; computer: boolean;
+  backgroundAgents: boolean;   // the Agents tab, time limits, Stop chips
+  planCard: boolean; questionCard: boolean;
+  denyEndsTurn: boolean;       // grok true: ACP's reject_once ends the whole turn (TF 10.5)
+  claudeTui: boolean;          // "Open in Claude TUI"
+  terminalCommand: boolean;    // a copyable resume command
+  regenerateOnTarget: boolean; // can host the handoff summary's regenerate turn
+  renameInCli: boolean;        // rename_session
+  autoCompactPct: boolean;
+}
+
+export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
+  claude: {
+    name: 'Claude',
+    // Bypass is the one mode a Claude process cannot enter live: it needs a respawn with the opt-in flag (§5.8 setPermissionMode).
+    permissionModes: { default: 'live', acceptEdits: 'live', plan: 'live', auto: 'live', bypassPermissions: 'restart', dontAsk: 'live' },
+    sendNow: true, images: true, ultracode: true, chrome: true, agentBrowser: true, computer: true, backgroundAgents: true,
+    planCard: true, questionCard: true, denyEndsTurn: false, claudeTui: true, terminalCommand: true, regenerateOnTarget: true,
+    renameInCli: true, autoCompactPct: true,
+  },
+  grok: {
+    name: 'Grok',
+    // ACP opens a session with `_meta.yoloMode` and nothing else that sets a mode (TF 10.7), so Ask ↔ Bypass is a restart with the
+    // other value and the rest are not offered. `session/set_mode` does not change permissions (TF 10.7).
+    permissionModes: {
+      default: 'restart', bypassPermissions: GROK_BYPASS_VERIFIED ? 'restart' : 'unsupported',
+      acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', dontAsk: 'unsupported',
+    },
+    sendNow: false, images: false, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false,
+    planCard: false, questionCard: false, denyEndsTurn: true, claudeTui: false, terminalCommand: false, regenerateOnTarget: false,
+    renameInCli: false, autoCompactPct: false,
+  },
+};
+
+/** Why each unsupported mode is off on Grok, worded for the disabled menu row and main's refusal. */
+const GROK_MODE_REASONS: Readonly<Partial<Record<PermissionMode, string>>> = {
+  acceptEdits: 'Grok over ACP has no Accept edits mode',                           // TF 10.7: ACP has no knob for it
+  dontAsk: "Grok over ACP has no Don't ask mode",                                  // TF 10.7
+  plan: "Grok's plan mode is not supported yet",                                   // leaving it is unverified (TF 10.7)
+  auto: "Grok's auto mode is not supported yet",                                   // `_meta.autoMode` is never sent true (TF 10.7)
+  bypassPermissions: 'Bypass on Grok is not verified yet',                         // only while GROK_BYPASS_VERIFIED is false
+};
+
+/** The reason `mode` is not available on `provider`, or undefined when it is. The Settings bypass opt-in is a separate gate. */
+export function permissionModeUnavailableReason(mode: PermissionMode, provider: AgentProvider): string | undefined {
+  if (PROVIDER_CAPS[provider].permissionModes[mode] !== 'unsupported') return undefined;
+  return (provider === 'grok' ? GROK_MODE_REASONS[mode] : undefined) ?? `${PROVIDER_CAPS[provider].name} has no ${mode} mode`;
+}
+
+/**
+ * The mode a provider actually runs for a stored `Conversation.permissionMode`: the stored one when the provider supports it, else
+ * `default` (Ask). Never persisted — the stored mode is kept for a later segment on a provider that has it.
+ */
+export function effectiveModeFor(provider: AgentProvider, stored: PermissionMode): PermissionMode {
+  return PROVIDER_CAPS[provider].permissionModes[stored] === 'unsupported' ? 'default' : stored;
+}
+
+const ALL_HANDOFF_MODES: readonly HandoffMode[] = ['full_history', 'summary', 'clean'];
+const SUMMARY_OR_CLEAN: readonly HandoffMode[] = ['summary', 'clean'];
+
+/**
+ * The handoff modes a move from `from` to `to` can use: Claude → Claude all three; any pair involving Grok `summary` and `clean` only
+ * (Claude ↔ Grok full history is impossible on 1.0.62, TF 10.4; Grok → Grok's fork is deferred). `from` undefined = no segment yet.
+ */
+export function handoffModes(from: AgentProvider | undefined, to: AgentProvider): readonly HandoffMode[] {
+  return (from ?? 'claude') === 'claude' && to === 'claude' ? ALL_HANDOFF_MODES : SUMMARY_OR_CLEAN;
+}
+
+/** Why `mode` is not available for this move, worded for the disabled handoff card and main's refusal; undefined when it is. */
+export function handoffModeUnavailableReason(mode: HandoffMode, from: AgentProvider | undefined, to: AgentProvider, toAlias: string): string | undefined {
+  if (handoffModes(from, to).includes(mode)) return undefined;
+  const instead = 'Continue with a summary or start clean.';
+  if (from === 'grok' && to === 'grok') return `Grok can't carry a whole conversation to another Grok account yet. ${instead}`;
+  if (to === 'grok') return `${toAlias} is a Grok account and can't read a Claude conversation. ${instead}`;
+  return `${toAlias} is a Claude account and can't read a Grok conversation. ${instead}`;
+}
+
+/**
+ * Slash commands MuxCode never sends to a Grok session (and leaves out of its "/" menu). `/always-approve` (alias `/yolo`) would turn on
+ * always-approve while MuxCode shows Ask (TF 10.7); `/login` and `/logout` start or end a sign-in outside the visible dialog (TF 10.3);
+ * `/import-claude` copies a Claude profile's permissions, hooks and MCP servers into the home (TF 10.7); `/settings` edits them.
+ */
+export const GROK_REFUSED_SLASH: ReadonlySet<string> = new Set(['always-approve', 'yolo', 'login', 'logout', 'import-claude', 'settings']);
+
+/** Any other command whose name could change approvals or the sign-in: refused too, so a renamed or new one fails closed. */
+export const GROK_REFUSED_SLASH_RE = /approve|yolo|auth|login|logout|permission/i;
+
+/**
+ * The refused Grok slash command `text` starts with (its name, lowercase, without the "/"), else undefined. Only a first word with no
+ * further "/" is a command name, so a message that opens with an absolute path ("/Users/alex/auth.ts …") is not one.
+ */
+export function refusedGrokSlash(text: string): string | undefined {
+  const m = /^\/([^\s/]+)(?=\s|$)/.exec(typeof text === 'string' ? text.trimStart() : '');
+  if (!m) return undefined;
+  const name = m[1]!.toLowerCase();
+  return GROK_REFUSED_SLASH.has(name) || GROK_REFUSED_SLASH_RE.test(name) ? name : undefined;
+}
