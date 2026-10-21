@@ -50,7 +50,7 @@ import { RecentRepos } from './repos/RecentRepos';
 import { ConversationStore } from './sessions/ConversationStore';
 import { limitLabel } from './sessions/history';
 import { createNotificationService, type NotificationHost, type NotificationService } from './sessions/notifier';
-import { AgentActivityWatcher } from './sessions/agentActivity';
+import { AgentActivityWatcher, agentTranscriptOf } from './sessions/agentActivity';
 import { PageSnapshots, type PageCapturer } from './agents/PageSnapshots';
 import { SessionManager } from './sessions/SessionManager';
 import { TranscriptIndex } from './sessions/TranscriptIndex';
@@ -745,11 +745,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // Its monitors get a Read's lines from the conversation's own cwd and a WebFetch's page picture (§5.8f), the latter only once no
   // approval can be pending for the call.
   const agentActivity = new AgentActivityWatcher({
-    transcriptFor: (conversationId) => {
-      const segments = store.getConversation(conversationId)?.segments ?? [];
-      const latest = segments.reduce<(typeof segments)[number] | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
-      return latest?.transcriptPath || undefined;
-    },
+    // A Claude transcript only: a Grok session's updates.jsonl is ACP, which the monitors' Claude parsing must not read (grok design §5).
+    transcriptFor: (conversationId) => agentTranscriptOf(store.getConversation(conversationId)?.segments),
     cwdFor: (conversationId) => store.getConversation(conversationId)?.cwd || undefined,
     ...(pageSnapshots ? { snapshots: pageSnapshots } : {}),
     approvalPending: (conversationId, toolUseId) => sessions.permissionPending(conversationId, toolUseId),

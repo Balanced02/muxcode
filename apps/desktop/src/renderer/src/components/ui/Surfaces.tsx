@@ -1,8 +1,9 @@
-// Layout-level primitives: Card, Divider, ScrollArea, Skeleton, EmptyState, Banner, ClaudeMark.
+// Layout-level primitives: Card, Divider, ScrollArea, Skeleton, EmptyState, Banner, ClaudeMark, ProviderMark.
 
 import * as RadixScroll from '@radix-ui/react-scroll-area';
 import { Asterisk, Hourglass, Info, OctagonAlert, CircleCheck, X, type LucideProps } from 'lucide-react';
 import { forwardRef, type ComponentType, type CSSProperties, type HTMLAttributes, type ReactNode } from 'react';
+import type { AgentProvider } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { IconButton } from './IconButton';
 
@@ -245,10 +246,13 @@ export function Banner({
 
 // ---- ClaudeMark ---------------------------------------------------------------------------------------------------
 
+type MarkSize = 16 | 20 | 24 | 32 | 44;
+const markRadius = (size: MarkSize) => (size >= 44 ? 11 : size >= 32 ? 9 : size >= 24 ? 7 : 6);
+
 /** Primary asterisk tile (DESIGN §6.1 assistant turns 20–24 px, onboarding header 44 px). */
-export function ClaudeMark({ size = 20, className }: { size?: 16 | 20 | 24 | 32 | 44; className?: string }) {
+export function ClaudeMark({ size = 20, className }: { size?: MarkSize; className?: string }) {
   const icon = Math.round(size * 0.55);
-  const radius = size >= 44 ? 11 : size >= 32 ? 9 : size >= 24 ? 7 : 6;
+  const radius = markRadius(size);
   return (
     <span
       aria-hidden
@@ -256,6 +260,26 @@ export function ClaudeMark({ size = 20, className }: { size?: 16 | 20 | 24 | 32 
       style={{ width: size, height: size, borderRadius: radius }}
     >
       <Asterisk size={icon} strokeWidth={2.4} />
+    </span>
+  );
+}
+
+// ---- ProviderMark -------------------------------------------------------------------------------------------------
+
+/**
+ * The mark of the agent that wrote a turn (DESIGN §6.1): ClaudeMark for Claude, and for Grok a neutral tile of the same size and radius,
+ * `surface-3` holding a bold "G" in `text-2` at half its side — the account pip's glyph (DESIGN §2), an in-house mark, never xAI's logo.
+ */
+export function ProviderMark({ provider, size = 20, className }: { provider: AgentProvider; size?: MarkSize; className?: string }) {
+  if (provider !== 'grok') return <ClaudeMark size={size} className={className} />;
+  return (
+    <span
+      aria-hidden
+      data-provider-mark="grok"
+      className={cn('inline-flex shrink-0 select-none items-center justify-center bg-surface-3 font-sans font-bold text-text-2', size >= 44 && 'ring-1 ring-inset ring-border', className)}
+      style={{ width: size, height: size, borderRadius: markRadius(size), fontSize: Math.round(size * 0.5), lineHeight: 1 }}
+    >
+      G
     </span>
   );
 }

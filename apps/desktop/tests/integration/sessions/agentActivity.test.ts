@@ -8,7 +8,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { MuxEvent } from '@shared/ipc';
 import { AGENT_IDLE_MS, type AgentActivity, type AgentToolPreview, type PageSnapshotRef } from '@shared/transcript/agentActivity';
-import { AgentActivityWatcher, agentOfFile, isAgentLine, type PageSnapshotSource } from '../../../src/main/sessions/agentActivity';
+import type { Segment } from '@shared/models';
+import { AgentActivityWatcher, agentOfFile, agentTranscriptOf, isAgentLine, type PageSnapshotSource } from '../../../src/main/sessions/agentActivity';
 import { PageSnapshots, type PageCapturer } from '../../../src/main/agents/PageSnapshots';
 import { makeTempDir, setScenario } from '../../fixtures/home.mjs';
 import { assistantRecord, text, toolUse, u, userRecord } from '../../unit/shared/transcript/frames';
@@ -577,5 +578,26 @@ describe('AgentActivityWatcher on the fake CLI (monitors scenario)', () => {
     expect(JSON.stringify(events)).not.toContain('HARBOR_MODE');
     w.unwatch(conv.id);
     snaps.dispose();
+  });
+});
+
+describe('agentTranscriptOf (services.ts transcriptFor)', () => {
+  const seg = (index: number, over: Partial<Segment> = {}): Segment => ({
+    id: `seg-${index}`, index, accountId: 'acc-claude', configDir: null, claudeSessionId: SID, startedAt: 1_792_000_000_000 + index,
+    transcriptPath: `/Users/alex/.claude/projects/-Users-alex-Projects-harbor/${SID}.jsonl`, ...over,
+  });
+  const grokPath = `/Users/alex/.grok/sessions/${encodeURIComponent(CWD)}/00000000-0000-7000-8000-000000000001/updates.jsonl`;
+
+  it('is the latest segment\'s Claude transcript, and nothing for a Grok one (its updates.jsonl is ACP, grok design §5)', () => {
+    const claude = seg(0);
+    const grok = seg(1, { provider: 'grok', accountId: 'acc-grok', transcriptPath: grokPath, grokCwd: CWD, handoffMode: 'summary' });
+    expect(agentTranscriptOf([claude])).toBe(claude.transcriptPath);
+    expect(agentTranscriptOf([grok, claude])).toBeUndefined();   // by index, not by position
+    expect(agentTranscriptOf([claude, grok])).toBeUndefined();
+    const back = seg(2, { transcriptPath: `/Users/alex/.claude-work/projects/-Users-alex-Projects-harbor/${SID}.jsonl` });
+    expect(agentTranscriptOf([claude, grok, back])).toBe(back.transcriptPath);
+    expect(agentTranscriptOf([seg(0, { transcriptPath: '' })])).toBeUndefined();
+    expect(agentTranscriptOf([])).toBeUndefined();
+    expect(agentTranscriptOf(undefined)).toBeUndefined();
   });
 });

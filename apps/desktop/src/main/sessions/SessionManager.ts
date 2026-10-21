@@ -349,10 +349,10 @@ interface SpawnPlan {
   effort?: EffortLevel | null;       // the `--effort` in args (already clamped to the model; null = the model's default)
 }
 
-/** One segment's part of the history key (Live.historyKey). */
-function segmentKey(seg: Segment, transcriptStat: string, subagentsStat: string): string {
+/** One segment's part of the history key (Live.historyKey): its record and its reader's statKey (what its history reads, on disk). */
+function segmentKey(seg: Segment, statKey: string): string {
   return JSON.stringify([seg.id, seg.accountId, seg.transcriptPath, seg.endReason ?? null, seg.endedAt ?? null, seg.handoffMode ?? null,
-    seg.firstTurnCacheCreationTokens ?? null, transcriptStat, subagentsStat]);
+    seg.firstTurnCacheCreationTokens ?? null, statKey]);
 }
 
 const isObject = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -3173,37 +3173,19 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
   }
 
-  /** What the loaded history depends on: every segment (ids, paths, end, handoff data) and its transcript's and subagents dir's size + mtime. */
+  /**
+   * What the loaded history depends on: every segment (ids, paths, end, handoff data) and what its provider's reader reads (statKey: a
+   * Claude transcript's and subagents dir's size + mtime, a Grok session's `updates.jsonl`'s).
+   */
   private async historyKey(conv: Conversation): Promise<string> {
-    const stat = async (p: string) => {
-      try {
-        const st = await fsp.stat(p);
-        return `${st.size}:${st.mtimeMs}`;
-      } catch {
-        return '-';
-      }
-    };
-    const parts = await Promise.all([...conv.segments].sort((a, b) => a.index - b.index).map(async (seg) => {
-      const subagents = path.join(path.dirname(seg.transcriptPath), path.basename(seg.transcriptPath, '.jsonl'), 'subagents');
-      return segmentKey(seg, await stat(seg.transcriptPath), await stat(subagents));
-    }));
+    const parts = await Promise.all([...conv.segments].sort((a, b) => a.index - b.index)
+      .map(async (seg) => segmentKey(seg, await readerFor(seg).statKey(seg))));
     return parts.join('\n');
   }
 
   /** historyKey, synchronously: taken in onExit, before a Claude terminal (which waits for the exit) can write the session. */
   private historyKeySync(conv: Conversation): string {
-    const stat = (p: string) => {
-      try {
-        const st = statSync(p);
-        return `${st.size}:${st.mtimeMs}`;
-      } catch {
-        return '-';
-      }
-    };
-    return [...conv.segments].sort((a, b) => a.index - b.index).map((seg) => {
-      const subagents = path.join(path.dirname(seg.transcriptPath), path.basename(seg.transcriptPath, '.jsonl'), 'subagents');
-      return segmentKey(seg, stat(seg.transcriptPath), stat(subagents));
-    }).join('\n');
+    return [...conv.segments].sort((a, b) => a.index - b.index).map((seg) => segmentKey(seg, readerFor(seg).statKeySync(seg))).join('\n');
   }
 
   private async waitStarting(live: Live): Promise<void> {
@@ -3629,7 +3611,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   private async locateTranscript(live: Live, seg: Segment): Promise<string | undefined> {
     if (existsSync(seg.transcriptPath)) return seg.transcriptPath;
-    const found = await findTranscript(seg.configDir, this.o.home, seg.claudeSessionId);
+    // Claude: `<profile>/projects/*/<sid>.jsonl`; Grok: `<home>/sessions/*/<sid>/updates.jsonl` (the segment's reader, §5.8).
+    const found = await readerFor(seg).locate(seg, this.o.home);
     if (found && this.o.store.getConversation(live.id)?.segments.some((x) => x.id === seg.id)) {
       const updated = this.o.store.updateSegment(live.id, seg.id, { transcriptPath: found });
       if (live.segment?.id === seg.id) live.segment = updated;

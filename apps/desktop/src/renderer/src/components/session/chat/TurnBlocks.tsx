@@ -3,12 +3,13 @@ import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'reac
 import { attachmentLabel } from '@shared/attachments';
 import type { ChatItem } from '@shared/chat';
 import type { TaskItem } from '@shared/models';
+import type { AgentProvider } from '@shared/providers';
 import { cn } from '../../../lib/cn';
 import { formatClock, formatResetTime } from '../../../lib/format';
 import { useAccount } from '../../../state/accountsStore';
 import { useSummary } from '../../../state/projectsStore';
 import { Markdown } from '../../ui/Markdown';
-import { ClaudeMark } from '../../ui/Surfaces';
+import { ProviderMark } from '../../ui/Surfaces';
 import type { TranscriptBlock, TurnPart } from './blocks';
 import { parsePrompt } from './mentions';
 import { useNow, useSessionChat } from './SessionContext';
@@ -116,18 +117,30 @@ export interface AssistantTurnProps {
   tasks: TaskItem[];
   /** The session is working on this turn (typing indicator while no part streams). */
   active: boolean;
+  /** The agent that wrote the turn (its segment's, SessionChatContext.providerAt): the mark and the label. Default Claude. */
+  provider?: AgentProvider;
 }
 
-export const AssistantTurn = memo(function AssistantTurn({ block, childrenOf, tasks, active }: AssistantTurnProps) {
+/** The agent's name in a turn's label and its typing indicator. */
+const AGENT_NAME: Record<AgentProvider, string> = { claude: 'Claude', grok: 'Grok' };
+
+/** The segment a turn's items belong to (its first part's, else its result's): which agent wrote it (SessionChatContext.providerAt). */
+export function assistantSegment(block: AssistantTurnProps['block']): number | undefined {
+  const p = block.parts[0];
+  if (!p) return block.result?.segmentIndex;
+  return p.kind === 'tools' ? p.tools[0]?.segmentIndex : 'item' in p ? p.item.segmentIndex : p.tool.segmentIndex;
+}
+
+export const AssistantTurn = memo(function AssistantTurn({ block, childrenOf, tasks, active, provider = 'claude' }: AssistantTurnProps) {
   const streaming = block.parts.some((p) => (p.kind === 'text' || p.kind === 'thinking') && p.item.streaming);
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-testid="assistant-turn">
-      <TurnRow gutter={<ClaudeMark size={24} />} label="Claude">
+    <div className="flex min-w-0 flex-col gap-2" data-testid="assistant-turn" data-provider={provider === 'claude' ? undefined : provider}>
+      <TurnRow gutter={<ProviderMark provider={provider} size={24} />} label={AGENT_NAME[provider]}>
         <div className="flex min-w-0 flex-col gap-3">
           {block.parts.map((p) => (
             <Part key={p.key} part={p} childrenOf={childrenOf} tasks={tasks} />
           ))}
-          {active && !streaming && <TypingDots />}
+          {active && !streaming && <TypingDots provider={provider} />}
         </div>
       </TurnRow>
       {block.result && <TurnFooter item={block.result} />}
@@ -137,7 +150,7 @@ export const AssistantTurn = memo(function AssistantTurn({ block, childrenOf, ta
 
 /** Streaming re-renders only the turns whose items changed (blocks are rebuilt on every update, their items are not). */
 function sameTurn(a: AssistantTurnProps, b: AssistantTurnProps): boolean {
-  if (a.active !== b.active || a.block.result !== b.block.result || a.block.parts.length !== b.block.parts.length) return false;
+  if (a.active !== b.active || a.provider !== b.provider || a.block.result !== b.block.result || a.block.parts.length !== b.block.parts.length) return false;
   let agents = false;
   for (let i = 0; i < a.block.parts.length; i++) {
     const p = a.block.parts[i]!;
@@ -163,11 +176,11 @@ function sameTurn(a: AssistantTurnProps, b: AssistantTurnProps): boolean {
   return true;
 }
 
-/** The session is working but Claude has not answered yet (right after a send). */
-export function PendingTurn() {
+/** The session is working but its agent (`provider`, default Claude) has not answered yet (right after a send). */
+export function PendingTurn({ provider = 'claude' }: { provider?: AgentProvider }) {
   return (
-    <TurnRow gutter={<ClaudeMark size={24} />} label="Claude">
-      <TypingDots />
+    <TurnRow gutter={<ProviderMark provider={provider} size={24} />} label={AGENT_NAME[provider]}>
+      <TypingDots provider={provider} />
     </TurnRow>
   );
 }
@@ -247,9 +260,9 @@ function ThinkingRow({ item }: { item: Of<'thinking'> }) {
   );
 }
 
-function TypingDots() {
+function TypingDots({ provider }: { provider: AgentProvider }) {
   return (
-    <span className="flex h-5 items-center gap-1" role="status" aria-label="Claude is working">
+    <span className="flex h-5 items-center gap-1" role="status" aria-label={`${AGENT_NAME[provider]} is working`}>
       {[0, 1, 2].map((i) => (
         <span key={i} aria-hidden className="size-1 animate-shimmer rounded-full bg-text-3" style={{ animationDelay: `${i * 180}ms` }} />
       ))}

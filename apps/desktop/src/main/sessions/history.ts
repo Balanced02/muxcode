@@ -9,6 +9,7 @@ import { itemsFromRecords, recordUuid, type ToolImageSink } from '@shared/transc
 import { classifyTranscriptRecord } from '@shared/usage/classify';
 import { projectSlug, readHeadTail, readJsonlRecords } from './jsonl';
 import { crossesOrgBoundary } from '@shared/accounts';
+import { isGrokTranscriptPath } from '@shared/grok/paths';
 import type { SegmentReader } from '../agent/types';
 
 type LimitItem = Extract<ChatItem, { kind: 'limit' }>;
@@ -265,6 +266,7 @@ function recordTs(record: any, fallback: number): number {
  * `.meta.json` `toolUseId`, so the reducer nests them under their Task/Agent tool card (§3). Files without that id are skipped.
  */
 export async function readSubagentRecords(transcriptPath: string): Promise<any[]> {
+  if (isGrokTranscriptPath(transcriptPath)) return [];   // a Grok session has no Claude sidecar (grok design §5)
   const sidecar = sidecarDirFor(transcriptPath);
   if (!sidecar) return [];
   const dir = path.join(sidecar, 'subagents');
@@ -308,9 +310,12 @@ export function mergeByTimestamp(main: any[], side: any[]): any[] {
   return out;
 }
 
-/** Every record of a transcript; [] when the file is missing or unreadable. */
+/**
+ * Every record of a transcript; [] when the file is missing or unreadable, and for a Grok session's `updates.jsonl` (ACP, not Claude
+ * JSONL: only the Grok reader parses it, grok design §5).
+ */
 export async function readSegmentRecords(transcriptPath: string): Promise<any[]> {
-  if (!transcriptPath || !existsSync(transcriptPath)) return [];
+  if (!transcriptPath || isGrokTranscriptPath(transcriptPath) || !existsSync(transcriptPath)) return [];
   try {
     return await readJsonlRecords(transcriptPath);
   } catch {
@@ -345,7 +350,16 @@ export function segmentItems(segment: Segment, records: any[], skipUuids: Readon
     if (at >= 0) items.splice(at + 1, 0, item);
     else items.push(item);
   }
-  if (limits.length === 0 && isLimitEndReason(segment.endReason)) {
+  return finishSegmentItems(segment, items, limits.length > 0);
+}
+
+/**
+ * What every segment's items get at the end, whichever provider wrote them (segmentItems; the Grok reader): a segment that ended on a
+ * limit without a limit item of its own (`hasLimit`) gets one at its end, and the first user item of a `summary` segment is flagged
+ * `handoffSummary`. Changes `items` in place and returns it.
+ */
+export function finishSegmentItems(segment: Segment, items: ChatItem[], hasLimit: boolean): ChatItem[] {
+  if (!hasLimit && isLimitEndReason(segment.endReason)) {
     const kind: WindowKey | 'unknown' = segment.endReason === 'limit_5h' ? 'five_hour' : segment.endReason === 'limit_week' ? 'seven_day' : 'unknown';
     const ts = segment.endedAt ?? items[items.length - 1]?.ts ?? segment.startedAt;
     items.push({
@@ -448,8 +462,12 @@ export interface TailInfo {
   records: any[];
 }
 
-/** Titles, model and context size from the last TAIL_BYTES of a transcript. Missing file: `{ records: [] }`. */
+/**
+ * Titles, model and context size from the last TAIL_BYTES of a transcript. Missing file, and a Grok session's `updates.jsonl` (its tail is
+ * the Grok reader's, grok design §5): `{ records: [] }`.
+ */
 export async function readTailInfo(transcriptPath: string, tailBytes: number = TAIL_BYTES): Promise<TailInfo> {
+  if (isGrokTranscriptPath(transcriptPath)) return { records: [] };
   let records: any[] = [];
   try {
     records = (await readHeadTail(transcriptPath, 0, tailBytes)).tail;

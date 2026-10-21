@@ -513,6 +513,11 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 ### 6.1 Active coding workspace (A `SrMh4`)
 - **Transcript:**
   - Assistant turns start with a 20 px Claude mark (primary asterisk tile, radius 6). User turns start with a 20 px monogram of the user's initial (from git `user.name`, else "Y").
+  - **A Grok turn** (MuxCode addition; ARCHITECTURE §3 ACP to ChatItem) starts with the Grok mark instead: a tile of the same size and
+    radius, `surface-3`, holding a bold "G" in `text-2` at half its side — the provider pip's glyph (§2), an in-house mark, never xAI's
+    logo. The mark follows the segment that wrote the turn, so a session continued from Claude on Grok shows the asterisk above the divider
+    and the "G" below it; the turn's accessible name is "Grok", the typing dots read "Grok is working", and the pending turn after a send
+    shows the mark of the agent the session runs on now. A Claude turn is unchanged.
   - No chat bubbles; turns are left-aligned blocks with gap 22.
   - Assistant text uses markdown: headings stay small (14/600), code spans are mono with a `surface-2` pill, and code blocks get the diff-card styling without +/−.
   - Tool calls in a turn group into one tool summary card. Edit/Write/MultiEdit also show a diff card, collapsed after 12 lines with "Show all".

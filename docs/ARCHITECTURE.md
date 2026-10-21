@@ -104,6 +104,8 @@ packages/shared/              @muxcode/shared — reached through the `@shared` 
     acp/types.ts              ACP's JSON-RPC 2.0 wire types and predicates (isRequest / isNotification / isResponse; id 0 is an id) (pure) (§5.4b)
     grok/wire.ts              the Grok CLI's `_x.ai` shapes: check_subscription, auth/info, billing, sessions/changed, xaiUpdateOf (pure) (§5.3b)
     transcript/reducer.ts     stream frames / JSONL records -> ChatItem[] (pure)
+    transcript/acp.ts         ACP session updates (live frames, a persisted updates.jsonl) -> ChatItem[], with a provider's tool hook (pure) (§3)
+    grok/tools.ts             a Grok tool call as Claude's canonical tool and result: write -> Write, run_terminal_command -> Bash, … (pure) (§3)
     transcript/items.ts       upsertItems / removeItems / applyItemsEvent: one conversation's item list (pure) (§4 session.items)
     transcript/tasks.ts       tasksFromItems: latest TodoWrite / Task* state (pure) (§3)
     transcript/mission.ts     missionStatus + missionActivity + lastTurnMadeEdits for SessionSummary (pure) (§3)
@@ -182,6 +184,7 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     grok/homeMutex.ts         one grok start at a time per Grok home (§5.3b)
     grok/probe.ts             probeGrokAccount: initialize + auth + billing in a Grok home, under its mutex (no session) (§5.5b)
     grok/GrokLoginRunner.ts   `grok login --device-auth` in a pty, under the home's mutex: the URL, the code, the output (§5.6)
+    grok/history.ts           grokSegmentReader: a Grok segment's updates.jsonl through the ACP reducer, summary.json's title; reads the session folder only (§5.8)
     accounts/rcParser.ts      shell rc CLAUDE_CONFIG_DIR discovery (TF 2)
     accounts/globalConfig.ts  read .claude.json / .config.json (oauthAccount, cachedUsageUtilization, mcpServers)
     accounts/authStatus.ts    `claude auth status` runner
@@ -272,6 +275,8 @@ tests/                        (apps/desktop/tests)
   fixtures/fake-grok.mjs      the fake Grok CLI: ACP over stdio, and a strict judge of how MuxCode runs grok (exits 3 / 64 / 97, §7b)
   fixtures/fake-grok.smoke.mjs  its plain-node self-test (`node tests/fixtures/fake-grok.smoke.mjs [filter]`; npm test runs it through
                               tests/integration/grok/fakeGrokSmoke.test.ts)
+  fixtures/acp/                one Grok session as fake-grok writes it: live.jsonl (the frames), replay.jsonl (session/load), updates.jsonl and
+                              summary.json (its folder), placeholders only; `node tests/fixtures/acp/record.mjs` records them again (§3 ACP to ChatItem)
   fixtures/fake-computer-helper.mjs  the computer helper's wire with no Swift, no signature and no TCC (§5.21)
   fixtures/fake-helper-payload.mjs   a fake helper payload (a real ditto zip; a test-double signature) for the install step (§5.21)
   fixtures/home.mjs (+ .d.mts) helpers to build temp HOME trees, profiles, transcripts, BROWSER capture, invocation log, Grok homes (§7b)
@@ -1142,7 +1147,8 @@ export function isGrokTranscriptPath(p: unknown): p is string;
   `<GROK_HOME|~/.grok>/sessions/<encodeURIComponent(cwd)>/<sessionId>/updates.jsonl`, a long encoded name becoming a slug plus a hash
   (TF 10.4); a Claude transcript never ends in `updates.jsonl`. ConversationStore holds
   `(segment.provider === 'grok') === isGrokTranscriptPath(segment.transcriptPath)` for every segment it keeps (§5.8), so the readers that
-  go by the path and the code that goes by the provider can never disagree.
+  go by the path and the code that goes by the provider can never disagree. The Claude history readers (`readTailInfo`,
+  `readSegmentRecords`, `readSubagentRecords`) return nothing for a Grok path: only the Grok reader parses it (§5.8 Loading history).
 - **Accounts** (§5.6). Grok accounts live in `<userData>/grok-accounts.json` (`{ version: 1, accounts }`), Claude accounts in
   `accounts.json` as before, one list in memory (Claude first). `configDir` is `GROK_HOME` for a Grok account, `null` meaning `~/.grok`
   with the variable unset, so every lookup by `configDir` names the provider too (`findByConfigDir(configDir, provider)`), and duplicates
@@ -1278,6 +1284,87 @@ Rules:
   records carry no parent tool id (TF 3.1 `subagents/agent-*.jsonl`), so they are skipped unless the caller sets `parentToolUseId` on the record (from `.meta.json` `toolUseId`).
 - `applyRecord` applies records in file order (no leaf/branch selection) and is idempotent; `applyFrame` is idempotent for frames with a uuid.
 - The reducer never sets `handoffSummary` / `handoffMode`; SessionManager adds them when it stitches segments (§5.8).
+
+**ACP to ChatItem** (`src/shared/transcript/acp.ts`, `src/shared/grok/tools.ts`; grok design D5). An ACP agent's session updates become the
+same ChatItems, through one reducer for its live frames and its persisted stream (Grok's `updates.jsonl`, TF 10.4), so a Grok session
+reads the same live and reloaded and every consumer of items (cards, `tasks.ts`, `mission.ts`, the handoff package, the phone) works
+unchanged. Pure and deterministic, lenient like Claude's.
+
+```ts
+export const ACP_UPDATE_METHODS: ReadonlySet<string>;     // session/update, _x.ai/session_notification (live), _x.ai/session/update (persisted, replayed)
+export const ACP_TICKS_PER_USD = 1e10;                     // turn_completed.usage.costUsdTicks (TF 10.12)
+export interface AcpToolCall {                             // a call's tool_call + every tool_call_update, merged in order
+  toolCallId: string; firstTitle?: string; title?: string; kind?: string; status?: string;
+  rawInput?: Record<string, unknown>; rawOutput?: unknown; content?: unknown[]; locations?: unknown[]; _meta?: Record<string, unknown>;
+}
+export interface AcpToolView { name: string; input: unknown; result?: ToolResultView; notRun?: 'rejected' | 'cancelled' }
+export type AcpToolNormaliser = (call: AcpToolCall) => AcpToolView;
+export interface AcpContext { segmentIndex: number; sessionId?: string; now?: number; normaliseTool?: AcpToolNormaliser; persisted?: boolean; agentName?: string }
+export interface AcpTurn { promptId?: string; stopReason: string; cancellationCategory?: string; durationMs?: number; costUsd?: number;
+  usage?: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; reasoningTokens?: number; totalTokens?: number } }
+export interface AcpApplied { changed: ChatItem[]; removed: string[]; title?: string; turn?: AcpTurn; contextTokens?: number }
+export type AcpTranscriptState = TranscriptState & { acp?: AcpCursor };   // the cursor is rebuilt from items when absent (the tool map of its own acp:tool: items only)
+export function applyAcpUpdate(s: AcpTranscriptState, env: unknown, ctx: AcpContext): AcpApplied;   // a live {method, params} or a persisted {timestamp, method, params}
+export function echoAcpPrompt(s: AcpTranscriptState, parts: readonly { uuid: string; text: string }[], ctx: { segmentIndex: number; now: number }): ChatItem[];
+export function itemsFromAcpLines(lines: readonly unknown[], ctx: Omit<AcpContext, 'persisted' | 'now'>): ChatItem[];
+export function acpContentText(content: unknown): string;
+export function acpDeniedNote(agentName?: string): string;
+export function genericAcpTool(call: AcpToolCall): AcpToolView;
+
+// src/shared/grok/tools.ts
+export const GROK_TOOL_NAMES: Readonly<Record<string, string>>;   // write Write · search_replace, hashline_edit Edit · read_file, read Read · grep Grep ·
+                                                                   // list_dir Glob · run_terminal_command Bash · web_fetch WebFetch · web_search WebSearch ·
+                                                                   // todo_write TodoWrite · spawn_subagent Agent
+export function grokToolName(call: AcpToolCall): string | undefined;   // x.ai/tool.name, else a tool-name first title, else rawInput.variant's tool
+export function normaliseGrokTool(call: AcpToolCall): { name: string; input: Record<string, unknown> };
+export function grokResultView(call: AcpToolCall): { result?: ToolResultView; notRun?: 'rejected' | 'cancelled' };
+export function grokToolView(call: AcpToolCall): AcpToolView;      // the AcpContext.normaliseTool of a Grok session
+```
+
+| ACP | ChatItem | Id |
+|---|---|---|
+| `user_message_chunk` (replay and file only; one per prompt block, TF 10.12) | `user`, one per block; the continuation prompt is `synthetic` | `acp:<sid>:u<promptIndex>`, block k>0 `…u<promptIndex>.<k>` |
+| the client's own prompt (live; ACP never echoes it) | `user` per queued part (`echoAcpPrompt`) | the part's queue uuid |
+| `agent_message_chunk` / `agent_thought_chunk` | `assistant_text` / `thinking`, chunks merged; live ones `streaming` until the prompt's next tool call, `response_completed` or `turn_completed` | `acp:<sid>:t:<promptId>:<n>` / `…:th:…`, `n` = the prompt's tool calls so far |
+| `tool_call` / `tool_call_update` | `tool_use`, name, input and result from `normaliseTool`; pending / in_progress → `running`, completed → `done` (`error` when the result is one), failed → `error`, failed with `toolNotRun: rejected` → `denied`, with `toolNotRun: cancelled` → `error` "Interrupted" | `acp:tool:<toolCallId>` |
+| `turn_completed` | running calls → `error` "Interrupted"; `cancelled` adds an `info` note ("Grok stopped this turn because a tool was denied." for `PermissionRejected`, else "Interrupted by user"), `max_tokens` / `max_turn_requests` / `refusal` a `warn` one; then `turn_result {durationMs: elapsed_ms, costUsd: costUsdTicks / 1e10 (this turn's), isError: false}` | `acp:<sid>:r:<promptId>`, note `…:stopped` |
+| `session_info_update` | none: `AcpApplied.title` (live only, not persisted) | — |
+| `response_completed` | closes open text; `AcpApplied.contextTokens` = input + cache reads + cache writes + output of that call | — |
+
+- **The tool mapping** (`grokToolView`, keyed on `_meta['x.ai/tool'].name`: on the first frame, the first update and a replay, and kept by the
+  merge through a final update that has no `_meta`; tool_definitions.json's keys,
+  TF 10.12). `write` is exactly `Write {file_path, content}`, the diff's `oldText` kept as `structured.originalFile` (the Write card diffs
+  against it). `search_replace` is `Edit {file_path, old_string, new_string[, replace_all]}`; without the model's strings the diff's
+  `_meta.details` give `Edit` (one) or `MultiEdit` (several), else its whole old and new text. `read_file` → `Read {file_path: target_file,
+  offset?, limit?}`, `grep` → `Grep` (same keys), `list_dir` → `Glob {pattern: target_directory}`, `run_terminal_command` → `Bash {command,
+  description?, run_in_background: true when block_until_ms is 0}` with `rawOutput {output, exit_code, timed_out, signal}` as
+  `structured {stdout, stderr: '', interrupted, exitCode}` (an error on a non-zero exit or a timeout), `web_fetch` → `WebFetch {url}`,
+  `todo_write` → `TodoWrite {todos[, merge: true]}` (`merge` defaults to true, TF 10.12), `spawn_subagent` → `Agent {description, prompt[,
+  run_in_background]}`. A tool in another
+  `x.ai/tool.namespace` (or named `srv__tool`) is `mcp__<server>__<tool>`; any other tool keeps its raw input (without Grok's `variant`)
+  under its `x.ai/tool.label`, never a Claude tool's name (so `exit_plan_mode` raises no plan card). A call that names no Grok tool falls back
+  to ACP's kind (an edit by its diff, `execute`, `read`, `fetch`, `search`).
+- **A merging TodoWrite** (`merge: true`: the todos it adds or changes, by `id`) is folded by the reducer into the list of the segment's TodoWrite
+  before it (the newest that did not fail or get denied, read from the items), so every TodoWrite item carries the whole list, as Claude's
+  does, and `tasks.ts`, `taskSeed`, the handoff package and the phone read it unchanged: a todo on the list takes the fields the update sets
+  (a status-only update keeps its text), a new one is added when it has `content`, and the item's input is `{todos}` without `merge`. A
+  segment starts a list of its own (a new segment is a new agent session).
+- **A call's frames are let go when it ends.** The cursor holds a call's merged frames (a diff's whole old and new text) only while it runs;
+  once it completes or fails they are dropped, the item keeping the capped result, and a later frame of that call returns the item as it is.
+  A state rebuilt from items keeps a call's card (name and input) through its updates until a `tool_call` frame names it again, and never
+  touches another provider's items (a Claude call a crash left `running`): only its own `acp:tool:` items are in the rebuilt tool map, and
+  nothing is rebuilt as running or streaming.
+- **Timestamps** are epoch ms: `_meta.agentTimestampMs`, else the persisted line's `timestamp` (epoch seconds; a value already in ms or an ISO
+  string is read as such), else `ctx.now`, else the newest time seen. An item keeps its first frame's time.
+- **Idempotent.** Re-applying a frame returns its items unchanged: chunks are keyed by kind, `eventId` and agent time (Grok counts its
+  eventIds per process, TF 10.12), and a chunk of a prompt whose `turn_completed` was applied is ignored (nothing of a prompt follows it).
+  Live frames and the persisted stream give the same items but for the user items' ids, and times (a persisted text chunk is merged and
+  carries its last piece's time); tool ids are the same. The `session/load` replay gives the same items too, but a replayed call comes where
+  its last update was, with that update's time (TF 10.12), so parallel calls that ended out of order come back in the order they ended.
+- `itemsFromAcpLines` (a persisted stream) never streams, and what the file leaves open ends: a call still running at its end is "Interrupted"
+  (a process killed before it wrote the call's end). Unknown methods and kinds (commands, config, modes, `plan`, `usage_update`,
+  `background_tasks`, deltas, interactions, `retry_state`, …), a frame naming another session (a subagent's, TF 10.9) and malformed
+  envelopes change nothing. The nested shape (`params.update.sessionUpdate`, every frame TF 10.12 saw) and a flat one read the same.
 
 Derived views (pure):
 
@@ -3204,12 +3291,20 @@ export interface SegmentReader {
   items(seg: Segment, skip: ReadonlySet<string>, o: { images?: ToolImageSink }): Promise<{ items: ChatItem[]; uuids: string[] }>;
   tail(seg: Segment, o?: { items?: boolean }): Promise<{ title?: string; titleIsUser?: boolean; model?: string; contextTokens?: number; items?: ChatItem[] }>;
   statKey(seg: Segment): Promise<string>;                // a change signature of what items() reads
+  statKeySync(seg: Segment): string;                     // the same, synchronously (the history key taken as a process exits)
   locate(seg: Segment, home: string): Promise<string | undefined>;
 }
 // sessions/segmentReaders.ts
 export const claudeSegmentReader: SegmentReader;         // history.ts as it was: claudeSegmentItems, readTailInfo (+ segmentItems of the tail), findTranscript
-export const grokPendingSegmentReader: SegmentReader;    // until Grok history: nothing, and the path is never opened or stat'ed
-export function readerFor(seg: ProviderTagged): SegmentReader;   // by providerOf(seg)
+export function readerFor(seg: ProviderTagged): SegmentReader;   // by providerOf(seg): claudeSegmentReader, or grok/history.ts's grokSegmentReader
+// grok/history.ts (§5.8 Loading history)
+export const grokSegmentReader: SegmentReader;
+export function readGrokUpdates(transcriptPath: string): Promise<unknown[]>;          // [] unless a Grok transcript path, a real file in a real folder
+export function readGrokSummary(transcriptPath: string): Promise<Record<string, unknown> | undefined>;   // its sibling summary.json (≤ 256 KB)
+export function grokSegmentItemsFromLines(seg: Segment, lines: readonly unknown[]): ChatItem[];   // itemsFromAcpLines + finishSegmentItems
+export function grokContextTokens(lines: readonly unknown[]): number | undefined;
+// sessions/history.ts
+export function finishSegmentItems(segment: Segment, items: ChatItem[], hasLimit: boolean): ChatItem[];   // the end-of-segment limit item, the summary flag
 ```
 - **Two guards.** `claudeAlive(live)` — Claude's process runs — guards what only Claude has: `rename_session`, `stop_task`,
   `get_task_output`, `mcp_call`, `get_context_usage` after a turn, the send-now capability, background tasks, and the Chrome, agent
@@ -3230,10 +3325,12 @@ export function readerFor(seg: ProviderTagged): SegmentReader;   // by providerO
   notification, an ended segment reopened, the prompt title) and `resetProcessState` (what a new engine starts from). Nothing produces an
   `AgentEvent` yet.
 - **Segment readers.** Every read of a segment's transcript goes through `readerFor(segment)`: the history (`loadConversationItems`
-  with `o.readerFor`; without it, tests read every segment as Claude's), and the tail's model (`continueOn`, `startForSend`, TerminalManager's
-  fork), ai-title (`open`, `afterTurn`), activity (`tailActivity`) and context size (`contextTokens`). A Grok segment's reader returns
-  nothing until Grok history lands, so an ACP `updates.jsonl` never reaches the Claude parser. The history key and `locateTranscript` keep
-  their own stat and search for now; `statKey` and `locate` are the same reads behind the reader.
+  with `o.readerFor`; without it, tests read every segment as Claude's), the history key (`historyKey` / `historyKeySync`: each segment's
+  record plus its reader's `statKey` / `statKeySync`), `locateTranscript` (the reader's `locate`; the recorded path is corrected as before),
+  and the tail's model (`continueOn`, `startForSend`, TerminalManager's fork), ai-title (`open`, `afterTurn`), activity (`tailActivity`, cached
+  by the stat of the segment's `transcriptPath`, which for Grok is its `updates.jsonl`) and context size (`contextTokens`). A Grok segment's
+  reader is `grokSegmentReader` (Loading history), so an ACP `updates.jsonl` never reaches the Claude parser, and the Claude readers return
+  nothing for its path besides.
 
 **create.** `permissionMode` defaults to `settings.defaultPermissionMode`. With `worktree`, `GitService.addWorktree({ repo: project.path,
 branch, baseBranch: baseBranch ?? current branch, root: settings.worktreesRoot })` runs first and the result is stored on the conversation;
@@ -3245,6 +3342,18 @@ handler passes two arguments, so neither the renderer nor a phone can make a ses
 uuid appears in segment k-1's transcript (fork duplicates; a `full_history` segment's transcript starts with the copied chain). Concatenate,
 inserting an `account_switch` item (with the segment's `handoffMode`) at each boundary. In a `summary` segment the first user item gets
 `handoffSummary: true`.
+- **A Grok segment** (`grokSegmentReader`, grok design §5) is read from its session folder only: the `updates.jsonl` the segment records (a
+  Grok transcript path, a regular file in a real folder: lstat, never through a symlink) through `itemsFromAcpLines` with `grokToolView`
+  (§3 ACP to ChatItem), then `finishSegmentItems` (the end-of-segment limit item, the summary flag); `skip` is ignored and `uuids` is `[]`,
+  since a Grok segment is a summary or a clean start, never a fork. A partial last line, broken lines and a missing file read as what is
+  there. Its `tail` reads the sibling `summary.json` (`generated_title` → the title, `title_is_manual` → `titleIsUser`, `current_model_id`
+  → the model, for display only), the context size as the newest prompt's largest envelope `_meta.totalTokens` in the last `TAIL_BYTES`
+  (`response_completed` is not persisted, TF 10.12), and with `o.items` those lines' items. `statKey` is `updates.jsonl`'s size and mtime
+  only; `locate` finds `sessions/*/<sid>/updates.jsonl` in the account's home (`grokCwd`'s folder first). Nothing else in a Grok home is
+  opened: not `auth.json`, `chat_history.jsonl` (an injected `<user_info>` block and encrypted reasoning, TF 10.4), `subagents/`,
+  `events.jsonl` or `prompt_history.jsonl`. A Claude segment followed by a Grok one loads as the Claude items, the divider, the Grok items;
+  user items' ids differ from the live session's (queue ids live, `acp:<sid>:u<n>` reloaded), which the reload's `reset` covers as for
+  Claude, and tool ids are the same.
 
 **Limit handling.** On `rate_limit_event`, call `usage.ingestRateLimitEvent`. When a block is found for the active account, set phase `limited`,
 add a `limit` item, end the segment with `endReason`, log `limit_hit`, and raise an `alert` notification (§5.8b).
@@ -3405,13 +3514,13 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   `session.items` and `session.background` go to the main window and the session's own window only (§5.10 **Who hears what**): a
   streaming reply resends its whole text on every flush, and no other session window shows it.
 - **History** (`history.loadConversationItems`, each segment through its provider's reader, `readerFor`; a Claude segment's is
-  `claudeSegmentItems`): reads each segment's whole transcript plus `<sid>/subagents/agent-*.jsonl` (records get
+  `claudeSegmentItems`, a Grok segment's `grokSegmentReader`'s, Loading history): reads each segment's whole transcript plus `<sid>/subagents/agent-*.jsonl` (records get
   `parentToolUseId` from `.meta.json` `toolUseId`, merged by timestamp). A divider is inserted when the account changes or the segment has a
   `handoffMode` (missing = `full_history` for v1 data). The previous segment's uuids are dropped only from fork segments (`full_history` or
   missing); `summary` and `clean` segments keep every record. Every call that uses the items or the idle state (`open`, `loadEarlier`, `send`,
   `continueOn`, `handoffPreview`/`previewSwitch`, `regenerateHandoffSummary`, `tasks`) first checks a session no process runs, starts or
-  switches: when the history key changed (every segment's id, account, path, end, handoff data, and its transcript's and `subagents/` dir's
-  size + mtime) the transcripts are re-read, and a re-read that replaces items loaded before emits `session.items` `reset` with the newest
+  switches: when the history key changed (every segment's id, account, path, end, handoff data, and its reader's `statKey`: a Claude
+  transcript's and `subagents/` dir's size + mtime, a Grok session's `updates.jsonl`'s) the transcripts are re-read, and a re-read that replaces items loaded before emits `session.items` `reset` with the newest
   `HISTORY_PAGE_ITEMS` page plus `earlier` (and drops the chat's `contextTokens`: the transcript tail is newer). The key is taken again
   synchronously when a chat process exits (its own writes are already in the items, which also keep live-only items such as `turn_result`),
   so only another writer (a Claude terminal, another app) causes a re-read. The idle state follows the record (account, permission mode,
@@ -4193,7 +4302,9 @@ activity comes from the agents' own transcripts as they are written.
   and drops the folds, and `releaseOwner` releases an owner's watches (reload, close, disconnect). `watchAgents` takes its ref
   synchronously, before any read, and resolves with the snapshot once the seed and the buffered tail records are applied. An unknown
   conversation throws `Unknown session: <id>`; a released scope gets `[]` and no ref. A conversation that has never sent has no transcript
-  yet; the watch picks it up on its next tick. Nothing runs while nobody watches.
+  yet; the watch picks it up on its next tick. Nothing runs while nobody watches. A session whose latest segment is Grok's has none to
+  tail (`transcriptFor` is `agentTranscriptOf(segments)`, the latest segment's Claude transcript, undefined for a Grok one): its
+  `updates.jsonl` is ACP, not a Claude transcript (§5.8 Loading history).
 - **Seed:** the transcripts present when the tail starts and touched in the last 15 min (the 32 newest), each read from
   `AGENT_SEED_BYTES` (64 KiB) **before the tail's own start offset** (`TranscriptTail.offsets()`) to its current end, capped at 8 MiB, the
   overlap deduped by record uuid. Seeding from the file's end instead let a file that grew by more than 64 KB during the seed — one large
@@ -9899,9 +10010,13 @@ reference (every env var, control file and scenario); `tests/fixtures/fake-grok.
   bytes the folder is `<slug>-<sha256 16 hex>`, the fake's own form, with the cwd in `.cwd`); setup phases arrive before and after the
   reply, then `mcp_initialized`, `available_commands_update` and `model_changed`. `session/resume` and `session/load` need the same cwd
   string (-32603 "Path not found."); `load` replays `updates.jsonl` with `_meta.isReplay` (a tool call as one `tool_call` with its final
-  status, user chunks with `promptIndex`); both push and persist `background_tasks`. `session/prompt` is one at a time per session (text
-  blocks; an image is -32602) in TF 10.5's order: `sessions/changed` (working, with `yolo`), `queue/changed` ×2, `models/update`,
-  `settings/update`, `announcements/update`, the scenario's frames, `response_completed`, `turn_completed` (live as
+  status, where the call's last persisted frame was and with that frame's envelope `_meta`, its frames merged as grok's are: `rawInput` and
+  `_meta` key by key, the `tool_call`'s own `x.ai/tool` kept; user chunks with `promptIndex` in the update's own `_meta`, where it is
+  persisted too, as TF 10.12 saw); both push and persist `background_tasks`. Every streamed thought, message and tool frame carries an
+  envelope `_meta.totalTokens` (growing with each prompt), live and persisted; a call's first update carries `x.ai/tool` too (with the tool's
+  `input`), and a shell call's `in_progress` has no envelope `_meta` and is not persisted (TF 10.12). `session/prompt` is one at a time per
+  session (text blocks; an image is -32602) in TF 10.5's order: `sessions/changed` (working, with `yolo`), `queue/changed` ×2,
+  `models/update`, `settings/update`, `announcements/update`, the scenario's frames, `response_completed`, `turn_completed` (live as
   `_x.ai/session_notification`, persisted as `_x.ai/session/update`), `prompt_complete`, `sessions/changed` (idle), then the result.
   `session/cancel` ends the turn `cancelled`/`MidTurnAbort`. `session/set_config_option` takes a bare string (an object is -32602) and
   persists it in the home; `set_model`, `set_mode` (plan → `current_mode_update`), `close` (the `sessions/changed` removal, then the reply)
@@ -9913,7 +10028,9 @@ reference (every env var, control file and scenario); `tests/fixtures/fake-grok.
   `write` (a `write` call asking `allow-edits-session` / `allow-once` / `reject-once`; allow writes the file and sends the diff; reject
   fails it `toolNotRun:'rejected'` and ends the turn `cancelled`/`PermissionRejected`; `cancelled` → `PermissionCancelled`;
   `allow-edits-session` is a session grant; with `yoloMode:true` nothing asks), `edit` (`search_replace` on `FAKE_GROK_EDIT_FILE`), `bash`
-  (`run_terminal_command` with TF 10.12's four options; runs nothing), `cancelled_outcome` (a `web_fetch` asking as TF 10.12's), `slow`,
+  (`run_terminal_command` with TF 10.12's four options; runs nothing), `cancelled_outcome` (a `web_fetch` asking as TF 10.12's),
+  `parallel` (a shell call and a web fetch from one response, `call-<x>-0` and `-1`, asked in turn; the fetch settles first, then the allowed
+  shell call runs, so a replay sends the fetch first, as TF 10.12 captured; a refused fetch ends the turn after the shell call), `slow`,
   `limit` (`retry_state.is_rate_limited`, the U+2019 rate-limit text, `prompt_complete.errorKind:'rate_limited'`, billing at 100), `overload`
   (the same candidate, the overload text, billing at 40; `FAKE_GROK_LIMIT_AS=error` makes either a JSON-RPC error), `auth_lost` (-32000 on
   the prompt), `crash` (exit 1 mid-turn), `title` (`session_info_update`), `fs_request`, `subagent_ask` (another

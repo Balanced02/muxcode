@@ -23,6 +23,8 @@ import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { structuredPatch } from 'diff';
 import type { MuxEvent } from '@shared/ipc';
+import type { Segment } from '@shared/models';
+import { providerOf } from '@shared/providers';
 import {
   agentActivityView, applyAgentRecord, createAgentActivityFold, type AgentActivity, type AgentActivityFold, type PageSnapshotRef,
   type ReadContent,
@@ -69,6 +71,16 @@ const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 const SIDECHAIN = Buffer.from('"isSidechain":true');
 const ATTACHMENT = Buffer.from('"type":"attachment"');
 const KEPT_ATTACHMENTS = [Buffer.from('"structured_output"'), Buffer.from('"queued_command"')];
+
+/**
+ * The transcript a conversation's agents write under (the watcher's `transcriptFor`): its latest segment's, and only a Claude one. A Grok
+ * session's `updates.jsonl` is ACP, which the Claude agent-line tail must never follow (grok design §5 "Other consumers"). undefined when
+ * there is none.
+ */
+export function agentTranscriptOf(segments: readonly Segment[] | undefined): string | undefined {
+  const latest = (segments ?? []).reduce<Segment | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
+  return latest && providerOf(latest) !== 'grok' ? latest.transcriptPath || undefined : undefined;
+}
 
 /**
  * The raw-line pre-check TranscriptTail runs before JSON.parse: sub-agent records only (TF 5.8: `isSidechain:true` on every one; the

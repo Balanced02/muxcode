@@ -661,9 +661,46 @@ await test('resume needs the same cwd string; resume_unsupported; load replays w
   assert.ok(loaded.result.configOptions);
   const replayed = c.frames.filter((f) => f.params?._meta?.isReplay);
   assert.deepEqual(replayed.map((f) => f.params.update.sessionUpdate), ['user_message_chunk', 'agent_message_chunk', 'turn_completed', 'background_tasks']);
-  assert.equal(replayed[0].params._meta.promptIndex, 0);
+  assert.equal(replayed[0].params.update._meta.promptIndex, 0);   // in the update's own _meta, as persisted (TF 10.12)
   c.eof();
   await c.exited;
+});
+
+await test('parallel: the shell call asked first ends last; load replays each call where its last frame was, its _meta merged', async () => {
+  const answers = [{ outcome: { outcome: 'selected', optionId: 'allow-once' } }, { outcome: { outcome: 'cancelled' } }];
+  const a = await opened({ scenario: 'parallel', answer: (m) => (m.method === 'session/request_permission' ? { result: answers.shift() } : { error: { code: -32601, message: 'Method not found' } }) });
+  await a.acp.request('session/new', NEW(a.cwd, SID));
+  const r = await a.acp.request('session/prompt', { sessionId: SID, prompt: [{ type: 'text', text: 'both' }] });
+  assert.deepEqual([r.result.stopReason, r.result._meta.cancellationCategory], ['cancelled', 'PermissionCancelled']);
+  const [shell, fetch] = a.acp.updates('tool_call').map((f) => f.params.update.toolCallId);
+  assert.match(shell, /^call-[0-9a-f]{8}-0$/);
+  assert.equal(fetch, shell.replace(/-0$/, '-1'));
+  const ends = a.acp.updates('tool_call_update').filter((f) => f.params.update.status === 'completed' || f.params.update.status === 'failed');
+  assert.deepEqual(ends.map((f) => [f.params.update.toolCallId, f.params.update.status]), [[fetch, 'failed'], [shell, 'completed']]);
+  // The first update names the tool too, with its input; the shell's in_progress has no envelope _meta and is not persisted (TF 10.12).
+  const firstUpdate = a.acp.updates('tool_call_update').find((f) => f.params.update.toolCallId === shell);
+  assert.deepEqual(firstUpdate.params.update._meta['x.ai/tool'].input, { command: 'printf hi', description: 'Print hi' });
+  assert.equal(a.acp.updates('tool_call_update').find((f) => f.params.update.status === 'in_progress').params._meta, undefined);
+  const persisted = readGrokUpdates(a.g.dir, SID);
+  assert.equal(persisted.some((l) => l.params.update.status === 'in_progress'), false);
+  assert.ok(persisted.filter((l) => /^tool_call/.test(l.params.update.sessionUpdate)).every((l) => typeof l.params._meta.totalTokens === 'number'));
+  a.acp.eof();
+  await a.acp.exited;
+
+  const b = new Acp({ env: fakeGrokEnv(a.h.home), cwd: a.cwd });
+  await b.request('initialize', { protocolVersion: 1 });
+  await b.request('session/load', { sessionId: SID, cwd: a.cwd, mcpServers: [], _meta: { yoloMode: false, autoMode: false } });
+  const replayed = b.updates('tool_call').filter((f) => f.params._meta?.isReplay);
+  assert.deepEqual(replayed.map((f) => [f.params.update.toolCallId, f.params.update.status]), [[fetch, 'failed'], [shell, 'completed']]);
+  const lastOf = (id) => persisted.filter((l) => l.params.update.toolCallId === id).pop().params._meta;
+  assert.deepEqual(replayed.map((f) => f.params._meta.eventId), [lastOf(fetch).eventId, lastOf(shell).eventId]);
+  assert.deepEqual(replayed[0].params.update._meta, {
+    'x.ai/tool': { version: 1, name: 'web_fetch', kind: 'web_fetch', namespace: 'grok_build', label: 'Fetch', read_only: true }, toolNotRun: 'cancelled',
+  });
+  assert.equal(replayed[1].params.update._meta['x.ai/tool'].input, undefined);
+  assert.deepEqual(replayed[1].params.update.rawInput, { command: 'printf hi', block_until_ms: 30000, description: 'Print hi', variant: 'Bash', is_background: false });
+  b.eof();
+  await b.exited;
 });
 
 await test('stdin EOF with a permission pending: the call is persisted as failed, nothing more is written, exit 0', async () => {

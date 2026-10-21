@@ -2,14 +2,14 @@
 // and TerminalManager goes through `readerFor(segment)`, so the provider that wrote a transcript is the one whose reader parses it.
 // Read-only, like history.ts.
 //
-// Claude's reader is a thin wrapper over today's history.ts functions. Grok's comes with Grok history; until then a Grok segment gets a
-// reader that returns nothing and never touches its path: a Grok `updates.jsonl` is ACP, not Claude JSONL (TF 10.4), and the Claude
-// readers would parse it as if it were.
+// Claude's reader is a thin wrapper over today's history.ts functions. Grok's (grok/history.ts) reads the session's `updates.jsonl`
+// through the ACP reducer: it is ACP, not Claude JSONL (TF 10.4), and the Claude readers refuse its path besides.
 
-import { existsSync, promises as fsp } from 'node:fs';
+import { existsSync, promises as fsp, statSync } from 'node:fs';
 import path from 'node:path';
 import { providerOf, type ProviderTagged } from '@shared/providers';
 import type { SegmentReader } from '../agent/types';
+import { grokSegmentReader } from '../grok/history';
 import { claudeSegmentItems, findTranscript, readTailInfo, segmentItems } from './history';
 
 /** `size:mtimeMs` of a path, '-' when it cannot be stat'ed (the history key's form, SessionManager.historyKey). */
@@ -20,6 +20,20 @@ async function statSig(p: string): Promise<string> {
   } catch {
     return '-';
   }
+}
+
+function statSigSync(p: string): string {
+  try {
+    const st = statSync(p);
+    return `${st.size}:${st.mtimeMs}`;
+  } catch {
+    return '-';
+  }
+}
+
+/** A Claude transcript's `<sid>/subagents` dir, which its history also reads (readSubagentRecords). */
+function subagentsDir(transcriptPath: string): string {
+  return path.join(path.dirname(transcriptPath), path.basename(transcriptPath, '.jsonl'), 'subagents');
 }
 
 /** A Claude segment: `<profile>/projects/<slug>/<sid>.jsonl` and its `<sid>/subagents/` (TF 3.1). */
@@ -34,28 +48,17 @@ export const claudeSegmentReader: SegmentReader = {
     };
   },
   async statKey(seg) {
-    // The transcript and its subagents dir, as SessionManager's history key stats them.
-    const subagents = path.join(path.dirname(seg.transcriptPath), path.basename(seg.transcriptPath, '.jsonl'), 'subagents');
-    return JSON.stringify([await statSig(seg.transcriptPath), await statSig(subagents)]);
+    // The transcript and its subagents dir.
+    return JSON.stringify([await statSig(seg.transcriptPath), await statSig(subagentsDir(seg.transcriptPath))]);
   },
+  statKeySync: (seg) => JSON.stringify([statSigSync(seg.transcriptPath), statSigSync(subagentsDir(seg.transcriptPath))]),
   async locate(seg, home) {
     // As SessionManager.locateTranscript looks (which also corrects the recorded path): where it was recorded, else by id in the profile.
     return existsSync(seg.transcriptPath) ? seg.transcriptPath : findTranscript(seg.configDir, home, seg.claudeSessionId);
   },
 };
 
-/**
- * A Grok segment, until Grok history lands (grok design P6): nothing, read from nowhere. Its `updates.jsonl` is never opened or
- * stat'ed here, so no Claude reader parses an ACP stream and nothing in a Grok home is touched through this path.
- */
-export const grokPendingSegmentReader: SegmentReader = {
-  items: async () => ({ items: [], uuids: [] }),
-  tail: async () => ({}),
-  statKey: async () => '-',
-  locate: async () => undefined,
-};
-
 /** The reader for a segment's transcript: its provider's (`providerOf`: absent = Claude). */
 export function readerFor(seg: ProviderTagged): SegmentReader {
-  return providerOf(seg) === 'grok' ? grokPendingSegmentReader : claudeSegmentReader;
+  return providerOf(seg) === 'grok' ? grokSegmentReader : claudeSegmentReader;
 }

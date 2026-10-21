@@ -75,8 +75,9 @@
 //                                past 255 bytes the folder is `<slug>-<sha256 16 hex>` with the cwd in `.cwd`. Setup phases before and
 //                                after the reply, then mcp_initialized, available_commands_update, model_changed (TF 10.12).
 //   session/resume, session/load the same cwd string or -32603 "Path not found."; load replays updates.jsonl with isReplay (tool calls
-//                                collapsed to one tool_call with the final status, user chunks with promptIndex), both push
-//                                background_tasks (persisted) and model_changed; resume_unsupported answers resume -32601
+//                                collapsed to one tool_call with the final status, where and with the envelope of the call's last
+//                                persisted frame; user chunks with update._meta.promptIndex), both push background_tasks (persisted) and
+//                                model_changed; resume_unsupported answers resume -32601
 //   session/prompt               one at a time per session; text (and resource) blocks only, an image is -32602. Order (TF 10.5):
 //                                sessions/changed (working, yolo), queue/changed ×2, models/update, settings/update,
 //                                announcements/update, the scenario's frames, response_completed, turn_completed, prompt_complete,
@@ -93,6 +94,7 @@
 //   sends the diff; reject -> failed toolNotRun:rejected + cancelled/PermissionRejected; cancelled -> toolNotRun:cancelled +
 //   PermissionCancelled) · edit (search_replace on FAKE_GROK_EDIT_FILE) · bash (run_terminal_command with always-allow / allow-once /
 //   reject-once / reject-always; never runs anything) · cancelled_outcome (a web_fetch asking, as TF 10.12's; records the answer) ·
+//   parallel (a shell call and a web fetch from one response, asked in turn; the fetch settles first, then the shell call runs) ·
 //   slow (a chunk every FAKE_GROK_SLOW_MS until cancelled) · limit (retry_state is_rate_limited, the U+2019 rate-limit text,
 //   prompt_complete errorKind rate_limited, billing at 100) · overload (the same candidate with the overload text, billing at 40) ·
 //   auth_lost (-32000 on the prompt) · crash (exit 1 mid-turn) · title (session_info_update + session_summary_generated) ·
@@ -850,7 +852,13 @@ function sessionLoad(params) {
   return { models: modelsOf(s), configOptions: configOptions(s), _meta: { sessionId: s.sid, ...sessionMeta(s) } };
 }
 
-/** session/load's replay (TF 10.12): one tool_call per call with its final status, user chunks with promptIndex, every frame isReplay. */
+/**
+ * session/load's replay (TF 10.12): every frame isReplay, user chunks with update._meta.promptIndex, and each tool call collapsed to one
+ * tool_call with its final status. That one comes where the call's LAST persisted frame was, with that frame's envelope `_meta` (its
+ * eventId and time), so parallel calls come back in the order they finished. Its frames merge as grok's do: `rawInput` and `_meta` key by
+ * key, the tool_call's own `x.ai/tool` kept (the replayed one has no `input`, which only the first update adds), every other field the
+ * newest frame's.
+ */
 function replay(s) {
   const lines = [];
   for (const raw of (readText(path.join(s.dir, 'updates.jsonl')) ?? '').split('\n')) {
@@ -862,35 +870,42 @@ function replay(s) {
     }
   }
   const tools = new Map();
-  for (const l of lines) {
+  const last = new Map();
+  lines.forEach((l, i) => {
     const u = l?.params?.update;
-    if (u?.sessionUpdate === 'tool_call' || u?.sessionUpdate === 'tool_call_update') {
-      const { sessionUpdate: _kind, ...fields } = u;
-      tools.set(u.toolCallId, { ...(tools.get(u.toolCallId) ?? {}), ...fields });
+    if (u?.sessionUpdate !== 'tool_call' && u?.sessionUpdate !== 'tool_call_update') return;
+    const { sessionUpdate: _kind, ...fields } = u;
+    const prev = tools.get(u.toolCallId) ?? {};
+    const next = { ...prev, ...fields };
+    if (isObject(prev.rawInput) || isObject(fields.rawInput)) next.rawInput = { ...(prev.rawInput ?? {}), ...(fields.rawInput ?? {}) };
+    if (isObject(prev._meta) || isObject(fields._meta)) {
+      next._meta = { ...(prev._meta ?? {}), ...(fields._meta ?? {}) };
+      if (isObject(prev._meta) && prev._meta['x.ai/tool'] !== undefined) next._meta['x.ai/tool'] = prev._meta['x.ai/tool'];
     }
-  }
+    tools.set(u.toolCallId, next);
+    last.set(u.toolCallId, i);
+  });
   let promptIndex = -1;
   let inUser = false;
-  const sent = new Set();
-  for (const l of lines) {
+  lines.forEach((l, i) => {
     const u = l?.params?.update;
-    if (!u) continue;
+    if (!u) return;
     const meta = { ...(l.params._meta ?? {}), isReplay: true };
     if (u.sessionUpdate === 'user_message_chunk') {
       if (!inUser) promptIndex++;
       inUser = true;
-      emitUpdate(l.method, s.sid, u, { ...meta, promptIndex });
-      continue;
+      // As persisted: the index sits in the update's own `_meta` (TF 10.12); a line written without one gets its position.
+      const own = u._meta && typeof u._meta === 'object' ? u._meta : {};
+      emitUpdate(l.method, s.sid, { ...u, _meta: { ...own, promptIndex: typeof own.promptIndex === 'number' ? own.promptIndex : promptIndex } }, meta);
+      return;
     }
     inUser = false;
     if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
-      if (sent.has(u.toolCallId)) continue;
-      sent.add(u.toolCallId);
-      emitUpdate('session/update', s.sid, { sessionUpdate: 'tool_call', ...tools.get(u.toolCallId) }, meta);
-      continue;
+      if (last.get(u.toolCallId) === i) emitUpdate('session/update', s.sid, { sessionUpdate: 'tool_call', ...tools.get(u.toolCallId) }, meta);
+      return;
     }
     emitUpdate(l.method, s.sid, u, meta);
-  }
+  });
 }
 
 // ---- turns ----
@@ -904,6 +919,9 @@ class Turn {
     this.text = { agent_thought_chunk: '', agent_message_chunk: '' };
     this.startMs = Date.now();
     this.chunk = 0;
+    // The conversation's size so far, stamped on every streamed agent frame's envelope and persisted with it (TF 10.5, 10.12); grows with
+    // each prompt. The first prompt's equals response_completed's request size.
+    this.totalTokens = 14_400 + 130 * (s.prompts + 1);
   }
   cancel() {
     if (this.cancelled) return;
@@ -946,7 +964,7 @@ class Turn {
   flush() {
     for (const kind of ['agent_thought_chunk', 'agent_message_chunk']) {
       if (!this.text[kind]) continue;
-      persist(this.s, 'session/update', { sessionUpdate: kind, content: { type: 'text', text: this.text[kind] } }, frameMeta(this));
+      persist(this.s, 'session/update', { sessionUpdate: kind, content: { type: 'text', text: this.text[kind] } }, frameMeta(this, { totalTokens: this.totalTokens }));
       this.text[kind] = '';
     }
   }
@@ -955,7 +973,10 @@ class Turn {
 function chunk(turn, kind, text) {
   turn.text[kind] += text;
   emitUpdate('session/update', turn.s.sid, { sessionUpdate: kind, content: { type: 'text', text } },
-    frameMeta(turn, { chunkId: `${turn.promptId}:${turn.chunk++}`, updateType: kind === 'agent_message_chunk' ? 'AgentMessageChunk' : 'AgentThoughtChunk', turnStartMs: turn.startMs }));
+    frameMeta(turn, {
+      totalTokens: turn.totalTokens, chunkId: `${turn.promptId}:${turn.chunk++}`, updateType: kind === 'agent_message_chunk' ? 'AgentMessageChunk' : 'AgentThoughtChunk',
+      turnStartMs: turn.startMs,
+    }));
 }
 
 /** Streams `text` in `parts` chunks; false once cancelled. */
@@ -971,9 +992,19 @@ async function say(turn, text, parts = 1, delay = DELAY_MS, kind = 'agent_messag
 
 function toolFrame(turn, update) {
   turn.flush();
-  emitUpdate('session/update', turn.s.sid, update, frameMeta(turn, update.sessionUpdate === 'tool_call' ? { updateParams: { kind: 'Other' } } : {}));
-  persist(turn.s, 'session/update', update, frameMeta(turn));
+  const meta = frameMeta(turn, { totalTokens: turn.totalTokens });
+  emitUpdate('session/update', turn.s.sid, update, update.sessionUpdate === 'tool_call' ? { ...meta, updateParams: { kind: 'Other' } } : meta);
+  persist(turn.s, 'session/update', update, meta);
 }
+
+/** A shell call's `in_progress`, as the capture saw it (TF 10.12): no envelope `_meta`, and not persisted. */
+function toolProgress(turn, update) {
+  turn.flush();
+  emitUpdate('session/update', turn.s.sid, update);
+}
+
+/** `_meta['x.ai/tool']` of a call (TF 10.5, 10.12); the first update's adds the tool's `input` when it has one (the replay's never does). */
+const xaiTool = (name, kind, label, readOnly, input) => ({ 'x.ai/tool': { version: 1, name, kind, namespace: 'grok_build', label, read_only: readOnly, ...(input ? { input } : {}) } });
 
 const EDIT_OPTIONS = [
   { optionId: 'allow-edits-session', name: 'Yes, allow all edits during this session', kind: 'allow_always' },
@@ -1064,7 +1095,7 @@ async function fileTool(turn, o) {
   const before = readText(abs);
   if (o.tool === 'search_replace' && before === undefined) {
     toolFrame(turn, { sessionUpdate: 'tool_call', toolCallId, title: o.tool, rawInput: { file_path: abs, old_string: '', new_string: '', replace_all: false },
-      _meta: { 'x.ai/tool': { version: 1, name: o.tool, kind: 'edit', namespace: 'grok_build', label: 'Edit', read_only: false } } });
+      _meta: xaiTool(o.tool, 'edit', 'Edit', false) });
     toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, status: 'failed', content: [{ type: 'content', content: { type: 'text', text: `File not found: ${abs}` } }] });
     await say(turn, `I could not find ${o.file}.`);
     return { stopReason: 'end_turn' };
@@ -1076,12 +1107,13 @@ async function fileTool(turn, o) {
     ? { file_path: abs, content: o.content }
     : { file_path: abs, old_string: firstLine, new_string: `${firstLine} // edited`, replace_all: false };
   const label = o.tool === 'write' ? 'Write' : 'Edit';
-  toolFrame(turn, { sessionUpdate: 'tool_call', toolCallId, title: o.tool, rawInput,
-    _meta: { 'x.ai/tool': { version: 1, name: o.tool, kind: o.tool === 'write' ? 'write' : 'edit', namespace: 'grok_build', label, read_only: false } } });
+  const toolKind = o.tool === 'write' ? 'write' : 'edit';
+  toolFrame(turn, { sessionUpdate: 'tool_call', toolCallId, title: o.tool, rawInput, _meta: xaiTool(o.tool, toolKind, label, false) });
   toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, kind: 'edit', title: `${label} \`${abs}\``,
-    content: [{ type: 'diff', path: abs, oldText, newText }], locations: [{ path: abs }], rawInput: { variant: label, ...rawInput } });
+    content: [{ type: 'diff', path: abs, oldText, newText }], locations: [{ path: abs }], rawInput: { variant: label, ...rawInput },
+    _meta: xaiTool(o.tool, toolKind, label, false, { path: abs }) });
   const answer = await permission(turn, {
-    toolCallId, kind: 'edit', title: `${label} \`${abs}\``, rawInput: { variant: label, ...rawInput }, toolName: o.tool, toolKind: o.tool === 'write' ? 'write' : 'edit',
+    toolCallId, kind: 'edit', title: `${label} \`${abs}\``, rawInput: { variant: label, ...rawInput }, toolName: o.tool, toolKind,
     toolInput: { path: abs }, options: EDIT_OPTIONS, grant: 'edits', requestingSessionId: o.requestingSessionId,
   });
   if (answer.kind !== 'allow_once' && answer.kind !== 'allow_always') {
@@ -1097,45 +1129,95 @@ async function fileTool(turn, o) {
 }
 
 async function bashTool(turn) {
-  const s = turn.s;
   const toolCallId = `call-${hex(8)}-0`;
-  const command = 'printf hi';
-  const description = 'Print hi';
-  toolFrame(turn, { sessionUpdate: 'tool_call', toolCallId, title: 'run_terminal_command', rawInput: { command, block_until_ms: 30000, description },
-    _meta: { 'x.ai/tool': { version: 1, name: 'run_terminal_command', kind: 'execute', namespace: 'grok_build', label: 'Shell', read_only: false } } });
-  const rawInput = { variant: 'Bash', command, description, is_background: false };
-  toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, kind: 'execute', title: `Execute \`${command}\``,
-    content: [{ type: 'content', content: { type: 'text', text: description } }], locations: [], rawInput });
-  const answer = await permission(turn, { toolCallId, kind: 'execute', title: `Execute \`${command}\``, rawInput, toolName: 'run_terminal_command',
-    toolKind: 'execute', toolInput: { command }, options: BASH_OPTIONS, grant: 'bash' });
-  if (answer.kind !== 'allow_once' && answer.kind !== 'allow_always') {
-    toolNotRun(turn, toolCallId, 'run_terminal_command', answer.kind === 'reject_once' || answer.kind === 'reject_always' ? 'rejected' : 'cancelled');
-    return endedByAnswer(answer, 'run_terminal_command');
+  const shell = await shellCall(turn, toolCallId);
+  if (!allowed(shell)) {
+    toolNotRun(turn, toolCallId, 'run_terminal_command', refusal(shell));
+    return endedByAnswer(shell, 'run_terminal_command');
   }
-  toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' });
-  if (!(await turn.wait(DELAY_MS))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
-  toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'hi' } }],
-    rawOutput: { type: 'Bash', output: 'hi', output_for_prompt: 'exit: 0\n', exit_code: 0, command, truncated: false, signal: null, timed_out: false,
-      description, current_dir: s.cwd, output_file: path.join(s.dir, 'terminal', `${toolCallId}.log`), total_bytes: 2 } });
+  if (!(await runShell(turn, toolCallId))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
   if (!(await say(turn, 'The command printed hi.'))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
   return { stopReason: 'end_turn' };
 }
 
+const SHELL = { command: 'printf hi', description: 'Print hi' };
+const allowed = (answer) => answer.kind === 'allow_once' || answer.kind === 'allow_always';
+const refusal = (answer) => (answer.kind === 'reject_once' || answer.kind === 'reject_always' ? 'rejected' : 'cancelled');
+
+/** A run_terminal_command call's first two frames and its permission request; resolves to the answer. */
+async function shellCall(turn, toolCallId) {
+  const { command, description } = SHELL;
+  toolFrame(turn, { sessionUpdate: 'tool_call', toolCallId, title: 'run_terminal_command', rawInput: { command, block_until_ms: 30000, description },
+    _meta: xaiTool('run_terminal_command', 'execute', 'Shell', false) });
+  const rawInput = { variant: 'Bash', command, description, is_background: false };
+  toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, kind: 'execute', title: `Execute \`${command}\``,
+    content: [{ type: 'content', content: { type: 'text', text: description } }], locations: [], rawInput,
+    _meta: xaiTool('run_terminal_command', 'execute', 'Shell', false, { command, description }) });
+  return permission(turn, { toolCallId, kind: 'execute', title: `Execute \`${command}\``, rawInput, toolName: 'run_terminal_command',
+    toolKind: 'execute', toolInput: { command }, options: BASH_OPTIONS, grant: 'bash' });
+}
+
+/** An allowed shell call runs: in_progress, then completed with its output (it never runs anything); false once cancelled. */
+async function runShell(turn, toolCallId) {
+  const { command, description } = SHELL;
+  toolProgress(turn, { sessionUpdate: 'tool_call_update', toolCallId, status: 'in_progress' });
+  if (!(await turn.wait(DELAY_MS))) return false;
+  toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'hi' } }],
+    rawOutput: { type: 'Bash', output: 'hi', output_for_prompt: 'exit: 0\n', exit_code: 0, command, truncated: false, signal: null, timed_out: false,
+      description, current_dir: turn.s.cwd, output_file: path.join(turn.s.dir, 'terminal', `${toolCallId}.log`), total_bytes: 2 } });
+  return true;
+}
+
 async function fetchTool(turn) {
   const toolCallId = `call-${hex(8)}-0`;
-  const url = 'https://example.com';
-  toolFrame(turn, { sessionUpdate: 'tool_call', toolCallId, title: 'web_fetch', rawInput: { url },
-    _meta: { 'x.ai/tool': { version: 1, name: 'web_fetch', kind: 'web_fetch', namespace: 'grok_build', label: 'Fetch', read_only: true } } });
-  const rawInput = { variant: 'WebFetch', url };
-  toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, kind: 'fetch', title: `Fetch: ${url}`, content: [], locations: [], rawInput });
-  const answer = await permission(turn, { toolCallId, kind: 'fetch', title: `Fetch: ${url}`, rawInput, toolName: 'web_fetch', toolKind: 'web_fetch',
-    toolInput: { url }, options: FETCH_OPTIONS, grant: 'fetch' });
-  if (answer.kind !== 'allow_once' && answer.kind !== 'allow_always') {
-    toolNotRun(turn, toolCallId, 'web_fetch', answer.kind === 'reject_once' || answer.kind === 'reject_always' ? 'rejected' : 'cancelled');
-    return endedByAnswer(answer, 'web_fetch');
+  const fetch = await fetchCall(turn, toolCallId);
+  if (!allowed(fetch)) {
+    toolNotRun(turn, toolCallId, 'web_fetch', refusal(fetch));
+    return endedByAnswer(fetch, 'web_fetch');
   }
-  toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'Example Domain' } }] });
+  fetched(turn, toolCallId);
   if (!(await say(turn, 'The page says Example Domain.'))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
+  return { stopReason: 'end_turn' };
+}
+
+const FETCH_URL = 'https://example.com';
+
+/** A web_fetch call's first two frames (its first update has no `input` in `x.ai/tool`, as captured) and its permission request. */
+async function fetchCall(turn, toolCallId) {
+  const url = FETCH_URL;
+  toolFrame(turn, { sessionUpdate: 'tool_call', toolCallId, title: 'web_fetch', rawInput: { url }, _meta: xaiTool('web_fetch', 'web_fetch', 'Fetch', true) });
+  const rawInput = { variant: 'WebFetch', url };
+  toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, kind: 'fetch', title: `Fetch: ${url}`, content: [], locations: [], rawInput,
+    _meta: xaiTool('web_fetch', 'web_fetch', 'Fetch', true) });
+  return permission(turn, { toolCallId, kind: 'fetch', title: `Fetch: ${url}`, rawInput, toolName: 'web_fetch', toolKind: 'web_fetch',
+    toolInput: { url }, options: FETCH_OPTIONS, grant: 'fetch' });
+}
+
+function fetched(turn, toolCallId) {
+  toolFrame(turn, { sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', content: [{ type: 'content', content: { type: 'text', text: 'Example Domain' } }] });
+}
+
+/**
+ * Two calls from one model response (TF 10.12 "Parallel calls"): a shell command, then a web fetch, each asked for in turn. The fetch is
+ * settled first (refused, or fetched), then the allowed shell command runs to the end, so the shell call, asked first, finishes last: a
+ * replay sends the fetch first. Their ids share the response's prefix (`call-<x>-0`, `call-<x>-1`), as grok's do. A refused shell call ends
+ * the turn at once; a refused fetch ends it once the shell call is done, as captured.
+ */
+async function parallelTools(turn) {
+  const prefix = `call-${hex(8)}`;
+  const shellId = `${prefix}-0`;
+  const fetchId = `${prefix}-1`;
+  const shell = await shellCall(turn, shellId);
+  if (!allowed(shell)) {
+    toolNotRun(turn, shellId, 'run_terminal_command', refusal(shell));
+    return endedByAnswer(shell, 'run_terminal_command');
+  }
+  const fetch = await fetchCall(turn, fetchId);
+  if (allowed(fetch)) fetched(turn, fetchId);
+  else toolNotRun(turn, fetchId, 'web_fetch', refusal(fetch));
+  if (!(await runShell(turn, shellId))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
+  if (!allowed(fetch)) return endedByAnswer(fetch, 'web_fetch');
+  if (!(await say(turn, 'The command printed hi, and the page says Example Domain.'))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
   return { stopReason: 'end_turn' };
 }
 
@@ -1163,6 +1245,7 @@ const SCENARIOS = {
   edit: (turn) => fileTool(turn, { tool: 'search_replace', file: env.FAKE_GROK_EDIT_FILE || 'src/app.ts' }),
   bash: (turn) => bashTool(turn),
   cancelled_outcome: (turn) => fetchTool(turn),
+  parallel: (turn) => parallelTools(turn),
   subagent_ask: (turn) => fileTool(turn, { tool: 'write', file: env.FAKE_GROK_WRITE_FILE || 'probe.txt', content: 'hi', requestingSessionId: uuidv7() }),
   async slow(turn) {
     const every = intEnv('FAKE_GROK_SLOW_MS', 150);
@@ -1251,8 +1334,10 @@ async function sessionPrompt(params) {
 
 async function runTurn(s, turn, texts) {
   const scenario = currentScenario();
+  // One chunk per prompt block, its prompt's index in the update's own `_meta` beside the model (TF 10.12: persisted and replayed so).
   for (const text of texts) {
-    persist(s, 'session/update', { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } }, { agentTimestampMs: Date.now(), eventId: uuid() });
+    persist(s, 'session/update', { sessionUpdate: 'user_message_chunk', content: { type: 'text', text }, _meta: { modelId: s.model, promptIndex: s.prompts } },
+      { agentTimestampMs: Date.now(), eventId: uuid() });
   }
   s.prompts++;
   appendFile(path.join(path.dirname(s.dir), 'prompt_history.jsonl'),
@@ -1461,7 +1546,7 @@ function failPendingPermission() {
   persist(p.turn.s, 'session/update', {
     sessionUpdate: 'tool_call_update', toolCallId: p.toolCallId, status: 'failed',
     content: [{ type: 'content', content: { type: 'text', text: `Failed to request permission from user: failed to request permission for tool \`${p.toolName}\`` } }],
-  }, frameMeta(p.turn));
+  }, frameMeta(p.turn, { totalTokens: p.turn.totalTokens }));
   silent = true;
 }
 

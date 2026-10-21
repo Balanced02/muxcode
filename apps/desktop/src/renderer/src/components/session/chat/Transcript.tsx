@@ -6,12 +6,14 @@
 import { ArrowDown, MessagesSquare } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ChatItem } from '@shared/chat';
+import type { AgentProvider } from '@shared/providers';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { cn } from '../../../lib/cn';
 import { EmptyState } from '../../ui/Surfaces';
 import { buildTranscript, type TranscriptBlock } from './blocks';
 import { CompactDivider, ContinuationDivider } from './Dividers';
-import { AssistantTurn, LimitCard, NoteBlock, PendingTurn, UserTurn } from './TurnBlocks';
+import { useSessionChat } from './SessionContext';
+import { AssistantTurn, LimitCard, NoteBlock, PendingTurn, UserTurn, assistantSegment } from './TurnBlocks';
 
 /** Blocks rendered at once; the window grows by this much each time the reader reaches the top. */
 export const TRANSCRIPT_WINDOW = 60;
@@ -35,6 +37,8 @@ export interface TranscriptProps {
 }
 
 export function Transcript({ items, running, className, empty, earlier, onLoadEarlier, loadingEarlier }: TranscriptProps) {
+  // Which agent wrote each turn: read here and passed down, so a turn is memoised on the answer, not on the whole chat context.
+  const { providerAt } = useSessionChat();
   const model = useMemo(() => buildTranscript(items), [items]);
   const seed = earlier?.taskItems;
   const tasks = useMemo(() => tasksFromItems(seed?.length ? [...seed, ...items] : items), [items, seed]);
@@ -189,9 +193,10 @@ export function Transcript({ items, running, className, empty, earlier, onLoadEa
                 </button>
               )}
               {visible.map((b) => (
-                <Block key={b.key} block={b} childrenOf={children} tasks={tasks} active={!!running && b === lastAssistant && b === blocks.at(-1)} />
+                <Block key={b.key} block={b} childrenOf={children} tasks={tasks} active={!!running && b === lastAssistant && b === blocks.at(-1)}
+                  provider={b.kind === 'assistant' ? providerAt?.(assistantSegment(b)) : undefined} />
               ))}
-              {running && blocks.at(-1)?.kind !== 'assistant' && <PendingTurn />}
+              {running && blocks.at(-1)?.kind !== 'assistant' && <PendingTurn provider={providerAt?.()} />}
             </>
           )}
         </div>
@@ -215,12 +220,14 @@ function findLastAssistant(blocks: TranscriptBlock[]): TranscriptBlock | undefin
   return undefined;
 }
 
-function Block({ block, childrenOf, tasks, active }: { block: TranscriptBlock; childrenOf: Map<string, ChatItem[]>; tasks: ReturnType<typeof tasksFromItems>; active: boolean }) {
+function Block({ block, childrenOf, tasks, active, provider }: {
+  block: TranscriptBlock; childrenOf: Map<string, ChatItem[]>; tasks: ReturnType<typeof tasksFromItems>; active: boolean; provider?: AgentProvider;
+}) {
   switch (block.kind) {
     case 'user':
       return <UserTurn item={block.item} />;
     case 'assistant':
-      return <AssistantTurn block={block} childrenOf={childrenOf} tasks={tasks} active={active} />;
+      return <AssistantTurn block={block} childrenOf={childrenOf} tasks={tasks} active={active} provider={provider} />;
     case 'switch':
       return <ContinuationDivider item={block.item} />;
     case 'compact':

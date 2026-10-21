@@ -106,6 +106,8 @@ export interface SegmentReader {
   tail(seg: Segment, o?: { items?: boolean }): Promise<{ title?: string; titleIsUser?: boolean; model?: string; contextTokens?: number; items?: ChatItem[] }>;
   /** A change signature of everything `items` reads ('-' parts for what is missing): equal keys, equal items. */
   statKey(seg: Segment): Promise<string>;
+  /** statKey, synchronously: SessionManager takes the history key as a process exits, before another writer can start (§5.8). */
+  statKeySync(seg: Segment): string;
   /** Where the transcript is on disk: its recorded path, else found by the session id in the account's home; undefined when never written. */
   locate(seg: Segment, home: string): Promise<string | undefined>;
 }

@@ -5,6 +5,8 @@
 import { CircleAlert, RotateCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { ChatItem } from '@shared/chat';
+import type { Segment } from '@shared/models';
+import { providerOf } from '@shared/providers';
 import type { SessionTab } from '../../lib/router';
 import { useAccount } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
@@ -23,7 +25,7 @@ import { EmptyState, Skeleton } from '../ui/Surfaces';
 import { AvailabilityBanner, composerDisabledReason, sessionAvailability, useBannerDismissal } from './AvailabilityBanner';
 import { BackgroundLimitNotice } from './BackgroundLimitNotice';
 import { ChatSurface } from './ChatSurface';
-import { SessionChatProvider, useNow, userInitialOf, type SessionChatContext } from './chat/SessionContext';
+import { SessionChatProvider, currentProviderOf, segmentProviders, useNow, userInitialOf, type SessionChatContext } from './chat/SessionContext';
 import { Transcript } from './chat/Transcript';
 import { Composer } from './Composer';
 import { FilesTab } from './files/FilesTab';
@@ -95,9 +97,18 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
     return true;
   }, []);
 
+  // Which agent wrote each segment (a Grok turn carries Grok's mark, DESIGN §6.1): primitives, so streaming leaves the context alone.
+  const segments = conversation?.segments;
+  const grokSegments = segments?.filter((s) => providerOf(s) === 'grok').map((s) => s.index).join(',') ?? '';
+  const latestSegment = segments?.reduce<Segment | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
+  const latestIndex = latestSegment?.index ?? -1;
+  const currentProvider = currentProviderOf(live, latestSegment, account);
   const chatContext = useMemo<SessionChatContext>(
-    () => ({ conversationId, cwd: conversation?.cwd, userInitial: userInitialOf(userName), focusBanner }),
-    [conversationId, conversation?.cwd, userName, focusBanner],
+    () => ({
+      conversationId, cwd: conversation?.cwd, userInitial: userInitialOf(userName), focusBanner,
+      providerAt: segmentProviders(grokSegments ? grokSegments.split(',').map(Number) : [], latestIndex, currentProvider),
+    }),
+    [conversationId, conversation?.cwd, userName, focusBanner, grokSegments, latestIndex, currentProvider],
   );
 
   if (entry?.status === 'error' && !conversation) {

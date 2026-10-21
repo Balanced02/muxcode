@@ -55,6 +55,8 @@ import type { Routine, RoutineInput, RoutineRun, RoutineSchedule, RoutineView } 
 import type * as Tasks from '@shared/transcript/tasks';
 import type * as Mission from '@shared/transcript/mission';
 import type * as Reducer from '@shared/transcript/reducer';
+import type * as AcpReducer from '@shared/transcript/acp';
+import type * as GrokTools from '@shared/grok/tools';
 import type * as Classify from '@shared/usage/classify';
 import { USAGE_LIMIT_ERROR_PREFIXES } from '@shared/usage/classify';
 import type * as Rank from '@shared/usage/rank';
@@ -82,6 +84,8 @@ import type * as GrokIds from '../../src/main/grok/ids';
 import type * as GrokMutex from '../../src/main/grok/homeMutex';
 import type * as GrokProbe from '../../src/main/grok/probe';
 import type * as GrokLogin from '../../src/main/grok/GrokLoginRunner';
+import type * as GrokHistory from '../../src/main/grok/history';
+import type { SegmentReader } from '../../src/main/agent/types';
 import type * as AcpTypes from '@shared/acp/types';
 import type * as GrokWire from '@shared/grok/wire';
 import type * as GrokUsage from '@shared/usage/grokUsage';
@@ -158,6 +162,32 @@ describe('ARCHITECTURE §3 reducer', () => {
     expectTypeOf<typeof Reducer.applyRecord>().toEqualTypeOf<
       (s: Reducer.TranscriptState, record: unknown, ctx: { segmentIndex: number }) => ChatItem[]>();
     expectTypeOf<typeof Reducer.itemsFromRecords>().toEqualTypeOf<(records: unknown[], ctx: { segmentIndex: number }, o?: { images?: Reducer.ToolImageSink }) => ChatItem[]>();
+  });
+});
+
+describe('ARCHITECTURE §3 ACP to ChatItem (grok design D5)', () => {
+  it('matches', () => {
+    expectTypeOf<AcpReducer.AcpTranscriptState>().toExtend<Reducer.TranscriptState>();
+    expectTypeOf<AcpReducer.AcpContext>().toEqualTypeOf<{
+      segmentIndex: number; sessionId?: string; now?: number; normaliseTool?: AcpReducer.AcpToolNormaliser; persisted?: boolean; agentName?: string }>();
+    expectTypeOf<AcpReducer.AcpToolView>().toEqualTypeOf<{ name: string; input: unknown; result?: ToolResultView; notRun?: 'rejected' | 'cancelled' }>();
+    expectTypeOf<AcpReducer.AcpToolNormaliser>().toEqualTypeOf<(call: AcpReducer.AcpToolCall) => AcpReducer.AcpToolView>();
+    expectTypeOf<AcpReducer.AcpApplied>().toEqualTypeOf<{ changed: ChatItem[]; removed: string[]; title?: string; turn?: AcpReducer.AcpTurn; contextTokens?: number }>();
+    expectTypeOf<AcpReducer.AcpTurn>().toEqualTypeOf<{
+      promptId?: string; stopReason: string; cancellationCategory?: string; durationMs?: number; costUsd?: number;
+      usage?: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number; reasoningTokens?: number; totalTokens?: number } }>();
+    expectTypeOf<typeof AcpReducer.applyAcpUpdate>().toEqualTypeOf<
+      (s: AcpReducer.AcpTranscriptState, env: unknown, ctx: AcpReducer.AcpContext) => AcpReducer.AcpApplied>();
+    expectTypeOf<typeof AcpReducer.echoAcpPrompt>().toEqualTypeOf<
+      (s: AcpReducer.AcpTranscriptState, parts: readonly { uuid: string; text: string }[], ctx: { segmentIndex: number; now: number }) => ChatItem[]>();
+    expectTypeOf<typeof AcpReducer.itemsFromAcpLines>().toEqualTypeOf<
+      (lines: readonly unknown[], ctx: Omit<AcpReducer.AcpContext, 'persisted' | 'now'>) => ChatItem[]>();
+    expectTypeOf<typeof GrokTools.normaliseGrokTool>().toEqualTypeOf<(call: AcpReducer.AcpToolCall) => { name: string; input: Record<string, unknown> }>();
+    expectTypeOf<typeof GrokTools.grokResultView>().toEqualTypeOf<(call: AcpReducer.AcpToolCall) => { result?: ToolResultView; notRun?: 'rejected' | 'cancelled' }>();
+    expectTypeOf<typeof GrokTools.grokToolView>().toEqualTypeOf<AcpReducer.AcpToolNormaliser>();
+    // §5.8 the agent seam's reader, and Grok's
+    expectTypeOf<SegmentReader['statKeySync']>().toEqualTypeOf<(seg: Segment) => string>();
+    expectTypeOf<typeof GrokHistory.grokSegmentReader>().toEqualTypeOf<SegmentReader>();
   });
 });
 
@@ -1754,6 +1784,11 @@ describe('ARCHITECTURE §2b–§5.16 modules load and export the contract names'
       'providerOf', 'permissionModeUnavailableReason', 'effectiveModeFor', 'handoffModes', 'handoffModeUnavailableReason', 'refusedGrokSlash',
     ])).toEqual([]);
     expect(fnNames(await import('@shared/grok/paths'), ['isGrokTranscriptPath'])).toEqual([]);
+    // §3 ACP to ChatItem
+    const acp = await import('@shared/transcript/acp');
+    expect(fnNames(acp, ['applyAcpUpdate', 'echoAcpPrompt', 'itemsFromAcpLines', 'acpContentText', 'acpDeniedNote', 'genericAcpTool'])).toEqual([]);
+    expect([acp.ACP_TICKS_PER_USD, [...acp.ACP_UPDATE_METHODS].sort()]).toEqual([1e10, ['_x.ai/session/update', '_x.ai/session_notification', 'session/update']]);
+    expect(fnNames(await import('@shared/grok/tools'), ['normaliseGrokTool', 'grokResultView', 'grokToolView', 'grokToolName'])).toEqual([]);
     const browser = await import('@shared/browser');
     expect(fnNames(browser, [
       'isAgentBrowserTool', 'browserActionLabel', 'cleanProfileName', 'siteOf',

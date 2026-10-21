@@ -5182,11 +5182,13 @@ real model calls, unless it is tagged otherwise.
 - **The first `tool_call` frame:** `{toolCallId, title:"<tool name>", rawInput:<model input>, _meta:{"x.ai/tool":{version, name, kind,
   namespace:"grok_build", label, read_only}}}`. Its envelope's `_meta.updateParams.kind` is `"Other"`.
 - **Then a `tool_call_update` with no `status`.** It carries the ACP `kind`, a readable `title`, `content` (a diff for an edit, the
-  description text for a shell command), `locations`, and `rawInput` with a `variant`.
+  description text for a shell command), `locations`, and `rawInput` with a `variant`. Its own `_meta['x.ai/tool']` names the tool again,
+  with the tool's `input` (`{path}` for a write, `{command, description}` for a shell command; the web fetch's had none). The final
+  update (`completed` or `failed`) has no `x.ai/tool`: a failed one's own `_meta` is only `{toolNotRun}` when the client refused it.
 - **A successful Write:** `{status:"completed", content:[{type:"diff", path, oldText, newText, _meta:{details:[…]}}],
   rawOutput:{type:"SearchReplace", EditsApplied:{…}}}`.
 - **A shell command:**
-  - `in_progress`, then `completed`.
+  - `in_progress`, then `completed`. The `in_progress` update came with no envelope `_meta` (no `eventId`, no time) and is not persisted.
   - `rawOutput:{type:"Bash", output, output_for_prompt:"exit: 0\n", exit_code, command, truncated, signal, timed_out, description,
     current_dir, output_file, total_bytes}`.
   - `output_file` is `<session dir>/terminal/<toolCallId>.log`.
@@ -5201,15 +5203,25 @@ live in most turns. It is persisted in `updates.jsonl` and replayed by `session/
 
 **What `updates.jsonl` persists.**
 - **Persisted:**
-  - `user_message_chunk`, one per prompt block, with only `_meta:{agentTimestampMs, eventId}`
+  - `user_message_chunk`, one per prompt block: the envelope `_meta` is only `{agentTimestampMs, eventId}`, and the update's own
+    `_meta` is `{modelId, promptIndex}` (e.g. `"update":{"sessionUpdate":"user_message_chunk","content":{…},"_meta":{"modelId":"grok-4.5",
+    "promptIndex":0}}`); the blocks of one prompt share its `promptIndex`
   - `agent_thought_chunk`, and `agent_message_chunk` (merged)
-  - `tool_call`, and every `tool_call_update`, including the final status
+  - `tool_call`, and every `tool_call_update`, including the final status, except a shell call's `in_progress`
   - `turn_completed` and `background_tasks`, both under `_x.ai/session/update`. A `background_tasks` line follows each resume or load.
 - **Not persisted:** `response_completed`, `tool_call_delta_chunk`, `pending_interaction`, `interaction_resolved`, `model_changed`,
   `available_commands_update`, `session_info_update`, `session_summary_generated` and `last_turn_summary`.
+- **The envelope `_meta` of thought, message and tool lines** is the one they streamed with: `totalTokens` (the conversation's size, the
+  same on one model response's frames and higher after a tool result: 15 970 on a turn's two tool calls, 15 982 on the update after the
+  shell call ran), `requestTrimmedTokens`, `eventId`, `agentTimestampMs`, `promptId`, `streamStartMs`, `turnStartMs` and `updateType`
+  (`chunkId` on a text chunk, `updateParams` on a tool line). User chunks, `turn_completed` and `background_tasks` carry no `totalTokens`.
+  Since `response_completed` is not persisted, the newest prompt's `totalTokens` is the only context size the file holds.
 - **`promptId`** is in the envelope `_meta` of thought, message and tool lines. It is not on `user_message_chunk`, or on
   `turn_completed`, which has `prompt_id` inside its update.
 - **`timestamp`** is a number, in epoch seconds (§10.4).
+- **`eventId`** is `<sessionId>-<n>`, and `n` is counted per process: one file held a message chunk `…-19` from the first process and a
+  user chunk `…-19` from the next, and the `background_tasks` lines after its four resumes and loads read `-17`, `-2`, `-56` and `-74`. Only
+  `eventId` together with `agentTimestampMs` tells two lines apart.
 - **An interrupted turn** (stdin EOF or SIGTERM while a permission request was pending) leaves:
   - its `user_message_chunk` and `tool_call`;
   - a `tool_call_update` with `status:"failed"` and the text "Failed to request permission from user: failed to request permission for
@@ -5218,7 +5230,13 @@ live in most turns. It is persisted in `updates.jsonl` and replayed by `session/
 
 **Replay (`session/load`) of that same history.**
 - Each tool call came back as one `tool_call` carrying its final status (`completed` or `failed`). No `tool_call_update` was replayed.
-- User chunks carry `_meta.promptIndex`. Thought, message and tool frames carry `promptId`. Every replayed frame has `isReplay:true`.
+  - It came where the call's **last** update had been, with that update's `eventId` and time: a turn whose shell call (asked first) finished
+    after its web fetch (asked second) was refused replayed the fetch first. Its `title` and `kind` are the readable ones ("Write `<path>`",
+    `edit`); only `_meta['x.ai/tool'].name` still names the tool.
+  - Its `_meta` is the call's frames merged: the `tool_call`'s own `x.ai/tool` (without the `input` the first update added), and
+    `toolNotRun` beside it for a refused call (`{"x.ai/tool":{…"name":"web_fetch"…},"toolNotRun":"cancelled"}`).
+- User chunks carry `promptIndex` in the update's own `_meta`, as persisted. Thought, message and tool frames carry `promptId`. Every
+  replayed frame has `isReplay:true`.
 - `turn_completed` came once per finished turn: three for the four turns, since the interrupted one had none. The persisted
   `background_tasks` lines came too. There was no `response_completed`.
 
@@ -5285,6 +5303,12 @@ live in most turns. It is persisted in `updates.jsonl` and replayed by `session/
 | `image_gen`, `image_edit`, `image_to_video`, `reference_to_video` | `prompt`, `image`, `aspect_ratio` and more |
 
 - There is no web-search tool; the catalog entry has `supports_backend_search` instead.
+- **`todo_write` merges by default.** Its schema text in the 1.0.62 binary (read with `strings`; no profile file opened): `merge` "If true,
+  update only the items you pass, matched by id. To change only a status, pass id and status. If false, replace the whole list. The default
+  is true."; `todos` "Items to add or update. If merge is false, this is the full new list."; an item's `id` "Keep it the same across
+  updates."; `content` "Required for a new item."; a new item's status defaults to `pending`. So a call without `merge` carries only the
+  todos it changes, often `{id, status}` alone: MuxCode folds it into the list before it (ARCHITECTURE §3 "ACP to ChatItem"). The same
+  strings list a fourth status label beside `pending`, `in_progress` and `completed`: `cancelled` (not seen on the wire).
 - The shell permission's `rawInput` added `variant` and `is_background` to the tool's own parameters.
 
 **Billing can fail for a while.**

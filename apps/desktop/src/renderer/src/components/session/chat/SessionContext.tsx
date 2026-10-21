@@ -1,6 +1,7 @@
 // Per-session values the transcript parts read without prop drilling (cwd for relative paths, the user's monogram, the banner).
 
 import { createContext, useContext, useEffect, useState } from 'react';
+import { providerOf, type AgentProvider, type ProviderTagged } from '@shared/providers';
 
 export interface SessionChatContext {
   conversationId: string;
@@ -10,6 +11,11 @@ export interface SessionChatContext {
   userInitial: string;
   /** Move focus to the availability banner's first action; false when no banner is showing. */
   focusBanner(): boolean;
+  /**
+   * Which agent wrote the items of a segment (`Segment.provider`), and with no index the one the session runs on now (currentProviderOf):
+   * the turn's mark and label (DESIGN §6.1). Absent: Claude.
+   */
+  providerAt?(segmentIndex?: number): AgentProvider;
 }
 
 const Ctx = createContext<SessionChatContext>({ conversationId: '', userInitial: 'Y', focusBanner: () => false });
@@ -18,6 +24,20 @@ export const SessionChatProvider = Ctx.Provider;
 
 export function useSessionChat(): SessionChatContext {
   return useContext(Ctx);
+}
+
+/** The provider lookup for SessionChatContext.providerAt: segments' providers by index; an index not (yet) recorded is the current one's. */
+export function segmentProviders(grokSegments: readonly number[], latestIndex: number, current: AgentProvider): (segmentIndex?: number) => AgentProvider {
+  const grok = new Set(grokSegments);
+  return (i) => (i === undefined || i > latestIndex ? current : grok.has(i) ? 'grok' : 'claude');
+}
+
+/**
+ * The agent a session runs on now: Grok when the live state says so, else the latest segment's, else the account's (LiveSessionState's
+ * own rule, §2e). An untagged live state is not read as Claude's: main tags it only when it knows, and every open session has one.
+ */
+export function currentProviderOf(live: ProviderTagged | undefined, latestSegment: ProviderTagged | undefined, account: ProviderTagged | undefined): AgentProvider {
+  return live?.provider === 'grok' ? 'grok' : providerOf(latestSegment ?? account);
 }
 
 /** First letter of the git user name, uppercased; "Y" (you) when unknown. */
