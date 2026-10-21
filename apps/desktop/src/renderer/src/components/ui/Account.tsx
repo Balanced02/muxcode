@@ -1,15 +1,17 @@
 // Account primitives (DESIGN §2, §4): AccountMonogram, AccountChip (+ "Session account" header variant), AccountLabel, AccountTag.
-// Badges use Account.monogram + Account.color (ARCHITECTURE §6 renderer data rules).
+// Badges use Account.monogram + Account.color (ARCHITECTURE §6 renderer data rules). A Grok account's monogram carries the provider pip
+// (DESIGN §2: a neutral in-house mark in the bottom-right corner, never xAI's logo); a Claude one stays unmarked, its DOM as before.
 
 import { forwardRef, type ButtonHTMLAttributes, type CSSProperties } from 'react';
 import { ChevronDown, ChevronsUpDown } from 'lucide-react';
 import type { Account } from '@shared/models';
 import { accountMonogram } from '@shared/accounts';
+import { providerOf } from '@shared/providers';
 import { NEUTRAL_ACCOUNT_COLOR, accountFill, accountStroke, accountText } from '../../lib/accountColor';
 import { cn } from '../../lib/cn';
 
 /** The fields the account primitives read. Accepts a full Account. */
-export type AccountLike = Pick<Account, 'alias' | 'color'> & Partial<Pick<Account, 'monogram' | 'id'>>;
+export type AccountLike = Pick<Account, 'alias' | 'color'> & Partial<Pick<Account, 'monogram' | 'id' | 'provider'>>;
 
 export type MonogramSize = 16 | 17 | 20 | 22 | 24 | 26 | 28 | 30 | 32;
 
@@ -43,6 +45,7 @@ export function AccountMonogram({ account, monogram, color, size = 20, shape = '
   const c = color ?? account?.color ?? NEUTRAL_ACCOUNT_COLOR;
   const text = monogram ?? account?.monogram ?? (account ? accountMonogram(account.alias) : '?');
   const m = MONO_METRICS[size];
+  const grok = providerOf(account) === 'grok';
   const style: CSSProperties = {
     width: size,
     height: size,
@@ -55,14 +58,37 @@ export function AccountMonogram({ account, monogram, color, size = 20, shape = '
   return (
     <span
       role={decorative ? undefined : 'img'}
-      aria-label={decorative ? undefined : (account?.alias ?? text)}
+      aria-label={decorative ? undefined : grok ? `${account?.alias ?? text} (Grok)` : (account?.alias ?? text)}
       aria-hidden={decorative || undefined}
       title={decorative ? undefined : account?.alias}
       data-monogram={text}
-      className={cn('inline-flex shrink-0 select-none items-center justify-center leading-none font-bold tracking-[0.01em]', className)}
+      data-provider={grok ? 'grok' : undefined}
+      className={cn('inline-flex shrink-0 select-none items-center justify-center leading-none font-bold tracking-[0.01em]', grok && 'relative', className)}
       style={style}
     >
       {text}
+      {grok && <ProviderPip size={size} />}
+    </span>
+  );
+}
+
+/**
+ * The Grok pip (DESIGN §2): a round tile 40 % of the badge (never under 7 px) on its bottom-right corner, `surface-3` with a `surface`
+ * ring that cuts it out of the badge, holding a neutral "G" from 10 px up. An in-house mark, not xAI's logo (grok design Q9).
+ */
+export function ProviderPip({ size }: { size: number }) {
+  const pip = Math.max(7, Math.round(size * 0.4));
+  return (
+    <span
+      aria-hidden
+      data-provider-pip="grok"
+      className="absolute flex items-center justify-center rounded-full bg-surface-3 font-sans font-bold text-text-2"
+      style={{
+        width: pip, height: pip, right: -Math.round(pip / 3), bottom: -Math.round(pip / 3), fontSize: Math.max(6, Math.round(pip * 0.62)),
+        lineHeight: 1, boxShadow: '0 0 0 1.5px var(--mux-surface)',
+      }}
+    >
+      {pip >= 10 ? 'G' : null}
     </span>
   );
 }

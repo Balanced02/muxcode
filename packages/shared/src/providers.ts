@@ -26,6 +26,9 @@ export const GROK_BYPASS_VERIFIED = true;
 /** What a build without Grok sign-in says to `accounts.beginLogin({ provider: 'grok' })`; main and the renderer mock say the same. */
 export const GROK_SIGN_IN_UNAVAILABLE = "Adding a Grok account isn't available in this build yet";
 
+/** What `accounts.submitLoginCode` says to a Grok attempt: its device code is typed at xAI, not pasted into MuxCode (ipc.ts). */
+export const GROK_NO_CODE_TO_PASTE = 'Grok sign-in has no code to paste';
+
 /**
  * What a build without Grok sessions says wherever a session would start, run or move on a Grok account or segment: a new session, a
  * send, a handoff to or from one, the default account, a routine, a terminal. Main refuses with it; clients show it on the choice they
@@ -39,6 +42,18 @@ export const GROK_SESSIONS_UNAVAILABLE = 'Grok sessions arrive in a later build'
  * `claude --resume` cannot open a Grok session. Outlives the Grok phases, unlike GROK_SESSIONS_UNAVAILABLE.
  */
 export const GROK_NO_TERMINAL = "A Grok session doesn't run in a terminal: a second Grok process on it could not be detected";
+
+/**
+ * The scan candidate of the default Grok home (`configDir` null = GROK_HOME unset, `~/.grok`; ARCHITECTURE §5.6): never a Claude key
+ * (`<default>` or a config dir), so a Claude profile and a Grok home never share an import card.
+ */
+export const GROK_DEFAULT_CANDIDATE_KEY = 'grok:<default>';
+
+/** The scan candidate key an account answers to: a Claude profile's configDir (`<default>` for null), a Grok home's `grok:` form. */
+export function candidateKeyOf(a: ProviderTagged & { configDir: string | null }): string {
+  if (providerOf(a) === 'grok') return a.configDir === null ? GROK_DEFAULT_CANDIDATE_KEY : `grok:${a.configDir}`;
+  return a.configDir ?? '<default>';
+}
 
 /** GROK_SESSIONS_UNAVAILABLE when any of these (an account, a segment, a session's state) is Grok, else undefined. */
 export function grokSessionsUnavailable(...tagged: readonly (ProviderTagged | null | undefined)[]): string | undefined {

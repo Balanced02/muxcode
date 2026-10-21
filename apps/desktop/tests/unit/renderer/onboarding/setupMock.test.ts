@@ -2,7 +2,7 @@
 // AccountService-like validation it mirrors. Node environment, placeholder data only.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LoginAttemptInfo, MuxEvent } from '@shared/ipc';
-import { GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
+import { GROK_NO_CODE_TO_PASTE, GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
 import { createMockContext } from '../../../../src/renderer/src/mock/context';
 import { createMockMux } from '../../../../src/renderer/src/mock/mockMux';
 import { createSetupMock } from '../../../../src/renderer/src/mock/setupMock';
@@ -112,6 +112,27 @@ describe('setup mock: sign-in attempts', () => {
     await flush(1500);
     expect((await mux.accounts.list()).find((x) => x.id === ops.id)?.status).toBe('ready');
     expect(c.attemptId).not.toBe(b.attemptId);
+  });
+
+  it('grok scenario: a device-code sign-in shows the code and grok\'s text, then adds an app-owned Grok account to name', async () => {
+    vi.useFakeTimers();
+    const mux = createMockMux({ scenario: 'grok', loginDelayMs: 1000 });
+    const seen = loginEvents(mux);
+    const a = await mux.accounts.beginLogin({ provider: 'grok' });
+    expect(a).toMatchObject({ provider: 'grok', state: 'starting', configDir: '/Users/alex/.grok-2' });
+    await flush(200);
+    expect(seen[1]).toMatchObject({
+      state: 'awaiting_browser', provider: 'grok', userCode: 'MOCK-2468', url: 'https://accounts.x.ai/oauth2/device?user_code=MOCK-2468',
+    });
+    expect(seen[1]!.outputTail).toContain('Waiting for authorization...');
+    await expect(mux.accounts.submitLoginCode(a.attemptId, 'MOCK-2468')).rejects.toThrow(GROK_NO_CODE_TO_PASTE);
+    await flush(1000);
+    const done = seen.at(-1)!;
+    expect(done.state).toBe('success');
+    const added = (await mux.accounts.list()).find((x) => x.id === done.accountId)!;
+    expect(added).toMatchObject({ provider: 'grok', alias: 'grok-2', appOwned: true, needsNaming: true, planLabel: 'SuperGrok' });
+    expect((await mux.usage.getAll()).find((u) => u.accountId === added.id)?.snapshot?.windows[0]).toMatchObject({ key: 'seven_day', label: 'Weekly credits' });
+    await expect(mux.accounts.previewShellAlias(added.id)).rejects.toThrow(/Grok account/);
   });
 
   it("refuses a Grok sign-in in main's words, before any attempt starts (ARCHITECTURE §2e)", async () => {

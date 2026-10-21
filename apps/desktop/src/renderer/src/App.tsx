@@ -346,6 +346,7 @@ function Overlays() {
         onOpenChange={(o) => !o && closeSignIn()}
         reloginAccountId={signIn?.reloginAccountId}
         namingAccountId={signIn?.namingAccountId}
+        provider={signIn?.provider}
         onSuccess={() => closeSignIn()}
       />
       {newSessionProjectId && (

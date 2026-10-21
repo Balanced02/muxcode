@@ -6,6 +6,7 @@
 import { AlertTriangle, ArrowLeft, Info, LogIn, Plus } from 'lucide-react';
 import type { Account, ScanCandidate } from '@shared/models';
 import { ACCOUNT_COLORS } from '@shared/accounts';
+import { candidateKeyOf, providerOf } from '@shared/providers';
 import { useMemo, type FormEvent } from 'react';
 import { cn } from '../../lib/cn';
 import { useAccountsStore } from '../../state/accountsStore';
@@ -38,6 +39,8 @@ export function ImportStep() {
   const selected = candidates.filter((c) => drafts[c.key]?.import).length;
   const hasErrors = Object.keys(errors).length > 0;
   const total = candidates.length;
+  // With the default Grok home among them (MUXCODE_EXPERIMENTAL_GROK=1) the heading names no one provider.
+  const what = candidates.some((c) => providerOf(c) === 'grok') ? '' : 'Claude ';
 
   useEnterKey(() => void importSelected(), !importing && !hasErrors);
 
@@ -53,7 +56,7 @@ export function ImportStep() {
       <StepHeading
         ref={headingRef}
         kicker={total === 1 ? 'Account detected' : `${total} accounts detected`}
-        title={<span id="onboarding-import-title">{total === 1 ? 'We found an existing Claude account' : 'We found existing Claude accounts'}</span>}
+        title={<span id="onboarding-import-title">{total === 1 ? `We found an existing ${what}account` : `We found existing ${what}accounts`}</span>}
       >
         Pick the accounts to use and name each one. MuxCode leaves these profiles as they are.
       </StepHeading>
@@ -61,7 +64,7 @@ export function ImportStep() {
       <form onSubmit={onSubmit} className="flex flex-col gap-7" noValidate>
         <ul className="flex flex-col gap-3" aria-label="Detected accounts">
           {candidates.map((c, i) => {
-            const imported = accounts.find((a) => a.id === c.alreadyImportedAccountId || (a.configDir ?? '<default>') === c.key);
+            const imported = accounts.find((a) => a.id === c.alreadyImportedAccountId || candidateKeyOf(a) === c.key);
             return (
               <CandidateCard
                 key={c.key}
@@ -123,7 +126,8 @@ function CandidateCard({ candidate: scanned, candidates, imported, draft, error,
   const signedInSinceScan = scanned.status === 'needs_signin' && !!imported && imported.status !== 'needs_signin' && imported.status !== 'error';
   const c: ScanCandidate = signedInSinceScan ? { ...scanned, status: imported!.status } : scanned;
   const status = candidateStatus(c, candidates, (key) => drafts[key]?.alias);
-  const email = c.identity.email ?? c.authStatus?.email;
+  // A Grok candidate is stat-only until imported (D15): no email yet, so it reads "Grok".
+  const email = c.identity.email ?? c.authStatus?.email ?? (providerOf(c) === 'grok' ? 'Grok' : undefined);
   const importable = canImport(c);
   const on = draft.import;
   const meta = [originLabel(c, home), candidateMeta(c)].filter(Boolean).join(' · ');

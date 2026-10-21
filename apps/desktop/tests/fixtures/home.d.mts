@@ -150,6 +150,10 @@ export interface FakeGrokIdentity {
   teamRole?: string | null;
   isTeamPrincipal?: boolean;
   tier?: string;
+  /** auth/info's and check_subscription's refusals (a blocked or gated account); absent = none. */
+  userBlockedReason?: string | null;
+  teamBlockedReasons?: string[];
+  gate?: unknown;
 }
 export interface FakeGrokBilling {
   pct?: number;
@@ -157,7 +161,7 @@ export interface FakeGrokBilling {
   startMs?: number;
   endMs?: number;
   prepaidBalance?: number;
-  error?: 'meter_unavailable';
+  error?: 'meter_unavailable' | 'crash';
 }
 export interface GrokHomeSpec {
   signedIn?: boolean;

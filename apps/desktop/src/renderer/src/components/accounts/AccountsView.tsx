@@ -4,18 +4,22 @@
 // an app-created one can be logged out and deleted after typing its alias. Footer: keychain note. An account whose naming step was
 // interrupted (Account.needsNaming) gets a "Name <alias>" banner that opens SignInDialog at Name this account; the row menu offers
 // "Add shell alias…" (ShellAliasDialog) when the profile has no shell alias and is not the default profile.
+// Grok accounts (ARCHITECTURE §2e) share the list: the monogram's Grok pip, "email · tier", the Usage column's weekly credits with their
+// reset, MCP "—", no plaintext badge, no default star until Grok sessions land. With MUXCODE_EXPERIMENTAL_GROK=1 (AppInfo.grokBinary)
+// Add account opens a choice: Claude account (OAuth sign-in) or Grok account (device code) — DESIGN §6.7.
 
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
 import {
-  Check, ChevronRight, CircleAlert, Ellipsis, FolderGit2, Lock, LogOut, Pencil, Plug, Plus, RefreshCw, RotateCw, SquareTerminal, Star, Trash2, UserPlus,
-  X,
+  Check, ChevronDown, ChevronRight, CircleAlert, Ellipsis, FolderGit2, KeyRound, Lock, LogOut, Pencil, Plug, Plus, RefreshCw, RotateCw, SquareTerminal,
+  Star, Trash2, UserPlus, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Account, AccountUsageState, Project, SessionSummary } from '@shared/models';
 import { accountAvailability, signInLossLine } from '@shared/accounts';
+import { grokSessionsUnavailable, providerOf } from '@shared/providers';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
-import { tildify } from '../../lib/format';
+import { formatResetTime, tildify, usageWindows } from '../../lib/format';
 import { useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import { useProjectsStore } from '../../state/projectsStore';
@@ -76,9 +80,7 @@ export function AccountsView() {
             <h1 className="type-page-title">Accounts</h1>
             <p className="text-[12.5px] text-text-2">{loading ? 'Loading…' : accountsHeaderLine(accounts, usage, now)}</p>
           </div>
-          <Button variant="primary" icon={Plus} onClick={() => openSignIn()}>
-            Add account
-          </Button>
+          <AddAccountButton />
         </header>
 
         {unnamed.map((a) => (
@@ -193,6 +195,46 @@ export function AccountsView() {
   );
 }
 
+/**
+ * "+ Add account" (DESIGN §6.7). With Grok turned on (AppInfo.grokBinary, MUXCODE_EXPERIMENTAL_GROK=1) it opens a choice of Claude account
+ * or Grok account; Grok's is disabled, with why, when no grok was found. Without it, the plain button that signs in to Claude.
+ */
+function AddAccountButton() {
+  const openSignIn = useUiStore((s) => s.openSignIn);
+  const grokBinary = useAppStore((s) => s.appInfo?.grokBinary);
+  if (!grokBinary) {
+    return (
+      <Button variant="primary" icon={Plus} onClick={() => openSignIn()}>
+        Add account
+      </Button>
+    );
+  }
+  const noGrok = grokBinary.path ? undefined : grokBinary.warning ?? 'No grok was found on this Mac';
+  return (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <Button variant="primary" icon={Plus} data-testid="add-account-menu">
+          Add account
+          <ChevronDown aria-hidden size={13} strokeWidth={2.2} className="-mr-1 ml-0.5" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-[300px]">
+        <DropdownMenuItem icon={UserPlus} description="Sign in on claude.ai in your browser" onSelect={() => openSignIn()}>
+          Claude account
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          icon={KeyRound}
+          disabled={!!noGrok}
+          description={noGrok ?? 'Confirm a device code at xAI; MuxCode runs grok login'}
+          onSelect={() => openSignIn({ provider: 'grok' })}
+        >
+          Grok account
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 /** Column widths (C GGacX: Account 260 · Status · MCP 240 · Sessions 70 · Projects 70 · Actions); narrow windows drop Usage and Projects. */
 const COL = {
   account: 'w-[250px] min-w-0 shrink-0 @max-[900px]:w-[200px]',
@@ -239,9 +281,16 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
   const sessionCount = accountSessionCount(a.id, summaries);
   const projectIds = accountProjectIds(a.id, projects, summaries);
   const options = disconnectOptions(a);
-  const secondary = a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default profile');
-  const plaintextNote = plaintextCredentialsNote(a.flags);
+  const grok = providerOf(a) === 'grok';
+  // A Grok row reads "email · tier" (the tier verbatim, TF 10.3); its default home is GROK_HOME unset (§0 rule 2).
+  const secondary = grok
+    ? [a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default Grok home'), a.planLabel].filter(Boolean).join(' · ')
+    : a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default profile');
+  const plaintextNote = plaintextCredentialsNote(a.flags, a.provider);
   const lostSignIn = signInLossLine(a);   // DESIGN §6.7: a turn found the sign-in dead; ↻ Reconnect signs in again
+  // Until Grok sessions land a Grok account can't be where new sessions start (§2e); the star says why.
+  const noDefault = grokSessionsUnavailable(a);
+  const credits = grok ? usageWindows(usage).week : undefined;
 
   return (
     <div role="row" data-account-row={a.id} data-testid="account-row" className="flex min-h-[56px] items-center gap-4 border-b border-border-soft px-4 py-3 transition-colors duration-150 last:border-b-0 hover:bg-[color-mix(in_srgb,var(--mux-surface-2)_55%,transparent)] light:hover:bg-surface-2">
@@ -252,7 +301,10 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
             <AliasInput account={a} accounts={accounts} onDone={onRenameDone} />
           ) : (
             <div className="flex min-w-0 items-center gap-[5px]">
-              <span className="truncate font-mono text-[13px] leading-4 font-semibold text-text" title={a.configDir ?? 'Default profile (CLAUDE_CONFIG_DIR unset)'}>
+              <span
+                className="truncate font-mono text-[13px] leading-4 font-semibold text-text"
+                title={a.configDir ?? (grok ? 'Default Grok home (GROK_HOME unset)' : 'Default profile (CLAUDE_CONFIG_DIR unset)')}
+              >
                 {a.alias}
               </span>
               {isDefault && <Star role="img" aria-label="Default for new sessions" size={11} strokeWidth={2.2} className="shrink-0 fill-primary text-primary" />}
@@ -276,7 +328,7 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
             Plaintext credentials
           </Badge>
         )}
-        {!disconnected && <UsageMini usage={usage} now={now} bars={false} className="@min-[1080px]:hidden" />}
+        {!disconnected && <UsageMini usage={usage} provider={a.provider} now={now} bars={false} className="@min-[1080px]:hidden" />}
       </div>
 
       <div role="cell" className={cn('flex-col items-start justify-center gap-1', COL.usage)}>
@@ -284,14 +336,22 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
           <span className="text-[12px] text-text-3">—</span>
         ) : (
           <>
-            <UsageMini usage={usage} now={now} details />
-            <ModelUsageMini usage={usage} now={now} className="max-w-full" />
+            <UsageMini usage={usage} provider={a.provider} now={now} details />
+            {grok ? (
+              credits?.resetsAt != null && credits.resetsAt > now && (
+                <span className="font-mono text-[10px] leading-none text-text-4" data-testid="credits-reset">
+                  resets {formatResetTime(credits.resetsAt, now)}
+                </span>
+              )
+            ) : (
+              <ModelUsageMini usage={usage} now={now} className="max-w-full" />
+            )}
           </>
         )}
       </div>
 
       <div role="cell" className={cn('min-w-0 items-center gap-1.5 overflow-hidden', COL.mcp)}>
-        {servers.length === 0 ? (
+        {servers.length === 0 || grok ? (
           <span className="text-[12px] text-text-3">—</span>
         ) : (
           <>
@@ -330,13 +390,20 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
           iconClassName={disconnected ? 'text-warning' : undefined}
           onClick={() => openSignIn({ reloginAccountId: a.id })}
         />
-        <Tooltip content={isDefault ? 'Default for new sessions' : 'Set as default for new sessions'}>
+        <Tooltip content={noDefault ?? (isDefault ? 'Default for new sessions' : 'Set as default for new sessions')}>
           <button
             type="button"
             aria-label={isDefault ? `${a.alias} is the default for new sessions` : `Set ${a.alias} as default for new sessions`}
             aria-pressed={isDefault}
-            onClick={() => void setDefault(isDefault ? null : a.id)}
-            className="inline-flex size-6 shrink-0 items-center justify-center rounded-chip text-text-3 transition-colors duration-150 hover:bg-surface-3 hover:text-text"
+            aria-disabled={noDefault && !isDefault ? true : undefined}
+            onClick={() => {
+              if (noDefault && !isDefault) return;
+              void setDefault(isDefault ? null : a.id);
+            }}
+            className={cn(
+              'inline-flex size-6 shrink-0 items-center justify-center rounded-chip text-text-3 transition-colors duration-150 hover:bg-surface-3 hover:text-text',
+              noDefault && !isDefault && 'cursor-not-allowed opacity-45 hover:bg-transparent hover:text-text-3',
+            )}
           >
             <Star aria-hidden size={13} strokeWidth={2} className={cn(isDefault && 'fill-primary text-primary')} />
           </button>
@@ -369,10 +436,16 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
             )}
             <DropdownMenuItem icon={RefreshCw} onSelect={() => openSignIn({ reloginAccountId: a.id })}>Reconnect</DropdownMenuItem>
             <DropdownMenuItem icon={RotateCw} disabled={refreshing} onSelect={() => void refresh(a.id)}>Refresh status</DropdownMenuItem>
-            <DropdownMenuItem icon={Star} checked={isDefault} onSelect={() => void setDefault(isDefault ? null : a.id)}>
+            <DropdownMenuItem
+              icon={Star}
+              checked={isDefault}
+              disabled={!!noDefault && !isDefault}
+              title={noDefault}
+              onSelect={() => void setDefault(isDefault ? null : a.id)}
+            >
               Set as default for new sessions
             </DropdownMenuItem>
-            <ProjectDefaultSub account={a} projects={projects} />
+            {!noDefault && <ProjectDefaultSub account={a} projects={projects} />}
             <DropdownMenuSeparator />
             <RadixMenu.Sub>
               <RadixMenu.SubTrigger className={SUB_TRIGGER_CLASS + ' text-error'}>

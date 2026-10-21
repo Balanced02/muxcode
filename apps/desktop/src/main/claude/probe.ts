@@ -20,15 +20,22 @@ export const LIST_MODELS_TIMEOUT_MS = 2_000;
 /** ProbeTracker.close(): how long a probe gets after its stdin is closed and it is sent SIGTERM, before the escalation of waitForExit. */
 export const PROBE_STOP_GRACE_MS = 1_000;
 
+/** What a ProbeTracker ends at the quit: a probe's process, `claude` (ClaudeProcess) or `grok` (AcpProcess, grok/probe.ts). */
+export interface ProbeProcess {
+  closeInput(): void;
+  kill(signal?: NodeJS.Signals): void;
+  waitForExit(timeoutMs?: number): Promise<unknown>;
+}
+
 /**
- * The probes one service graph has running (services.ts hands it to every probe it starts: the usage monitor's, AccountService's and
- * ProjectCommands'). The quit closes it once nothing can call the quit off any more: every probe still running has its stdin closed and
- * gets SIGTERM, then SIGTERM and SIGKILL (to its process group) through waitForExit's escalation, and a probe asked for after that starts
- * nothing (ok: false). A probe in flight when MuxCode quits must not outlive it (§5.10): a usage wake-up can come due while the windows
- * are still being asked.
+ * The probes one service graph has running (services.ts hands it to every probe it starts: the usage monitor's, AccountService's,
+ * ProjectCommands' and the Grok probe's, grok/probe.ts). The quit closes it once nothing can call the quit off any more: every probe
+ * still running has its stdin closed and gets SIGTERM, then SIGTERM and SIGKILL (to its process group) through waitForExit's escalation,
+ * and a probe asked for after that starts nothing (ok: false). A probe in flight when MuxCode quits must not outlive it (§5.10): a usage
+ * wake-up can come due while the windows are still being asked.
  */
 export class ProbeTracker {
-  private readonly live = new Set<ClaudeProcess>();
+  private readonly live = new Set<ProbeProcess>();
   private isClosed = false;
 
   get closed(): boolean {
@@ -40,11 +47,11 @@ export class ProbeTracker {
     return this.live.size;
   }
 
-  add(p: ClaudeProcess): void {
+  add(p: ProbeProcess): void {
     this.live.add(p);
   }
 
-  delete(p: ClaudeProcess): void {
+  delete(p: ProbeProcess): void {
     this.live.delete(p);
   }
 

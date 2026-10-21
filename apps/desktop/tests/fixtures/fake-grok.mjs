@@ -43,11 +43,11 @@
 //                        (the rotation, TF 10.3).
 //   .fake-logged-out     signed out whatever auth.json says
 //   .fake-scenario       the prompt scenario (beats FAKE_GROK_SCENARIO; below)
-//   .fake-identity.json  {email, firstName, lastName, principalId, teamId, teamName, teamRole, isTeamPrincipal, tier}; default
-//                        alex@example.com, SuperGrok, no team
+//   .fake-identity.json  {email, firstName, lastName, principalId, teamId, teamName, teamRole, isTeamPrincipal, tier, and to test a
+//                        refused account userBlockedReason, teamBlockedReasons, gate}; default alex@example.com, SuperGrok, no team
 //   .fake-login-identity.json  what the next successful login signs in as (copied to .fake-identity.json)
-//   .fake-billing.json   {pct, periodType, startMs, endMs, prepaidBalance, error: 'meter_unavailable'}; default 12 % weekly (limit: 100,
-//                        overload: 40)
+//   .fake-billing.json   {pct, periodType, startMs, endMs, prepaidBalance, error: 'meter_unavailable' | 'crash' (exits 70 with billing
+//                        unanswered)}; default 12 % weekly (limit: 100, overload: 40)
 //   .fake-models.json    the model list [{modelId, name, description?}] (default the 1.0.62 signed-in lineup)
 //   .fake-model, .fake-effort  the model and effort a set_config_option / set_model persisted in the home (TF 10.5; tests assert
 //                        MuxCode only writes them on a user pick)
@@ -694,7 +694,7 @@ function checkSubscription() {
     authenticated: true,
     meta: {
       email: id.email, auth_mode: 'Oidc', team_id: id.teamId, is_team_principal: !!id.isTeamPrincipal, team_name: id.teamName, is_zdr: false,
-      team_role: id.teamRole, coding_data_retention_opt_out: false, can_administer_team: false, show_resolved_model: false, gate: null,
+      team_role: id.teamRole, coding_data_retention_opt_out: false, can_administer_team: false, show_resolved_model: false, gate: id.gate ?? null,
       subscription_tier: id.tier, feedback_trace_offer: false, backend_billed: false,
     },
   };
@@ -708,7 +708,8 @@ function authInfo() {
   return {
     methodId: 'cached_token', email: id.email, firstName: id.firstName, lastName: id.lastName, profileImageUrl: null, teamId: id.teamId,
     teamName: id.teamName, teamRole: id.teamRole, organizationId: null, organizationName: null, organizationRole: null, principalType: 'User',
-    principalId: id.principalId, userBlockedReason: null, teamBlockedReasons: [], codingDataRetentionOptOut: false,
+    principalId: id.principalId, userBlockedReason: id.userBlockedReason ?? null,
+    teamBlockedReasons: Array.isArray(id.teamBlockedReasons) ? id.teamBlockedReasons : [], codingDataRetentionOptOut: false,
   };
 }
 
@@ -716,6 +717,11 @@ function billing() {
   if (!signedIn()) throw new RpcError(-32000, 'Authentication required', 'Authentication required to fetch billing data');
   const b = readJson(homeFile('.fake-billing.json')) ?? {};
   if (b.error === 'meter_unavailable') throw new RpcError(-32603, 'Internal error', 'Billing service error: cursor billing: meter unavailable');
+  if (b.error === 'crash') {   // grok dies with billing in flight: a probe that got past auth/info and never finished
+    err('fake-grok: crashed while fetching billing\n');
+    finish(70);
+    return new Promise(() => {});
+  }
   const scenario = currentScenario();
   const pct = typeof b.pct === 'number' ? b.pct : scenario === 'limit' ? 100 : scenario === 'overload' ? 40 : 12;
   const now = Date.now();

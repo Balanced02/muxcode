@@ -13,6 +13,12 @@
 // Grok accounts (§2e) live in one in-memory list with the Claude ones but persist apart, in <userData>/grok-accounts.json: an older build
 // rebuilds accounts.json from the fields it knows (normalizeAccount), which would turn a Grok home into a Claude profile and probe it with
 // `claude`. Lookups by configDir name the provider too, since `null` is ~/.claude for one and ~/.grok for the other.
+// A Grok account's home is checked by probeGrokAccount (grok/probe.ts: initialize + the _x.ai auth and billing calls, under the home's
+// mutex), never by `claude`. Import runs it once, when the owner picks the stat-only scan candidate (grok design D15). Add Grok account is
+// `grok login --device-auth` (GrokLoginRunner) in a new app-owned home `<newGrokAccountDirPrefix><slug>`; success = exit 0, auth.json on
+// disk (stat) and a probe that finds the sign-in. removeAppOwned runs `grok logout` (GROK_HOME set) for an app-owned home only, then
+// deletes it; an imported home is never logged out, deleted or written by MuxCode (§0 rule 4). The entry points (a new Grok sign-in, the
+// scan candidate, import) need MUXCODE_EXPERIMENTAL_GROK=1 (`grokBinary` defined, D28); Grok accounts that exist always load.
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -25,18 +31,24 @@ import type {
 } from '@shared/models';
 import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
 import { ALIAS_RE, accountMonogram, signInLossLine } from '@shared/accounts';
-import { GROK_SESSIONS_UNAVAILABLE, GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS, providerOf, type AgentProvider } from '@shared/providers';
+import {
+  GROK_NO_CODE_TO_PASTE, GROK_SESSIONS_UNAVAILABLE, GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS, providerOf, type AgentProvider,
+} from '@shared/providers';
 import { JsonStore } from '../store/jsonStore';
 import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
 import { commandsFromList, probeAccount, type ProbeResult } from '../claude/probe';
 import { MAX_TIMER_MS } from '../claude/ClaudeProcess';
-import { assertValidConfigDir, buildChildEnv } from '../env/childEnv';
+import { assertValidConfigDir, assertValidGrokHome, buildChildEnv } from '../env/childEnv';
+import { isGrokVerificationUrl, type GrokLoginRunner } from '../grok/GrokLoginRunner';
+import { homeMutex, type HomeMutex } from '../grok/homeMutex';
+import { GROK_AUTH_FILE } from '../grok/paths';
+import { probeGrokAccount, type GrokProbeResult } from '../grok/probe';
 import { runAuthStatus } from './authStatus';
 import { parseGlobalConfig, readGlobalConfig, readProfileFlags, readTextOrNull } from './globalConfig';
 import { deriveAccountStatus, mergeIdentity, scanSystem } from './scanner';
 import { isValidEmailHint, type LoginRunner } from './LoginRunner';
 import { listMcpServers } from './mcp';
-import { accountKind, colorForIndex, planLabel, proposeAlias, slugForDir } from './naming';
+import { accountKind, colorForIndex, grokSlugForDir, planLabel, proposeAlias, proposeGrokAlias, slugForDir } from './naming';
 import { APP_ALIAS_MARKER, findAliasLines, installShellAlias, previewShellAlias, rcFileFor, renameShellAlias, shellKind } from './shellAlias';
 import type { ActivityLog } from '../activity/ActivityLog';
 
@@ -74,6 +86,23 @@ export interface AccountServiceOptions {
   shellAliases?: { preview: typeof previewShellAlias; install: typeof installShellAlias; rename: typeof renameShellAlias };
   now?: () => number;
   newId?: () => string;
+  // ---- Grok (§2e) ----
+  /**
+   * The grok CLI (§5.3b): undefined without MUXCODE_EXPERIMENTAL_GROK=1, which keeps every Grok entry point closed (a new Grok sign-in,
+   * the scan candidate, import; D28); `path: ''` when none was found. Grok accounts that exist load either way.
+   */
+  grokBinary?: () => BinaryInfo | undefined;
+  /** Runs `grok login --device-auth` (D16). Without it no Grok sign-in starts. */
+  grokLogin?: GrokLoginRunner;
+  grokProbe?: typeof probeGrokAccount;                  // injectable for tests (services adds the ProbeTracker)
+  /** The per-home mutex the probe, `grok login` and `grok logout` share (D14); default the app's one. */
+  homeMutex?: HomeMutex;
+  /**
+   * Called with every Grok probe AccountService ran for an account (import, sign-in, refresh), after 'changed': services hands it to
+   * UsageMonitor, which takes its weekly credits instead of starting another grok in the home seconds later (every start rotates
+   * auth.json, TF 10.3).
+   */
+  onGrokProbe?: (accountId: AccountId, result: GrokProbeResult) => void;
 }
 
 /** `claude auth logout` gets this long (it POSTs a token revoke, TF 1.9). */
@@ -81,6 +110,10 @@ export const LOGOUT_TIMEOUT_MS = 30_000;
 
 /** The file Grok accounts persist in, beside accounts.json (§5.6). An older build never opens it. */
 export const GROK_ACCOUNTS_FILE = 'grok-accounts.json';
+/** Why a Grok account cannot be checked, signed in again or removed: no MUXCODE_EXPERIMENTAL_GROK=1, so no grok was resolved (D28). */
+export const GROK_NOT_ENABLED = "Grok isn't turned on in this build";
+/** The Grok sign-in has nothing to paste: the code is typed at xAI (ipc.ts submitLoginCode); @shared/providers' constant. */
+export { GROK_NO_CODE_TO_PASTE };
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const STATUSES: ReadonlySet<AccountStatus> = new Set<AccountStatus>(['ready', 'needs_signin', 'plaintext_credentials', 'subscription_overridden', 'duplicate', 'error']);
@@ -89,6 +122,8 @@ const SIGN_IN_LOSSES: ReadonlySet<string> = new Set<SignInLoss>(['revoked', 'exp
 
 interface LoginContext {
   attemptId: string;
+  /** 'grok': a `grok login --device-auth` attempt (GrokLoginRunner); absent: Claude's `auth login` (LoginRunner). */
+  provider?: 'grok';
   configDir: string | null;
   alias?: string;
   emailHint?: string;
@@ -122,6 +157,17 @@ function identityKey(a: Pick<Account, 'identity' | 'provider'>): string | undefi
 function sameHome(a: Pick<Account, 'configDir' | 'provider'>, configDir: string | null, provider: AgentProvider): boolean {
   return a.configDir === configDir && providerOf(a) === provider;
 }
+
+/** A Grok account's flags: all false (no keychain item, no plaintext Claude credentials, no API key override, TF 10.3). */
+const GROK_FLAGS: AccountFlags = Object.freeze({ plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false });
+
+/** A probe run before its account existed (an import, a new sign-in), its snapshot given the new account's id. */
+function stampedFor(r: GrokProbeResult, accountId: AccountId): GrokProbeResult {
+  return r.snapshot ? { ...r, snapshot: { ...r.snapshot, accountId } } : r;
+}
+
+/** A probe result that came from probeGrokAccount (UsageMonitor hands applyProbeResult whatever its probe returned). */
+const isGrokProbe = (r: ProbeResult): r is GrokProbeResult => (r as Partial<GrokProbeResult>).provider === 'grok';
 
 /** `Claude Max` / `claude_max` / `max` -> `max` (auth status and initialize spell the subscription differently). */
 function normalizeSubscription(s: string | undefined): string | undefined {
@@ -235,6 +281,7 @@ export class AccountService extends EventEmitter {
     this.now = o.now ?? Date.now;
     this.newId = o.newId ?? randomUUID;
     o.login.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
+    o.grokLogin?.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
   }
 
   private get accounts(): Account[] {
@@ -279,7 +326,7 @@ export class AccountService extends EventEmitter {
     this.persist();
   }
 
-  /** Refuses a Grok account on a path that runs `claude` or reads a Claude profile; Grok's own branches come with Grok sign-in (§2e). */
+  /** Refuses a Grok account on a path that runs `claude` or reads a Claude profile and has no Grok branch (shell aliases, §2e). */
   private claudeOnly(a: Account, what: string): void {
     if (providerOf(a) === 'grok') throw new Error(`${a.alias} is a Grok account, and this build can't ${what} a Grok account yet`);
   }
@@ -364,11 +411,16 @@ export class AccountService extends EventEmitter {
   /** setup.scan: runs scanSystem with the current accounts; remembers the result for importCandidates. */
   async scan(): Promise<ScanResult> {
     const scan = this.o.scan ?? scanSystem;
+    const grokBinary = this.o.grokBinary?.();
     const result = await scan({
       home: this.home, binary: this.o.binary(), baseEnv: this.o.baseEnv(), keychain: this.o.keychain, user: this.o.user,
       probeCwd: this.o.probeCwd, existingAccounts: this.list(), runAuthStatus: this.o.runAuthStatus, gitInfo: this.o.gitInfo,
       discoverRepos: this.o.discoverRepos,
+      // D15/D28: the stat-only Grok candidates only with MUXCODE_EXPERIMENTAL_GROK=1 and a grok found, as importing one runs it (a
+      // candidate with no grok to run would fail the whole selection); nothing runs grok during a scan. The CLI row says what is missing.
+      ...(grokBinary?.path ? { grok: true } : {}),
     });
+    if (grokBinary) result.grokBinary = grokBinary;
     this.lastScan = result;
     return result;
   }
@@ -391,8 +443,12 @@ export class AccountService extends EventEmitter {
       seenKeys.add(c.key);
       if (typeof s.alias !== 'string' || !ALIAS_RE.test(s.alias)) throw new Error(`Alias ${JSON.stringify(s.alias)} must be 1–32 lowercase letters, digits or '-'`);
       if (s.color !== undefined && !HEX_COLOR_RE.test(s.color)) throw new Error(`Colour ${JSON.stringify(s.color)} must be #RRGGBB`);
-      if (providerOf(c) === 'grok') throw new Error("Importing a Grok account isn't available in this build yet");
-      if (c.configDir !== null) assertValidConfigDir(c.configDir, this.home);
+      if (providerOf(c) === 'grok') {
+        // D28: only a build with Grok turned on offers the candidate; import runs grok there (D15), so it needs one to run.
+        if (!this.o.grokBinary?.()) throw new Error("Importing a Grok account isn't available in this build yet");
+        this.grokBinaryPath();
+        if (c.configDir !== null) assertValidGrokHome(c.configDir, this.home);
+      } else if (c.configDir !== null) assertValidConfigDir(c.configDir, this.home);
       const existing = this.accounts.find((a) => sameHome(a, c.configDir, providerOf(c)));
       if (existing) finalAliases.set(existing.id, s.alias);
       else newAliases.push(s.alias);
@@ -403,7 +459,12 @@ export class AccountService extends EventEmitter {
     if (dup !== undefined) throw new Error(`Alias ${dup} is already used by another account`);
 
     const shell = this.o.baseEnv().SHELL;
+    const probed: { account: Account; result: GrokProbeResult }[] = [];
     for (const { s, c, existing } of plan) {
+      if (providerOf(c) === 'grok') {
+        probed.push(await this.importGrok(c, s, existing));
+        continue;
+      }
       if (existing) {
         await this.applyAlias(existing, s.alias);
         delete existing.needsNaming;   // the import card showed and submitted this alias
@@ -426,7 +487,34 @@ export class AccountService extends EventEmitter {
     }
     this.recomputeDuplicates();
     this.changed();
+    for (const { account, result } of probed) this.reportGrokProbe(account.id, result);
     return this.list();
+  }
+
+  /**
+   * One Grok candidate of an import (D15): grok runs in the home for the first time now, once, under its mutex (probeGrokAccount), and the
+   * account takes what it found — a home that turns out signed out or unreadable is imported with that status. Never logged out or
+   * deleted later (`appOwned: false`, §0 rule 4).
+   */
+  private async importGrok(c: ScanCandidate, s: { alias: string; color?: string }, existing: Account | undefined): Promise<{ account: Account; result: GrokProbeResult }> {
+    const result = await this.runGrokProbe(c.configDir, existing?.id);
+    if (existing) {
+      await this.applyAlias(existing, s.alias);
+      delete existing.needsNaming;
+      if (s.color !== undefined) existing.color = s.color;
+      for (const o of c.origins) if (!existing.origins.some((x) => sameOrigin(x, o))) existing.origins.push({ ...o });
+      this.applyGrokProbe(existing, result, true);
+      return { account: existing, result };
+    }
+    const account: Account = {
+      id: this.newId(), alias: s.alias, color: s.color ?? colorForIndex(this.accounts.length), configDir: c.configDir,
+      origins: c.origins.map((o) => ({ ...o })), appOwned: false, identity: {}, kind: 'unknown', status: 'error', flags: { ...GROK_FLAGS },
+      tierWeight: 1, addedAt: this.now(), monogram: accountMonogram(s.alias), provider: 'grok',
+    };
+    this.applyGrokProbe(account, result, true);
+    this.add(account);
+    this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
+    return { account, result: stampedFor(result, account.id) };
   }
 
   private applyCandidate(a: Account, c: ScanCandidate, checkedAt: number): void {
@@ -591,10 +679,10 @@ export class AccountService extends EventEmitter {
     }
   }
 
-  /** accounts.refresh: auth status + initialize probe (identity, models, flags, status). */
+  /** accounts.refresh: auth status + initialize probe (identity, models, flags, status); a Grok account: probeGrokAccount. */
   async refresh(id: AccountId): Promise<Account> {
     const a = this.find(id);
-    this.claudeOnly(a, 'check');
+    if (providerOf(a) === 'grok') return this.refreshGrok(a);
     const inspection = await this.inspect(a.configDir);
     const probe = inspection.status === 'needs_signin' || inspection.status === 'error' ? undefined : await this.runProbe(a.configDir);
     const current = this.accounts.find((x) => x.id === id);
@@ -603,6 +691,85 @@ export class AccountService extends EventEmitter {
     this.recomputeDuplicates();
     this.changed();
     return view(current);
+  }
+
+  private async refreshGrok(a: Account): Promise<Account> {
+    this.grokBinaryPath(`check ${a.alias}`);
+    const result = await this.runGrokProbe(a.configDir, a.id);
+    const current = this.accounts.find((x) => x.id === a.id);
+    if (!current) throw new Error(`Account ${a.id} was removed during refresh`);
+    this.applyGrokProbe(current, result, true);
+    this.recomputeDuplicates();
+    this.changed();
+    this.reportGrokProbe(current.id, result);
+    return view(current);
+  }
+
+  /** The grok to run, or a refusal: Grok not turned on (D28), or no grok found (BinaryInfo.warning says why). `what` names the action. */
+  private grokBinaryPath(what?: string): string {
+    const info = this.o.grokBinary?.();
+    if (!info) throw new Error(what ? `${GROK_NOT_ENABLED}, so MuxCode can't ${what}` : GROK_NOT_ENABLED);
+    if (!info.path) throw new Error(info.warning ?? 'No grok binary was found. Install it with `npm i -g @xai-official/grok`.');
+    return info.path;
+  }
+
+  /** probeGrokAccount for a home (never rejects). */
+  private async runGrokProbe(configDir: string | null, accountId?: AccountId): Promise<GrokProbeResult> {
+    const probe = this.o.grokProbe ?? probeGrokAccount;
+    try {
+      return await probe({
+        binary: this.grokBinaryPath(), configDir, baseEnv: this.o.baseEnv(), home: this.home, cwd: this.o.probeCwd, accountId,
+        mutex: this.o.homeMutex,
+      });
+    } catch (e) {
+      return { provider: 'grok', ok: false, durationMs: 0, signedIn: false, error: errorMessage(e) };
+    }
+  }
+
+  private reportGrokProbe(accountId: AccountId, result: GrokProbeResult): void {
+    try {
+      this.o.onGrokProbe?.(accountId, result);
+    } catch (e) {
+      console.error('AccountService: onGrokProbe failed', e);
+    }
+  }
+
+  /**
+   * What a Grok probe found, onto the account (grok design §6 status table): identity (accountUuid = principalId, …), the tier verbatim
+   * as the plan, kind, models (stamped with grok's version), commands, status. A probe that could not tell (no `status`: a spawn failure,
+   * a timeout) changes nothing unless `explicit` (an import or a refresh the owner asked for), which then reads `error` with why. Flags
+   * stay all false. A home now signed in to another principal is called out, as for Claude.
+   */
+  private applyGrokProbe(a: Account, r: GrokProbeResult, explicit: boolean): void {
+    a.flags = { ...GROK_FLAGS };
+    if (r.status === undefined) {
+      if (!explicit) return;
+      a.status = 'error';
+      a.statusDetail = r.error ?? 'grok could not check this home';
+      a.lastCheckedAt = this.now();
+      return;
+    }
+    const before = a.identity.accountUuid;
+    if (r.signedIn && r.identity && (r.identity.accountUuid || r.identity.email)) a.identity = { ...r.identity };
+    if (r.signedIn) {
+      if (r.planLabel) a.planLabel = r.planLabel;
+      else delete a.planLabel;
+      if (r.kind) a.kind = r.kind;
+    }
+    if (r.models && r.models.length > 0) {
+      a.models = r.models.map((m) => ({ ...m, ...(m.supportedEffortLevels ? { supportedEffortLevels: [...m.supportedEffortLevels] } : {}) }));
+      const version = r.cliVersion ?? this.o.grokBinary?.()?.version ?? undefined;
+      if (version) a.modelsCliVersion = version;
+      else delete a.modelsCliVersion;
+    }
+    if (Array.isArray(r.commands)) a.slashCommands = r.commands.map((c) => ({ ...c }));
+    a.status = r.status;
+    if (r.statusDetail) a.statusDetail = r.statusDetail;
+    else delete a.statusDetail;
+    if (before && a.identity.accountUuid && before !== a.identity.accountUuid && a.status === 'ready') {
+      a.statusDetail = `The home is now signed in to a different xAI account${a.identity.email ? ` (${a.identity.email})` : ''}`;
+    }
+    a.lastCheckedAt = this.now();
   }
 
   /**
@@ -641,6 +808,15 @@ export class AccountService extends EventEmitter {
   applyProbeResult(id: AccountId, result: ProbeResult): void {
     const a = this.accounts.find((x) => x.id === id);
     if (!a || !result) return;
+    if (providerOf(a) === 'grok') {
+      // Only a Grok probe speaks for a Grok home; one that could not tell (a timeout) leaves the account as it was.
+      if (!isGrokProbe(result)) return;
+      const was = JSON.stringify(a);
+      this.applyGrokProbe(a, result, false);
+      this.recomputeDuplicates();
+      if (JSON.stringify(a) !== was) this.changed();
+      return;
+    }
     const before = JSON.stringify(a);
     if (Array.isArray(result.models) && result.models.length > 0) this.setModels(a, result.models);
     // Only a probe carries commands: a live session's initialize (onInitialize) lists its project's commands too, which must not become
@@ -677,10 +853,13 @@ export class AccountService extends EventEmitter {
     await this.clearDefaultIf(id);
   }
 
-  /** accounts.removeAppOwned: appOwned only. `claude auth logout` with childEnv, then rm -rf the dir and its `.lock` sibling. */
+  /**
+   * accounts.removeAppOwned: appOwned only. `claude auth logout` with childEnv, then rm -rf the dir and its `.lock` sibling; a Grok home:
+   * `grok logout` with GROK_HOME set, then rm -rf the home (removeGrokHome).
+   */
   async removeAppOwned(id: AccountId): Promise<void> {
     const a = this.find(id);
-    this.claudeOnly(a, 'remove');
+    if (providerOf(a) === 'grok') return this.removeGrokHome(a);
     if (!a.appOwned || a.configDir === null) {
       throw new Error(`${a.alias} was not created by MuxCode, so MuxCode will not log it out or delete it. Use Forget to remove it from the app.`);
     }
@@ -688,9 +867,7 @@ export class AccountService extends EventEmitter {
     assertValidConfigDir(dir, this.home);
     const home = this.home;
     if (dir === '/' || dir === home || home.startsWith(`${dir}/`)) throw new Error(`Refusing to delete ${dir}: it contains the home directory`);
-    if ([...this.logins.values()].some((c) => c.configDir === dir && !FINAL_LOGIN_STATES.has(c.info.state))) {
-      throw new Error(`A sign-in is running for ${a.alias}; cancel it first`);
-    }
+    if (this.signInRunning(dir, 'claude')) throw new Error(`A sign-in is running for ${a.alias}; cancel it first`);
     // The app created a real directory. A symlink in its place would make logout clear (and rm the lock of) whatever it points at.
     if ((await fsp.lstat(dir).catch(() => undefined))?.isSymbolicLink()) {
       throw new Error(`Refusing to remove ${dir}: it is now a symbolic link, not the directory MuxCode created`);
@@ -708,19 +885,58 @@ export class AccountService extends EventEmitter {
     await this.clearDefaultIf(id);
   }
 
+  /**
+   * A Grok account's removal (grok design §6): an app-owned home only, under the same guards as a Claude profile (inside HOME, not HOME,
+   * not now a symlink — logout would sign out whatever it points at — no sign-in running), then `grok logout` with GROK_HOME set (30 s,
+   * under the home's mutex) and, only when it exits 0, rm -rf the home. An imported home (`~/.grok` or one found) is never logged out or
+   * deleted (§0 rule 4): Forget is the only way out for it.
+   */
+  private async removeGrokHome(a: Account): Promise<void> {
+    if (!a.appOwned || a.configDir === null) {
+      throw new Error(`${a.alias} was not created by MuxCode, so MuxCode will not log it out or delete it. Use Forget to remove it from the app.`);
+    }
+    const dir = a.configDir;
+    assertValidGrokHome(dir, this.home);
+    const home = this.home;
+    if (dir === '/' || dir === home || home.startsWith(`${dir}/`)) throw new Error(`Refusing to delete ${dir}: it contains the home directory`);
+    if (this.signInRunning(dir, 'grok')) throw new Error(`A sign-in is running for ${a.alias}; cancel it first`);
+    if ((await fsp.lstat(dir).catch(() => undefined))?.isSymbolicLink()) {
+      throw new Error(`Refusing to remove ${dir}: it is now a symbolic link, not the directory MuxCode created`);
+    }
+    const binary = this.grokBinaryPath(`log ${a.alias} out; the home was kept`);
+    const mutex = this.o.homeMutex ?? homeMutex;
+    const logout = await mutex.withHome(dir, () => this.runCli(binary, () => buildChildEnv(this.o.baseEnv(), { configDir: dir, provider: 'grok' }, { home }),
+      ['logout'], LOGOUT_TIMEOUT_MS));
+    if (logout.code !== 0) throw new Error(`grok logout failed for ${a.alias}${logout.error ? `: ${logout.error}` : ''}; the home was kept`);
+    await fsp.rm(dir, { recursive: true, force: true });
+    const current = this.accounts.find((x) => x.id === a.id);
+    if (current) this.removeAccount(current, `Disconnected ${current.alias}`);
+    await this.clearDefaultIf(a.id);
+  }
+
+  /** A sign-in still running for this home of this provider (a Grok `null` and a Claude `null` are two homes). */
+  private signInRunning(configDir: string | null, provider: AgentProvider): boolean {
+    return [...this.logins.values()].some((c) => (c.provider ?? 'claude') === provider && c.configDir === configDir && !FINAL_LOGIN_STATES.has(c.info.state));
+  }
+
   /** Runs `<bin> <args>` for a profile with buildChildEnv; resolves with the exit code (-1 when it could not run or timed out). */
   private runClaude(configDir: string | null, args: string[], timeoutMs: number): Promise<{ code: number; error?: string }> {
+    return this.runCli(this.o.binary().path, () => buildChildEnv(this.o.baseEnv(), { configDir }), args, timeoutMs, 'claude binary not found');
+  }
+
+  /** Runs `<binary> <args>` in the probe folder with `env()`; resolves with the exit code (-1 when it could not run or timed out). */
+  private runCli(binary: string, makeEnv: () => Record<string, string>, args: string[], timeoutMs: number, missing = 'binary not found'):
+    Promise<{ code: number; error?: string }> {
     return new Promise((resolve) => {
       let env: Record<string, string>;
       try {
-        env = buildChildEnv(this.o.baseEnv(), { configDir });
+        env = makeEnv();
       } catch (e) {
         resolve({ code: -1, error: errorMessage(e) });
         return;
       }
-      const binary = this.o.binary().path;
       if (!binary) {
-        resolve({ code: -1, error: 'claude binary not found' });
+        resolve({ code: -1, error: missing });
         return;
       }
       let stderr = '';
@@ -760,8 +976,27 @@ export class AccountService extends EventEmitter {
 
   /** Creates `<prefix><slug>` with mode 0700; never reuses an existing dir (or one with a leftover `.lock` sibling). */
   private async createAccountDir(alias: string | undefined): Promise<string> {
-    const prefix = this.o.settings().newAccountDirPrefix;
-    if (!prefix.startsWith('/')) throw new Error('settings.newAccountDirPrefix must be an absolute path');
+    return this.createHomeDir(alias, {
+      prefix: this.o.settings().newAccountDirPrefix, setting: 'newAccountDirPrefix', slug: (a, used) => slugForDir(a ?? 'account', used),
+      validate: (dir) => assertValidConfigDir(dir, this.home),
+    });
+  }
+
+  /**
+   * A new Grok home `<newGrokAccountDirPrefix><slug>` (default `<home>/.grok-`), mode 0700, checked by assertValidGrokHome (absolute, not
+   * ~/.grok in any spelling, its own real path, short enough for leader.sock; TF 10.2). Never an existing dir.
+   */
+  private async createGrokHomeDir(alias: string | undefined): Promise<string> {
+    return this.createHomeDir(alias, {
+      prefix: this.o.settings().newGrokAccountDirPrefix ?? `${this.home}/.grok-`, setting: 'newGrokAccountDirPrefix',
+      slug: (a, used) => grokSlugForDir(a ?? 'grok', used), validate: (dir) => assertValidGrokHome(dir, this.home),
+    });
+  }
+
+  private async createHomeDir(alias: string | undefined, o: { prefix: string; setting: string; slug: (alias: string | undefined, used: string[]) => string;
+    validate: (dir: string) => void }): Promise<string> {
+    const prefix = o.prefix;
+    if (!prefix.startsWith('/')) throw new Error(`settings.${o.setting} must be an absolute path`);
     const parent = path.dirname(`${prefix}x`);
     const namePrefix = path.basename(`${prefix}x`).slice(0, -1);
     await fsp.mkdir(parent, { recursive: true });
@@ -772,9 +1007,9 @@ export class AccountService extends EventEmitter {
     }
     for (const a of this.accounts) if (a.configDir?.startsWith(prefix)) used.push(a.configDir.slice(prefix.length));
     for (let attempt = 0; attempt < 50; attempt++) {
-      const slug = slugForDir(alias ?? 'account', used);
+      const slug = o.slug(alias, used);
       const dir = `${prefix}${slug}`;
-      assertValidConfigDir(dir, this.home);
+      o.validate(dir);
       try {
         await fsp.mkdir(dir, { mode: 0o700 });
       } catch (e) {
@@ -790,10 +1025,16 @@ export class AccountService extends EventEmitter {
     throw new Error('Could not find a free directory name for the new account');
   }
 
-  /** accounts.beginLogin: new account (creates dir 0700) or re-login of `reloginAccountId` in its existing dir. */
+  /**
+   * accounts.beginLogin: new account (creates dir 0700) or re-login of `reloginAccountId` in its existing dir. `provider: 'grok'`, or a
+   * re-login of a Grok account: beginGrokLogin.
+   */
   async beginLogin(opts: BeginLoginOptions): Promise<LoginAttemptInfo> {
     const o = opts ?? {};
-    if (o.provider !== undefined) throw new Error(o.provider === 'grok' ? GROK_SIGN_IN_UNAVAILABLE : `Unknown provider ${JSON.stringify(o.provider)}`);
+    if (o.provider !== undefined && o.provider !== 'grok') throw new Error(`Unknown provider ${JSON.stringify(o.provider)}`);
+    if (o.provider === 'grok') return this.beginGrokLogin(o, o.reloginAccountId !== undefined ? this.find(o.reloginAccountId) : undefined);
+    const relogin = o.reloginAccountId !== undefined ? this.accounts.find((x) => x.id === o.reloginAccountId) : undefined;
+    if (relogin && providerOf(relogin) === 'grok') return this.beginGrokLogin(o, relogin);
     if (o.emailHint !== undefined && o.emailHint !== '' && !isValidEmailHint(o.emailHint)) {
       throw new Error(`${JSON.stringify(o.emailHint)} is not a usable email address`);
     }
@@ -802,9 +1043,7 @@ export class AccountService extends EventEmitter {
     if (o.reloginAccountId !== undefined) {
       const a = this.find(o.reloginAccountId);
       this.claudeOnly(a, 'sign in to');
-      if ([...this.logins.values()].some((c) => c.configDir === a.configDir && !FINAL_LOGIN_STATES.has(c.info.state))) {
-        throw new Error(`A sign-in is already running for ${a.alias}`);
-      }
+      if (this.signInRunning(a.configDir, 'claude')) throw new Error(`A sign-in is already running for ${a.alias}`);
       if (a.configDir !== null) assertValidConfigDir(a.configDir, this.home);
       const emailHint = o.emailHint || (a.identity.email !== undefined && isValidEmailHint(a.identity.email) ? a.identity.email : undefined);
       ctx = { configDir: a.configDir, reloginAccountId: a.id, emailHint, createdDir: false };
@@ -815,14 +1054,52 @@ export class AccountService extends EventEmitter {
       ctx = { configDir, alias: o.alias, emailHint: o.emailHint, createdDir: true };
       info = this.o.login.start({ configDir, emailHint: o.emailHint, sso: o.sso });
     }
+    return this.track(ctx, info);
+  }
+
+  /** Starts following an attempt a runner just started; resolves with what the renderer gets back from beginLogin. */
+  private track(ctx: Omit<LoginContext, 'attemptId' | 'info'>, info: LoginAttemptInfo): LoginAttemptInfo {
     const full: LoginContext = { ...ctx, attemptId: info.attemptId, info: { ...info } };
     this.logins.set(info.attemptId, full);
     // start() may already have finished (spawn failure): pick up the runner's latest state.
-    const latest = this.o.login.get(info.attemptId) ?? info;
+    const latest = this.runnerOf(full).get(info.attemptId) ?? info;
     if (latest.state !== info.state) this.onLoginChanged(latest);
     else if (FINAL_LOGIN_STATES.has(info.state)) void this.cleanupLogin(full);
     this.emitLogin(full);
     return { ...full.info };
+  }
+
+  /** The runner an attempt belongs to. */
+  private runnerOf(ctx: Pick<LoginContext, 'provider'> | undefined): Pick<LoginRunner, 'get' | 'cancel' | 'waitForExit' | 'urlToOpen'> {
+    if (ctx?.provider === 'grok') {
+      if (!this.o.grokLogin) throw new Error(GROK_NOT_ENABLED);
+      return this.o.grokLogin;
+    }
+    return this.o.login;
+  }
+
+  /**
+   * A Grok sign-in (D16): `grok login --device-auth` in a new app-owned home `<newGrokAccountDirPrefix><slug>` (0700), or in a Grok
+   * account's own home for a re-login. A new one needs MUXCODE_EXPERIMENTAL_GROK=1 (D28). There is no email hint and no SSO: the device
+   * code is confirmed at xAI in a browser of the owner's choosing.
+   */
+  private async beginGrokLogin(o: BeginLoginOptions, relogin: Account | undefined): Promise<LoginAttemptInfo> {
+    const runner = this.o.grokLogin;
+    if (relogin && providerOf(relogin) !== 'grok') throw new Error(`${relogin.alias} is a Claude account, not a Grok one`);
+    if (!runner || !this.o.grokBinary?.()) {
+      if (relogin) throw new Error(`${GROK_NOT_ENABLED}, so MuxCode can't sign ${relogin.alias} in again`);
+      throw new Error(GROK_SIGN_IN_UNAVAILABLE);
+    }
+    this.grokBinaryPath();
+    if (relogin) {
+      if (this.signInRunning(relogin.configDir, 'grok')) throw new Error(`A sign-in is already running for ${relogin.alias}`);
+      if (relogin.configDir !== null) assertValidGrokHome(relogin.configDir, this.home);
+      return this.track({ provider: 'grok', configDir: relogin.configDir, reloginAccountId: relogin.id, createdDir: false },
+        runner.start({ configDir: relogin.configDir }));
+    }
+    if (o.alias !== undefined) this.assertAliasFree(o.alias);
+    const configDir = await this.createGrokHomeDir(o.alias);
+    return this.track({ provider: 'grok', configDir, alias: o.alias, createdDir: true }, runner.start({ configDir }));
   }
 
   private onLoginChanged(info: LoginAttemptInfo): void {
@@ -833,7 +1110,7 @@ export class AccountService extends EventEmitter {
       ctx.info = { ...info, state: 'verifying' };
       delete ctx.info.error;
       this.emitLogin(ctx);
-      ctx.completing = this.completeLogin(ctx).catch((e: unknown) => {
+      ctx.completing = (ctx.provider === 'grok' ? this.completeGrokLogin(ctx) : this.completeLogin(ctx)).catch((e: unknown) => {
         ctx.info = { ...ctx.info, state: 'error', error: errorMessage(e) };
         this.emitLogin(ctx);
         return this.cleanupLogin(ctx);
@@ -896,32 +1173,108 @@ export class AccountService extends EventEmitter {
     this.emitLogin(ctx);
   }
 
+  /**
+   * After `grok login` exited 0 with an auth.json in the home: probeGrokAccount there (under the home's mutex, once the login let go of
+   * it) must find `cached_token` and `authenticated: true` (grok design §6). Then the account is created (`appOwned`, `needsNaming`, alias
+   * `grok-<slug>`) or, for a re-login, updated — a re-login whose principal (else email) changed fails and says so, as a Claude one does,
+   * and so does one whose probe could not finish (no status), as it cannot tell whose sign-in the home now holds.
+   */
+  private async completeGrokLogin(ctx: LoginContext): Promise<void> {
+    const reloginOf = ctx.reloginAccountId !== undefined ? this.accounts.find((x) => x.id === ctx.reloginAccountId) : undefined;
+    const result = await this.runGrokProbe(ctx.configDir, reloginOf?.id);
+    if (!result.signedIn) {
+      throw new Error(`Sign-in finished, but grok reports no sign-in in this home${result.error ? `: ${result.error}` : ''}`);
+    }
+    const identity = result.identity ?? {};
+    let account: Account;
+    if (ctx.reloginAccountId !== undefined) {
+      const a = this.accounts.find((x) => x.id === ctx.reloginAccountId);
+      if (!a) throw new Error('The account was removed while signing in');
+      // signedIn comes before billing, and the identity after it: a grok that died or timed out in between (no status) cannot tell
+      // whose sign-in this is, so the account stays as it was (signInLost too) rather than pass the principal check below unchecked.
+      if (result.status === undefined || !result.identity) {
+        throw new Error(`Sign-in finished, but grok could not be checked${result.error ? `: ${result.error}` : ''}. Try Reconnect again.`);
+      }
+      const was = a.identity;
+      const otherPrincipal = was.accountUuid && identity.accountUuid ? was.accountUuid !== identity.accountUuid
+        : !!(was.email && identity.email && was.email.toLowerCase() !== identity.email.toLowerCase());
+      if (otherPrincipal) {
+        // grok has already replaced the sign-in in this home: say so plainly (the Claude rule, TF 1.9).
+        a.status = 'error';
+        a.statusDetail = `The home is now signed in to a different xAI account (${identity.email ?? 'another account'}) instead of ${was.email ?? a.alias}. Sign in again with the original account.`;
+        a.lastCheckedAt = this.now();
+        this.changed();
+        throw new Error(a.statusDetail);
+      }
+      this.applyGrokProbe(a, result, true);
+      delete a.signInLost;   // signed in again through MuxCode, as the same xAI account (§5.6)
+      account = a;
+    } else {
+      const taken = this.accounts.map((a) => a.alias);
+      const alias = ctx.alias !== undefined && !taken.includes(ctx.alias) ? ctx.alias : proposeGrokAlias({ configDir: ctx.configDir, identity }, taken);
+      account = {
+        id: this.newId(), alias, color: colorForIndex(this.accounts.length), configDir: ctx.configDir, origins: [{ kind: 'createdByApp' }],
+        appOwned: ctx.createdDir, identity: {}, kind: 'unknown', status: 'ready', flags: { ...GROK_FLAGS }, tierWeight: 1, addedAt: this.now(),
+        monogram: accountMonogram(alias), provider: 'grok',
+        needsNaming: true,
+      };
+      this.applyGrokProbe(account, result, true);
+      this.add(account);
+    }
+    this.recomputeDuplicates();
+    this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
+    this.changed();
+    this.reportGrokProbe(account.id, stampedFor(result, account.id));
+    ctx.info = { ...ctx.info, state: 'success', accountId: account.id };
+    delete ctx.info.error;
+    this.emitLogin(ctx);
+  }
+
   /** Removes a dir created for a failed/cancelled attempt once the CLI has exited, if it still holds no credentials. */
   private cleanupLogin(ctx: LoginContext): Promise<void> {
     ctx.cleanup ??= (async () => {
-      await this.o.login.waitForExit(ctx.attemptId);
+      await this.runnerOf(ctx).waitForExit(ctx.attemptId);
       const dir = ctx.configDir;
       if (!ctx.createdDir || dir === null) return;
       if (this.accounts.some((a) => a.configDir === dir)) return;
-      if (await this.holdsCredentials(dir)) return;
+      if (await this.holdsCredentials(dir, ctx.provider)) return;
       const st = await fsp.lstat(dir).catch(() => undefined);
       if (!st?.isDirectory()) return;
       const real = await fsp.realpath(dir).catch(() => dir);
       await fsp.rm(dir, { recursive: true, force: true });
-      await fsp.rm(`${real}.lock`, { recursive: true, force: true });
+      // A Claude profile may have left a legacy `<dir>.lock` beside it; a Grok home keeps its locks inside (TF 10.2).
+      if (ctx.provider !== 'grok') await fsp.rm(`${real}.lock`, { recursive: true, force: true });
     })().catch(() => undefined);
     return ctx.cleanup;
   }
 
-  private async holdsCredentials(dir: string): Promise<boolean> {
+  /**
+   * Whether a dir holds a sign-in. Grok: `<dir>/auth.json` is there in any form (lstat only, never opened, §0 rule 1); an error other than
+   * "not there" counts as held, so a failed attempt's home is only removed when it surely holds none.
+   */
+  private async holdsCredentials(dir: string, provider?: 'grok'): Promise<boolean> {
+    if (provider === 'grok') {
+      return fsp.lstat(path.join(dir, GROK_AUTH_FILE)).then(() => true, (e: NodeJS.ErrnoException) => e?.code !== 'ENOENT');
+    }
     const gc = parseGlobalConfig(await readTextOrNull(path.join(dir, '.claude.json')));
     if (gc && isObject(gc.oauthAccount)) return true;
     if (await fsp.access(path.join(dir, '.credentials.json')).then(() => true, () => false)) return true;
     return this.o.keychain.itemExists(credentialsServiceName(dir), this.o.user).catch(() => true);
   }
 
-  /** accounts.openLoginUrl: opens the captured sign-in URL with openExternal. */
+  /** accounts.openLoginUrl: opens the captured sign-in URL with openExternal (a Grok attempt: its verification page on x.ai only). */
   async openLoginUrl(attemptId: string): Promise<void> {
+    const ctx = this.logins.get(attemptId);
+    if (ctx?.provider === 'grok') {
+      const runner = this.runnerOf(ctx);
+      const attempt = runner.get(attemptId);
+      if (attempt && FINAL_LOGIN_STATES.has(attempt.state)) throw new Error('This sign-in attempt has already ended');
+      const url = runner.urlToOpen(attemptId);
+      if (!url) throw new Error('The verification page is not known yet');
+      if (!isGrokVerificationUrl(url)) throw new Error('Refusing to open a verification page that is not https on x.ai');
+      await this.o.openExternal(url);
+      return;
+    }
     const attempt = this.o.login.get(attemptId);
     if (attempt && FINAL_LOGIN_STATES.has(attempt.state)) throw new Error('This sign-in attempt has already ended');
     const url = this.o.login.urlToOpen(attemptId);
@@ -930,16 +1283,18 @@ export class AccountService extends EventEmitter {
     await this.o.openExternal(url);
   }
 
-  /** accounts.submitLoginCode: manual paste fallback (`code#state`). */
+  /** accounts.submitLoginCode: manual paste fallback (`code#state`). A Grok attempt has none: its code is typed at xAI. */
   async submitLoginCode(attemptId: string, code: string): Promise<void> {
+    if (this.logins.get(attemptId)?.provider === 'grok') throw new Error(GROK_NO_CODE_TO_PASTE);
     this.o.login.submitCode(attemptId, code);
   }
 
   /** accounts.cancelLogin: kills the login process; removes the dir if it was created for this attempt and is still empty of credentials. */
   async cancelLogin(attemptId: string): Promise<void> {
-    this.o.login.cancel(attemptId);
-    await this.o.login.waitForExit(attemptId);
     const ctx = this.logins.get(attemptId);
+    const runner = this.runnerOf(ctx);
+    runner.cancel(attemptId);
+    await runner.waitForExit(attemptId);
     if (ctx && (ctx.info.state === 'cancelled' || ctx.info.state === 'error')) await this.cleanupLogin(ctx);
   }
 
@@ -1008,9 +1363,9 @@ export class AccountService extends EventEmitter {
   /** Cancels running logins and flushes. */
   async dispose(): Promise<void> {
     const running = [...this.logins.values()].filter((c) => !FINAL_LOGIN_STATES.has(c.info.state) || c.completing || c.cleanup);
-    for (const c of running) this.o.login.cancel(c.attemptId);
+    for (const c of running) this.runnerOf(c).cancel(c.attemptId);
     await Promise.all(running.map(async (c) => {
-      await this.o.login.waitForExit(c.attemptId);
+      await this.runnerOf(c).waitForExit(c.attemptId);
       await c.completing?.catch(() => undefined);
       await c.cleanup;
     }));

@@ -40,7 +40,8 @@ describe('placeholder components keep their final props (ARCHITECTURE §6.1)', (
     expectTypeOf<Parameters<typeof SettingsView>>().toEqualTypeOf<[]>();
     expectTypeOf<Parameters<typeof MissionControlView>>().toEqualTypeOf<[]>();
 
-    expectTypeOf<ComponentProps<typeof SignInDialog>>().toEqualTypeOf<{ open: boolean; onOpenChange(open: boolean): void; reloginAccountId?: string; namingAccountId?: string; onSuccess?(accountId: string): void }>();
+    expectTypeOf<ComponentProps<typeof SignInDialog>>().toEqualTypeOf<{ open: boolean; onOpenChange(open: boolean): void; reloginAccountId?: string; namingAccountId?: string; onSuccess?(accountId: string): void;
+      provider?: 'grok' }>();   // the Grok variant (device code, DESIGN §6.5)
     expectTypeOf<ComponentProps<typeof WorkspaceView>>().toEqualTypeOf<{ projectId: string }>();
     expectTypeOf<ComponentProps<typeof NewSessionPopover>>().toEqualTypeOf<{ projectId: string; open: boolean; onOpenChange(open: boolean): void }>();
     expectTypeOf<ComponentProps<typeof NewWorkspaceDialog>>().toEqualTypeOf<{ open: boolean; onOpenChange(open: boolean): void;

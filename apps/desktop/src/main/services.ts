@@ -13,6 +13,7 @@ import type { Routine } from '@shared/routines';
 import type { BrowserActivity, BrowserCursor } from '@shared/browser';
 import type { FuseState } from '@shared/computer';
 import type { SessionCarry, WindowsList } from '@shared/sessionWindows';
+import { providerOf } from '@shared/providers';
 import { AccountService, GROK_ACCOUNTS_FILE, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
@@ -26,6 +27,9 @@ import { accountFromInitialize, modelsForInitialize, probeAccount, probeCommands
 import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
 import { grokExperimentOn, resolveGrokBinary } from './grok/binary';
+import { GrokLoginRunner } from './grok/GrokLoginRunner';
+import { homeMutex } from './grok/homeMutex';
+import { probeGrokAccount } from './grok/probe';
 import { AttachmentStore } from './files/AttachmentStore';
 import { ComputerAudit } from './computer/audit';
 import { ComputerService } from './computer/ComputerService';
@@ -554,8 +558,11 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   });
   await activity.load();
 
-  // 7. sign-in runner
+  // 7. sign-in runner, and Grok's (`grok login --device-auth` in a pty, grok design D16) only behind the experiment flag (D28)
   const login = new LoginRunner({ binary: () => binaryInfo.path, baseEnv: baseEnvFn, loginDir: loginCwd, cwd: probeCwd });
+  const grokLogin = grokEnabled
+    ? new GrokLoginRunner({ binary: () => grokBinaryInfo?.path ?? '', baseEnv: baseEnvFn, home, cwd: probeCwd, spawn: o.ptySpawn })
+    : undefined;
 
   // 8. accounts
   const accounts = new AccountService({
@@ -566,15 +573,25 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     openExternal: (url) => o.electron.openExternal(url), updateSettings, activity,
     gitInfo: () => git.info(), discoverRepos: () => repos.discover(),
     probe: (p) => probeAccount({ ...p, tracker: probes }),
+    // Grok (§5.6): undefined without MUXCODE_EXPERIMENTAL_GROK=1, which keeps the Grok entry points closed (D28).
+    grokBinary, grokLogin, homeMutex,
+    grokProbe: (p) => probeGrokAccount({ ...p, tracker: probes }),
+    // An import, a sign-in or a refresh already read the home's credits: the monitor takes them instead of starting grok again (D14).
+    onGrokProbe: (accountId, result) => usage?.ingestProbeResult(accountId, result),
   });
   await accounts.load();
 
-  // 9. usage (probes merge identity/models into the account; the cache is used only for the signed-in account, TF 4.3)
+  // 9. usage (probes merge identity/models into the account; the cache is used only for the signed-in account, TF 4.3). A Grok account's
+  //    probe is grok/probe.ts (weekly credits from _x.ai/billing, §5.7), and only when a grok was resolved; it has no cache.
   const monitor = new UsageMonitor({
     accounts: () => accounts.list(),
     settings,
+    grokProbes: () => !!grokBinaryInfo?.path,
+    homeBusy: (a) => homeMutex.held(a.configDir),
     probe: async (a) => {
-      const r = await probeAccount({ binary: binaryInfo.path, binarySource: binaryInfo.source, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true, tracker: probes });
+      const r = providerOf(a) === 'grok'
+        ? await probeGrokAccount({ binary: grokBinaryInfo?.path ?? '', configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, home, cwd: probeCwd, accountId: a.id, tracker: probes })
+        : await probeAccount({ binary: binaryInfo.path, binarySource: binaryInfo.source, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true, tracker: probes });
       try {
         accounts.applyProbeResult(a.id, r);
       } catch {
@@ -583,6 +600,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       return r;
     },
     readCached: async (a) => {
+      if (providerOf(a) === 'grok') return undefined;   // a Grok `null` is ~/.grok, not ~/.claude's global config
       const g = await readGlobalConfig(a.configDir, home);
       const uuid = typeof g.oauthAccount?.accountUuid === 'string' ? g.oauthAccount.accountUuid : undefined;
       return uuid && (!a.identity.accountUuid || a.identity.accountUuid === uuid) ? snapshotFromCachedUsage(a.id, g.cachedUsageUtilization, uuid) : undefined;
@@ -987,6 +1005,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose(), probesStopped]);
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);
+        await grokLogin?.dispose().catch(() => undefined);
         git.dispose();
         const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(), browserProfiles.flush(),
           computerRules.flush(), cliRegistry.flush()]);

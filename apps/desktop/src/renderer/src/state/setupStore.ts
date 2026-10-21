@@ -9,6 +9,7 @@ import { create } from 'zustand';
 import type { Account, AccountId, AccountOrigin, ScanCandidate, ScanResult, ShellAliasInfo } from '@shared/models';
 import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
 import { ALIAS_RE } from '@shared/accounts';
+import { candidateKeyOf, providerOf } from '@shared/providers';
 import { api, errorMessage } from '../lib/api';
 import { onMuxEventType } from '../lib/events';
 import { useAccountsStore } from './accountsStore';
@@ -34,6 +35,8 @@ export function middleEllipsis(text: string, max: number): string {
 }
 
 export const ALIAS_EXAMPLES = ['claude', 'claude-work', 'claude-personal', 'claude-client'] as const;
+/** Name this account's example chips for a Grok account (§5.6: `grok` for the default home, `grok-<slug>` otherwise). */
+export const GROK_ALIAS_EXAMPLES = ['grok', 'grok-work', 'grok-personal', 'grok-client'] as const;
 
 /**
  * Alias rule (ARCHITECTURE §2b ALIAS_RE + uniqueness). Returns the error text, or undefined when valid.
@@ -96,12 +99,12 @@ export function importDefaults(scan: Pick<ScanResult, 'candidates'>): Record<str
  * accounts that stay as they are (accounts not re-imported by a selected draft).
  */
 export function draftErrors(
-  drafts: Record<string, ImportDraft>, candidates: ScanCandidate[], accounts: Pick<Account, 'id' | 'alias' | 'configDir'>[],
+  drafts: Record<string, ImportDraft>, candidates: ScanCandidate[], accounts: Pick<Account, 'id' | 'alias' | 'configDir' | 'provider'>[],
 ): Record<string, string> {
   const selected = candidates.filter((c) => drafts[c.key]?.import);
   const reimported = new Set<string>();
   for (const c of selected) {
-    const acc = c.alreadyImportedAccountId ?? accounts.find((a) => (a.configDir ?? '<default>') === c.key)?.id;
+    const acc = c.alreadyImportedAccountId ?? accounts.find((a) => candidateKeyOf(a) === c.key)?.id;
     if (acc) reimported.add(acc);
   }
   const kept = accounts.filter((a) => !reimported.has(a.id)).map((a) => a.alias);
@@ -115,8 +118,9 @@ export function draftErrors(
   return errors;
 }
 
-/** "Default profile · ~/.claude", "alias claude-work in ~/.zshrc", "~/.claude-ops · found on disk". */
-export function originLabel(c: Pick<ScanCandidate, 'origins' | 'configDir'>, home: string | undefined): string {
+/** "Default profile · ~/.claude", "alias claude-work in ~/.zshrc", "~/.claude-ops · found on disk"; a Grok home "Default Grok home · ~/.grok". */
+export function originLabel(c: Pick<ScanCandidate, 'origins' | 'configDir' | 'provider'>, home: string | undefined): string {
+  if (providerOf(c) === 'grok') return c.configDir === null ? 'Default Grok home · ~/.grok' : `${tildify(c.configDir, home)} · Grok home`;
   const alias = c.origins.find((o): o is Extract<AccountOrigin, { kind: 'shellAlias' }> => o.kind === 'shellAlias');
   if (c.configDir === null || c.origins.some((o) => o.kind === 'default')) return 'Default profile · ~/.claude';
   if (alias) return `alias ${alias.aliasName} in ${tildify(alias.file, home)}`;
@@ -157,11 +161,11 @@ export function candidateMeta(c: Pick<ScanCandidate, 'planLabel' | 'sessionCount
   return parts.join(' · ');
 }
 
-/** Accounts connected outside the scan (e.g. signed in during onboarding): no candidate has their config dir. */
-export function accountsOutsideScan<A extends Pick<Account, 'id' | 'configDir'>>(accounts: A[], candidates: ScanCandidate[]): A[] {
+/** Accounts connected outside the scan (e.g. signed in during onboarding): no candidate has their config dir (of their provider). */
+export function accountsOutsideScan<A extends Pick<Account, 'id' | 'configDir' | 'provider'>>(accounts: A[], candidates: ScanCandidate[]): A[] {
   const keys = new Set(candidates.map((c) => c.key));
   const ids = new Set(candidates.map((c) => c.alreadyImportedAccountId).filter(Boolean));
-  return accounts.filter((a) => !keys.has(a.configDir ?? '<default>') && !ids.has(a.id));
+  return accounts.filter((a) => !keys.has(candidateKeyOf(a)) && !ids.has(a.id));
 }
 
 // ---- onboarding store -----------------------------------------------------------------------------------------------
@@ -507,8 +511,26 @@ export function stepForLogin(state: LoginState, relogin: boolean): SignInStep {
   }
 }
 
-/** Live status line in the waiting step. */
-export function loginStatusText(attempt: Pick<LoginAttemptInfo, 'state' | 'url'> | undefined): string {
+/** Live status line in the waiting step; a Grok attempt (`provider: 'grok'`, device code) has its own words. */
+export function loginStatusText(attempt: Pick<LoginAttemptInfo, 'state' | 'url' | 'provider' | 'userCode'> | undefined, provider?: 'grok'): string {
+  if ((provider ?? attempt?.provider) === 'grok') {
+    switch (attempt?.state) {
+      case undefined:
+      case 'starting':
+        return 'Starting grok login…';
+      case 'awaiting_browser':
+      case 'awaiting_code':
+        return attempt.userCode ? 'Waiting for you to confirm the code at xAI' : 'Waiting for the code from grok…';
+      case 'verifying':
+        return 'Checking the new sign-in…';
+      case 'success':
+        return 'Signed in';
+      case 'error':
+        return "Sign-in didn't finish";
+      case 'cancelled':
+        return 'Sign-in cancelled';
+    }
+  }
   switch (attempt?.state) {
     case undefined:
     case 'starting':
@@ -530,6 +552,8 @@ export function loginStatusText(attempt: Pick<LoginAttemptInfo, 'state' | 'url'>
 
 export interface SignInState {
   step: SignInStep;
+  /** 'grok': the dialog's Grok variant (`grok login --device-auth`): no email hint, SSO or pasted code (DESIGN §6.5). */
+  provider?: 'grok';
   reloginAccountId?: AccountId;
   emailHint: string;
   /** Set when Continue was pressed with an unusable email hint (main would reject it). */
@@ -548,6 +572,8 @@ export interface SignInState {
   codeError?: string;
   actionError?: string;
   copied: boolean;
+  /** The Grok device code was copied (its own "Copied", beside Copy link's). */
+  codeCopied: boolean;
 
   alias: string;
   installAlias: boolean;
@@ -559,7 +585,7 @@ export interface SignInState {
 
   /** Fresh flow for a dialog that just opened. */
   /** `namingAccountId` (without a relogin) opens straight at Name this account for that connected account. */
-  reset(o?: { reloginAccountId?: AccountId; emailHint?: string; namingAccountId?: AccountId }): void;
+  reset(o?: { reloginAccountId?: AccountId; emailHint?: string; namingAccountId?: AccountId; provider?: 'grok' }): void;
   setEmailHint(v: string): void;
   setSso(v: boolean): void;
   /** accounts.beginLogin with the intro options (Retry calls it again). */
@@ -568,6 +594,8 @@ export interface SignInState {
   applyAttempt(attempt: LoginAttemptInfo): void;
   openUrl(): Promise<void>;
   copyLink(): Promise<void>;
+  /** A Grok attempt: copies the device code. */
+  copyCode(): Promise<void>;
   setPasteOpen(open: boolean): void;
   setCode(code: string): void;
   submitCode(): Promise<void>;
@@ -587,6 +615,7 @@ export interface SignInState {
 
 const initialSignIn = {
   step: 'intro' as SignInStep,
+  provider: undefined as 'grok' | undefined,
   reloginAccountId: undefined,
   emailHint: '',
   emailError: undefined,
@@ -601,6 +630,7 @@ const initialSignIn = {
   codeError: undefined,
   actionError: undefined,
   copied: false,
+  codeCopied: false,
   alias: '',
   installAlias: false,
   preview: undefined,
@@ -617,6 +647,7 @@ let cancelRequested = new Set<string>();
 const earlyEvents = new Map<string, LoginAttemptInfo>();
 let loginListener: (() => void) | null = null;
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+let codeCopiedTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Accounts other than `id` (alias uniqueness for Name this account). */
 export function otherAliases(accounts: Pick<Account, 'id' | 'alias'>[], id: AccountId | undefined): string[] {
@@ -687,13 +718,14 @@ export const useSignInStore = create<SignInState>()((set, get) => {
       cancelRequested = new Set();
       earlyEvents.clear();
       if (copiedTimer) clearTimeout(copiedTimer);
+      if (codeCopiedTimer) clearTimeout(codeCopiedTimer);
       if (o.namingAccountId && !o.reloginAccountId) {
         // Naming-only entry (a resumed onboarding, or the Accounts page banner): the sign-in already happened.
-        set({ ...initialSignIn, step: 'naming', accountId: o.namingAccountId });
+        set({ ...initialSignIn, step: 'naming', accountId: o.namingAccountId, provider: o.provider });
         enterNaming(o.namingAccountId);
         return;
       }
-      set({ ...initialSignIn, reloginAccountId: o.reloginAccountId, emailHint: o.emailHint ?? '' });
+      set({ ...initialSignIn, reloginAccountId: o.reloginAccountId, emailHint: o.emailHint ?? '', provider: o.provider });
     },
 
     setEmailHint(emailHint) {
@@ -707,8 +739,8 @@ export const useSignInStore = create<SignInState>()((set, get) => {
       ensureListener();
       // One start at a time (a repeated submit would spawn a second `auth login`; main rejects a second relogin for the same dir).
       if (get().starting) return;
-      const { emailHint, sso, reloginAccountId, attempt: previous } = get();
-      const emailError = emailHintError(emailHint);
+      const { emailHint, sso, reloginAccountId, attempt: previous, provider } = get();
+      const emailError = provider === 'grok' ? undefined : emailHintError(emailHint);
       if (emailError) {
         set({ step: 'intro', emailError });
         return;
@@ -721,9 +753,10 @@ export const useSignInStore = create<SignInState>()((set, get) => {
         codeError: undefined, actionError: undefined, codeSubmitting: false,
       });
       try {
-        const info = await api.accounts.beginLogin({
-          emailHint: emailHint.trim() || undefined, sso: sso || undefined, reloginAccountId,
-        });
+        // A Grok sign-in has no email hint or SSO: the device code is confirmed at xAI (D16). Claude's payload is as it always was.
+        const info = await api.accounts.beginLogin(provider === 'grok'
+          ? { provider: 'grok', reloginAccountId }
+          : { emailHint: emailHint.trim() || undefined, sso: sso || undefined, reloginAccountId });
         if (seq !== beginSeq) {
           // The dialog was closed or restarted meanwhile: this attempt is nobody's.
           if (!isLoginEnded(info.state)) void api.accounts.cancelLogin(info.attemptId).catch(() => undefined);
@@ -748,8 +781,9 @@ export const useSignInStore = create<SignInState>()((set, get) => {
       if (s.step !== 'waiting') return;
       // Events delivered out of order never move an attempt backwards (awaiting_code ⇄ verifying share a rank: a rejected paste).
       if (LOGIN_RANK[incoming.state] < LOGIN_RANK[s.attempt.state]) return;
-      // A URL, once known, stays (an event without one must not disable "Open sign-in page" again).
-      const attempt: LoginAttemptInfo = incoming.url || !s.attempt.url ? incoming : { ...incoming, url: s.attempt.url };
+      // A URL (and a Grok code), once known, stays (an event without one must not disable "Open sign-in page" again).
+      let attempt: LoginAttemptInfo = incoming.url || !s.attempt.url ? incoming : { ...incoming, url: s.attempt.url };
+      if (!attempt.userCode && s.attempt.userCode) attempt = { ...attempt, userCode: s.attempt.userCode };
       const relogin = !!s.reloginAccountId;
       switch (attempt.state) {
         case 'success': {
@@ -759,7 +793,10 @@ export const useSignInStore = create<SignInState>()((set, get) => {
           return;
         }
         case 'error':
-          set({ attempt, step: 'error', error: attempt.error || 'Claude Code reported an error during sign-in.', codeSubmitting: false });
+          set({
+            attempt, step: 'error', codeSubmitting: false,
+            error: attempt.error || (s.provider === 'grok' ? 'grok reported an error during sign-in.' : 'Claude Code reported an error during sign-in.'),
+          });
           return;
         case 'cancelled':
           if (cancelRequested.has(attempt.attemptId)) {
@@ -798,6 +835,19 @@ export const useSignInStore = create<SignInState>()((set, get) => {
         set({ copied: true, actionError: undefined });
         if (copiedTimer) clearTimeout(copiedTimer);
         copiedTimer = setTimeout(() => set({ copied: false }), 1800);
+      } catch (err) {
+        set({ actionError: errorMessage(err) });
+      }
+    },
+
+    async copyCode() {
+      const code = get().attempt?.userCode;
+      if (!code) return;
+      try {
+        await api.app.copyText(code);
+        set({ codeCopied: true, actionError: undefined });
+        if (codeCopiedTimer) clearTimeout(codeCopiedTimer);
+        codeCopiedTimer = setTimeout(() => set({ codeCopied: false }), 1800);
       } catch (err) {
         set({ actionError: errorMessage(err) });
       }

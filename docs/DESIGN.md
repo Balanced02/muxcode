@@ -170,6 +170,12 @@ System / Light / Dark plus a **Text size** row (90%–150%, §3), and the palett
 two letters of a single word. Monogram badges: 20–28 px rounded square (radius 6) or circle, 9–12 px 600-weight text on the account colour
 at ~18% with a 1 px stroke of the account colour at ~45%. Inline alias tags (C): a 2 px coloured left bar, then the mono alias.
 
+**Provider pip** (MuxCode addition; ARCHITECTURE §2e). A Grok account's monogram badge carries a round pip on its bottom-right corner,
+hanging a third of its own size past both edges: 40 % of the badge's side, never under 7 px (16 → 7, 20 → 8, 24 → 10, 28 → 11, 32 → 13),
+`surface-3` with a 1.5 px `surface` ring that cuts it out of the badge, and a neutral bold "G" in `text-2` at 62 % of the pip from 10 px up
+(an empty dot below that). It is an in-house mark, never xAI's logo, and it is the same on the phone (§6.17). A Claude account's badge has
+no pip: Claude is the unmarked default. The badge's accessible name gains "(Grok)".
+
 **Dark theme.** Dark carries the app, so it is held to a floor *and* a ceiling (§0 **R4**), on every surface a tone can actually land on:
 - **Contrast (WCAG AA):** `text-2` is at least 5.6:1, `text-3` at least 4.5:1 and `text-4` at least 3.2:1 on `bg`, `surface`, `surface-2`,
   `chrome`, `surface-3`, `chrome-hover` **and** `chrome-selected` — a hovered or selected row included. (The light bullets below deliberately claim only the
@@ -1058,6 +1064,34 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Next step (B `eXacd`):** each detected account, with the alias field prefilled (`claude`, `claude-work`), an Import toggle, and **Use these accounts**.
 - **Then (B `ry65w`):** Connect more accounts — the list of connected accounts plus "Add account", which opens the OAuth sign-in dialog and then Name this account (B `GFAXV`). The name step shows alias example chips and an optional "Add `claude-client` alias to ~/.zshrc" checkbox with a mono preview of the line.
 - **The flow waits for the user.** No background event or timer moves a step on or closes the dialog; a background click does not dismiss Name this account. Its footer reads "You can rename it later in Accounts." with **Skip** (keeps the proposed alias; Esc does the same) and **Add account**.
+- **Grok** (MuxCode addition; ARCHITECTURE §2e, §5.6; only with `MUXCODE_EXPERIMENTAL_GROK=1`, which resolves a grok: `AppInfo.grokBinary`).
+  - **Discovery** adds rows after the Claude accounts: **Grok Build CLI** (the mono path and `v1.0.62`, Found; "Not found. Install it
+    with npm i -g @xai-official/grok to add Grok accounts." and a Missing badge when there is none, and then no Grok account rows; Check
+    details when it warns, e.g. another version) and a **Grok account** row per signed-in home: the default one ("Default Grok home · ~/.grok ·
+    checked when imported") and the `GROK_HOME` the login shell exports ("~/grok-work · Grok home · checked when imported"), the session
+    count as meta, Found; or "No signed-in Grok home found." A home is only looked at during the scan; nothing in it runs until Import.
+  - **Import** shows each as a card like the others ("Grok" until its identity is read, alias `grok` or `grok-work`, Import on) with the
+    warning line "Checked when imported: importing runs grok in this folder, and every run refreshes its sign-in file", and on the home the
+    owner's own grok uses (the exported one, else the default) "Your own grok uses this home too: MuxCode would share its sign-in and its
+    sessions". With one the heading names no provider ("We found existing accounts").
+  - **Connect more accounts** adds a "Connect a Grok account" row under "Connect another account" (and **Add Grok account** beside **Add
+    account** when nothing is connected yet), which opens the sign-in dialog's Grok variant.
+- **The sign-in dialog's Grok variant** (`provider: 'grok'`, or ↻ Reconnect on a Grok account; grok design D16). Grok's own
+  `grok login --device-auth` runs in the account's home; nothing opens browser OAuth.
+  - **Explain:** "Connect a Grok account" (or "Reconnect <alias>"), "MuxCode creates a separate Grok home for this account and runs grok’s own
+    device-code sign-in in it." No Email field and no SSO switch; a shield note says the code is confirmed on xAI's sign-in page in a browser
+    of the owner's choosing and that MuxCode never sees the password or tokens (grok keeps them in the home's auth.json). **Continue ↵**.
+  - **Waiting:** a `surface-2` card with the uppercase "Device code" label and the code at 26/600 Geist Mono with 0.12 em tracking (a
+    spinner until it arrives) and a ghost **Copy code**; the status card ("Starting grok login…" → "Waiting for you to confirm the code at
+    xAI" → "Checking the new sign-in…") with the verification URL and the home in mono 11 under it; a **warning** note, stronger than
+    Claude's private-window hint: "grok may also open this page in your default browser by itself. If that browser is signed in to a
+    different xAI account, don't approve there: copy the link into a private window or another browser profile, so this home signs in to
+    the right account."; then "grok login output", grok's own text read-only in a 112 px `inset` mono 10.5 box that follows its end (the
+    sign-in is visible, TF 10.3). No "Paste code instead". Footer: Cancel · **Copy link** · **Open verification page** (primary, opens the
+    page in the system browser; focused when the link arrives).
+  - **Error:** grok's reason, then "No account was added. Try again, or go back." (a re-login drops the first sentence).
+  - **Name this account:** the email and tier ("grok@example.com · SuperGrok"), the example chips `grok`, `grok-work`, `grok-personal`,
+    `grok-client`, and no shell-alias checkbox (a Grok home gets no `claude` alias).
 - **Resume.** A reload keeps the current step, the scan and the edited aliases. If the app reloads, crashes or restarts after a sign-in but before Name this account was answered, onboarding reopens that step for the account (after onboarding: a banner on Accounts, see §6.7).
 
 ### 6.6 Command palette (A `hDHZ0`, ⌘K)
@@ -1093,7 +1127,24 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Unnamed account banner** (MuxCode addition): an account connected by a sign-in whose Name this account step was interrupted shows an info banner above the table, "claude-2 hasn't been named yet", with **Name `claude-2`**, which opens the sign-in dialog directly at Name this account.
   - Disconnect on an **imported** profile only removes it from MuxCode, never logs it out.
   - On an app-created account it logs out and deletes the config dir after a typed confirmation.
-- **Footer:** 🔒 "Credentials are stored in the macOS Keychain by Claude Code. MuxCode never reads or displays tokens."
+- **Footer:** 🔒 "Credentials are stored in the macOS Keychain by Claude Code. MuxCode never reads or displays tokens." With a Grok account
+  it adds "Grok keeps each account's sign-in in its home's auth.json, which MuxCode never opens."
+- **Grok accounts** (MuxCode addition; ARCHITECTURE §2e) sit in the same list, after the Claude ones:
+  - **Account:** the monogram with the Grok pip (§2), the mono alias, and "email · tier" ("grok@example.com · SuperGrok"); the alias's
+    tooltip is the home, or "Default Grok home (GROK_HOME unset)" for `~/.grok` (whose second line reads "Default Grok home" before its
+    email is known).
+  - **Status** as for Claude; never "Plaintext credentials".
+  - **Usage:** the weekly credits alone, `wk 23%` with its tiny bar (no `5h`: Grok has one weekly credit period), and "resets Thu 9:00 PM"
+    under it in mono 10 `text-4`; the tooltip reads "Weekly credits 23% · resets in …".
+  - **MCP servers:** "—" (a Grok home's servers are not listed yet).
+  - **Actions:** the default star is dimmed and not pressable, its tooltip "Grok sessions arrive in a later build" (so is the row menu's Set as
+    default, and there is no Set as default for project); no Add shell alias. Disconnect reads "MuxCode stops using grok. The Grok home stays
+    signed in for grok in your terminal." for an imported home, and for an app-created one also **Log out and delete**: "Runs grok logout for
+    grok-work and deletes the Grok home MuxCode created for it, including its local sessions."
+- **Add account** (MuxCode addition): with a grok resolved (`MUXCODE_EXPERIMENTAL_GROK=1`) the header's **+ Add account** gains a chevron and
+  opens a menu of two: **Claude account** ("Sign in on claude.ai in your browser") and **Grok account** ("Confirm a device code at xAI;
+  MuxCode runs grok login"), each opening its variant of the sign-in dialog (§6.5). With no grok found the Grok item is disabled, the
+  binary's warning as its description. Without the flag it is the plain button that signs in to Claude.
 
 ### 6.8 Mission Control (C `HnVxs`, ⌘O)
 Two views behind an **Inbox | Board** toggle in the toolbar (the `SegmentedControl`; the Inbox segment reads "Inbox, N need you" to a
@@ -1631,6 +1682,8 @@ that never arrives is indistinguishable from a broken one, and the owner would b
   the whole section is usable and simply stays silent.
 
 ### 6.17 The companion phone app (MuxCode addition; docs/REMOTE.md §7 · ARCHITECTURE §4c)
+A Grok account's badge carries the provider pip (§2) on the phone too, at its four tiles: 7 pt on the 18 pt badge (no glyph), 10 on 24,
+13 on 32 and 14 on 36, each with the "G".
 The phone's ten screens come from their own canvas — "MuxCode Companion App", flat frames at 393×852 — rather than from the .pen file, which has no
 mobile artboards. It is the same system in a smaller room: the §2 tokens value for value, Geist Sans and Geist Mono, hairlines instead of shadows, one
 accent. Its ramp is a step down from the desktop's, because a phone is held closer: **page title 22/600** at 27.5 (Sessions, Inbox), **screen-header

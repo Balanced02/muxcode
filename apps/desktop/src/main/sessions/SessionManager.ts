@@ -31,10 +31,10 @@ import type { GetSettingsResponse, InitializeResponse } from '@shared/protocol';
 import { effortForModel, isEffortLevel, switchEffort } from '@shared/effort';
 import type { ContinueOnOptions, CreateConversationOptions, EarlierHistory, InterruptOptions, MuxApi, MuxEvent, OpenConversationResult, RemoveWorktreeOptions, SendOptions } from '@shared/ipc';
 import {
-  applyFrame, CONTINUE_PROMPT, createTranscriptState, itemsFromRecords, takeRemovedIds, type ToolImageSink, type TranscriptState,
+  applyFrame, CONTINUE_PROMPT, createTranscriptState, itemsFromRecords, takeRemovedIds, type ToolImageSink,
 } from '@shared/transcript/reducer';
 import {
-  applyBackgroundFrame, applyDiskAgentMeta, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState, type BackgroundState,
+  applyBackgroundFrame, applyDiskAgentMeta, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState,
   type BackgroundTask,
 } from '@shared/transcript/background';
 import { notConnectedText, orgLabel, signInLossFromText } from '@shared/accounts';
@@ -48,7 +48,7 @@ import {
 import { McpServerSession, type McpTool, type McpToolResult } from '../browser/mcpServer';
 import { deleteFootprintEntries } from './footprintDelete';
 import { isPermissionMode, modeLabel } from '@shared/permissionModes';
-import { GROK_NO_TERMINAL, grokSessionsUnavailable, providerOf, type ProviderTagged } from '@shared/providers';
+import { GROK_NO_TERMINAL, grokSessionsUnavailable, PROVIDER_CAPS, providerOf, type ProviderTagged } from '@shared/providers';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
 import { HISTORY_PAGE_ITEMS, historyWindow } from '@shared/transcript/window';
@@ -56,6 +56,9 @@ import { classifyRateLimitEvent, classifyResultFrame } from '@shared/usage/class
 import { formatResetsIn } from '@shared/usage/format';
 import { activeBlockFor, blockAppliesToModel as blockApplies, modelOffered, rankAccounts } from '@shared/usage/rank';
 import { DEFAULT_CONVERSATION_TITLE, type ConversationStore, type NewSegmentInput } from './ConversationStore';
+import type { AgentDriver, AgentEvent } from '../agent/types';
+import type { Live, QueuedEntry } from './live';
+import { readerFor } from './segmentReaders';
 import type { TranscriptIndex } from './TranscriptIndex';
 import { LiveLock } from './liveLock';
 import { diffProfiles, globalConfigPath } from './configDiff';
@@ -65,8 +68,8 @@ import type { TaskOutputResult } from '@shared/agents/taskOutput';
 import { buildHandoffPackage, recommendMode, regenerateWithClaude, renderHandoffSummary, transcriptExcerpt } from './handoff';
 import {
   contextTokensFromUsage, crossesOrgBoundary, endReasonForBlock, findTranscript, isLimitEndReason, limitItemId, limitLabel,
-  loadConversationItems, orphanFootprint, profileDirFor, promptTitle, readTailInfo, realCwd, segmentItems, sessionFootprint, shellQuote,
-  switchItemId, TAIL_BYTES, tmpMirrorRoot, transcriptPathFor, type Footprint, type FootprintEntry,
+  loadConversationItems, orphanFootprint, profileDirFor, promptTitle, realCwd, sessionFootprint, shellQuote, switchItemId,
+  TAIL_BYTES, tmpMirrorRoot, transcriptPathFor, type Footprint, type FootprintEntry,
 } from './history';
 import { approvalBody, limitBody, TURN_DONE_BODY, type NotifyKind, type SessionNotifications } from './notifier';
 import { needsCandidateBoost, type UsageMonitor } from '../usage/UsageMonitor';
@@ -77,7 +80,7 @@ import type { CliRegistry } from '../claude/cliRegistry';
 import { commandsFromList, modelsFromList } from '../claude/probe';
 import { stderrForUi } from '../claude/stderrForUi';
 import { settingsErrorsOf, settingsSkippedNotes } from '../claude/settingsErrors';
-import { startupFailureMessage, startupFailureOf, type StartupFailure } from '../claude/startupFailure';
+import { startupFailureMessage, startupFailureOf } from '../claude/startupFailure';
 import { sessionArgs } from '../claude/args';
 import { assertValidConfigDir, buildChildEnv } from '../env/childEnv';
 import { listMcpServers, mergeLiveMcpStatus } from '../accounts/mcp';
@@ -313,150 +316,6 @@ function isPermissionModeRejection(msg: string): boolean {
 function isUltracodeUnavailable(msg: string): boolean {
   return /ultracode is not available/i.test(msg) || /ultracode_unavailable/i.test(msg);
 }
-
-interface Live {
-  id: string;
-  state: LiveSessionState;
-  /** §5.8f: tool calls the CLI reported denying without a prompt (system/permission_denied), newest last, at most DENIED_KEPT. */
-  deniedCalls?: string[];
-  tx: TranscriptState;
-  loaded: boolean;
-  loading?: Promise<void>;
-  /** historyKey() of the transcripts the items were loaded from: an idle session re-reads them only when it changed (checkFresh). */
-  historyKey?: string;
-  /** The loaded items went stale (a terminal or another app continued the session): the reload replaces them with a `reset`. */
-  stale?: boolean;
-  /** refreshHistory in progress, and whether another store change asked for one meanwhile. */
-  refreshing?: Promise<void>;
-  refreshAgain?: boolean;
-  proc?: ClaudeProcess;
-  starting?: Promise<void>;
-  /** The segment the current (or last) process writes. */
-  segment?: Segment;
-  /** The segment was created by the current process (its transcript path is confirmed after a turn). */
-  newSegment: boolean;
-  /** `<profile>/projects/<slug>` from system/init memory_paths.auto: a hint only (auto memory uses the git-root slug, TF 3.1). */
-  memoryProjectDir?: string;
-  lockSid?: string;
-  stopping: boolean;
-  switching: boolean;
-  /** `stop` ran while a switch was in flight: continueOn must not start (or keep) its target (archive / project removal). */
-  switchAborted?: boolean;
-  /** A turn is in progress (independent of the phase, which reads `switching`/`limited`/`error` while a turn may still run). */
-  turnRunning: boolean;
-  /**
-   * The uuids of the prompts MuxCode wrote that no `result` has named yet (`user_message_uuids`, TF 5.4). MuxCode's turn ends when this
-   * empties: a send-now's preempted turn ends first and names only the earlier prompt (§5.8 turn binding).
-   */
-  outstanding: Set<string>;
-  /**
-   * Cards no turn's end takes away (§5.8 phases): a subagent's ask (can_use_tool `agent_id`; a background agent's outlives the turn and can
-   * come after its result, TF 5.4) and any card that came with no CLI turn running — then shown and answerable, but no turn: the phase
-   * stays where it was. The CLI withdraws one it no longer wants (control_cancel_request); the process exiting clears them.
-   */
-  keptAsks?: Set<string>;
-  /** system/init `capabilities` of the current process (TF 5.3): SEND_NOW_CAPABILITY picks the send-now path (§5.8 message queue). */
-  capabilities?: string[];
-  /** A respawn deferred behind background work: the check that runs it once the work has ended (WAKE_GRACE_MS). */
-  respawnTimer?: NodeJS.Timeout;
-  /** A prompt of this turn went out and the owner has not been told how it ended: armed by writeUser, spent once (§5.8b). */
-  turnNotify?: boolean;
-  /**
-   * A prompt went out (writeUser) and the CLI has not acknowledged it yet: no `running` / `requires_action` and no `result` since. An
-   * `idle` now is the PREVIOUS turn's trailing one, which crossed the prompt in the pipes — the CLI says idle once its queue is empty
-   * (TF 5.4), and MuxCode writes the next prompt the moment a `result` arrives (a queued message, or an owner quick on the keys). Taken
-   * as this turn's end it would mark the running turn idle, flush the queue into it and ring "Claude finished" too early (§5.8b).
-   */
-  awaitingStart?: boolean;
-  authFailed: boolean;
-  /**
-   * The API accepted a request of this turn (a `stream_event` `message_start`) since its last result and since the account's last
-   * authentication_failed: the turn's result clears the account's lost sign-in ('auth-ok', §5.6).
-   */
-  apiAnswered?: boolean;
-  /** A rejected rate_limit_event of the current turn (TF 4.5: the turn's result decides). */
-  lastEventBlock?: LimitBlock;
-  /** uuid of the current turn's API error assistant frame (the limit item id, same as its JSONL record). */
-  lastErrorUuid?: string;
-  /** The start-up failure this process reported before it exited (TF 5.15; buildChildEnv asks for it): the start's error says it. */
-  startupFailure?: StartupFailure;
-  /** `${file}\n${path}` of every skipped settings file already noted in this conversation's transcript (noteSkippedSettings). */
-  settingsWarned?: Set<string>;
-  /** First result of a continuation: record its cache creation tokens (TF 3.4 prompt cache). */
-  pendingCost?: { segmentId: string };
-  denied: Set<string>;
-  pendingItems: Map<string, ChatItem>;
-  /** Item ids the reducer retracted since the last flush (session.items removedIds). */
-  pendingRemoved: Set<string>;
-  flushTimer?: NodeJS.Timeout;
-  resumeTimer?: NodeJS.Timeout;
-  /** Background-work reducer state for the current process epoch (sub-agents/workflows/background tasks from live frames; §B). */
-  bg: BackgroundState;
-  /** session.background throttle: the scheduled emit and the last emit time. */
-  bgTimer?: NodeJS.Timeout;
-  bgLastEmit?: number;
-  /**
-   * Background commands of this process the owner handed to a MuxCode terminal, by task id, with that terminal (noteLimitHandoff): the
-   * summary's time limit leaves them out while the terminal lives (§5.8 summaries). Reset with `bg`, whose task ids it names.
-   */
-  limitHandoffs?: Map<string, string>;
-  mcpBase?: McpServerInfo[];
-  mcpInit?: unknown;
-  turnWaiters: (() => void)[];
-  accountActive?: string;
-  /** The current process was spawned WITH `--allow-dangerously-skip-permissions` (research §Bypass): only such a process can enter
-   *  bypassPermissions live; one without it must be respawned with the flag. */
-  spawnedWithBypassFlag?: boolean;
-  /** The process whose Claude in Chrome connection was checked after its init (the automatic check runs once per process). */
-  chromeCheckedProc?: ClaudeProcess;
-  /** The agent browser's MCP server for the running process (declared in its initialize), and the sites approved in this session. */
-  browserMcp?: McpServerSession;
-  browserSites?: Set<string>;
-  /** The site each agent browser call MuxCode allowed was checked against, by tool_use id, until the call runs (checked again then). */
-  browserCallSites?: Map<string, string | undefined>;
-  /** The site of each agent browser card still waiting, by request id (recorded for its call when allowed). */
-  browserAsks?: Map<string, string | undefined>;
-  /** Computer control's MCP server for the running process (declared in its initialize), and its cards waiting for the owner. */
-  computerMcp?: McpServerSession;
-  computerAsks?: Map<string, { request: PermissionRequest; resolve: (a: ComputerAccessAnswer) => void }>;
-  /** The latest computer state ComputerService published for the session (no pixels); `connected` is added from computerMcp. */
-  computerState?: ComputerSessionState;
-  /** The `--permission-mode` the current process was LAUNCHED with: onInit reconciles only a CLI decline of THIS (not a mode the user
-   *  has since queued for the next respawn). */
-  launchedPermissionMode?: PermissionMode;
-  /**
-   * A respawn deferred to the next idle boundary (bypass gate on/off, Chrome, the agent browser, computer control): run by
-   * maybeRunPendingRespawn, never mid-turn and never while background work runs (a restart would end it, TF 5.8).
-   */
-  pendingRespawn?: { note: string };
-  /** Counts the stops the owner asked for (stop, releaseForTerminal): a respawn already stopping the old process starts no new one after one. */
-  stops?: number;
-  /**
-   * The tool calls sub-agents made, by tool_use id, to the agent's id (`agent_id` on a forwarded sub-agent's assistant frame, TF 5.8): a
-   * computer card one of them raises is that agent's, not the turn's (askComputer). Per process, bounded.
-   */
-  agentToolUses?: Map<string, string>;
-  /**
-   * The current process runs the owner's settings-file ultracode paired with xhigh by MuxCode, or found at xhigh already
-   * (alignSettingsUltracode), which stored nothing: a model change re-clamps that xhigh, not Conversation.effort (syncEffort). Cleared by
-   * an explicit effort or ultracode pick and by the next start (which pairs again if the file still asks for it).
-   */
-  settingsUltracode?: boolean;
-  /** The in-flight respawn (stop + resume with new launch flags); guards against overlapping respawns. */
-  respawning?: Promise<void>;
-  /** Messages sent while a turn ran, held until it ends (§5.8 message queue); mirrored to state.queuedMessages. */
-  queue: QueuedEntry[];
-  /**
-   * An interrupt with `holdQueue` (a window that does not hold the session stopped it, §6 session windows): no turn end, idle or respawn
-   * sends the queue. The owner's next send (queued or not) ends it, and so does an empty queue.
-   */
-  queueHeld?: boolean;
-  /** The slash commands of the latest process (initialize.commands, replaced by system/commands_changed); kept after it exits. */
-  commands?: SlashCommandInfo[];
-}
-
-/** A queued message, and whether MuxCode wrote it (a scheduled resume's prompt): only the owner's own words carry origin human (TF 5.4). */
-interface QueuedEntry extends QueuedMessage { generated?: boolean }
 
 /** Text the CLI treats as a slash command (TF 5.4: never folded, merged or sent now). */
 const isSlashText = (text: string): boolean => text.trimStart().startsWith('/');
@@ -707,7 +566,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // mtime changed) and syncs the idle state; browsing back to an unchanged session does not parse its history again.
     await this.ensureLoaded(live);
     const latest = this.o.store.latestSegment(conversationId);
-    if (latest && conv.titleSource !== 'user') await this.applyAiTitle(conversationId, latest.transcriptPath);
+    if (latest && conv.titleSource !== 'user') await this.applyAiTitle(conversationId, latest);
     const limit = pageLimit(opts?.limit);
     const result: OpenConversationResult = { conversation: this.conv(conversationId), items: [...live.tx.items], live: structuredClone(live.state) };
     if (limit === undefined) return result;
@@ -738,7 +597,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   async rename(conversationId: string, title: string): Promise<Conversation> {
     const conversation = this.o.store.renameConversation(conversationId, title);
     const live = this.lives.get(conversationId);
-    if (live && this.procAlive(live)) {
+    if (live && this.claudeAlive(live)) {
       try {
         await live.proc!.request('rename_session', { title: conversation.title }, CONTROL_TIMEOUT_MS);
       } catch (e) {
@@ -830,7 +689,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // §5.8 message queue: while a turn runs the message waits for it to end. Written now it would take the CLI's default priority
     // "next", which folds it into the running turn at the next tool result (TF 5.4). Send now (⌘↵, the queue row's Send now, the phone's
     // send-now) reaches Claude at once instead. A slash command never does: the CLI never sends one now (TF 5.4), so it waits like ↵.
-    if (this.procAlive(live) && this.isTurnActive(live)) {
+    if (this.agentAlive(live) && this.isTurnActive(live)) {
       const now = opts.interrupt === true && !isSlashText(text);
       if (now && this.canSendNow(live)) {
         // 2.1.292 (TF 5.4): priority "now" from a person moves the running tools to the background and delivers the message; it never
@@ -863,7 +722,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 
   /** The live CLI delivers a `priority: "now"` message without an interrupt (SEND_NOW_CAPABILITY in its system/init, TF 5.4). */
   private canSendNow(live: Live): boolean {
-    return this.procAlive(live) && live.capabilities?.includes(SEND_NOW_CAPABILITY) === true;
+    return this.claudeAlive(live) && live.capabilities?.includes(SEND_NOW_CAPABILITY) === true;
   }
 
   /** conversations.dequeue (§5.8): takes one queued message (all when `messageId` is omitted) back out and returns the texts, oldest first. */
@@ -894,7 +753,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   async interrupt(conversationId: string, o: InterruptOptions = {}): Promise<void> {
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
-    if (!live || !this.procAlive(live) || !this.isTurnActive(live)) return;
+    if (!live || !this.agentAlive(live) || !this.isTurnActive(live)) return;
     live.turnNotify = false;   // the owner stopped this turn themselves: they do not need telling it stopped
     live.awaitingStart = false;   // whatever the CLI answers an interrupt with ends the turn, even before it said it started
     this.cancelComputerAsks(live, { keepKept: true });
@@ -922,7 +781,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   async stopBackgroundAgents(conversationId: string): Promise<void> {
     const live = this.lives.get(conversationId);
-    if (!live || !this.procAlive(live)) return;
+    if (!live || !this.claudeAlive(live)) return;
     const proc = live.proc!;
     const ids = materialiseBackground(live.bg, { parentAlive: true })
       .filter((t) => (t.kind === 'agent' || t.kind === 'workflow') && !t.ambient && t.background !== false
@@ -958,7 +817,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const value = model.trim();
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
-    if (live && this.procAlive(live)) await live.proc!.request('set_model', { model: value }, CONTROL_TIMEOUT_MS);
+    if (live && this.agentAlive(live)) await live.proc!.request('set_model', { model: value }, CONTROL_TIMEOUT_MS);
     this.o.store.updateConversation(conversationId, { model: value });
     if (live) {
       live.state.model = value;
@@ -969,7 +828,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       await this.syncEffort(live, this.conv(conversationId).effort, { model: true }).catch((e) => console.warn('[SessionManager] effort after set_model failed', errorMessage(e)));
       // The context window follows the model (a [1m] model has a larger one): re-read it from a live process, else it is unknown until the
       // next turn rather than the previous model's.
-      if (this.procAlive(live)) {
+      if (this.agentAlive(live)) {
         this.refreshContextWindow(live);
       } else {
         delete live.state.contextWindow;
@@ -990,7 +849,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const conv = this.conv(conversationId);
     const cached = this.o.accounts().find((a) => a.id === this.accountIdFor(conv))?.models ?? [];
     const live = this.lives.get(conversationId);
-    if (!live || !this.procAlive(live)) return cached;
+    if (!live || !this.agentAlive(live)) return cached;
     try {
       const r = await live.proc!.request<{ models?: unknown }>('list_models', {}, CONTROL_TIMEOUT_MS);
       const models = modelsFromList(r?.models);
@@ -1010,7 +869,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const conv = this.conv(conversationId);
     const live = this.lives.get(conversationId);
     const copy = (list: SlashCommandInfo[]) => list.map((c) => ({ ...c, ...(c.aliases ? { aliases: [...c.aliases] } : {}) }));
-    if (live?.commands && this.procAlive(live)) return copy(live.commands);
+    if (live?.commands && this.agentAlive(live)) return copy(live.commands);
     const account = this.o.accounts().find((a) => a.id === (live?.segment?.accountId ?? this.accountIdFor(conv)));
     const listed = account && this.o.projectCommands ? await this.o.projectCommands(account, conv.cwd).catch(() => undefined) : undefined;
     return copy(listed ?? live?.commands ?? account?.slashCommands ?? []);
@@ -1298,7 +1157,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const conv = this.o.store.getConversation(conversationId);
     const want = !!host && !!conv && host.declared(conv);
     const computerNote = (note: string | undefined) => note === COMPUTER_ON_NOTE || note === COMPUTER_OFF_NOTE;
-    if (!this.procAlive(live) || live.switching) {
+    if (!this.claudeAlive(live) || live.switching) {
       this.syncComputerState(live);
       this.emitState(live, { summaries: false });
       return;
@@ -1390,7 +1249,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const same = conv.browserProfileId === next;
     if (same) {
       const running = this.lives.get(conversationId);
-      if (!running || !this.procAlive(running) || running.switching || !!running.browserMcp === !!next) return;
+      if (!running || !this.claudeAlive(running) || running.switching || !!running.browserMcp === !!next) return;
     } else {
       this.o.store.updateConversation(conversationId, { browserProfileId: next });
       await host?.release(conversationId).catch(() => undefined);
@@ -1405,7 +1264,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     await this.waitStarting(live);
     const connected = !!live.browserMcp;
     const sites = [...(live.browserSites ?? [])];
-    if (!this.procAlive(live) || live.switching) {
+    if (!this.claudeAlive(live) || live.switching) {
       live.state.browser = next ? { profileId: next, connected: false, sites } : undefined;
       this.emitState(live, { summaries: false });
       return;
@@ -1447,7 +1306,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   private respawnNeeded(live: Live, mode?: PermissionMode): string | undefined {
     const conv = this.o.store.getConversation(live.id);
-    if (!conv || !this.procAlive(live)) return undefined;
+    if (!conv || !this.agentAlive(live)) return undefined;
     const host = this.o.browser;
     const browser = !!host && !!conv.browserProfileId && host.hasProfile(conv.browserProfileId);
     if (!!live.browserMcp !== browser) return browser ? BROWSER_ON_NOTE : BROWSER_OFF_NOTE;
@@ -1497,7 +1356,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!live) return;
     await this.waitStarting(live);
     // No process, or a switch owns the next one: the next spawn reads the stored choice.
-    if (!this.procAlive(live) || live.switching) {
+    if (!this.claudeAlive(live) || live.switching) {
       this.emitState(live, { summaries: false });
       return;
     }
@@ -1532,7 +1391,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!live) return undefined;
     await this.waitStarting(live);
     const proc = live.proc;
-    if (!proc || !this.procAlive(live) || !live.state.chrome?.launched) return live.state.chrome ? structuredClone(live.state.chrome) : undefined;
+    if (!proc || !this.claudeAlive(live) || !live.state.chrome?.launched) return live.state.chrome ? structuredClone(live.state.chrome) : undefined;
     live.state.chrome = { ...live.state.chrome, status: 'checking' };
     this.emitState(live, { summaries: false });
     let next: ChromeSessionState;
@@ -1557,7 +1416,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (typeof deviceId !== 'string' || !deviceId.trim()) throw new Error('A browser is required');
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
-    if (!live || !live.proc || !this.procAlive(live) || !live.state.chrome?.launched) throw new Error('Claude in Chrome is not running in this session');
+    if (!live || !live.proc || !this.claudeAlive(live) || !live.state.chrome?.launched) throw new Error('Claude in Chrome is not running in this session');
     const res = await live.proc.request('mcp_call', { tool: CHROME_SELECT_BROWSER_TOOL, arguments: { deviceId } }, CHROME_CHECK_TIMEOUT_MS);
     if (isObject(res) && res.isError === true) throw new Error(mcpResultText(res) || "Couldn't select that browser");
     return this.checkChrome(conversationId);
@@ -1609,7 +1468,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // (b) Bypass allowed, but the live process was not launched with the gate flag: it cannot enter bypass mid-session (research §2).
     //     Persist the mode and respawn WITH the flag at the next idle boundary; if a turn is running, defer (never mid-turn), and while
     //     background work runs too (the restart would end it, TF 5.8).
-    if (mode === 'bypassPermissions' && live && this.procAlive(live) && !live.spawnedWithBypassFlag) {
+    if (mode === 'bypassPermissions' && live && this.agentAlive(live) && !live.spawnedWithBypassFlag) {
       this.o.store.updateConversation(conversationId, { permissionMode: mode });
       live.state.permissionMode = mode;
       this.emitState(live, { summaries: false });
@@ -1636,7 +1495,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 
     // (c) Other modes, and bypass on a process already launched with the flag: switch the running process live + persist, with a revert
     //     on a known rejection. Without a live process only the stored mode changes (the next spawn passes it + the gate flag when bypass).
-    if (live && this.procAlive(live)) {
+    if (live && this.agentAlive(live)) {
       await this.setModeLive(conversationId, live, mode, prevMode);
       return;
     }
@@ -1685,7 +1544,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * is no turn — ↵ sends and Stop stops nothing of it — but the process ending ends all of it, so a respawn waits for it and /clear refuses.
    */
   private hasRunningBackground(live: Live): boolean {
-    return this.procAlive(live) && backgroundCounts(materialiseBackground(live.bg, { parentAlive: true })).running > 0;
+    return this.agentAlive(live) && backgroundCounts(materialiseBackground(live.bg, { parentAlive: true })).running > 0;
   }
 
   /** A queued respawn has to wait: a turn runs, the session is limited or in error, or background work runs that the restart would end. */
@@ -1707,7 +1566,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   applySettingsChanged(): void {
     if (this.disposed || this.o.settings().allowBypassPermissions === true) return;
     for (const live of this.lives.values()) {
-      if (!this.procAlive(live)) continue;
+      if (!this.agentAlive(live)) continue;
       if (this.o.store.getConversation(live.id)?.permissionMode !== 'bypassPermissions') continue;
       this.o.store.updateConversation(live.id, { permissionMode: 'default' });
       live.state.permissionMode = 'default';
@@ -1743,7 +1602,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * itself has already left bypass live (leaveBypassLive), so nothing about it is pending.
    */
   private requestRespawn(live: Live, note: string): void {
-    if (!this.procAlive(live)) return;   // no process: the next send spawns fresh with the right flags
+    if (!this.agentAlive(live)) return;   // no process: the next send spawns fresh with the right flags
     live.pendingRespawn = { note };
     this.maybeRunPendingRespawn(live);
   }
@@ -1773,7 +1632,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private maybeRunPendingRespawn(live: Live): void {
     const pending = live.pendingRespawn;
     if (!pending || live.respawning) return;
-    if (!this.procAlive(live)) { live.pendingRespawn = undefined; this.clearPermissionModePending(live); return; }
+    if (!this.agentAlive(live)) { live.pendingRespawn = undefined; this.clearPermissionModePending(live); return; }
     // A process being stopped (the turn a Stop interrupted just ended) is never restarted: onExit drops what was queued.
     if (live.switching || live.stopping || this.disposed || this.respawnWaits(live)) return;
     void this.runRespawn(live, pending.note);
@@ -1855,7 +1714,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.answerComputer(computerAsk, decision, opts);
       return;
     }
-    if (!this.procAlive(live)) throw new Error('The session is not running');
+    if (!this.agentAlive(live)) throw new Error('The session is not running');
     let response: Record<string, unknown>;
     let mode: PermissionMode | undefined;
     if (decision?.behavior === 'allow') {
@@ -2097,7 +1956,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const sourceTranscript = source ? await this.locateTranscript(live, source) : undefined;
       // Nothing on disk to fork (the session never ran): continue as a clean session.
       const effective: HandoffMode = mode === 'full_history' && !sourceTranscript ? 'clean' : mode;
-      const sourceModel = conv.model ?? live.state.model ?? (sourceTranscript ? (await readTailInfo(sourceTranscript)).model : undefined);
+      const sourceModel = conv.model ?? live.state.model
+        ?? (source && sourceTranscript ? (await readerFor(source).tail({ ...source, transcriptPath: sourceTranscript })).model : undefined);
       // A model the target's CLI model list lacks (e.g. Fable on an account that does not list it) is not forced on it: the target's default
       // model runs (SwitchPreview.modelAvailable false, the handoff screen says so).
       const dropModel = modelOffered(to, sourceModel) === false;
@@ -2173,7 +2033,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       // TF 3.5 step 6: a fork does not copy custom titles; re-apply a user title — before the message below, so a turn that starts at
       // once cannot race the rename.
       const current = this.conv(conversationId);
-      if (current.titleSource === 'user' && this.procAlive(live)) {
+      if (current.titleSource === 'user' && this.claudeAlive(live)) {
         live.proc!.request('rename_session', { title: current.title }, CONTROL_TIMEOUT_MS).catch(() => undefined);
       }
       // Only a message the user wrote may name an unnamed session (§9.4), or carry origin human (TF 5.4): never the summary or the fork's
@@ -2188,7 +2048,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.switchAborted = false;
       if (live.state.phase === 'switching') {
         // A failure before the source was stopped leaves it running: restore what it was doing (a card with no turn is no turn, askArrived).
-        const alive = this.procAlive(live);
+        const alive = this.agentAlive(live);
         live.state.phase = alive && live.turnRunning && live.state.pendingPermissions.length ? 'requires_action'
           : alive && live.turnRunning ? 'running'
             : live.state.limit ? 'limited'
@@ -2309,7 +2169,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       // TF 3.5 step 6: a new CLI session has no custom title, so a user title is re-applied — before the message below, so a turn
       // that starts at once cannot race the rename.
       const current = this.conv(conversationId);
-      if (current.titleSource === 'user' && this.procAlive(live)) {
+      if (current.titleSource === 'user' && this.claudeAlive(live)) {
         live.proc!.request('rename_session', { title: current.title }, CONTROL_TIMEOUT_MS).catch(() => undefined);
       }
       // What the owner typed after `/clear`. Sent here rather than by the caller so the fresh context cannot be written to by anything
@@ -2320,7 +2180,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.switching = false;
       live.switchAborted = false;
       if (live.state.phase === 'switching') {
-        const alive = this.procAlive(live);
+        const alive = this.agentAlive(live);
         live.state.phase = alive && live.turnRunning && live.state.pendingPermissions.length ? 'requires_action'
           : alive && live.turnRunning ? 'running'
             : live.state.limit ? 'limited'
@@ -2399,7 +2259,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
     if (live) {
-      const parentAlive = this.procAlive(live);
+      const parentAlive = this.claudeAlive(live);
       const disk = await this.backgroundDiskFor(conversationId, parentAlive);
       applyDiskAgentMeta(live.bg, disk); // an agent's meta facts (model, worktree) stick to its live task, see emitBackground
       return mergeBackgroundTasks(materialiseBackground(live.bg, { parentAlive }), disk);
@@ -2418,7 +2278,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.conv(conversationId);
     if (typeof taskId !== 'string' || !taskId) throw new Error('A task id is required');
     const live = this.lives.get(conversationId);
-    if (!live || !this.procAlive(live)) throw new Error('Only a running chat session can stop a background task');
+    if (!live || !this.claudeAlive(live)) throw new Error('Only a running chat session can stop a background task');
     await live.proc!.request('stop_task', { task_id: taskId }, CONTROL_TIMEOUT_MS);
   }
 
@@ -2436,7 +2296,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // A shell's id: `b` + 8 base36 (TF 5.8 task ids).
     if (typeof taskId !== 'string' || !/^b[0-9a-z]{8}$/.test(taskId)) return { ok: false, reason: 'unknown-task' };
     const live = this.lives.get(conversationId);
-    if (!live || !this.procAlive(live)) return { ok: false, reason: 'not-live' };
+    if (!live || !this.claudeAlive(live)) return { ok: false, reason: 'not-live' };
     const proc = live.proc!;
     if (this.taskOutputUnsupported.has(proc)) return { ok: false, reason: 'unsupported' };
     // Only a task this process announced: the CLI answers ANY unknown id of a shell's shape with an empty output (TF 5.8), so a row
@@ -2529,7 +2389,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       } : undefined);
       // §B: a running background task keeps the session `running` even when its turn is idle. Live counts are maintained by
       // emitBackground; a non-running session gets a bounded, cached disk check gated on a live parent so summaries() stays cheap.
-      const backgroundTasks = live && this.procAlive(live) ? live.state.backgroundTasks : await this.diskBackgroundCounts(c);
+      const backgroundTasks = live && this.agentAlive(live) ? live.state.backgroundTasks : await this.diskBackgroundCounts(c);
       const summary: SessionSummary = {
         conversation: c,
         status: missionStatus(state, { lastTurnOk: turnOk, hasUncommittedChanges, ...(backgroundTasks ? { backgroundTasks } : {}) }),
@@ -2558,7 +2418,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * disk), so a session with no live `local_bash` task costs nothing here.
    */
   private backgroundLimitOf(live: Live, edges: number[]): SessionBackgroundLimit | undefined {
-    const tasks = materialiseBackground(live.bg, { parentAlive: this.procAlive(live) });
+    const tasks = materialiseBackground(live.bg, { parentAlive: this.agentAlive(live) });
     if (!tasks.some((t) => t.wireType === 'local_bash')) return undefined;
     const calls = live.loaded ? indexBashCalls(live.tx.items) : NO_BASH_CALLS;
     const now = this.now();
@@ -2577,7 +2437,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   noteLimitHandoff(conversationId: string, taskId: string, terminalId: string): void {
     const live = this.lives.get(conversationId);
     if (!live || live.limitHandoffs?.get(taskId) === terminalId) return;
-    const tasks = materialiseBackground(live.bg, { parentAlive: this.procAlive(live) });
+    const tasks = materialiseBackground(live.bg, { parentAlive: this.agentAlive(live) });
     if (!tasks.some((t) => t.id === taskId && t.wireType === 'local_bash')) return;
     (live.limitHandoffs ??= new Map()).set(taskId, terminalId);
     this.scheduleSummaries();
@@ -2675,7 +2535,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   permissionPending(conversationId: string, toolUseId: string): boolean | undefined {
     const live = this.lives.get(conversationId);
-    if (!live || live.state.mode !== 'chat' || !this.procAlive(live)) return undefined;
+    if (!live || live.state.mode !== 'chat' || !this.agentAlive(live)) return undefined;
     if (live.state.pendingPermissions.some((p) => p.toolUseId === toolUseId) || live.deniedCalls?.includes(toolUseId)) return true;
     return live.state.permissionMode === 'auto' ? undefined : false;
   }
@@ -3224,13 +3084,28 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     return JSON.stringify(live.state) !== before;
   }
 
-  private procAlive(live: Live): boolean {
+  /**
+   * Claude's process runs (grok design D2). The guard of everything only a Claude process has: its control requests (rename_session,
+   * stop_task, get_task_output, mcp_call, get_context_usage) and its launch flags (Chrome, the agent browser, computer control). A Grok
+   * session never passes it, as `live.proc` is never set for one.
+   */
+  private claudeAlive(live: Live): boolean {
     return !!live.proc && !live.proc.exited;
+  }
+
+  /**
+   * Either engine runs: Claude's process or another provider's driver (grok design D2). The guard of everything generic — the queue, the
+   * phases, the spawn guards (one engine per session, §0 rule 6), respawns, limits and summaries — so none of it stalls for a driver. A
+   * method that then talks to the engine splits on `live.agent` first. The completeness pin (tests/unit/main/sessions/agentSeam.pin.test.ts)
+   * holds every call site of both to its class.
+   */
+  private agentAlive(live: Live): boolean {
+    return this.claudeAlive(live) || (!!live.agent && !live.agent.exited);
   }
 
   /** No process runs, starts or is being switched to: the stored conversation and the transcripts on disk are the truth. */
   private isIdle(live: Live): boolean {
-    return !this.procAlive(live) && !live.starting && !live.switching;
+    return !this.agentAlive(live) && !live.starting && !live.switching;
   }
 
   /**
@@ -3275,10 +3150,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private async loadHistory(live: Live): Promise<void> {
     const conv = this.conv(live.id);
     const key = await this.historyKey(conv);            // taken before reading: a write during the read changes it again
-    const items = await loadConversationItems(conv.segments, undefined, undefined, { images: this.o.toolImages });
+    const items = await loadConversationItems(conv.segments, undefined, undefined, { images: this.o.toolImages, readerFor });
     const reload = live.stale === true;
     live.stale = false;
-    if (this.procAlive(live) || live.starting) {
+    if (this.agentAlive(live) || live.starting) {
       // A process started while the transcripts were read: its items are newer.
       live.loaded = true;
       live.historyKey = undefined;
@@ -3341,7 +3216,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         await live.starting.catch(() => undefined);
         continue;
       }
-      if (this.procAlive(live)) return;
+      if (this.agentAlive(live)) return;
       const p = start();
       live.starting = p;
       try {
@@ -3513,8 +3388,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     const hit = this.tailCache.get(latest.transcriptPath);
     if (hit?.key === key) return hit.activity;
-    const { records } = await readTailInfo(latest.transcriptPath);
-    const activity = activityFromItems(segmentItems(latest, records, new Set()));
+    const { items } = await readerFor(latest).tail(latest, { items: true });
+    const activity = activityFromItems(items ?? []);
     this.tailCache.set(latest.transcriptPath, { key, activity });
     return activity;
   }
@@ -3611,13 +3486,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private async emitBackground(live: Live): Promise<void> {
     if (this.disposed || this.lives.get(live.id) !== live) return;
     live.bgLastEmit = this.now();
-    const parentAlive = this.procAlive(live);
+    const parentAlive = this.agentAlive(live);
     const disk = await this.backgroundDiskFor(live.id, parentAlive);
     if (this.disposed || this.lives.get(live.id) !== live) return;
     // Re-sample liveness AFTER the disk await and materialise the live tasks then: the process may have exited (or another emit may
     // have overtaken us) while we awaited, and a late emit must not publish a stale 'running' snapshot as the final state — that would
     // leave the Agents panel showing live tasks with a dead Stop button until the next frame or a refetch.
-    const parentAliveNow = this.procAlive(live);
+    const parentAliveNow = this.agentAlive(live);
     // The disk meta's static facts (model, worktree…) go onto the reducer's own task, not just this merge: the disk reader only lists an
     // agent while it can tell it runs, so a fill at merge time would vanish once the agent finished or went quiet (TF 5.8).
     applyDiskAgentMeta(live.bg, disk);
@@ -3809,7 +3684,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       transcript = await this.locateTranscript(live, latest);
       resume = transcript;
     }
-    const model = conv.model ?? live.state.model ?? (transcript ? (await readTailInfo(transcript)).model : undefined);
+    const model = conv.model ?? live.state.model ?? (transcript ? (await readerFor(latest).tail({ ...latest, transcriptPath: transcript })).model : undefined);
     // The effort is session state of the process (the flag layer): every start passes it again, clamped to the model the session runs.
     const effort = effortForModel(conv.effort, account.models, model);
     await this.spawnProcess(live, {
@@ -3841,14 +3716,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private async spawnProcess(live: Live, plan: SpawnPlan): Promise<ClaudeProcess> {
     this.assertNotDisposed();
     // Never replace a running process: it would keep writing its session with nobody stopping it (§0 rule 6).
-    if (this.procAlive(live)) throw new Error('A Claude Code process is already running for this session');
+    if (this.agentAlive(live)) throw new Error('A Claude Code process is already running for this session');
     const binary = this.o.binary();
     if (!binary?.path) throw new Error(binary?.warning ?? 'The Claude Code binary was not found');
     // §0 rule 6: the app lock (chat + terminal) and every managed profile's live registry, before ANY spawn.
     await this.assertNoHolders(live, [plan.sessionId, ...plan.holderIds]);
     this.assertNotDisposed();
     if (live.switching) this.assertSwitchGoesOn(live);
-    if (this.procAlive(live)) throw new Error('A Claude Code process is already running for this session');
+    if (this.agentAlive(live)) throw new Error('A Claude Code process is already running for this session');
     const owner = ownerOf(live.id);
     if (!this.lock.acquire(plan.sessionId, owner)) throw new Error('This session is open in a terminal. Close it first.');
     let env: Record<string, string>;
@@ -3858,37 +3733,18 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.lock.release(plan.sessionId, owner);
       throw e;
     }
-    live.lockSid = plan.sessionId;
-    live.stopping = false;
-    live.authFailed = false;
-    live.lastEventBlock = undefined;
-    live.lastErrorUuid = undefined;
-    live.startupFailure = undefined;
-    live.mcpInit = undefined;
-    live.memoryProjectDir = undefined;
-    live.newSegment = false;
-    live.capabilities = undefined;   // this process says its own in its system/init
-    live.agentToolUses = undefined;
-    live.outstanding.clear();
+    this.resetProcessState(live, plan.sessionId);
     // Whether THIS process can enter bypassPermissions live (research §Bypass): true only when it was launched with the gate flag.
-    // Derived from the built argv so it holds for every spawn path (send/resume/continueOn). A fresh spawn satisfies any pending respawn.
+    // Derived from the built argv so it holds for every spawn path (send/resume/continueOn).
     live.spawnedWithBypassFlag = plan.args.includes('--allow-dangerously-skip-permissions');
     const pmArg = plan.args[plan.args.indexOf('--permission-mode') + 1];
     live.launchedPermissionMode = isPermissionMode(pmArg) ? pmArg : undefined;
-    live.pendingRespawn = undefined;
-    live.state.permissionModePending = undefined;   // B2: a fresh spawn carries the current mode, so no queued mode change remains (emitState below)
     // Claude in Chrome runs with this process or not at all (a launch flag, TF 5.13); a fresh spawn also satisfies a pending on/off change.
     live.state.chrome = plan.args.includes('--chrome') ? { launched: true } : undefined;
     live.chromeCheckedProc = undefined;
     // The agent browser rides on this process when the session has a profile, and computer control when the session has it on (their
     // tools are declared in initialize, TF 5.14): one params object for both.
     const serversInit = this.sdkServersInit(live);
-    // §B: a fresh background state for each process (the CLI resets its background registry on every spawn; research-agents §1.2). This
-    // is the only reset: system/init starts every turn, not a process (TF 5.8).
-    this.cancel(live.bgTimer);
-    live.bgTimer = undefined;
-    live.bg = createBackgroundState();
-    live.limitHandoffs = undefined;
     if (!live.switching) live.state.phase = 'starting';
     live.state.lastError = undefined;
     this.emitState(live);
@@ -3979,6 +3835,34 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (!this.disposed && live.proc === proc) this.emitState(live, { summaries: false });
     }, (e) => { if (!this.disposed) console.warn('[SessionManager] ultracode on spawn failed', errorMessage(e)); });
     return proc;
+  }
+
+  /**
+   * What a new engine starts from (grok design D3), before spawnProcess (or a driver's start) sets what its launch decides: the lock's id,
+   * the turn binding, the per-process facts of the last engine, and a fresh background state. A fresh spawn also satisfies any pending
+   * respawn and queued mode change (B2: it carries the current mode; the caller emits the state).
+   */
+  private resetProcessState(live: Live, sessionId: string): void {
+    live.lockSid = sessionId;
+    live.stopping = false;
+    live.authFailed = false;
+    live.lastEventBlock = undefined;
+    live.lastErrorUuid = undefined;
+    live.startupFailure = undefined;
+    live.mcpInit = undefined;
+    live.memoryProjectDir = undefined;
+    live.newSegment = false;
+    live.capabilities = undefined;   // this process says its own in its system/init
+    live.agentToolUses = undefined;
+    live.outstanding.clear();
+    live.pendingRespawn = undefined;
+    live.state.permissionModePending = undefined;
+    // §B: a fresh background state for each process (the CLI resets its background registry on every spawn; research-agents §1.2). This
+    // is the only reset: system/init starts every turn, not a process (TF 5.8).
+    this.cancel(live.bgTimer);
+    live.bgTimer = undefined;
+    live.bg = createBackgroundState();
+    live.limitHandoffs = undefined;
   }
 
   /**
@@ -4315,7 +4199,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   private flushQueue(live: Live, o: { force?: boolean } = {}): void {
     if (!live.queue.length || this.disposed || live.stopping || live.switching || live.respawning) return;
-    if (!this.procAlive(live) || this.isTurnActive(live) || live.state.phase === 'starting') return;
+    if (!this.agentAlive(live) || this.isTurnActive(live) || live.state.phase === 'starting') return;
     if (!o.force && (live.state.phase === 'limited' || live.state.phase === 'error' || live.authFailed || live.queueHeld)) return;
     const batch = live.queue[0]!.interrupt ? live.queue.slice(0, 1) : live.queue.slice();
     for (const m of batch) {
@@ -4351,8 +4235,17 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       ...(o.human ? { origin: { kind: 'human' } } : {}),
     };
     if (!proc || !proc.trySend(frame)) throw new Error('Claude Code is not accepting input (the process has exited)');
+    this.promptWritten(live, uuid, text, applyFrame(live.tx, frame, { segmentIndex: live.segment?.index ?? 0, now: this.now() }), o);
+  }
+
+  /**
+   * A prompt went to the engine (grok design D3): writeUser's frame, or one part of a driver's prompt batch. `echoed` is its user item as
+   * the reducer made it. The turn binding waits for `uuid` (§5.8), the turn runs and owes the owner one "finished" (§5.8b), an ended
+   * segment is open again, and the first prompt names an unnamed session (§9.4 (b)).
+   */
+  private promptWritten(live: Live, uuid: string, text: string, echoed: ChatItem[], o: { handoffSummary?: boolean; autoTitle?: boolean }): void {
     live.outstanding.add(uuid);
-    let changed = applyFrame(live.tx, frame, { segmentIndex: live.segment?.index ?? 0, now: this.now() });
+    let changed = echoed;
     if (o.handoffSummary) {
       changed = changed.map((it) => {
         if (it.kind !== 'user') return it;
@@ -4426,6 +4319,25 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private onExit(live: Live, proc: ClaudeProcess, code: number | null, signal: NodeJS.Signals | null, env: Record<string, string>): void {
     if (live.proc !== proc) return;
     live.proc = undefined;
+    this.processGone(live, {
+      exitedCleanly: code === 0 && signal === null,
+      crashText: () => {
+        const tail = stderrForUi(proc.stderrTail(), 5, env);
+        return live.startupFailure ? startupFailureMessage(live.startupFailure, env, this.o.binary())
+          : `Claude Code exited unexpectedly (${signal ?? `code ${code}`})${tail ? `\n${tail}` : ''}`;
+      },
+      crashAlert: 'Claude Code stopped unexpectedly',
+    });
+  }
+
+  /**
+   * The engine is gone (grok design D3): Claude's process exited (onExit, which has cleared `live.proc`), or a driver's. Releases the lock
+   * and the account, ends the turn and its cards, finishes open items, drops what lived with the process (a queued respawn, Chrome, the
+   * agent browser's and computer control's servers: never set for a driver) and lands the phase. An exit MuxCode did not ask for
+   * (`exitedCleanly` false, no stop, no dispose) is an error: `crashText()` is its lastError, and `crashAlert` rings when it cut a turn
+   * short (§5.8b).
+   */
+  private processGone(live: Live, o: { exitedCleanly: boolean; crashText: () => string; crashAlert: string }): void {
     if (live.lockSid) {
       this.lock.release(live.lockSid, ownerOf(live.id));
       live.lockSid = undefined;
@@ -4441,8 +4353,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.respawnTimer = undefined;
     delete live.state.pid;
     // A queued bypass respawn is moot now the process is gone (the next send spawns fresh with the persisted mode): drop it and its
-    // pending chip so the UI doesn't keep showing "Bypass starts when the current task finishes" on a dead/errored session. (onExit
-    // emits state below.)
+    // pending chip so the UI doesn't keep showing "Bypass starts when the current task finishes" on a dead/errored session. (State
+    // is emitted below.)
     live.pendingRespawn = undefined;
     live.state.permissionModePending = undefined;
     live.state.chrome = undefined;   // Claude in Chrome lives with the process; the next spawn reads the stored choice (TF 5.13)
@@ -4460,16 +4372,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // idle session re-reads them only once something else (a Claude terminal, another app) writes the session (checkFresh).
     const conv = this.o.store.getConversation(live.id);
     if (conv && live.loaded && !live.loading && live.historyKey !== undefined) live.historyKey = this.historyKeySync(conv);
-    const clean = live.stopping || this.disposed || (code === 0 && signal === null);
+    const clean = live.stopping || this.disposed || o.exitedCleanly;
     if (live.switching) {
       // continueOn owns the phase
     } else if (!clean) {
       if (live.state.phase !== 'limited') live.state.phase = 'error';
-      const tail = stderrForUi(proc.stderrTail(), 5, env);
-      live.state.lastError = live.startupFailure ? startupFailureMessage(live.startupFailure, env, this.o.binary())
-        : `Claude Code exited unexpectedly (${signal ?? `code ${code}`})${tail ? `\n${tail}` : ''}`;
+      live.state.lastError = o.crashText();
       // A crash mid-turn is the other way a session stops needing the owner's attention quietly (§5.8b).
-      if (live.turnNotify && !live.authFailed) this.notify('alert', live.id, 'Claude Code stopped unexpectedly');
+      if (live.turnNotify && !live.authFailed) this.notify('alert', live.id, o.crashAlert);
       live.turnNotify = false;
     } else if (live.state.phase !== 'limited' && !(live.state.phase === 'error' && live.authFailed)) {
       live.state.phase = 'closed';
@@ -4593,6 +4503,99 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (frame.type === 'result') this.onResult(live, frame);
   }
 
+  /**
+   * A driver's event (grok design D3, agent/types.ts), routed to the tails Claude's frames reach: onFrame's item queue, beginCliTurn,
+   * endTurn, raiseAsk, withdrawAsk, followSessionId and authFailed, so the two engines share every rule about turns, cards, the lock and
+   * the phase. An event of a driver the session no longer runs is dropped, as onFrame drops a replaced process's frames. Nothing produces
+   * one yet: `live.agent` is set by the Grok spawn, which comes with Grok sessions.
+   */
+  private onAgentEvent(live: Live, driver: AgentDriver, ev: AgentEvent): void {
+    if (live.agent !== driver) return;
+    switch (ev.type) {
+      case 'items':
+        this.queueRemovals(live, ev.removed ?? []);
+        if (ev.changed.length) this.queueItems(live, this.markDenied(live, ev.changed), ev.urgent);
+        return;
+      case 'turn_started':
+        this.beginCliTurn(live);
+        return;
+      case 'turn_ended': {
+        const end = ev.end;
+        // As onResult: the limit first (it ends the segment and owns the phase), else a turn that went well clears the last error.
+        if (end.limit) this.onLimit(live, end.limit, undefined);
+        else if (!live.authFailed && live.state.phase !== 'limited' && !end.isError) live.state.lastError = undefined;
+        if (end.transient && end.errorText) this.pushSystemNote(live, 'warn', end.errorText);
+        for (const id of end.promptIds) live.outstanding.delete(id);
+        const ends = live.outstanding.size === 0;
+        if (ends) live.awaitingStart = false;
+        this.endTurn(live, { ends, answered: end.answered && !live.authFailed });
+        return;
+      }
+      case 'ask':
+        this.raiseAsk(live, { ...ev.request, createdAt: this.askCreatedAt(live, ev.request.requestId) }, ev.fromAgent);
+        return;
+      case 'ask_withdrawn':
+        this.withdrawAsk(live, ev.requestId);
+        return;
+      case 'session_id': {
+        const seg = live.segment;
+        if (seg && ev.sessionId !== seg.claudeSessionId) this.followSessionId(live, seg, ev.sessionId, ev.transcriptPath, PROVIDER_CAPS[driver.provider].name);
+        return;
+      }
+      case 'auth_failed':
+        this.authFailed(live, ev.text);
+        return;
+      case 'fatal':
+        // The engine is stopped first: its exit lands the phase, which the error then replaces.
+        void this.stopProcess(live, true, STOP_WAIT_MS).catch(() => undefined).then(() => {
+          if (live.switching) return;
+          live.state.phase = 'error';
+          live.state.lastError = ev.text;
+          this.emitState(live);
+        });
+        return;
+      case 'notice':
+        // The driver's word about this session (an untested version, a setting it ignored): a note in its transcript.
+        this.pushSystemNote(live, ev.level, ev.text);
+        return;
+      case 'title':
+        this.setAutoTitle(live.id, ev.title);
+        return;
+      case 'commands':
+        live.commands = ev.commands;
+        return;
+      case 'usage':
+        // The account's live windows (weekly credits, grok design D9) go to the usage monitor once a driver reports them.
+        return;
+      case 'model':
+        live.state.model = ev.model;
+        break;
+      case 'effort_applied':
+        live.state.effort = { ...live.state.effort, applied: ev.effort };
+        break;
+      case 'context':
+        if (ev.tokens !== undefined) live.state.contextTokens = ev.tokens;
+        if (ev.window !== undefined) live.state.contextWindow = ev.window;
+        break;
+      case 'cost':
+        live.state.costUsd = ev.totalUsd;
+        break;
+      case 'background':
+        live.state.backgroundTasks = { running: ev.running, total: Math.max(ev.running, live.state.backgroundTasks?.total ?? 0) };
+        break;
+      case 'mcp_servers':
+        live.state.mcpServers = ev.servers;
+        break;
+      default: {
+        // A new event type fails the typecheck here until someone routes it.
+        const never: never = ev;
+        void never;
+        return;
+      }
+    }
+    this.emitState(live, { summaries: false });
+  }
+
   /** A tool the user denied with a custom message still shows as denied (the reducer only knows the CLI's own texts). */
   private markDenied(live: Live, changed: ChatItem[]): ChatItem[] {
     if (live.denied.size === 0) return changed;
@@ -4700,9 +4703,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       p.suppressAlwaysAllowRule = true;
       delete p.suggestions;
     }
-    // TF 5.5 can_use_tool: when the request arrived, for Mission Control's "waiting 6m" and oldest-first order (DESIGN §6.8 Inbox). A
-    // re-sent request with the same id keeps its first stamp, so re-asking never makes it look newer than it is.
-    p.createdAt = live.state.pendingPermissions.find((x) => x.requestId === requestId)?.createdAt ?? this.now();
+    p.createdAt = this.askCreatedAt(live, requestId);
     if (browserTool !== undefined) {
       // MuxCode's own wording. The CLI's suggestions are dropped (an addRules for mcp__muxcode-browser__* would skip the site checks for
       // good); the only one is approving the site for the rest of the session, never sent to the CLI, and an upload offers none.
@@ -4729,9 +4730,26 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         if (browserSite && !p.suppressAlwaysAllowRule) p.suggestions = [{ type: BROWSER_SITE_SUGGESTION, site: browserSite, destination: 'session' }];
       }
     }
+    this.raiseAsk(live, p, typeof req.agent_id === 'string' && req.agent_id !== '');
+  }
+
+  /**
+   * TF 5.5 can_use_tool: when the request arrived, for Mission Control's "waiting 6m" and oldest-first order (DESIGN §6.8 Inbox). A
+   * re-sent request with the same id keeps its first stamp, so re-asking never makes it look newer than it is.
+   */
+  private askCreatedAt(live: Live, requestId: string): number {
+    return live.state.pendingPermissions.find((x) => x.requestId === requestId)?.createdAt ?? this.now();
+  }
+
+  /**
+   * A card from the engine (grok design D3): a can_use_tool (onControlRequest) or a driver's ask (onAgentEvent), stamped `createdAt`
+   * already. It replaces a card with the same id, and `fromAgent` (a subagent's ask) keeps it past the turn's end (askArrived).
+   */
+  private raiseAsk(live: Live, p: PermissionRequest, fromAgent: boolean): void {
+    const requestId = p.requestId;
     const wasWaiting = live.state.pendingPermissions.length > 0;
     live.state.pendingPermissions = [...live.state.pendingPermissions.filter((x) => x.requestId !== requestId), p];
-    this.askArrived(live, requestId, typeof req.agent_id === 'string' && req.agent_id !== '');
+    this.askArrived(live, requestId, fromAgent);
     this.flushItems(live);
     this.emitState(live);
     // Only the first card of a run (§5.8b): the CLI can ask for three tools in one breath, and three chimes is three interruptions
@@ -4740,9 +4758,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   private onControlCancel(live: Live, frame: Record<string, any>): void {
-    live.browserAsks?.delete(frame.request_id);
+    this.withdrawAsk(live, frame.request_id);
+  }
+
+  /** The engine withdrew a card (grok design D3): Claude's control_cancel_request, a driver's ask_withdrawn. */
+  private withdrawAsk(live: Live, requestId: string): void {
+    live.browserAsks?.delete(requestId);
     const before = live.state.pendingPermissions.length;
-    live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== frame.request_id);
+    live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== requestId);
     if (live.state.pendingPermissions.length === before) return;
     this.asksSettled(live);
     this.emitState(live);
@@ -4792,13 +4815,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (seg && typeof frame.session_id === 'string' && frame.session_id && frame.session_id !== seg.claudeSessionId) {
       // TF 3.5 step 5: the CLI did not take the requested id. Follow it, so resume and the live lock use the real one.
       const sid = frame.session_id;
-      const owner = ownerOf(live.id);
-      if (live.lockSid) this.lock.release(live.lockSid, owner);
-      live.lockSid = this.lock.acquire(sid, owner) ? sid : undefined;
-      live.segment = this.o.store.updateSegment(live.id, seg.id, {
-        claudeSessionId: sid, transcriptPath: path.join(path.dirname(seg.transcriptPath), `${sid}.jsonl`),
-      });
-      this.notice('warn', `Claude Code started session ${sid} instead of ${seg.claudeSessionId}`, live.id);
+      this.followSessionId(live, seg, sid, path.join(path.dirname(seg.transcriptPath), `${sid}.jsonl`), 'Claude Code');
     }
     if (typeof frame.model === 'string' && frame.model) live.state.model = frame.model;
     // TF 5.3: the process's capabilities; SEND_NOW_CAPABILITY decides how ⌘↵ and Send now reach Claude (§5.8 message queue).
@@ -4849,6 +4866,19 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * The engine runs another session id than the segment's (grok design D3): Claude's system/init (TF 3.5 step 5), a driver's session_id.
+   * The lock, the segment's id and its transcript path follow it, so resume and the single-writer lock use the real one; `agentName`
+   * names the engine in the notice.
+   */
+  private followSessionId(live: Live, seg: Segment, sid: string, transcriptPath: string, agentName: string): void {
+    const owner = ownerOf(live.id);
+    if (live.lockSid) this.lock.release(live.lockSid, owner);
+    live.lockSid = this.lock.acquire(sid, owner) ? sid : undefined;
+    live.segment = this.o.store.updateSegment(live.id, seg.id, { claudeSessionId: sid, transcriptPath });
+    this.notice('warn', `${agentName} started session ${sid} instead of ${seg.claudeSessionId}`, live.id);
+  }
+
+  /**
    * `session_state_changed` (TF 5.3) comes only from a CLI whose env opts in, which MuxCode's never does (buildChildEnv): with it, the CLI
    * would report `running` for as long as background work runs (TF 5.8), and ↵ would queue behind it. Kept for a CLI that sends it anyway.
    */
@@ -4889,7 +4919,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * known. It shows as running until its result; nothing of the owner's is in it, so its end rings nothing.
    */
   private beginCliTurn(live: Live): void {
-    if (live.turnRunning || live.stopping || live.switching || !this.procAlive(live) || live.state.phase === 'starting') return;
+    if (live.turnRunning || live.stopping || live.switching || !this.agentAlive(live) || live.state.phase === 'starting') return;
     live.turnRunning = true;
     if (live.state.phase === 'idle' || live.state.phase === 'closed') live.state.phase = 'running';
     this.emitState(live);
@@ -4949,7 +4979,17 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // when an earlier request of the turn was accepted. A local command's result, or a limit on the turn's first request, proves nothing.
     const answered = live.apiAnswered === true && !live.authFailed;
     live.apiAnswered = false;
-    if (answered && accountId && this.o.accounts().find((a) => a.id === accountId)?.signInLost) {
+    this.endTurn(live, { ends, answered });
+  }
+
+  /**
+   * The end of a turn, whichever engine ran it (grok design D3): Claude's `result` (onResult) and a driver's turn_ended (onAgentEvent).
+   * `answered`: the API answered the turn and the sign-in did not fail meanwhile, so the account's lost sign-in clears (§5.6 auth-ok).
+   * `ends`: no prompt MuxCode wrote is still to run (§5.8 turn binding); otherwise the session stays running and nothing goes out yet.
+   */
+  private endTurn(live: Live, o: { ends: boolean; answered: boolean }): void {
+    const accountId = live.segment?.accountId ?? live.state.accountId;
+    if (o.answered && accountId && this.o.accounts().find((a) => a.id === accountId)?.signInLost) {
       try {
         this.emit('auth-ok', { accountId, conversationId: live.id });
       } catch (e) {
@@ -4957,7 +4997,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
     }
     this.resolveWaiters(live);   // a stop waiting on the interrupted turn has its answer either way
-    if (!ends) {
+    if (!o.ends) {
       // An earlier prompt's turn ended and MuxCode's newest is still to run (a send now preempted it), or a wake turn ended in front of a
       // prompt of MuxCode's: the session stays running, and nothing is sent, rung or restarted yet.
       this.flushItems(live);
@@ -5012,11 +5052,19 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   private onAuthFailed(live: Live, frame: Record<string, any>): void {
+    this.authFailed(live, assistantText(frame));
+  }
+
+  /**
+   * The engine says the account's sign-in failed (grok design D3): Claude's authentication_failed (onAuthFailed), a driver's auth_failed.
+   * `text` is the engine's own words, which say whether it was revoked, expired or a plain failure. Once per process.
+   */
+  private authFailed(live: Live, text: string): void {
     if (live.authFailed) return;
     live.authFailed = true;
     const accountId = live.segment?.accountId ?? live.state.accountId;
     // Revoked, expired or a plain failure, in the CLI's own words (TF 1.6); the error code alone said that it failed.
-    const reason = signInLossFromText(assistantText(frame));
+    const reason = signInLossFromText(text);
     // A request accepted before this failure (another session's turn on the account, its reply maybe still streaming) no longer proves
     // the sign-in works; one accepted after it does.
     for (const other of this.lives.values()) {
@@ -5052,17 +5100,18 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
           transcriptPath = found;
         }
       }
-      await this.applyAiTitle(live.id, transcriptPath);
+      await this.applyAiTitle(live.id, { ...seg, transcriptPath });
     } catch (e) {
       console.warn('[SessionManager] post-turn check failed', errorMessage(e));
     }
   }
 
-  private async applyAiTitle(conversationId: string, transcriptPath: string): Promise<void> {
+  /** The agent's own title from the segment's transcript tail (§9.4: the CLI's ai-title), unless the owner named the session. */
+  private async applyAiTitle(conversationId: string, seg: Segment): Promise<void> {
     const conv = this.o.store.getConversation(conversationId);
     if (!conv || conv.titleSource === 'user' || this.disposed) return;
-    const info = await readTailInfo(transcriptPath);
-    if (info.aiTitle) this.setAutoTitle(conversationId, info.aiTitle);
+    const { title, titleIsUser } = await readerFor(seg).tail(seg);
+    if (title && !titleIsUser) this.setAutoTitle(conversationId, title);
   }
 
   private setAutoTitle(conversationId: string, title: string): void {
@@ -5075,7 +5124,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const block = live.state.limit;
     if (!block) return;
     const current = this.o.store.currentAccountId(live.id);
-    if (!this.procAlive(live) && current && block.accountId !== current) {
+    if (!this.agentAlive(live) && current && block.accountId !== current) {
       // A Claude terminal continued the session on another account (§5.9 switchAccount): the old account's limit does not block it.
       delete live.state.limit;
       if (live.state.phase === 'limited') live.state.phase = 'closed';
@@ -5097,7 +5146,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       throw new Error(`${alias} isn't available for new requests${resetsAt !== null ? ` (${formatResetsIn(resetsAt, now)})` : ''}. Continue this session with another account.`);
     }
     delete live.state.limit;
-    if (live.state.phase === 'limited') live.state.phase = this.procAlive(live) ? 'idle' : 'closed';
+    if (live.state.phase === 'limited') live.state.phase = this.agentAlive(live) ? 'idle' : 'closed';
     this.emitState(live);
   }
 
@@ -5128,7 +5177,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     delete live.state.scheduledResumeAt;
     delete live.state.limit;
-    if (live.state.phase === 'limited') live.state.phase = this.procAlive(live) ? 'idle' : 'closed';
+    if (live.state.phase === 'limited') live.state.phase = this.agentAlive(live) ? 'idle' : 'closed';
     this.emitState(live);
     // MuxCode's own words, not the owner's: no origin human (TF 5.4).
     this.send(live.id, CONTINUE_PROMPT, {}, { generated: true }).catch((e) => this.notice('error', `Couldn't resume the session: ${errorMessage(e)}`, live.id));
@@ -5193,7 +5242,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 
   /** get_context_usage when a process is live (TF 3.5 step 2), else the last result's usage, else the transcript tail. */
   private async contextTokens(live: Live, conv: Conversation): Promise<number | undefined> {
-    if (this.procAlive(live) && live.state.phase !== 'starting') {
+    if (this.agentAlive(live) && live.state.phase !== 'starting') {
       try {
         const r = await live.proc!.request('get_context_usage', {}, CONTEXT_USAGE_TIMEOUT_MS);
         this.captureContextWindow(live, r);   // SPEC FEATURE 1: the window total + auto-compact threshold ride on the same response
@@ -5204,7 +5253,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     if (typeof live.state.contextTokens === 'number') return live.state.contextTokens;
     const latest = this.o.store.latestSegment(conv.id);
-    return latest ? (await readTailInfo(latest.transcriptPath)).contextTokens : undefined;
+    return latest ? (await readerFor(latest).tail(latest)).contextTokens : undefined;
   }
 
   /**
@@ -5214,7 +5263,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * failure keeps the last values, and a reply from a process that has since been replaced is dropped.
    */
   private refreshContextWindow(live: Live): void {
-    if (!this.procAlive(live) || live.state.phase === 'starting' || live.switching) return;
+    if (!this.claudeAlive(live) || live.state.phase === 'starting' || live.switching) return;
     const proc = live.proc!;
     proc.request('get_context_usage', { detail: 'summary' }, CONTEXT_USAGE_TIMEOUT_MS).then(
       (r) => {

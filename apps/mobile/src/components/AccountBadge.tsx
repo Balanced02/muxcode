@@ -6,6 +6,8 @@
 // row, 32 in the account sheet, 36 on the handoff screen. Its corner is a quarter of its side at each of them (5 / 6 / 8 / 9),
 // and its monogram is 8 / 10 / 12 / 13 — a ramp that flattens as the tile grows, which is why the named sizes carry measured
 // numbers rather than one multiplier. A bare number still works, and falls back to the formula.
+//
+// A Grok account's badge carries the provider pip on its bottom-right corner (DESIGN §2; providerPip.ts), as on the desktop.
 
 import { StyleSheet, View } from 'react-native';
 
@@ -13,6 +15,7 @@ import { ACCOUNT_COLORS, accountMonogram } from '@shared/accounts';
 import type { Account } from '@shared/models';
 
 import { useTheme } from '../theme/ThemeProvider';
+import { hasProviderPip, providerPipMetrics } from './providerPip';
 import { Text } from './Text';
 
 /** `sm` an approval card header · `md` a session row · `lg` an account sheet row · `xl` the handoff screen. */
@@ -51,10 +54,11 @@ export function AccountBadge({ account, fallback = '··', size = 'md' }: Accoun
   const index = account ? ACCOUNT_COLORS.indexOf(account.color) : -1;
   const badge = theme.accountBadge(index);
   const label = account ? account.monogram || accountMonogram(account.alias) : fallback;
+  const pip = hasProviderPip(account) ? providerPipMetrics(side) : undefined;
   return (
     <View
       accessible
-      accessibilityLabel={account ? `Account ${account.alias}` : 'Account unknown'}
+      accessibilityLabel={account ? `Account ${account.alias}${pip ? ' (Grok)' : ''}` : 'Account unknown'}
       style={[
         styles.badge,
         {
@@ -69,6 +73,22 @@ export function AccountBadge({ account, fallback = '··', size = 'md' }: Accoun
       <Text style={[styles.text, { color: badge.text, fontFamily: theme.fonts.sans.semibold, fontSize: glyph }]}>
         {label}
       </Text>
+      {pip && (
+        <View
+          testID="provider-pip"
+          style={[
+            styles.pip,
+            {
+              width: pip.side, height: pip.side, borderRadius: pip.side / 2, right: -pip.offset, bottom: -pip.offset,
+              backgroundColor: theme.colours.surface3, borderColor: theme.colours.surface,
+            },
+          ]}
+        >
+          {pip.glyph > 0 && (
+            <Text style={{ color: theme.colours.text2, fontFamily: theme.fonts.sans.semibold, fontSize: pip.glyph, lineHeight: pip.glyph + 1 }}>G</Text>
+          )}
+        </View>
+      )}
     </View>
   );
 }
@@ -76,4 +96,5 @@ export function AccountBadge({ account, fallback = '··', size = 'md' }: Accoun
 const styles = StyleSheet.create({
   badge: { alignItems: 'center', justifyContent: 'center', borderWidth: StyleSheet.hairlineWidth },
   text: { lineHeight: undefined },
+  pip: { position: 'absolute', alignItems: 'center', justifyContent: 'center', borderWidth: 1.5 },
 });

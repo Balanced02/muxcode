@@ -5,6 +5,7 @@
 import { Check } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Account } from '@shared/models';
+import { providerOf } from '@shared/providers';
 import type { ShellAliasPreview } from '@shared/ipc';
 import { api, errorMessage } from '../../lib/api';
 import { tildify } from '../../lib/format';
@@ -14,8 +15,9 @@ import { ConfirmDialog } from '../home/ConfirmDialog';
 import { Skeleton } from '../ui/Surfaces';
 
 /** Whether the row menu offers "Add shell alias…" for an account. */
-export function canAddShellAlias(a: Pick<Account, 'shellAlias' | 'configDir'>): boolean {
-  return !a.shellAlias && a.configDir !== null;
+export function canAddShellAlias(a: Pick<Account, 'shellAlias' | 'configDir' | 'provider'>): boolean {
+  // A Grok home gets no `claude` alias (§5.6: shell aliases are Claude's in v1).
+  return !a.shellAlias && a.configDir !== null && providerOf(a) !== 'grok';
 }
 
 type PreviewState = { status: 'loading' } | { status: 'ready'; preview: ShellAliasPreview | null } | { status: 'error'; error: string };

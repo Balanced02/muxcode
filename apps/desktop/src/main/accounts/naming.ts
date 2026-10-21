@@ -76,9 +76,12 @@ export function sanitizeAlias(name: string): string {
   return kebab(name, ALIAS_MAX);
 }
 
-/** The slug part of 'claude-<slug>' for a non-default, non-alias profile (TF 1.11 steps 2–4). */
-function identitySlug(identity: AccountIdentity, configDir: string | null): string {
-  const max = ALIAS_MAX - PREFIX.length;
+/**
+ * The slug part of 'claude-<slug>' for a non-default, non-alias profile (TF 1.11 steps 2–4); `dirPrefix` is what a dir's basename loses
+ * (`.claude-` for a Claude profile, `.grok-` for a Grok home).
+ */
+function identitySlug(identity: AccountIdentity, configDir: string | null, dirPrefix = /^\.?claude[-_]?/i, prefix = PREFIX): string {
+  const max = ALIAS_MAX - prefix.length;
   if (accountKind(identity) === 'organization') {
     const org = orgSlug(identity.organizationName, max);
     if (org) return org;
@@ -90,7 +93,7 @@ function identitySlug(identity: AccountIdentity, configDir: string | null): stri
   }
   if (configDir) {
     const base = configDir.split('/').filter(Boolean).pop() ?? '';
-    const suffix = kebab(base.replace(/^\.?claude[-_]?/i, ''), max);
+    const suffix = kebab(base.replace(dirPrefix, ''), max);
     if (suffix) return suffix;
   }
   return 'personal';
@@ -106,6 +109,41 @@ export function proposeAlias(i: { aliasName?: string; configDir: string | null; 
   for (let n = 2; ; n++) {
     const candidate = `${PREFIX}${n}`;
     if (!used.has(candidate)) return candidate;
+  }
+}
+
+const GROK_PREFIX = 'grok-';
+
+/**
+ * Grok's alias style (§5.6): the default home (`configDir` null, `~/.grok`) -> 'grok'; any other home -> 'grok-<slug>', the slug from
+ * the team name, else the email's domain label (not a public mailbox), else the home's folder name without `.grok-`, else 'personal';
+ * then 'grok-2', 'grok-3', … on collision. Matches ALIAS_RE and is not in `taken`.
+ */
+export function proposeGrokAlias(i: { configDir: string | null; identity: AccountIdentity }, taken: string[]): string {
+  const used = new Set(taken);
+  const base = i.configDir === null ? 'grok' : `${GROK_PREFIX}${identitySlug(i.identity ?? {}, i.configDir, /^\.?grok[-_]?/i, GROK_PREFIX)}`;
+  if (ALIAS_RE.test(base) && !used.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const candidate = `${GROK_PREFIX}${n}`;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
+/** slugForDir for a Grok home (`<newGrokAccountDirPrefix><slug>`): `grok-work` -> `work`, `grok` -> `account`; unique against `.grok-*`. */
+export function grokSlugForDir(alias: string, existing: string[]): string {
+  const stripped = /^grok$/i.test(alias) ? '' : alias.replace(/^grok[-_]/i, '');
+  const base = kebab(stripped, 40) || 'account';
+  const used = new Set<string>();
+  for (const e of existing) {
+    const name = e.split('/').filter(Boolean).pop() ?? e;
+    used.add(name);
+    const m = /^\.grok-(.+)$/.exec(name);
+    if (m) used.add(m[1]);
+  }
+  if (!used.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const s = `${base}-${n}`;
+    if (!used.has(s)) return s;
   }
 }
 

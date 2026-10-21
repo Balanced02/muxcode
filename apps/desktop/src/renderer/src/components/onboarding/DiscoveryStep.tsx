@@ -1,11 +1,14 @@
 // First launch, step 1: "Let's set up MuxCode" (DESIGN §6.5, A AmE5L, whose "…your workspace" R1 rewords; detail lines from C mprF0).
 // Checklist of Claude Code, one row per detected Claude account, Git identity and projects, with "Show advanced details"
 // (config paths, binary, keychain items, warnings). Scanning shows skeleton rows, then the checkmarks arrive one by one.
+// With MUXCODE_EXPERIMENTAL_GROK=1 (ScanResult.grokBinary) a "Grok Build CLI" row follows the Claude ones and, once a grok is found, the
+// Grok accounts rows: ~/.grok and an exported GROK_HOME are only stat'ed during the scan, and read when imported (grok design D15).
 
 import {
   AlertTriangle, Check, ChevronRight, CircleAlert, FolderGit2, GitBranch, KeyRound, RotateCw, SquareTerminal, UserRound,
 } from 'lucide-react';
 import type { Project, ScanCandidate, ScanResult } from '@shared/models';
+import { providerOf } from '@shared/providers';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
@@ -73,7 +76,8 @@ function buildRows(scan: ScanResult, home: string | undefined, projectsOpts?: { 
     },
   ];
 
-  if (scan.candidates.length === 0) {
+  const claude = scan.candidates.filter((c) => providerOf(c) === 'claude');
+  if (claude.length === 0) {
     rows.push({
       id: 'accounts',
       icon: UserRound,
@@ -82,7 +86,7 @@ function buildRows(scan: ScanResult, home: string | undefined, projectsOpts?: { 
       badge: <CheckStatusBadge status="missing" />,
     });
   }
-  for (const c of scan.candidates) {
+  for (const c of claude) {
     rows.push({
       id: `account:${c.key}`,
       icon: UserRound,
@@ -92,6 +96,8 @@ function buildRows(scan: ScanResult, home: string | undefined, projectsOpts?: { 
       badge: accountBadge(c, scan.candidates),
     });
   }
+
+  if (scan.grokBinary) rows.push(...grokRows(scan, home));
 
   const g = scan.git;
   const identity = [g.userName, g.userEmail].filter(Boolean).join(' · ');
@@ -132,6 +138,40 @@ function buildRows(scan: ScanResult, home: string | undefined, projectsOpts?: { 
         </span>
       ),
       badge: <CheckStatusBadge status="missing" />,
+    });
+  }
+  return rows;
+}
+
+/** The Grok Build CLI and the Grok homes found (DESIGN §6.5; only with ScanResult.grokBinary, MUXCODE_EXPERIMENTAL_GROK=1). */
+function grokRows(scan: ScanResult, home: string | undefined): Row[] {
+  const b = scan.grokBinary!;
+  const rows: Row[] = [{
+    id: 'grok-cli',
+    icon: SquareTerminal,
+    title: 'Grok Build CLI',
+    detail: b.path ? middleEllipsis(tildify(b.path, home), 56) : 'Not found. Install it with npm i -g @xai-official/grok to add Grok accounts.',
+    meta: b.version ? `v${b.version}` : undefined,
+    badge: !b.path
+      ? <CheckStatusBadge status="missing" />
+      : b.warning
+        ? <Badge variant="found" tone="warning" icon={AlertTriangle}>Check details</Badge>
+        : <CheckStatusBadge status="found" />,
+  }];
+  // Without a grok no Grok home is offered (importing one runs grok): the CLI row above says what to install.
+  if (!b.path) return rows;
+  const grok = scan.candidates.filter((c) => providerOf(c) === 'grok');
+  if (grok.length === 0) {
+    rows.push({ id: 'grok-accounts', icon: UserRound, title: 'Grok accounts', detail: 'No signed-in Grok home found.', badge: <CheckStatusBadge status="missing" /> });
+  }
+  for (const c of grok) {
+    rows.push({
+      id: `account:${c.key}`,
+      icon: UserRound,
+      title: 'Grok account',
+      detail: `${originLabel(c, home)} · checked when imported`,
+      meta: candidateMeta(c) || undefined,
+      badge: <CheckStatusBadge status="found" />,
     });
   }
   return rows;

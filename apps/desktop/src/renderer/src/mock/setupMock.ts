@@ -10,14 +10,25 @@
 //   scan=slow    setup.scan takes 4 s (skeleton rows)
 //   login=error  every sign-in fails after the login delay
 //   login=manual sign-in never completes by itself; pasting a code completes it ("bad…" is rejected like the CLI does)
+// A Grok sign-in (`provider: 'grok'`, or a re-login of a Grok account) works only where a grok was resolved (the `grok` scenario, as
+// MUXCODE_EXPERIMENTAL_GROK=1 would; otherwise GROK_SIGN_IN_UNAVAILABLE): the device code and grok's text arrive, then it completes
+// after the login delay like AccountService (a new app-owned home, needsNaming); there is no code to paste.
 
 import type { Account, ScanCandidate, ScanResult } from '@shared/models';
 import type { LoginAttemptInfo, MuxApi } from '@shared/ipc';
 import { ACCOUNT_COLORS, ALIAS_RE, accountMonogram } from '@shared/accounts';
-import { GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
+import { GROK_NO_CODE_TO_PASTE, GROK_SIGN_IN_UNAVAILABLE, providerOf } from '@shared/providers';
 import { parseHash } from '../lib/router';
 import type { MockContext } from './context';
-import { DAY, MIN, accountFlags, usageSnapshot } from './data';
+import { DAY, MIN, MOCK_GROK_MODELS, accountFlags, usageSnapshot } from './data';
+
+/** The mock's device code, and grok login's text around it (TF 10.12, placeholders). */
+export const MOCK_GROK_CODE = 'MOCK-2468';
+const MOCK_GROK_URL = `https://accounts.x.ai/oauth2/device?user_code=${MOCK_GROK_CODE}`;
+const MOCK_GROK_OUTPUT = [
+  'To sign in, open this URL in your browser:', '', `  ${MOCK_GROK_URL}`, '', 'Confirm this code in your browser:', '', `  ${MOCK_GROK_CODE}`, '',
+  "Only continue with a code you requested. Don't share it with anyone.", '', 'Waiting for authorization...',
+].join('\n');
 
 /** main's LoginRunner.isValidEmailHint: no whitespace/control characters, one `@`, no leading `-` (≤ 320 characters). */
 const EMAIL_HINT_RE = /^[^\s\x00-\x1f\x7f@-][^\s\x00-\x1f\x7f@]*@[^\s\x00-\x1f\x7f@]+$/;
@@ -108,6 +119,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
     const [personal, work] = data.machineProfiles;
     const result: ScanResult = {
       scannedAt: ctx.now(), binary: data.binary, orphanKeychainServices: [], git: data.git, recentRepos: data.recentRepos, reposRoot: `${HOME}/Projects`,
+      ...(data.grokBinary ? { grokBinary: data.grokBinary } : {}),
       candidates: [
         candidate(personal!, {
           authStatus: { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: personal!.identity.email, subscriptionType: 'max', configDirectory: `${HOME}/.claude`, exitCode: 0 },
@@ -137,8 +149,11 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
   type MockAttempt = LoginAttemptInfo & { timer?: ReturnType<typeof setTimeout>; alias?: string; reloginAccountId?: string; emailHint?: string };
   const logins = new Map<string, MockAttempt>();
   const publishLogin = (a: MockAttempt) => {
-    const { attemptId, configDir, state, url, error, accountId } = a;
-    ctx.emit({ type: 'login.changed', attempt: { attemptId, configDir, state, url, error, accountId } });
+    const { attemptId, configDir, state, url, error, accountId, provider, userCode, outputTail } = a;
+    ctx.emit({
+      type: 'login.changed',
+      attempt: { attemptId, configDir, state, url, error, accountId, ...(provider ? { provider, userCode, outputTail } : {}) },
+    });
   };
   const ended = (a: MockAttempt) => a.state === 'success' || a.state === 'error' || a.state === 'cancelled';
 
@@ -154,11 +169,31 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
     attempt.state = 'success';
     attempt.error = undefined;
     const relogin = attempt.reloginAccountId ? ctx.accountById(attempt.reloginAccountId) : undefined;
-    if (relogin) {
+    if (attempt.provider === 'grok' && !relogin) {
+      // AccountService.completeGrokLogin: a new app-owned Grok home, alias grok-<slug>, the tier verbatim, weekly credits.
+      const alias = attempt.alias!;
+      const id = `acc-${ctx.uuid().slice(0, 8)}`;
+      data.accounts.push({
+        id, alias, monogram: accountMonogram(alias), color: ACCOUNT_COLORS[data.accounts.length % ACCOUNT_COLORS.length]!, configDir: attempt.configDir,
+        origins: [{ kind: 'createdByApp' }], appOwned: true, provider: 'grok',
+        identity: { accountUuid: '00000000-0000-7000-8000-00000000c002', email: `${slugify(alias)}@example.com`, subscriptionType: 'SuperGrok' },
+        planLabel: 'SuperGrok', kind: 'personal', status: 'ready',
+        flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false }, tierWeight: 1,
+        models: MOCK_GROK_MODELS, mcpServers: [], addedAt: ctx.now(), lastCheckedAt: ctx.now(), needsNaming: true,
+      });
+      data.usage.push({
+        accountId: id, probing: false,
+        snapshot: { provider: 'grok', accountId: id, source: 'probe', observedAt: ctx.now(), subscriptionType: 'SuperGrok',
+          windows: [{ key: 'seven_day', label: 'Weekly credits', usedPct: 0, resetsAt: ctx.now() + 6 * DAY }] },
+      });
+      attempt.accountId = id;
+      ctx.logActivity({ kind: 'account_connected', text: `Connected ${alias}`, accountId: id });
+      ctx.emitUsage();
+    } else if (relogin) {
       relogin.status = 'ready';
       relogin.statusDetail = undefined;
       relogin.lastCheckedAt = ctx.now();
-      relogin.flags = { ...relogin.flags, keychainItem: true };
+      relogin.flags = { ...relogin.flags, keychainItem: providerOf(relogin) !== 'grok' };   // a Grok home has no keychain item (TF 10.3)
       attempt.accountId = relogin.id;
     } else {
       const alias = attempt.alias!;
@@ -237,8 +272,34 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
 
     accounts: {
       beginLogin: (opts) => {
-        // AccountService refuses a Grok sign-in until this build has one (§2e), before anything else.
-        if (opts.provider !== undefined) return ctx.fail(opts.provider === 'grok' ? GROK_SIGN_IN_UNAVAILABLE : `Unknown provider ${JSON.stringify(opts.provider)}`);
+        if (opts.provider !== undefined && opts.provider !== 'grok') return ctx.fail(`Unknown provider ${JSON.stringify(opts.provider)}`);
+        const grokRelogin = opts.reloginAccountId ? ctx.findAccount(opts.reloginAccountId) : undefined;
+        if (opts.provider === 'grok' || providerOf(grokRelogin) === 'grok') {
+          // AccountService refuses a Grok sign-in without a grok resolved (MUXCODE_EXPERIMENTAL_GROK, §2e), before anything else.
+          if (!data.grokBinary) return ctx.fail(GROK_SIGN_IN_UNAVAILABLE);
+          const relogin = providerOf(grokRelogin) === 'grok' ? grokRelogin : undefined;
+          if (relogin && [...logins.values()].some((a) => a.reloginAccountId === relogin.id && !ended(a))) {
+            return ctx.fail(`A sign-in is already running for ${relogin.alias}`);
+          }
+          const taken = new Set(data.accounts.map((a) => a.alias));
+          let alias = 'grok-personal';
+          for (let n = 2; taken.has(alias); n++) alias = `grok-${n}`;
+          const attemptId = ctx.uuid();
+          const configDir = relogin ? (relogin.configDir ?? `${HOME}/.grok`) : `${HOME}/.grok-${alias.replace(/^grok-/, '')}`;
+          const attempt: MockAttempt = { attemptId, configDir, state: 'starting', alias, reloginAccountId: relogin?.id, provider: 'grok' };
+          logins.set(attemptId, attempt);
+          setTimeout(() => {
+            if (attempt.state !== 'starting') return;
+            attempt.state = 'awaiting_browser';
+            attempt.url = MOCK_GROK_URL;
+            attempt.userCode = MOCK_GROK_CODE;
+            attempt.outputTail = MOCK_GROK_OUTPUT;
+            publishLogin(attempt);
+          }, 150);
+          if (knobs.login !== 'manual') attempt.timer = setTimeout(() => completeLogin(attempt), ctx.options.loginDelayMs);
+          publishLogin(attempt);
+          return ctx.reply({ attemptId, configDir, state: attempt.state, provider: 'grok' });
+        }
         // AccountService rejects an unusable email hint before creating anything (LoginRunner.isValidEmailHint).
         if (opts.emailHint !== undefined && !(opts.emailHint.length <= 320 && EMAIL_HINT_RE.test(opts.emailHint))) {
           return ctx.fail(`Not a usable email address for sign-in: ${JSON.stringify(opts.emailHint)}`);
@@ -274,6 +335,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
       },
       submitLoginCode: (attemptId, code) => {
         const a = logins.get(attemptId);
+        if (a?.provider === 'grok') return ctx.fail(GROK_NO_CODE_TO_PASTE);
         if (!a || ended(a)) return ctx.fail('This sign-in has already ended');
         if (!code.trim()) return ctx.fail('Paste the code from the browser');
         a.state = 'verifying';
@@ -303,6 +365,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
       },
       previewShellAlias: (accountId, aliasName) => {
         const a = ctx.findAccount(accountId);
+        if (providerOf(a) === 'grok') return ctx.fail(`${a.alias} is a Grok account, and this build can't add a shell alias for a Grok account yet`);
         if (a.configDir === null) return ctx.reply(null);
         const name = aliasName ?? a.alias;
         return ctx.reply({ aliasName: name, line: aliasLine(name, a.configDir), file: `${HOME}/.zshrc`, alreadyPresent: a.shellAlias?.name === name });

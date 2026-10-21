@@ -80,8 +80,11 @@ import type * as GrokBinary from '../../src/main/grok/binary';
 import type * as GrokMainPaths from '../../src/main/grok/paths';
 import type * as GrokIds from '../../src/main/grok/ids';
 import type * as GrokMutex from '../../src/main/grok/homeMutex';
+import type * as GrokProbe from '../../src/main/grok/probe';
+import type * as GrokLogin from '../../src/main/grok/GrokLoginRunner';
 import type * as AcpTypes from '@shared/acp/types';
 import type * as GrokWire from '@shared/grok/wire';
+import type * as GrokUsage from '@shared/usage/grokUsage';
 import type * as CliReg from '../../src/main/claude/cliRegistry';
 import type * as Probe from '../../src/main/claude/probe';
 import type * as Routines from '../../src/main/routines/RoutineService';
@@ -777,8 +780,11 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
       baseEnv: Env; cwd: string; usage: boolean; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.ProbeResult>>();
     expectTypeOf<Probe.ProbeTracker['closed']>().toEqualTypeOf<boolean>();
     expectTypeOf<Probe.ProbeTracker['size']>().toEqualTypeOf<number>();
-    expectTypeOf<Probe.ProbeTracker['add']>().toEqualTypeOf<(p: P) => void>();
-    expectTypeOf<Probe.ProbeTracker['delete']>().toEqualTypeOf<(p: P) => void>();
+    // Any probe's process: ClaudeProcess, or the Grok probe's AcpProcess (§5.5b).
+    expectTypeOf<Probe.ProbeProcess>().toEqualTypeOf<{ closeInput(): void; kill(signal?: NodeJS.Signals): void; waitForExit(timeoutMs?: number): Promise<unknown> }>();
+    expectTypeOf<P>().toExtend<Probe.ProbeProcess>();
+    expectTypeOf<Probe.ProbeTracker['add']>().toEqualTypeOf<(p: Probe.ProbeProcess) => void>();
+    expectTypeOf<Probe.ProbeTracker['delete']>().toEqualTypeOf<(p: Probe.ProbeProcess) => void>();
     expectTypeOf<Probe.ProbeTracker['close']>().toEqualTypeOf<(graceMs?: number) => Promise<void>>();
     expectTypeOf<Probe.CommandsProbeResult>().toEqualTypeOf<{ ok: boolean; durationMs: number; error?: string; commands?: SlashCommandInfo[] }>();
     expectTypeOf<typeof Probe.probeCommands>().toEqualTypeOf<(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
@@ -846,6 +852,39 @@ describe('ARCHITECTURE §5.3b Grok binary, paths, ids, home mutex / §5.4b AcpPr
   });
 });
 
+describe('ARCHITECTURE §5.5b Grok probe / §5.6 GrokLoginRunner / §5.7 weekly credits', () => {
+  it('matches', () => {
+    expectTypeOf<GrokProbe.GrokProbeResult>().toEqualTypeOf<{
+      ok: boolean; durationMs: number; error?: string;
+      account?: { email?: string; organization?: string; subscriptionType?: string; apiProvider?: string };
+      models?: ModelEntry[]; commands?: SlashCommandInfo[]; usage?: GetUsageResponse; snapshot?: UsageSnapshot;
+      provider: 'grok'; status?: 'ready' | 'needs_signin' | 'error'; statusDetail?: string; signedIn: boolean; identity?: AccountIdentity;
+      planLabel?: string; kind?: Account['kind']; cliVersion?: string }>();
+    expectTypeOf<GrokProbe.GrokProbeOptions>().toEqualTypeOf<{
+      binary: string; configDir: string | null; baseEnv: Env; home: string; cwd: string; accountId?: string; timeoutMs?: number;
+      tracker?: Probe.ProbeTracker; mutex?: GrokMutex.HomeMutex; now?: () => number }>();
+    expectTypeOf<typeof GrokProbe.probeGrokAccount>().toEqualTypeOf<(o: GrokProbe.GrokProbeOptions) => Promise<GrokProbe.GrokProbeResult>>();
+    expectTypeOf<typeof GrokProbe.grokModelsFromState>().toEqualTypeOf<(state: unknown) => AccountModel[] | undefined>();
+    expectTypeOf<typeof GrokProbe.grokCommandsFromList>().toEqualTypeOf<(commands: unknown) => SlashCommandInfo[] | undefined>();
+
+    type G = GrokLogin.GrokLoginRunner;
+    expectTypeOf<G>().toExtend<EventEmitter>();
+    expectTypeOf<ConstructorParameters<typeof GrokLogin.GrokLoginRunner>>().toEqualTypeOf<[o: GrokLogin.GrokLoginRunnerOptions]>();
+    expectTypeOf<GrokLogin.GrokLoginRunnerOptions>().toEqualTypeOf<{
+      binary: () => string; baseEnv: () => Env; home: string; cwd: string; spawn?: Terminal.PtySpawn; mutex?: GrokMutex.HomeMutex; timeoutMs?: number }>();
+    expectTypeOf<G['start']>().toEqualTypeOf<(o: { configDir: string | null }) => LoginAttemptInfo>();
+    expectTypeOf<G['cancel']>().toEqualTypeOf<(attemptId: string) => void>();
+    expectTypeOf<G['get']>().toEqualTypeOf<(attemptId: string) => LoginAttemptInfo | undefined>();
+    expectTypeOf<G['urlToOpen']>().toEqualTypeOf<(attemptId: string) => string | undefined>();
+    expectTypeOf<G['waitForExit']>().toEqualTypeOf<(attemptId: string) => Promise<void>>();
+    expectTypeOf<typeof GrokLogin.parseGrokLoginOutput>().toEqualTypeOf<(text: string) => { url?: string; userCode?: string }>();
+    expectTypeOf<typeof GrokLogin.isGrokVerificationUrl>().toEqualTypeOf<(s: string) => boolean>();
+
+    expectTypeOf<GrokUsage.GrokBilling>().toEqualTypeOf<{ creditUsagePercent: number | null; periodType?: string; periodEnd: number | null; subscriptionTier?: string }>();
+    expectTypeOf<typeof GrokUsage.windowsFromGrokBilling>().toEqualTypeOf<(raw: unknown) => { billing?: GrokUsage.GrokBilling; windows: UsageWindow[]; error?: string }>();
+  });
+});
+
 describe('ARCHITECTURE §5.6 accounts', () => {
   it('matches', () => {
     expectTypeOf<Rc.RcHit>().toEqualTypeOf<{ file: string; line: number; aliasName?: string; rawValue: string; configDir: string; literal: string }>();
@@ -872,7 +911,9 @@ describe('ARCHITECTURE §5.6 accounts', () => {
     expectTypeOf<Scanner.ScanDeps>().toEqualTypeOf<{ home: string; binary: BinaryInfo; baseEnv: Env; keychain: Keychain.KeychainProbe;
       user: string; probeCwd: string; existingAccounts: Account[]; runAuthStatus?: typeof AuthStatusMod.runAuthStatus;
       readFile?: (p: string) => Promise<string | null>;
-      gitInfo?: () => Promise<GitInstallInfo>; discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }> }>();
+      gitInfo?: () => Promise<GitInstallInfo>; discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }>;
+      grok?: boolean }>();   // the stat-only default Grok home candidate (D15), only with MUXCODE_EXPERIMENTAL_GROK=1
+    expectTypeOf<typeof Scanner.GROK_DEFAULT_CANDIDATE_KEY>().toEqualTypeOf<'grok:<default>'>();
     expectTypeOf<typeof Scanner.scanSystem>().toEqualTypeOf<(d: Scanner.ScanDeps) => Promise<ScanResult>>();
 
     type L = Login.LoginRunner;
@@ -900,7 +941,10 @@ describe('ARCHITECTURE §5.6 accounts', () => {
       scan?: typeof Scanner.scanSystem; runAuthStatus?: typeof AuthStatusMod.runAuthStatus; probe?: typeof Probe.probeAccount;
       listMcpServers?: typeof Mcp.listMcpServers;
       shellAliases?: { preview: typeof ShellAlias.previewShellAlias; install: typeof ShellAlias.installShellAlias; rename: typeof ShellAlias.renameShellAlias };
-      now?: () => number; newId?: () => string }>();
+      now?: () => number; newId?: () => string;
+      // Grok (§5.6): undefined grokBinary = MUXCODE_EXPERIMENTAL_GROK off (D28)
+      grokBinary?: () => BinaryInfo | undefined; grokLogin?: GrokLogin.GrokLoginRunner; grokProbe?: typeof GrokProbe.probeGrokAccount;
+      homeMutex?: GrokMutex.HomeMutex; onGrokProbe?: (accountId: AccountId, result: GrokProbe.GrokProbeResult) => void }>();
     type A = Accounts.AccountService;
     expectTypeOf<A>().toExtend<EventEmitter>();
     expectTypeOf<ConstructorParameters<typeof Accounts.AccountService>>().toEqualTypeOf<[o: Accounts.AccountServiceOptions]>();
@@ -966,7 +1010,8 @@ describe('ARCHITECTURE §5.7 usage', () => {
     expectTypeOf<U>().toExtend<EventEmitter>();
     expectTypeOf<ConstructorParameters<typeof Usage.UsageMonitor>>().toEqualTypeOf<[o: {
       accounts: () => Account[]; probe: (a: Account) => Promise<Probe.ProbeResult>; readCached: (a: Account) => Promise<UsageSnapshot | undefined>;
-      settings: () => AppSettings; now?: () => number; setTimer?: typeof setTimeout }]>();
+      settings: () => AppSettings; now?: () => number; setTimer?: typeof setTimeout;
+      grokProbes?: () => boolean; homeBusy?: (a: Account) => boolean }]>();   // Grok usage (§5.7, D14)
     expectTypeOf<U['start']>().toEqualTypeOf<() => void>();
     expectTypeOf<U['stop']>().toEqualTypeOf<() => void>();
     expectTypeOf<U['getAll']>().toEqualTypeOf<() => AccountUsageState[]>();
@@ -975,6 +1020,9 @@ describe('ARCHITECTURE §5.7 usage', () => {
     expectTypeOf<U['ingestBlock']>().toEqualTypeOf<(block: LimitBlock) => void>();
     expectTypeOf<U['markActive']>().toEqualTypeOf<(accountId: string, active: boolean) => void>();
     expectTypeOf<U['boostCandidates']>().toEqualTypeOf<(accountIds: string[]) => void>();
+    expectTypeOf<U['ingestLiveWindows']>().toEqualTypeOf<(accountId: string, windows: UsageWindow[], o?: { subscriptionType?: string }) => void>();
+    expectTypeOf<U['ingestProbeResult']>().toEqualTypeOf<(accountId: string, result: Probe.ProbeResult) => void>();
+    expectTypeOf<typeof Usage.GROK_MIN_POLL_MS>().toEqualTypeOf<number>();
   });
 });
 

@@ -1,9 +1,11 @@
 // Pure rules for the Accounts page (DESIGN §6.7): header counts, status badge tone, disconnect wording (an imported profile is only
 // removed from MuxCode and never logged out; an app-created one can also be logged out and deleted after a typed confirmation,
-// ARCHITECTURE §0 rule 4) and alias validation for inline rename.
+// ARCHITECTURE §0 rule 4) and alias validation for inline rename. A Grok account (§2e) has a home, not a profile: its own wording, no
+// plaintext-credentials badge (its sign-in is the home's auth.json, TF 10.3) and no MCP servers listed.
 
 import type { Account, AccountAvailability, AccountUsageState } from '@shared/models';
 import { ALIAS_RE, accountAvailability } from '@shared/accounts';
+import { providerOf } from '@shared/providers';
 import type { Tone } from '../ui/Badge';
 
 export function statusTone(kind: AccountAvailability): Tone {
@@ -29,19 +31,24 @@ export function needsAttention(a: Account, u: AccountUsageState | undefined, now
  * Why a profile's credentials are not (only) in the Keychain (the scanner's flagWarnings wording), or undefined when they are. Shown as
  * the "Plaintext credentials" badge title on the Accounts page.
  */
-export function plaintextCredentialsNote(flags: Pick<Account['flags'], 'plaintextCredentials' | 'keychainItem'>): string | undefined {
-  if (!flags.plaintextCredentials) return undefined;
+export function plaintextCredentialsNote(flags: Pick<Account['flags'], 'plaintextCredentials' | 'keychainItem'>, provider?: 'grok'): string | undefined {
+  if (!flags.plaintextCredentials || provider === 'grok') return undefined;
   return flags.keychainItem
     ? 'A stale plaintext .credentials.json is left next to the Keychain login'
     : 'Credentials are stored in plaintext (.credentials.json); sign in again to move them to the Keychain';
 }
 
-/** The Accounts footer: it only says "stored in the macOS Keychain" when no profile keeps its login in a plaintext file instead. */
-export function credentialsFooterText(accounts: readonly Pick<Account, 'flags'>[]): string {
-  const plaintext = accounts.some((a) => a.flags.plaintextCredentials && !a.flags.keychainItem);
-  return plaintext
+/**
+ * The Accounts footer: it only says "stored in the macOS Keychain" when no profile keeps its login in a plaintext file instead. With a
+ * Grok account it also says where Grok keeps its sign-in (each home's auth.json, TF 10.3).
+ */
+export function credentialsFooterText(accounts: readonly Pick<Account, 'flags' | 'provider'>[]): string {
+  const claude = accounts.filter((a) => providerOf(a) === 'claude');
+  const plaintext = claude.some((a) => a.flags.plaintextCredentials && !a.flags.keychainItem);
+  const text = plaintext
     ? 'Some profiles keep their credentials in a plaintext .credentials.json file; sign in again to move them to the macOS Keychain. MuxCode never reads or displays tokens.'
     : 'Credentials are stored in the macOS Keychain by Claude Code. MuxCode never reads or displays tokens.';
+  return claude.length < accounts.length ? `${text} Grok keeps each account's sign-in in its home's auth.json, which MuxCode never opens.` : text;
 }
 
 /** "3 connected · 1 needs attention" (connected = not disconnected). */
@@ -65,13 +72,16 @@ export interface DisconnectOption {
  * What "Disconnect" offers for an account. Imported profiles (default, shell alias, discovered dir) are never logged out or deleted:
  * only "Remove from MuxCode". App-created profiles also get "Log out and delete".
  */
-export function disconnectOptions(a: Pick<Account, 'appOwned' | 'alias' | 'configDir'>): DisconnectOption[] {
+export function disconnectOptions(a: Pick<Account, 'appOwned' | 'alias' | 'configDir' | 'provider'>): DisconnectOption[] {
+  const grok = providerOf(a) === 'grok';
   const forget: DisconnectOption = {
     action: 'forget',
     label: 'Remove from MuxCode',
     detail: a.appOwned
       ? `MuxCode stops using ${a.alias}. It stays signed in and its folder stays on disk.`
-      : `MuxCode stops using ${a.alias}. The profile stays signed in for Claude Code in your terminal.`,
+      : grok
+        ? `MuxCode stops using ${a.alias}. The Grok home stays signed in for grok in your terminal.`
+        : `MuxCode stops using ${a.alias}. The profile stays signed in for Claude Code in your terminal.`,
     destructive: false,
   };
   if (!a.appOwned) return [forget];
@@ -80,7 +90,9 @@ export function disconnectOptions(a: Pick<Account, 'appOwned' | 'alias' | 'confi
     {
       action: 'logout_delete',
       label: 'Log out and delete',
-      detail: `Signs ${a.alias} out and deletes the folder MuxCode created for it, including its local transcripts.`,
+      detail: grok
+        ? `Runs grok logout for ${a.alias} and deletes the Grok home MuxCode created for it, including its local sessions.`
+        : `Signs ${a.alias} out and deletes the folder MuxCode created for it, including its local transcripts.`,
       destructive: true,
     },
   ];

@@ -24,7 +24,7 @@ import type { ConversationStore } from '../sessions/ConversationStore';
 import type { LiveLock } from '../sessions/liveLock';
 import type { TranscriptIndex } from '../sessions/TranscriptIndex';
 import { projectSlug } from '../sessions/jsonl';
-import { readTailInfo } from '../sessions/history';
+import { readerFor } from '../sessions/segmentReaders';
 import { assertValidGrokHome, buildChildEnv, CLI_ONLY_KEYS } from '../env/childEnv';
 import { GROK_NO_TERMINAL, providerOf, type ProviderTagged } from '@shared/providers';
 import { terminalArgs } from '../claude/args';
@@ -496,7 +496,7 @@ export class TerminalManager extends EventEmitter {
     // Bypass gate flag (TF 5.9): a bypass terminal only carries --allow-dangerously-skip-permissions when the Settings opt-in is on.
     const allowBypass = this.o.settings?.().allowBypassPermissions === true;
     // Like SessionManager.continueOn: the conversation's model, else the newest real model in the source transcript (TF 3.5 step 4).
-    let sourceModel = conversation.model ?? await this.tailModel(sourceSegment.transcriptPath);
+    let sourceModel = conversation.model ?? await this.tailModel(sourceSegment);
     this.assertNotLimited(target, sourceModel);
     // TF 3.5 step 3: no other live process on the source session (its transcript may not exist yet and still be claimed).
     await this.assertNoOtherWriter(sourceSegment.claudeSessionId, t.run.pty.pid);
@@ -515,7 +515,7 @@ export class TerminalManager extends EventEmitter {
       this.releaseLock(t);
       // Decided after the kill: the TUI creates the transcript with the first prompt, possibly right before it stopped.
       const forkable = path.isAbsolute(sourceSegment.transcriptPath) && fs.existsSync(sourceSegment.transcriptPath);
-      if (sourceModel === undefined && forkable) sourceModel = await this.tailModel(sourceSegment.transcriptPath);
+      if (sourceModel === undefined && forkable) sourceModel = await this.tailModel(sourceSegment);
       if (t.closeRequested) throw new Error('The terminal was closed');   // before endSegment: no switch happened, the session goes on
       try {
         this.o.store.endSegment(t.conversationId, sourceSegment.id, 'manual');   // idempotent: an earlier limit end is kept
@@ -1067,10 +1067,13 @@ export class TerminalManager extends EventEmitter {
     t.lockedSessionId = undefined;
   }
 
-  /** The newest real assistant model in a transcript's tail; undefined when there is none or the file is missing. */
-  private async tailModel(transcriptPath: string): Promise<string | undefined> {
-    if (!path.isAbsolute(transcriptPath) || !fs.existsSync(transcriptPath)) return undefined;
-    return (await readTailInfo(transcriptPath)).model;
+  /**
+   * The newest real assistant model in a segment's transcript tail, read by the segment's own reader (segmentReaders.ts); undefined when
+   * there is none or the file is missing.
+   */
+  private async tailModel(segment: Segment): Promise<string | undefined> {
+    if (!path.isAbsolute(segment.transcriptPath) || !fs.existsSync(segment.transcriptPath)) return undefined;
+    return (await readerFor(segment).tail(segment)).model;
   }
 
   /** Same rule and message as SessionManager.continueOn: an unexpired block on the target that applies to the session's model. */

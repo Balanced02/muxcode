@@ -9,6 +9,7 @@ import { itemsFromRecords, recordUuid, type ToolImageSink } from '@shared/transc
 import { classifyTranscriptRecord } from '@shared/usage/classify';
 import { projectSlug, readHeadTail, readJsonlRecords } from './jsonl';
 import { crossesOrgBoundary } from '@shared/accounts';
+import type { SegmentReader } from '../agent/types';
 
 type LimitItem = Extract<ChatItem, { kind: 'limit' }>;
 type SwitchItem = Extract<ChatItem, { kind: 'account_switch' }>;
@@ -374,20 +375,39 @@ export function switchItem(prev: Segment, segment: Segment): SwitchItem {
 }
 
 /**
+ * One Claude segment's history: its transcript's records and its subagents' (readSubagentRecords) through segmentItems, less the records
+ * in `skip`, and the uuids of its records (the next fork segment's `skip`). The Claude SegmentReader's `items` (segmentReaders.ts).
+ */
+export async function claudeSegmentItems(seg: Segment, skip: ReadonlySet<string>, o: { images?: ToolImageSink } = {},
+  read: (p: string) => Promise<any[]> = readSegmentRecords, readSubagents: (p: string) => Promise<any[]> = readSubagentRecords,
+): Promise<{ items: ChatItem[]; uuids: string[] }> {
+  const records = await read(seg.transcriptPath);
+  const subagents = await readSubagents(seg.transcriptPath);
+  return { items: segmentItems(seg, records, skip, subagents, o), uuids: records.map(recordUuid).filter((u): u is string => !!u) };
+}
+
+/**
  * Whole-conversation history (§5.8 "Loading history"): per segment, items from that segment's own transcript without the previous
  * segment's records (fork segments only: `full_history`, or no handoffMode in v1 data), an `account_switch` divider at every
  * boundary. Ids stay unique (a repeated id keeps its first item).
+ *
+ * `o.readerFor` (SessionManager passes segmentReaders' readerFor) reads each segment with its provider's reader, so a Grok segment never
+ * reaches the Claude reader (grok design §5). Without it every segment is read as Claude's, with `read` and `readSubagents` (tests).
  */
 export async function loadConversationItems(segments: Segment[], read: (p: string) => Promise<any[]> = readSegmentRecords,
-  readSubagents: (p: string) => Promise<any[]> = readSubagentRecords, o: { images?: ToolImageSink } = {}): Promise<ChatItem[]> {
+  readSubagents: (p: string) => Promise<any[]> = readSubagentRecords,
+  o: { images?: ToolImageSink; readerFor?: (seg: Segment) => SegmentReader } = {}): Promise<ChatItem[]> {
   const ordered = [...segments].sort((a, b) => a.index - b.index);
   const out: ChatItem[] = [];
   const ids = new Set<string>();
   let prev: Segment | undefined;
   let prevUuids = new Set<string>();
   for (const seg of ordered) {
-    const records = await read(seg.transcriptPath);
-    const subagents = await readSubagents(seg.transcriptPath);
+    // Only a fork copies the previous chain (TF 3.4): summary and clean segments are new sessions and keep every record.
+    const skip = seg.handoffMode === 'summary' || seg.handoffMode === 'clean' ? new Set<string>() : prevUuids;
+    const own = o.readerFor
+      ? await o.readerFor(seg).items(seg, skip, { images: o.images })
+      : await claudeSegmentItems(seg, skip, { images: o.images }, read, readSubagents);
     if (prev && (prev.accountId !== seg.accountId || seg.handoffMode !== undefined)) {
       const divider = switchItem(prev, seg);
       if (!ids.has(divider.id)) {
@@ -395,14 +415,12 @@ export async function loadConversationItems(segments: Segment[], read: (p: strin
         out.push(divider);
       }
     }
-    // Only a fork copies the previous chain (TF 3.4): summary and clean segments are new sessions and keep every record.
-    const skip = seg.handoffMode === 'summary' || seg.handoffMode === 'clean' ? new Set<string>() : prevUuids;
-    for (const item of segmentItems(seg, records, skip, subagents, o)) {
+    for (const item of own.items) {
       if (ids.has(item.id)) continue;
       ids.add(item.id);
       out.push(item);
     }
-    prevUuids = new Set(records.map(recordUuid).filter((u): u is string => !!u));
+    prevUuids = new Set(own.uuids);
     prev = seg;
   }
   return out;

@@ -11,10 +11,28 @@ const availability = async (mux: ReturnType<typeof createMockMux>) => {
 
 describe('mock scenarios', () => {
   it('lists the scenario names', () => {
-    expect(MOCK_SCENARIOS).toEqual(['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox']);
+    expect(MOCK_SCENARIOS).toEqual(['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox', 'grok']);
+    expect(isMockScenario('grok')).toBe(true);
     expect(isMockScenario('limited')).toBe(true);
     expect(isMockScenario('plan')).toBe(true);
     expect(isMockScenario('nope')).toBe(false);
+  });
+
+  it('grok: a Grok account after the Claude ones, weekly credits as seven_day, and a resolved grok (ARCHITECTURE §2e)', async () => {
+    const mux = createMockMux({ scenario: 'grok' });
+    const accounts = await mux.accounts.list();
+    expect(accounts.map((a) => a.alias)).toEqual(['claude', 'claude-work', 'claude-client', 'claude-ops', 'grok-personal']);
+    const grok = accounts.at(-1)!;
+    expect(grok).toMatchObject({
+      provider: 'grok', configDir: '/Users/alex/.grok-personal', appOwned: true, planLabel: 'SuperGrok', status: 'ready',
+      identity: { email: 'grok@example.com' }, flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false },
+    });
+    expect(accounts.slice(0, 4).every((a) => a.provider === undefined)).toBe(true);
+    const usage = (await mux.usage.getAll()).find((u) => u.accountId === grok.id)!;
+    expect(usage.snapshot).toMatchObject({ provider: 'grok', windows: [{ key: 'seven_day', label: 'Weekly credits', usedPct: 23 }] });
+    expect((await availability(mux))['grok-personal']).toBe('available');
+    expect((await mux.app.getInfo()).grokBinary).toMatchObject({ version: '1.0.62', source: 'system' });
+    expect((await createMockMux().app.getInfo()).grokBinary).toBeUndefined();
   });
 
   it('default = the design state (claude-work limited on Carer home layout pass)', async () => {

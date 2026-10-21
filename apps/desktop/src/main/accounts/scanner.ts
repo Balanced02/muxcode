@@ -7,7 +7,14 @@
 // 3. per candidate: global config, flags, keychain item, `auth status` (only where a global config exists), session count + newest
 //    mtime (no parsing), cached usage (only when its accountUuid matches), status;
 // 4. dedupe by accountUuid + organizationUuid, proposed aliases, already-imported accounts, orphaned keychain items;
-// 5. first-launch extras (DESIGN §6.5): git install/identity and recent repositories from the injected deps.
+// 5. first-launch extras (DESIGN §6.5): git install/identity and recent repositories from the injected deps;
+// 6. with `grok` (MUXCODE_EXPERIMENTAL_GROK=1): the default Grok home `<home>/.grok`, and the GROK_HOME the login shell exports, each
+//    when it is a real folder holding an `auth.json`. Stat only, and nothing is spawned (grok design D15: every grok invocation writes
+//    into its home, TF 10.1); identity, plan and status are read when the owner picks Import (AccountService.importCandidates, under the
+//    home's mutex).
+//
+// A Claude candidate is keyed by its configDir (`<default>` for null); a Grok one by candidateKeyOf (`grok:<default>`, `grok:<dir>`),
+// never a Claude key.
 
 import { execFile } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
@@ -18,19 +25,24 @@ import type {
   ScanResult, UsageSnapshot,
 } from '@shared/models';
 import { windowsFromUsageBody } from '@shared/usage/classify';
-import { providerOf } from '@shared/providers';
+import { candidateKeyOf, GROK_DEFAULT_CANDIDATE_KEY, providerOf } from '@shared/providers';
 import type { KeychainProbe } from '../claude/keychain';
 import { CLAUDE_SERVICE_RE, credentialsServiceName } from '../claude/keychain';
-import { assertValidConfigDir } from '../env/childEnv';
+import { assertValidConfigDir, assertValidGrokHome } from '../env/childEnv';
 import { runAuthStatus } from './authStatus';
 import { identityFromOauthAccount, profileDir, readGlobalConfig, readProfileFlags, readTextOrNull, type GlobalConfigInfo } from './globalConfig';
-import { accountKind, planLabel, proposeAlias } from './naming';
+import { accountKind, planLabel, proposeAlias, proposeGrokAlias } from './naming';
 import { intendedDir, parseRcContent, RC_FILES } from './rcParser';
 
 export interface ScanDeps { home: string; binary: BinaryInfo; baseEnv: Record<string, string | undefined>; keychain: KeychainProbe;
   user: string; probeCwd: string; existingAccounts: Account[]; runAuthStatus?: typeof runAuthStatus; readFile?: (p: string) => Promise<string | null>;
   gitInfo?: () => Promise<GitInstallInfo>;                                   // GitService.info; absent -> { installed: false }
   discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }>; // RecentRepos.discover; absent -> no repos
+  /**
+   * Look for Grok homes too (stat only, grok design D15): the default one and an exported GROK_HOME (`baseEnv`). Only with
+   * MUXCODE_EXPERIMENTAL_GROK=1 (D28) and a grok to run at import. Default false.
+   */
+  grok?: boolean;
 }
 
 /** Test seams beyond the contract's ScanDeps. */
@@ -43,6 +55,12 @@ export interface ScanExtras {
 }
 
 export const DEFAULT_CANDIDATE_KEY = '<default>';
+/** The default Grok home's candidate key (`configDir` null = GROK_HOME unset, `~/.grok`), from @shared/providers. */
+export { GROK_DEFAULT_CANDIDATE_KEY };
+/** What a Grok candidate says before Import (D15): nothing about it is known until grok runs there. */
+export const GROK_CANDIDATE_WARNING = 'Checked when imported: importing runs grok in this folder, and every run refreshes its sign-in file';
+/** And that MuxCode would share it with the owner's own `grok` (grok design §6 Discovery): not said of ~/.grok when the shell exports another. */
+export const GROK_SHARED_HOME_WARNING = 'Your own grok uses this home too: MuxCode would share its sign-in and its sessions';
 /** Cached usage older than this gets a "stale" warning (the CLI itself trusts the cache for up to 1 h, TF 4.3). */
 export const CACHED_USAGE_STALE_MS = 60 * 60 * 1000;
 
@@ -477,10 +495,81 @@ export async function scanSystemWith(d: ScanDeps, x: ScanExtras): Promise<ScanRe
     if (m ? !knownSuffixes.has(m[1]) : !hasDefault) orphans.add(service);
   }
 
+  if (d.grok) {
+    // grok design §6 (D15): an exported GROK_HOME is where the owner's own grok runs, so it is offered beside ~/.grok, which that grok
+    // then no longer shares. One assertValidGrokHome refuses (~/.grok in any spelling, a relative or symlinked path…) adds nothing.
+    const exported = exportedGrokHome(d.baseEnv.GROK_HOME, home);
+    for (const configDir of exported === undefined ? [null] : [null, exported]) {
+      const grok = await grokHomeCandidate(home, configDir, d.existingAccounts, taken, configDir !== null || exported === undefined);
+      if (grok) candidates.push(grok);
+    }
+  }
+
   const [git, repos] = await Promise.all([gitPromise, reposPromise]);
   const result: ScanResult = {
     candidates, orphanKeychainServices: [...orphans].sort(), binary: d.binary, scannedAt: now(), git, recentRepos: repos.repos ?? [],
   };
   if (repos.reposRoot !== undefined) result.reposRoot = repos.reposRoot;
   return result;
+}
+
+// ---- Grok homes (D15) ----
+
+/** `sessions/<cwd>/<id>/` folders of a Grok home, by name only (readdir; nothing in them is opened). */
+export async function countGrokSessions(grokHome: string): Promise<number> {
+  const root = path.join(grokHome, 'sessions');
+  let cwds: import('node:fs').Dirent[];
+  try {
+    cwds = await fsp.readdir(root, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  const counts = await mapLimit(cwds.filter((c) => c.isDirectory()), 8, async (c) => {
+    try {
+      return (await fsp.readdir(path.join(root, c.name), { withFileTypes: true })).filter((e) => e.isDirectory()).length;
+    } catch {
+      return 0;
+    }
+  });
+  return counts.reduce((a, b) => a + b, 0);
+}
+
+/** The GROK_HOME the login shell exports, byte for byte, when grok could run there as a home of its own; else undefined. */
+function exportedGrokHome(value: string | undefined, home: string): string | undefined {
+  if (!value) return undefined;
+  try {
+    assertValidGrokHome(value, home);
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A Grok home as a candidate, or undefined: `<home>/.grok` (configDir null, origin default) or an exported GROK_HOME (origin
+ * discoveredDir). It must be a real directory (lstat: a symlinked home is refused by grok itself, TF 10.2) holding an `auth.json` (access
+ * only, never opened, §0 rule 1). Status `ready` with the D15 warning, and the shared-home one when the owner's grok runs there too;
+ * identity, plan and status are read at import.
+ */
+async function grokHomeCandidate(home: string, configDir: string | null, existingAccounts: Account[], taken: string[], shared: boolean):
+  Promise<ScanCandidate | undefined> {
+  const dir = configDir ?? path.join(home, '.grok');
+  try {
+    if (!(await fsp.lstat(dir)).isDirectory()) return undefined;
+    await fsp.access(path.join(dir, 'auth.json'));
+  } catch {
+    return undefined;
+  }
+  const existing = existingAccounts.find((a) => a.configDir === configDir && providerOf(a) === 'grok');
+  const proposedAlias = existing?.alias ?? proposeGrokAlias({ configDir, identity: {} }, taken);
+  if (!existing) taken.push(proposedAlias);
+  const candidate: ScanCandidate = {
+    provider: 'grok', key: candidateKeyOf({ provider: 'grok', configDir }), configDir,
+    origins: [configDir === null ? { kind: 'default' } : { kind: 'discoveredDir' }], exists: true, keychainService: '',
+    identity: {}, proposedAlias, kind: 'unknown', status: 'ready',
+    flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false },
+    sessionCount: await countGrokSessions(dir), warnings: shared ? [GROK_CANDIDATE_WARNING, GROK_SHARED_HOME_WARNING] : [GROK_CANDIDATE_WARNING],
+  };
+  if (existing) candidate.alreadyImportedAccountId = existing.id;
+  return candidate;
 }

@@ -438,7 +438,7 @@ function AccountRow({ id, index, row, scope, usage, missingModel, recommended, a
             <span className="max-w-full shrink-0 truncate">{account.identity.email ?? account.planLabel ?? account.configDir ?? 'default profile'}</span>
             {usage?.snapshot && availability.kind !== 'limited' && availability.kind !== 'disconnected' && (
               <span className="min-w-0 overflow-hidden">
-                <UsageMini usage={usage} bars={false} className="text-[10px] text-text-4" />
+                <UsageMini usage={usage} provider={account.provider} bars={false} className="text-[10px] text-text-4" />
               </span>
             )}
             {missingModel && (

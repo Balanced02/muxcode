@@ -4,8 +4,10 @@
 // live sessions (source 'live'). Blocks come from events and from SessionManager/TerminalManager (`ingestBlock`).
 // Polling (TF 4.7): idle accounts every `idlePollMinutes` (+ jitter), never less than 3 min apart per account; active accounts are not
 // polled; boosted candidates every 3 min for 30 min; failures back off exponentially up to 30 min; re-poll at `resetsAt + 60 s`.
-// A Grok account (§2e) keeps an entry (blocks still land on it) but is never probed, cache-read or boosted: `probe` and `readCached` run
-// `claude` and read a Claude profile, and a Grok probe rotates the home's sign-in file (TF 10.3). Grok's own probe comes with Grok usage.
+// A Grok account (§2e) is probed by `probe` too (services dispatches to grok/probe.ts: weekly credits as the `seven_day` window, D9) when
+// `grokProbes()` says Grok is on (MUXCODE_EXPERIMENTAL_GROK=1), but sparingly: every grok start rotates the home's sign-in file
+// (TF 10.3), so its idle poll is at least GROK_MIN_POLL_MS (D14), it is never cache-read or boosted, and a probe is put off while
+// `homeBusy` says something holds the home (a sign-in, an engine starting). A live session's credits come in through ingestLiveWindows.
 // Every timer goes through the injected `setTimer`, every clock read through `now`.
 
 import { EventEmitter } from 'node:events';
@@ -57,6 +59,8 @@ export const MAX_WAKE_DELAY_MS = 5 * 60_000;
 /** TF 4.7 trigger for `boostCandidates`: the active account's five_hour / seven_day window at or above these. */
 export const BOOST_FIVE_HOUR_PCT = 80;
 export const BOOST_SEVEN_DAY_PCT = 90;
+/** A Grok account's idle poll, at the least (grok design D14: every grok start rewrites the home's auth.json, TF 10.3). */
+export const GROK_MIN_POLL_MS = 30 * MINUTE;
 /** `UsageSnapshot.error` while the data is suspected stale. */
 export const STALE_USAGE_ERROR = 'usage data may be stale: unchanged across several checks with reset times in the past';
 
@@ -93,6 +97,7 @@ interface Entry {
   backoffLevel: number;
   jitterFrac: number;                        // [0, 1)
   notBefore: number;                         // no automatic probe before this (start stagger)
+  busyRetryAt?: number;                      // a Grok probe came due while its home was held: none before this (3 min on)
   lastProbeStartedAt?: number;
   lastProbeEndedAt?: number;
   infoProbeWantedAt?: number;                // a block without a reset time arrived: probe from then on until one succeeds (TF 4.5)
@@ -110,8 +115,7 @@ interface Entry {
 }
 
 const isObject = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
-/** Whether this monitor probes the account at all: Claude accounts only, until Grok usage lands (header). */
-const probed = (e: Entry): boolean => providerOf(e.account) === 'claude';
+const isGrok = (e: Entry): boolean => providerOf(e.account) === 'grok';
 const finiteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const describe = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -140,6 +144,13 @@ export function snapshotFromGetUsage(accountId: string, usage: GetUsageResponse,
   const sub = isObject(usage) && typeof usage.subscription_type === 'string' && usage.subscription_type
     ? usage.subscription_type : o?.subscriptionType;
   if (sub) snapshot.subscriptionType = sub;
+  return snapshot;
+}
+
+/** A probe's own snapshot (a Grok probe's weekly credits, §2e) as this account's: its windows sanitised, observed now, source 'probe'. */
+function snapshotOf(accountId: string, raw: UsageSnapshot, now: number): UsageSnapshot {
+  const snapshot = sanitizeSnapshot(accountId, { ...raw, observedAt: now, source: 'probe' }, now)!;
+  if (raw.provider === 'grok') snapshot.provider = 'grok';
   return snapshot;
 }
 
@@ -208,7 +219,10 @@ function sanitizeSnapshot(accountId: string, raw: unknown, now: number): UsageSn
 function probeFailure(r: ProbeResult | undefined): string | undefined {
   if (!isObject(r)) return 'usage probe returned nothing';
   if (r.ok !== true) return typeof r.error === 'string' && r.error ? r.error : 'usage probe failed';
-  if (!isObject(r.usage)) return 'usage probe returned no usage data';
+  // A provider-neutral snapshot (a Grok probe's weekly credits, §2e) stands on its own.
+  if (isObject(r.snapshot) && Array.isArray(r.snapshot.windows)) return undefined;
+  // ok without usage: a Grok probe whose billing meter was down for a while (TF 10.12) says so in `error` (a Claude probe never does).
+  if (!isObject(r.usage)) return typeof r.error === 'string' && r.error ? r.error : 'usage probe returned no usage data';
   if (!isObject(r.usage.rate_limits)) return 'usage limits are not available for this account';   // API key / Bedrock / scope (TF 4.3)
   return undefined;
 }
@@ -217,11 +231,12 @@ const fingerprint = (windows: UsageWindow[]): string =>
   JSON.stringify([...windows].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((w) => [w.key, w.usedPct, w.resetsAt]));
 
 /** Live windows replace same-key windows and keep the rest (events only carry five_hour / seven_day / seven_day_overage_included). */
-function mergeLiveWindows(accountId: string, prev: UsageSnapshot | undefined, windows: UsageWindow[], now: number): UsageSnapshot {
+function mergeLiveWindows(accountId: string, prev: UsageSnapshot | undefined, windows: UsageWindow[], now: number, provider?: 'grok'): UsageSnapshot {
   const byKey = new Map(windows.map((w) => [w.key, w] as const));
   const merged = (prev?.windows ?? []).map((w) => byKey.get(w.key) ?? w);
   for (const w of windows) if (!merged.some((m) => m.key === w.key)) merged.push(w);
   const snapshot: UsageSnapshot = { accountId, windows: merged, observedAt: now, source: 'live' };
+  if (provider) snapshot.provider = provider;
   if (prev?.extraUsageEnabled !== undefined) snapshot.extraUsageEnabled = prev.extraUsageEnabled;
   if (prev?.subscriptionType !== undefined) snapshot.subscriptionType = prev.subscriptionType;
   return snapshot;
@@ -252,7 +267,8 @@ function moreSevere(a: LimitBlock, b: LimitBlock): boolean {
 
 export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountUsageState[])
   private readonly o: { accounts: () => Account[]; probe: (a: Account) => Promise<ProbeResult>;
-    readCached: (a: Account) => Promise<UsageSnapshot | undefined>; settings: () => AppSettings };
+    readCached: (a: Account) => Promise<UsageSnapshot | undefined>; settings: () => AppSettings;
+    grokProbes?: () => boolean; homeBusy?: (a: Account) => boolean };
   private readonly clock: () => number;
   private readonly setTimer: SetTimer;
   private readonly entries = new Map<string, Entry>();
@@ -269,7 +285,11 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
   private lastEmittedJson?: string;
 
   constructor(o: { accounts: () => Account[]; probe: (a: Account) => Promise<ProbeResult>; readCached: (a: Account) => Promise<UsageSnapshot | undefined>;
-    settings: () => AppSettings; now?: () => number; setTimer?: typeof setTimeout }) {
+    settings: () => AppSettings; now?: () => number; setTimer?: typeof setTimeout;
+    /** Whether Grok accounts are probed at all (services: a grok was resolved, MUXCODE_EXPERIMENTAL_GROK=1). Default: never. */
+    grokProbes?: () => boolean;
+    /** True while something holds this Grok home (homeMutex: a sign-in, a session engine starting): its probe waits (D14). */
+    homeBusy?: (a: Account) => boolean }) {
     super();
     this.o = o;
     this.clock = o.now ?? (() => Date.now());
@@ -327,17 +347,18 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     const targets: Entry[] = [];
     if (accountId !== undefined) {
       const e = this.entries.get(accountId);
-      if (e && probed(e)) targets.push(e);
+      if (e && this.probed(e)) targets.push(e);
     } else {
       for (const id of this.order) {
         const e = this.entries.get(id)!;
-        if (probed(e) && !DISCONNECTED_STATUSES.has(e.account.status)) targets.push(e);
+        if (this.probed(e) && !DISCONNECTED_STATUSES.has(e.account.status)) targets.push(e);
       }
     }
     const now = this.clock();
     const flights: Promise<void>[] = [];
     for (const e of targets) {
       if (e.flight) flights.push(e.flight.promise);
+      else if (this.busy(e)) continue;
       else if (e.lastProbeStartedAt !== undefined && now >= e.lastProbeStartedAt && now - e.lastProbeStartedAt < MANUAL_REFRESH_SPACING_MS) continue;
       else flights.push(this.startProbe(e));
     }
@@ -397,6 +418,42 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     this.markChanged();
   }
 
+  /**
+   * Windows a live session read itself (a Grok session's `_x.ai/billing` after a turn, grok design §7.1): merged like a rate-limit
+   * event's (same-key windows replaced, the rest kept; source 'live'), so an active account's meter moves without a probe. An empty list
+   * or an unknown id changes nothing.
+   */
+  ingestLiveWindows(accountId: string, windows: UsageWindow[], o?: { subscriptionType?: string }): void {
+    this.sync();
+    const e = this.entries.get(accountId);
+    if (!e || !Array.isArray(windows)) return;
+    const now = this.clock();
+    const clean = sanitizeSnapshot(e.id, { windows, observedAt: now, source: 'live' }, now)?.windows ?? [];
+    if (clean.length === 0) return;
+    const snapshot = mergeLiveWindows(e.id, e.snapshot, clean, now, isGrok(e) ? 'grok' : undefined);
+    if (o?.subscriptionType) snapshot.subscriptionType = o.subscriptionType;
+    e.snapshot = snapshot;
+    e.fingerprint = undefined;
+    e.identicalCount = 0;
+    this.fillBlockResets(e, snapshot, now);
+    this.reschedule(e);
+    this.markChanged();
+  }
+
+  /**
+   * A probe someone else ran for this account (AccountService's Grok import, sign-in or refresh): applied as if this monitor had run it
+   * just now, so the next automatic one waits a full interval instead of starting another grok in the home seconds later (D14). Ignored
+   * while this monitor's own probe of the account runs, and for an unknown id.
+   */
+  ingestProbeResult(accountId: string, result: ProbeResult): void {
+    this.sync();
+    const e = this.entries.get(accountId);
+    if (!e || e.flight) return;
+    const now = this.clock();
+    e.lastProbeStartedAt = now;
+    this.applyProbe(e, result, undefined);
+  }
+
   markActive(accountId: string, active: boolean): void {            // active accounts are not polled (TF 4.7)
     this.sync();
     const e = this.entries.get(accountId);
@@ -418,7 +475,8 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     let changed = false;
     for (const id of ids) {
       const e = this.entries.get(id);
-      if (!e || !probed(e)) continue;
+      // A Grok account is never boosted (D14): every probe rotates its home's sign-in file, so it waits for its own interval.
+      if (!e || !this.probed(e) || isGrok(e)) continue;
       e.boostedUntil = now + BOOST_DURATION_MS;
       this.reschedule(e);
       changed = true;
@@ -503,8 +561,29 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
       identicalCount: 0, cacheRequested: false, addedAtRuntime: this.running };
   }
 
+  /** Whether this monitor probes the account at all: every Claude account, a Grok one only with `grokProbes()` (header). */
+  private probed(e: Entry): boolean {
+    if (!isGrok(e)) return true;
+    try {
+      return this.o.grokProbes?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** A Grok home something else holds right now (a sign-in, an engine starting): its probe waits rather than queue behind it (D14). */
+  private busy(e: Entry): boolean {
+    if (!isGrok(e) || !this.o.homeBusy) return false;
+    try {
+      return this.o.homeBusy(e.account) === true;
+    } catch {
+      return false;
+    }
+  }
+
   private loadCached(e: Entry): void {
-    if (e.cacheRequested || !probed(e)) return;
+    // No cache for a Grok home: its usage lives at xAI, and nothing in the home is read for it (§0 rule 1).
+    if (e.cacheRequested || !this.probed(e) || isGrok(e)) return;
     e.cacheRequested = true;
     let pending: Promise<UsageSnapshot | undefined>;
     try {
@@ -526,10 +605,11 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
 
   private startProbe(e: Entry): Promise<void> {
     if (e.flight) return e.flight.promise;
-    if (!probed(e)) return Promise.resolve();
+    if (!this.probed(e)) return Promise.resolve();
     const id = e.id;
     const startedAt = this.clock();
     e.lastProbeStartedAt = startedAt;
+    e.busyRetryAt = undefined;
     let settle!: () => void;
     const flight: Flight = {
       startedAt,
@@ -589,7 +669,9 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
       if (e.infoProbeWantedAt !== undefined) e.infoProbeWantedAt = now + this.backoffMs(MIN_PROBE_SPACING_MS, e.backoffLevel);
     } else {
       e.infoProbeWantedAt = undefined;
-      const snapshot = snapshotFromGetUsage(e.id, result!.usage!, now, { subscriptionType: result!.account?.subscriptionType });
+      const snapshot = result!.snapshot
+        ? snapshotOf(e.id, result!.snapshot, now)
+        : snapshotFromGetUsage(e.id, result!.usage!, now, { subscriptionType: result!.account?.subscriptionType });
       const fp = fingerprint(snapshot.windows);
       if (fp === e.fingerprint) e.identicalCount += 1;
       else {
@@ -658,10 +740,11 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     }
   }
 
-  private idleIntervalMs(): number {
+  private idleIntervalMs(e?: Entry): number {
     const m = this.settingsSafe().idlePollMinutes;
     const minutes = finiteNum(m) && m > 0 ? m : DEFAULT_IDLE_POLL_MINUTES;
-    return Math.max(MIN_PROBE_SPACING_MS, minutes * MINUTE);
+    const ms = Math.max(MIN_PROBE_SPACING_MS, minutes * MINUTE);
+    return e && isGrok(e) ? Math.max(GROK_MIN_POLL_MS, ms) : ms;
   }
 
   private warnThresholdPct(): number {
@@ -675,7 +758,7 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
   }
 
   private intervalMs(e: Entry, boosted: boolean): number {
-    const base = boosted ? BOOST_INTERVAL_MS : this.idleIntervalMs();
+    const base = boosted ? BOOST_INTERVAL_MS : this.idleIntervalMs(e);
     if (e.backoffLevel > 0) return this.backoffMs(base, e.backoffLevel);
     return boosted ? base : base + Math.floor(e.jitterFrac * IDLE_JITTER_FRACTION * base);
   }
@@ -702,7 +785,7 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
 
   /** When the next automatic probe may start, or undefined (disconnected; active without follow-ups; a Grok account). */
   private probeDueAt(e: Entry, now: number): number | undefined {
-    if (!probed(e) || DISCONNECTED_STATUSES.has(e.account.status)) return undefined;
+    if (!this.probed(e) || DISCONNECTED_STATUSES.has(e.account.status)) return undefined;
     let due = Infinity;
     if (!e.active) {
       const boosted = e.boostedUntil !== undefined && e.boostedUntil > now;
@@ -714,7 +797,7 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     }
     due = Math.min(due, this.followUpDueAt(e));
     if (due === Infinity) return undefined;
-    return Math.max(due, e.notBefore, (e.lastProbeStartedAt ?? -Infinity) + MIN_PROBE_SPACING_MS);
+    return Math.max(due, e.notBefore, e.busyRetryAt ?? -Infinity, (e.lastProbeStartedAt ?? -Infinity) + MIN_PROBE_SPACING_MS);
   }
 
   /** Future instants at which the visible state changes without new data (block/warning expiry). */
@@ -765,8 +848,11 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     if (!e.flight) {
       const due = this.probeDueAt(e, now);
       if (due !== undefined && due <= now) {
-        void this.startProbe(e);
-        return;
+        if (!this.busy(e)) {
+          void this.startProbe(e);
+          return;
+        }
+        e.busyRetryAt = now + MIN_PROBE_SPACING_MS;   // the home is held: look again in 3 min
       }
     }
     this.reschedule(e);
@@ -791,6 +877,11 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     const latestStart = now + START_DELAY_MS + this.order.length * START_STAGGER_MS;
     if (e.notBefore > latestStart) {
       e.notBefore = now + START_DELAY_MS;
+      changed = true;
+    }
+    // Its own bound: the start stagger's above would undo a held home's 3 min on the next getAll().
+    if (e.busyRetryAt !== undefined && e.busyRetryAt > now + MIN_PROBE_SPACING_MS) {
+      e.busyRetryAt = now + MIN_PROBE_SPACING_MS;
       changed = true;
     }
     if (e.boostedUntil !== undefined && e.boostedUntil > now + BOOST_DURATION_MS) {

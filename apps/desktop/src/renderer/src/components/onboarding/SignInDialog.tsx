@@ -3,17 +3,21 @@
 // paste a code) → Name this account (alias + optional shell alias; skipped for a relogin) → success. Errors offer Retry.
 // `namingAccountId` opens straight at Name this account for an account whose naming a reload or restart interrupted.
 // Claude Code's own `auth login` does the sign-in (TF 1.8); MuxCode never sees passwords or tokens.
+// The Grok variant (`provider: 'grok'`, or a re-login of a Grok account; DESIGN §6.5): `grok login --device-auth` runs in the account's
+// home (grok design D16): no email hint, SSO or pasted code; the waiting step shows the device code large in Geist Mono with Copy, the
+// verification page's link with Copy and Open (the system browser), and grok's own output, read-only — the sign-in is visible (TF 10.3).
 
 import {
   AlertTriangle, ArrowLeft, Check, ChevronRight, CircleAlert, CircleCheck, Copy, ExternalLink, Info, RotateCw, ShieldCheck,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, type FormEvent, type ReactNode } from 'react';
 import { accountMonogram } from '@shared/accounts';
+import { providerOf } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { useAccount, useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import {
-  ALIAS_EXAMPLES, isLoginEnded, loginStatusText, otherAliases, tildify, useSignInStore, validateAlias,
+  ALIAS_EXAMPLES, GROK_ALIAS_EXAMPLES, isLoginEnded, loginStatusText, otherAliases, tildify, useSignInStore, validateAlias,
 } from '../../state/setupStore';
 import { Button } from '../ui/Button';
 import { Checkbox, Switch } from '../ui/Controls';
@@ -36,10 +40,13 @@ export interface SignInDialogProps {
    * or closing the dialog after the sign-in succeeded). Callers may close the dialog from it.
    */
   onSuccess?(accountId: string): void;
+  /** 'grok': connect a new Grok account (device code). A re-login or naming of a Grok account is Grok's variant either way. */
+  provider?: 'grok';
 }
 
-export function SignInDialog({ open, onOpenChange, reloginAccountId, namingAccountId, onSuccess }: SignInDialogProps) {
+export function SignInDialog({ open, onOpenChange, reloginAccountId, namingAccountId, onSuccess, provider }: SignInDialogProps) {
   const step = useSignInStore((s) => s.step);
+  const grok = useSignInStore((s) => s.provider === 'grok');
   const relogin = useAccount(reloginAccountId);
   const wasOpen = useRef(false);
 
@@ -50,12 +57,16 @@ export function SignInDialog({ open, onOpenChange, reloginAccountId, namingAccou
     const store = useSignInStore.getState();
     if (wasOpen.current) void store.cancel();
     if (open) {
+      const accounts = useAccountsStore.getState().accounts;
+      const target = accounts.find((a) => a.id === (reloginAccountId ?? namingAccountId));
+      const grokFlow = provider === 'grok' || providerOf(target) === 'grok';
       store.reset({
-        reloginAccountId, namingAccountId, emailHint: useAccountsStore.getState().accounts.find((a) => a.id === reloginAccountId)?.identity.email,
+        reloginAccountId, namingAccountId, provider: grokFlow ? 'grok' : undefined,
+        emailHint: grokFlow ? undefined : accounts.find((a) => a.id === reloginAccountId)?.identity.email,
       });
     }
     wasOpen.current = open;
-  }, [open, reloginAccountId, namingAccountId]);
+  }, [open, reloginAccountId, namingAccountId, provider]);
   useEffect(
     () => () => {
       if (wasOpen.current) void useSignInStore.getState().cancel();
@@ -78,7 +89,7 @@ export function SignInDialog({ open, onOpenChange, reloginAccountId, namingAccou
       : step === 'success' ? (relogin ? `${relogin.alias} reconnected` : 'Account connected')
         : step === 'error' ? "Sign-in didn't finish"
           : relogin ? `Reconnect ${relogin.alias}`
-            : step === 'waiting' ? 'Finish signing in' : 'Connect a Claude account';
+            : step === 'waiting' ? 'Finish signing in' : grok ? 'Connect a Grok account' : 'Connect a Claude account';
 
   return (
     <Dialog
@@ -93,9 +104,9 @@ export function SignInDialog({ open, onOpenChange, reloginAccountId, namingAccou
       width={480}
       placement="center"
     >
-      <div className="flex flex-col p-7" data-testid="signin-dialog" data-step={step}>
-        {step === 'intro' && <IntroStep relogin={relogin?.alias} onCancel={close} />}
-        {step === 'waiting' && <WaitingStep relogin={relogin?.alias} onCancel={close} />}
+      <div className="flex flex-col p-7" data-testid="signin-dialog" data-step={step} data-provider={grok ? 'grok' : undefined}>
+        {step === 'intro' && (grok ? <GrokIntroStep relogin={relogin?.alias} onCancel={close} /> : <IntroStep relogin={relogin?.alias} onCancel={close} />)}
+        {step === 'waiting' && (grok ? <GrokWaitingStep relogin={relogin?.alias} onCancel={close} /> : <WaitingStep relogin={relogin?.alias} onCancel={close} />)}
         {step === 'naming' && <NamingStep onSkip={close} />}
         {step === 'success' && <SuccessStep relogin={!!reloginAccountId} onDone={close} />}
         {step === 'error' && <ErrorStep relogin={!!reloginAccountId} onCancel={close} />}
@@ -328,6 +339,141 @@ function PasteCode() {
   );
 }
 
+// ---- Grok: explain, then the device code (DESIGN §6.5, grok design D16) ---------------------------------------------------
+
+function GrokIntroStep({ relogin, onCancel }: { relogin?: string; onCancel(): void }) {
+  const begin = useSignInStore((s) => s.begin);
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void begin();
+  };
+  return (
+    <form onSubmit={onSubmit} noValidate>
+      <Header title={relogin ? `Reconnect ${relogin}` : 'Connect a Grok account'}>
+        {relogin
+          ? `Sign in again to reconnect ${relogin}. MuxCode runs grok's own sign-in in its home; its sessions stay as they are.`
+          : 'MuxCode creates a separate Grok home for this account and runs grok’s own device-code sign-in in it.'}
+      </Header>
+      <div className="flex flex-col gap-4">
+        <Note icon={ShieldCheck}>
+          You confirm a short code on xAI&apos;s sign-in page, in a browser of your choosing. MuxCode never sees your password or tokens:
+          grok keeps the sign-in in the home&apos;s own auth.json.
+        </Note>
+      </div>
+      <Actions>
+        <Button variant="secondary" size="lg" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" variant="primary" size="lg" shortcut="↵" autoFocus>Continue</Button>
+      </Actions>
+    </form>
+  );
+}
+
+function GrokWaitingStep({ relogin, onCancel }: { relogin?: string; onCancel(): void }) {
+  const attempt = useSignInStore((s) => s.attempt);
+  const starting = useSignInStore((s) => s.starting);
+  const copied = useSignInStore((s) => s.copied);
+  const codeCopied = useSignInStore((s) => s.codeCopied);
+  const actionError = useSignInStore((s) => s.actionError);
+  const openUrl = useSignInStore((s) => s.openUrl);
+  const copyLink = useSignInStore((s) => s.copyLink);
+  const copyCode = useSignInStore((s) => s.copyCode);
+  const home = useAppStore((s) => s.appInfo?.home);
+  const url = attempt?.url;
+  const code = attempt?.userCode;
+  const verifying = attempt?.state === 'verifying';
+  const openRef = useRef<HTMLButtonElement>(null);
+  const tailRef = useRef<HTMLPreElement>(null);
+
+  // The code arrives a moment after the step appears: move focus to "Open verification page" unless the user already went elsewhere.
+  useEffect(() => {
+    if (!url) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || active.getAttribute('role') === 'dialog') openRef.current?.focus();
+  }, [url]);
+  // grok's output follows its end, as a terminal would.
+  useEffect(() => {
+    const el = tailRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [attempt?.outputTail]);
+
+  return (
+    <div>
+      <Header title={relogin ? `Reconnect ${relogin}` : 'Finish signing in'}>
+        Open the verification page, check that it shows this code, and approve. This window updates by itself.
+      </Header>
+
+      <div className="flex flex-col gap-4">
+        <div className="flex flex-col items-center gap-2 rounded-input border border-border bg-surface-2 px-3.5 py-4" data-testid="grok-device-code">
+          <span className="text-[10.5px] leading-none font-semibold tracking-[0.06em] text-text-3 uppercase">Device code</span>
+          {code ? (
+            <span className="selectable font-mono text-[26px] leading-8 font-semibold tracking-[0.12em] text-text" aria-label={`Device code ${code}`}>{code}</span>
+          ) : (
+            <span className="flex h-8 items-center"><Spinner size={16} /></span>
+          )}
+          <Button variant="ghost" size="sm" icon={codeCopied ? Check : Copy} disabled={!code || verifying} onClick={() => void copyCode()}>
+            {codeCopied ? 'Copied' : 'Copy code'}
+          </Button>
+        </div>
+
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-3 rounded-input border border-border bg-surface-2 px-3.5 py-3"
+          data-testid="signin-status"
+          data-state={attempt?.state ?? 'starting'}
+        >
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-control bg-primary-soft text-primary"><Spinner size={14} /></span>
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] leading-5 font-medium text-text">{starting && !attempt ? loginStatusText(undefined, 'grok') : loginStatusText(attempt, 'grok')}</div>
+            {url && <div className="selectable truncate font-mono text-[11px] leading-4 text-text-3" title={url}>{url}</div>}
+            {attempt?.configDir && (
+              <div className="truncate font-mono text-[11px] leading-4 text-text-3" title={attempt.configDir}>Grok home {tildify(attempt.configDir, home)}</div>
+            )}
+          </div>
+        </div>
+
+        <Note icon={AlertTriangle} tone="warning">
+          grok may also open this page in your default browser by itself. If that browser is signed in to a different xAI account, don&apos;t
+          approve there: copy the link into a private window or another browser profile, so this home signs in to the right account.
+        </Note>
+
+        {attempt?.outputTail && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] font-medium text-text-3" id="grok-login-output">grok login output</span>
+            <pre
+              ref={tailRef}
+              aria-labelledby="grok-login-output"
+              className="selectable max-h-[112px] overflow-auto rounded-control border border-border bg-inset px-2.5 py-2 font-mono text-[10.5px] leading-[1.5] whitespace-pre-wrap text-text-3 [overflow-wrap:anywhere]"
+              data-testid="grok-login-output"
+            >
+              {attempt.outputTail}
+            </pre>
+          </div>
+        )}
+
+        {actionError && (
+          <p role="alert" className="flex items-start gap-2 text-[12px] text-error-text">
+            <CircleAlert size={13} strokeWidth={2} aria-hidden className="mt-px shrink-0 text-error" />
+            <span className="selectable">{actionError}</span>
+          </p>
+        )}
+      </div>
+
+      <Actions align="between">
+        <Button variant="ghost" size="lg" onClick={onCancel} className="-ml-3">Cancel</Button>
+        <span className="flex items-center gap-2.5">
+          <Button variant="secondary" size="lg" icon={copied ? Check : Copy} disabled={!url || verifying} onClick={() => void copyLink()}>
+            {copied ? 'Copied' : 'Copy link'}
+          </Button>
+          <Button ref={openRef} variant="primary" size="lg" icon={ExternalLink} loading={!url && !verifying} disabled={!url || verifying} onClick={() => void openUrl()}>
+            Open verification page
+          </Button>
+        </span>
+      </Actions>
+    </div>
+  );
+}
+
 // ---- Name this account (B GFAXV) -------------------------------------------------------------------------------------
 
 function NamingStep({ onSkip }: { onSkip(): void }) {
@@ -343,12 +489,15 @@ function NamingStep({ onSkip }: { onSkip(): void }) {
   const saveName = useSignInStore((s) => s.saveName);
   const account = useAccount(accountId);
   const accounts = useAccountsStore((s) => s.accounts);
-  const offerShellAliases = useAppStore((s) => s.settings?.offerShellAliases ?? true);
+  // A Grok home gets no shell alias (§5.6: shell aliases are Claude's in v1).
+  const grok = providerOf(account) === 'grok';
+  const offerShellAliases = useAppStore((s) => s.settings?.offerShellAliases ?? true) && !grok;
   const home = useAppStore((s) => s.appInfo?.home);
 
   const taken = otherAliases(accounts, accountId);
   const aliasError = alias ? validateAlias(alias, taken) : undefined;
   const email = account?.identity.email;
+  const examples: readonly string[] = grok ? GROK_ALIAS_EXAMPLES : ALIAS_EXAMPLES;
 
   // The preview follows the alias as it is typed (debounced), so the mono line always shows what would be appended.
   useEffect(() => {
@@ -368,7 +517,9 @@ function NamingStep({ onSkip }: { onSkip(): void }) {
   return (
     <form onSubmit={onSubmit} noValidate>
       <Header title="Name this account">
-        {email ? <span className="selectable">{email}</span> : account?.planLabel ?? 'Signed in'}
+        {grok
+          ? <span className="selectable">{[email, account?.planLabel].filter(Boolean).join(' · ') || 'Signed in'}</span>
+          : email ? <span className="selectable">{email}</span> : account?.planLabel ?? 'Signed in'}
       </Header>
       <div className="flex flex-col gap-[18px]">
         <InputField
@@ -389,7 +540,7 @@ function NamingStep({ onSkip }: { onSkip(): void }) {
         <div className="flex flex-col gap-2">
           <div className="text-[10px] leading-3 font-semibold tracking-[0.06em] text-text-3 uppercase" id="signin-alias-examples">Examples</div>
           <div className="flex flex-wrap gap-2" role="group" aria-labelledby="signin-alias-examples">
-            {ALIAS_EXAMPLES.map((ex) => {
+            {examples.map((ex) => {
               const used = taken.includes(ex);
               return (
                 <button
@@ -497,6 +648,7 @@ function SuccessStep({ relogin, onDone }: { relogin: boolean; onDone(): void }) 
 
 function ErrorStep({ relogin, onCancel }: { relogin: boolean; onCancel(): void }) {
   const error = useSignInStore((s) => s.error);
+  const grok = useSignInStore((s) => s.provider === 'grok');
   const begin = useSignInStore((s) => s.begin);
   const back = () => useSignInStore.setState({ step: 'intro', error: undefined });
 
@@ -512,7 +664,7 @@ function ErrorStep({ relogin, onCancel }: { relogin: boolean; onCancel(): void }
           <p className="mt-2 text-[12px] leading-[1.5] text-text-3">
             {/* A relogin can fail after the CLI stored another account's sign-in (a changed accountUuid, TF 1.9), so only a new
                 account can promise that nothing changed. */}
-            {relogin ? '' : 'No account was added. '}Try again, or go back to check the email and SSO options.
+            {relogin ? '' : 'No account was added. '}{grok ? 'Try again, or go back.' : 'Try again, or go back to check the email and SSO options.'}
           </p>
         </div>
       </div>

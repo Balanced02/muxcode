@@ -1034,7 +1034,7 @@ describe('helpers', () => {
   });
 });
 
-describe('Grok accounts (ARCHITECTURE §2e, §5.7): listed, never probed until Grok usage lands', () => {
+describe('Grok accounts with Grok off (ARCHITECTURE §2e, §5.7; no grokProbes: MUXCODE_EXPERIMENTAL_GROK unset): listed, never probed', () => {
   it('a Grok account keeps an entry and takes blocks, but is never cache-read, probed, refreshed or boosted', async () => {
     const grok = account('grok-team', { provider: 'grok' });
     const grokDefault = account('grok', { provider: 'grok', configDir: null });

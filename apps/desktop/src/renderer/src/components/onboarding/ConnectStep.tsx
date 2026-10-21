@@ -1,12 +1,14 @@
 // First launch, step 3: "Connect your Claude accounts" (B ry65w; DESIGN §6.5, empty/error states from B NR8vN).
 // The connected accounts (status from accountAvailability), "Connect another account" → SignInDialog, and Finish setup →
-// setup.completeOnboarding → #/home.
+// setup.completeOnboarding → #/home. With MUXCODE_EXPERIMENTAL_GROK=1 (AppInfo.grokBinary with a path) "Connect a Grok account" opens the
+// sign-in dialog's Grok variant (device code, DESIGN §6.5).
 
 import { ArrowLeft, Plug, Plus, RotateCw, UserPlus } from 'lucide-react';
 import type { Account } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
 import { cn } from '../../lib/cn';
 import { useAccountsStore } from '../../state/accountsStore';
+import { useAppStore } from '../../state/appStore';
 import { useSetupStore } from '../../state/setupStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
@@ -26,6 +28,7 @@ export function ConnectStep() {
   const setStep = useSetupStore((s) => s.setStep);
   const navigate = useUiStore((s) => s.navigate);
   const openSignIn = useUiStore((s) => s.openSignIn);
+  const grokReady = useAppStore((s) => !!s.appInfo?.grokBinary?.path);
   const headingRef = useFocusOnMount<HTMLHeadingElement>();
 
   const onFinish = async () => {
@@ -70,7 +73,12 @@ export function ConnectStep() {
           <EmptyState
             icon={UserPlus}
             className="py-9"
-            action={<Button variant="primary" icon={Plus} onClick={() => openSignIn()}>Add account</Button>}
+            action={
+              <span className="flex items-center gap-2.5">
+                <Button variant="primary" icon={Plus} onClick={() => openSignIn()}>Add account</Button>
+                {grokReady && <Button variant="secondary" icon={Plus} onClick={() => openSignIn({ provider: 'grok' })}>Add Grok account</Button>}
+              </span>
+            }
           >
             Connect a Claude account to start working with Claude. You can add a separate work or personal identity at any time.
           </EmptyState>
@@ -88,6 +96,16 @@ export function ConnectStep() {
             <Plus size={15} strokeWidth={2} aria-hidden />
             Connect another account
           </button>
+          {grokReady && (
+            <button
+              type="button"
+              onClick={() => openSignIn({ provider: 'grok' })}
+              className="-mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-modal border border-border text-[13px] font-semibold text-text-2 transition-colors duration-150 hover:border-border-strong hover:bg-surface hover:text-text"
+            >
+              <Plus size={15} strokeWidth={2} aria-hidden />
+              Connect a Grok account
+            </button>
+          )}
           {accounts.length === 1 && (
             <p className="-mt-2 text-center text-[12px] text-text-3">
               Connect another authorised Claude account when you need a separate work or personal identity.

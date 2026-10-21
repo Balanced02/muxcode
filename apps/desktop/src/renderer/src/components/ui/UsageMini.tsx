@@ -1,5 +1,6 @@
 import type { AccountUsageState } from '@shared/models';
 import { NEAR_LIMIT_PCT } from '@shared/accounts';
+import type { AgentProvider } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { formatPct, modelScopedWindows, shortWindowLabel, usageDetailLines, usageWindows, windowPct } from '../../lib/format';
 import { Tooltip } from './Tooltip';
@@ -7,6 +8,8 @@ import { Tooltip } from './Tooltip';
 export interface UsageMiniProps {
   /** Reads the five_hour and seven_day windows. */
   usage?: AccountUsageState;
+  /** The account's provider: a Grok account reads "wk —" before (or without) a snapshot of its credits, never "5h — · wk —". */
+  provider?: AgentProvider;
   /** Explicit percentages (override `usage`). */
   fiveHourPct?: number | null;
   weekPct?: number | null;
@@ -41,21 +44,30 @@ function Part({ label, pct, bars }: { label: string; pct: number | null | undefi
   );
 }
 
-/** Compact usage "5h 12% · wk 40%" with tiny bars, mono text-3 (DESIGN §6.2 / §6.7, MuxCode addition). */
-export function UsageMini({ usage, fiveHourPct, weekPct, bars = true, now, details = false, className }: UsageMiniProps) {
+/**
+ * Compact usage "5h 12% · wk 40%" with tiny bars, mono text-3 (DESIGN §6.2 / §6.7, MuxCode addition). A Grok account (`provider`, or a
+ * snapshot tagged `provider: 'grok'`) has one window, its weekly credits: "wk 12%" alone (§2e).
+ */
+export function UsageMini({ usage, provider, fiveHourPct, weekPct, bars = true, now, details = false, className }: UsageMiniProps) {
   const w = usageWindows(usage);
   const at = now ?? Date.now();
   const five = fiveHourPct !== undefined ? fiveHourPct : windowPct(w.fiveHour, at);
   const week = weekPct !== undefined ? weekPct : windowPct(w.week, at);
+  const credits = provider === 'grok' || usage?.snapshot?.provider === 'grok';
   const lines = details ? usageDetailLines(usage, at) : [];
   const mini = (
     <span
       className={cn('inline-flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] leading-none whitespace-nowrap text-text-3', className)}
-      aria-label={`5-hour usage ${formatPct(five)}, weekly usage ${formatPct(week)}`}
+      aria-label={credits ? `Weekly credits ${formatPct(week)}` : `5-hour usage ${formatPct(five)}, weekly usage ${formatPct(week)}`}
       role="img"
+      data-usage={credits ? 'credits' : undefined}
     >
-      <Part label="5h" pct={five} bars={bars} />
-      <span aria-hidden className="text-text-4">·</span>
+      {!credits && (
+        <>
+          <Part label="5h" pct={five} bars={bars} />
+          <span aria-hidden className="text-text-4">·</span>
+        </>
+      )}
       <Part label="wk" pct={week} bars={bars} />
     </span>
   );

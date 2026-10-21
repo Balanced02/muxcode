@@ -1,7 +1,8 @@
 // Grok accounts in AccountService (ARCHITECTURE §2e, §5.6): one in-memory list, persisted in two files — accounts.json keeps the Claude
 // accounts exactly as an older build writes and reads them, grok-accounts.json the Grok ones — with lookups and duplicates scoped to the
-// provider, since `null` is ~/.claude for one and ~/.grok for the other. Until this build can sign in to Grok, nothing that runs `claude`
-// or reads a Claude profile ever takes a Grok account. Temp HOME and userData, stubbed auth status and probe; placeholder identities only.
+// provider, since `null` is ~/.claude for one and ~/.grok for the other. Nothing that runs `claude` or reads a Claude profile ever takes a
+// Grok account, and without MUXCODE_EXPERIMENTAL_GROK=1 (no grokBinary) nothing runs grok either: the Grok paths themselves are
+// grokAccounts.test.ts's. Temp HOME and userData, stubbed auth status and probe; placeholder identities only.
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -261,7 +262,7 @@ describe('duplicates are per provider', () => {
   });
 });
 
-describe('a Grok account never reaches a Claude path', () => {
+describe('a Grok account never reaches a Claude path (Grok not turned on)', () => {
   beforeEach(async () => {
     const appOwnedDir = path.join(h.home, '.grok-team');
     mkdirSync(appOwnedDir, { recursive: true });
@@ -270,9 +271,9 @@ describe('a Grok account never reaches a Claude path', () => {
   });
 
   it('refresh, removal, re-login and shell aliases refuse it without running anything; its dir stays', async () => {
-    await expect(service.refresh('grok-1')).rejects.toThrow("grok is a Grok account, and this build can't check a Grok account yet");
-    await expect(service.removeAppOwned('grok-2')).rejects.toThrow("can't remove a Grok account yet");
-    await expect(service.beginLogin({ reloginAccountId: 'grok-1' })).rejects.toThrow("can't sign in to a Grok account yet");
+    await expect(service.refresh('grok-1')).rejects.toThrow("Grok isn't turned on in this build, so MuxCode can't check grok");
+    await expect(service.removeAppOwned('grok-2')).rejects.toThrow("Grok isn't turned on in this build, so MuxCode can't log grok-team out; the home was kept");
+    await expect(service.beginLogin({ reloginAccountId: 'grok-1' })).rejects.toThrow("Grok isn't turned on in this build, so MuxCode can't sign grok in again");
     await expect(service.previewShellAlias('grok-2')).rejects.toThrow(/Grok account/);
     await expect(service.installShellAlias('grok-2')).rejects.toThrow(/Grok account/);
     expect(claudeCalls).toEqual([]);

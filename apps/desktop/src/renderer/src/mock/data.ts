@@ -40,8 +40,11 @@ export const MIN = 60_000;
 export const HOUR = 60 * MIN;
 export const DAY = 24 * HOUR;
 
-/** `?mock=` scenarios (lib/api.ts). `default` is the design state: claude-work limited on "Carer home layout pass". */
-export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox'] as const;
+/**
+ * `?mock=` scenarios (lib/api.ts). `default` is the design state: claude-work limited on "Carer home layout pass". `grok` adds a Grok
+ * account (grok-personal, weekly credits) and a resolved grok, as MUXCODE_EXPERIMENTAL_GROK=1 would (ARCHITECTURE §2e).
+ */
+export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox', 'grok'] as const;
 export type MockScenario = (typeof MOCK_SCENARIOS)[number];
 export const isMockScenario = (s: string): s is MockScenario => (MOCK_SCENARIOS as readonly string[]).includes(s);
 
@@ -60,6 +63,18 @@ export const MOCK_CHROME_BROWSERS: ChromeBrowser[] = [
   { deviceId: 'chrome-client-review', name: 'Chrome · Review', osPlatform: 'macOS', isLocal: true },
 ];
 export const MOCK_CHROME_CONVERSATION_ID = 'conv-onboarding-copy';
+/** The `grok` scenario's Grok account (an app-created home, ARCHITECTURE §5.6). */
+export const MOCK_GROK_ACCOUNT_ID = 'acc-grok-personal';
+/** The grok the `grok` scenario resolved (AppInfo.grokBinary, ScanResult.grokBinary; §5.3b): the npm package's grok-native. */
+export const MOCK_GROK_BINARY: BinaryInfo = {
+  path: '/opt/homebrew/lib/node_modules/@xai-official/grok/bin/grok-native', version: '1.0.62', source: 'system',
+  systemPath: '/opt/homebrew/lib/node_modules/@xai-official/grok/bin/grok-native', systemVersion: '1.0.62',
+};
+/** Grok 1.0.62's signed-in lineup (TF 10.5), as AccountService maps it (grok/probe.ts grokModelsFromState). */
+export const MOCK_GROK_MODELS: NonNullable<Account['models']> = [
+  { value: 'grok-4.7', displayName: 'Grok 4.7', description: 'The default model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
+  { value: 'grok-4.5', displayName: 'Grok 4.5', description: 'An older model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'] },
+];
 /** Agent browser profiles (§5.19): conv-calendar-import drives "Harbor tools". */
 export const MOCK_BROWSER_PROFILE_IDS = { harborTools: 'bprof-harbor-tools', clientPortal: 'bprof-client-portal' } as const;
 export const MOCK_BROWSER_CONVERSATION_ID = 'conv-calendar-import';
@@ -72,6 +87,8 @@ export interface MockData {
   scenario: MockScenario;
   settings: AppSettings;
   binary: BinaryInfo;
+  /** The grok CLI, only in the `grok` scenario (AppInfo.grokBinary exists only with MUXCODE_EXPERIMENTAL_GROK=1). */
+  grokBinary?: BinaryInfo;
   git: GitInstallInfo;
   models: NonNullable<Account['models']>;
   /** Imported accounts (accounts.list). */
@@ -388,6 +405,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   const dropCarerLimitItem = () => items.set(MOCK_MAIN_CONVERSATION_ID, (items.get(MOCK_MAIN_CONVERSATION_ID) ?? []).filter((i) => i.kind !== 'limit'));
   const workSnapshot = (fiveHour: number, week: number) => ({ ...usageSnapshot(A.work, fiveHour, week, t0 + 72 * MIN, t0 + 4 * DAY, observedAt), source: 'live' as const });
   const backgroundCounts = new Map<string, { running: number; total: number }>();
+  let grokBinary: BinaryInfo | undefined;
 
   switch (scenario) {
     case 'default':
@@ -498,6 +516,26 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
       }));
       break;
     }
+    case 'grok': {
+      // A Grok account beside the Claude ones (§2e): an app-created home, the tier verbatim as its plan, weekly credits as `seven_day`.
+      grokBinary = { ...MOCK_GROK_BINARY };
+      accounts.push({
+        id: MOCK_GROK_ACCOUNT_ID, alias: 'grok-personal', monogram: 'GP', color: ACCOUNT_COLORS[4]!, configDir: `${HOME}/.grok-personal`,
+        origins: [{ kind: 'createdByApp' }], appOwned: true, provider: 'grok',
+        identity: { accountUuid: '00000000-0000-7000-8000-00000000c001', email: 'grok@example.com', displayName: 'Alex Example', subscriptionType: 'SuperGrok' },
+        planLabel: 'SuperGrok', kind: 'personal', status: 'ready',
+        flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false },
+        tierWeight: 1, models: MOCK_GROK_MODELS, modelsCliVersion: '1.0.62', addedAt: t0 - 3 * DAY, lastCheckedAt: t0 - 12 * MIN,
+      });
+      usage.push({
+        accountId: MOCK_GROK_ACCOUNT_ID, probing: false, nextProbeAt: t0 + 18 * MIN,
+        snapshot: {
+          provider: 'grok', accountId: MOCK_GROK_ACCOUNT_ID, source: 'probe', observedAt: t0 - 12 * MIN, subscriptionType: 'SuperGrok',
+          windows: [{ key: 'seven_day', label: 'Weekly credits', usedPct: 23, resetsAt: t0 + 4 * DAY + 6 * HOUR }],
+        },
+      });
+      break;
+    }
     case 'onboarding': {
       settings.onboardingComplete = false;
       delete settings.defaultAccountId;
@@ -550,7 +588,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   };
 
   return {
-    scenario, settings, binary, git, models, accounts, machineProfiles, usage, projects, conversations, items, discovered, live,
-    changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts, browserProfiles, browserStatuses, remote, computer,
+    scenario, settings, binary, ...(grokBinary ? { grokBinary } : {}), git, models, accounts, machineProfiles, usage, projects, conversations, items,
+    discovered, live, changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts, browserProfiles, browserStatuses, remote, computer,
   };
 }

@@ -85,6 +85,28 @@ describe('OnboardingView: discovery', () => {
     expect(screen.getByRole('button', { name: 'Hide advanced details' }).getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('lists the Grok homes found once a grok is, and only the CLI row without one (MUXCODE_EXPERIMENTAL_GROK=1)', async () => {
+    const grok = (key: string, configDir: string | null) => candidate(key, configDir ? 'grok-work' : 'grok', {
+      provider: 'grok', configDir, origins: [configDir ? { kind: 'discoveredDir' } : { kind: 'default' }], keychainService: '', identity: {},
+      kind: 'unknown', sessionCount: 3,
+    });
+    const found = scanResult([...scan().candidates, grok('grok:<default>', null), grok('grok:/Users/alex/grok-work', '/Users/alex/grok-work')], {
+      grokBinary: { path: '/Users/alex/.local/bin/grok', version: '1.0.62', source: 'system' },
+    });
+    await renderScanned(found);
+    const text = () => document.body.textContent ?? '';
+    expect(text()).toContain('Grok Build CLI');
+    expect(text()).toContain('Default Grok home · ~/.grok · checked when imported');
+    expect(text()).toContain('/Users/alex/grok-work · Grok home · checked when imported');
+    cleanup();
+
+    resetStores();
+    await renderScanned(scanResult(scan().candidates, { grokBinary: { path: '', version: null, source: 'system', warning: 'No grok-native was found' } }));
+    expect(text()).toContain('Not found. Install it with npm i -g @xai-official/grok to add Grok accounts.');
+    expect(text()).not.toContain('checked when imported');
+    expect(text()).not.toContain('No signed-in Grok home found.');
+  });
+
   it('shows the scan error with Try again', async () => {
     const spy = vi.spyOn(api.setup, 'scan').mockRejectedValueOnce(new Error('Claude Code did not answer')).mockResolvedValueOnce(scan());
     render(<OnboardingView />);

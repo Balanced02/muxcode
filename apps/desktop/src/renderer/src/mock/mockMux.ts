@@ -10,7 +10,7 @@
 //   windowsMock.ts  windows.* (session windows: the bookkeeping, and a tab of its own in a plain browser)
 //   mockMux.ts      app.*, accounts list/update/refresh/forget/default/mcp, usage.getAll/refresh, projects.*, activity.*, events
 // Scenarios (`?mock=` in the URL, see lib/api.ts): default | limited | near-limit | disconnected | empty | onboarding | running | plan | inbox
-// (Mission Control's inbox story, inboxScenario.ts).
+// (Mission Control's inbox story, inboxScenario.ts) | grok (a Grok account and a resolved grok, as with MUXCODE_EXPERIMENTAL_GROK=1).
 // Browser-only code: no node/electron imports. It never calls unimplemented shared stubs.
 
 import type { Project } from '@shared/models';
@@ -51,6 +51,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
       getInfo: () => ctx.reply({
         name: 'MuxCode' as const, version: '0.1.0-mock', platform: 'darwin', home: ctx.home,
         userDataDir: `${ctx.home}/Library/Application Support/MuxCode`, binary: data.binary, settings: data.settings, git: data.git,
+        ...(data.grokBinary ? { grokBinary: data.grokBinary } : {}),
       }),
       updateSettings: (patch) => {
         // `uiScale` round-trips here like any other setting, but nothing actually zooms in the browser build: the scale is a

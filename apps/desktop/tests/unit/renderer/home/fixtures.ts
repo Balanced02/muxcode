@@ -38,7 +38,7 @@ export function seedStores(scenario: MockScenario = 'default'): MockContext {
   const { data } = ctx;
   const appInfo: AppInfo = {
     name: 'MuxCode', version: '0.1.0-test', platform: 'darwin', home: ctx.home, userDataDir: `${ctx.home}/Library/Application Support/MuxCode`,
-    binary: data.binary, settings: data.settings, git: data.git,
+    binary: data.binary, settings: data.settings, git: data.git, ...(data.grokBinary ? { grokBinary: data.grokBinary } : {}),
   };
   useAppStore.setState({ ...initial.app, status: 'ready', appInfo, settings: data.settings, notices: [] }, true);
   useAccountsStore.setState({ ...initial.accounts, accounts: structuredClone(data.accounts), status: 'ready', refreshing: {}, loginAttempts: {} }, true);
