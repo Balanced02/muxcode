@@ -434,6 +434,15 @@ describe('RoutineDialog › Account', () => {
     expect(accountPicker().textContent).toBe('Pick an account');
     expect(saveButton().disabled).toBe(true);
   });
+
+  it('never preselects a Grok account a stored default names (a later build, a raw client): the first Claude account instead', async () => {
+    const accounts = useAccountsStore.getState().accounts;
+    useAccountsStore.setState({ accounts: [...accounts.filter((a) => a.id === MOCK_GROK_ACCOUNT_ID), ...accounts.filter((a) => a.id !== MOCK_GROK_ACCOUNT_ID)] });
+    useProjectsStore.setState({ projects: useProjectsStore.getState().projects.map((p) => ({ ...p, defaultAccountId: MOCK_GROK_ACCOUNT_ID })) });
+    useAppStore.setState({ settings: { ...useAppStore.getState().settings!, defaultAccountId: MOCK_GROK_ACCOUNT_ID } });
+    await renderNew();
+    expect(accountPicker().textContent).toBe('claude');
+  });
 });
 
 describe('RoutineDialog › saving', () => {

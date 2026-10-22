@@ -186,14 +186,15 @@ describe('grok --version', () => {
   const tmp = makeTempDir('muxcode-grokbin-');
   afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
-  it('its env: no Claude, Grok-family or telemetry keys; GROK_HOME the scratch; auto-update and every compat cell off', () => {
+  it("its env: no Claude, Grok-family or telemetry-sink keys (the owner's DISABLE_TELEMETRY stays); GROK_HOME the scratch; auto-update and every compat cell off", () => {
     const env = grokVersionEnv({
       PATH: '/usr/bin', HOME: '/Users/alex', XAI_API_KEY: 'fake-not-a-key', GROK_HOME: '/Users/alex/.grok', GROK_LEADER_SOCKET: '/tmp/s',
       GROVE_AUTH_TOKEN: 'x', OTEL_EXPORTER_OTLP_HEADERS: 'x', CODEX_HOME: '/x', DISABLE_TELEMETRY: '1', CLAUDE_CONFIG_DIR: '/x', ANTHROPIC_API_KEY: 'x',
       GROK_CLAUDE_HOOKS_ENABLED: 'true', LANG: 'en_US.UTF-8',
     }, tmp, path.join(tmp, 'scratch'));
     const keys = Object.keys(env);
-    expect(keys.filter((k) => /^(CLAUDE|ANTHROPIC_|XAI_|GROVE_|OTEL_)/.test(k) || ['CODEX_HOME', 'DISABLE_TELEMETRY'].includes(k))).toEqual([]);
+    expect(keys.filter((k) => /^(CLAUDE|ANTHROPIC_|XAI_|GROVE_|OTEL_)/.test(k) || k === 'CODEX_HOME')).toEqual([]);
+    expect(env.DISABLE_TELEMETRY).toBe('1');   // an opt-out only turns reporting off (TF 10.2)
     expect(keys.filter((k) => k.startsWith('GROK_')).sort()).toEqual(['GROK_DISABLE_AUTOUPDATER', 'GROK_HOME', ...GROK_COMPAT_CELLS].sort());
     expect(env.GROK_HOME).toBe(path.join(tmp, 'scratch'));
     expect(env.GROK_DISABLE_AUTOUPDATER).toBe('1');

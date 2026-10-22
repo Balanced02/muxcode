@@ -5,11 +5,17 @@ import { signInLossLine } from '../accounts';
 import { handoffUnavailable, providerOf, summaryOnlyHandoff } from '../providers';
 import { effectiveUsedPct, windowLabel } from './classify';
 import { formatResetTime, type UsageFormatOptions } from './format';
+import { GROK_STALE_USAGE_MS } from './grokUsage';
 
 /** An account needs at least this much headroom (percent) on every relevant window to be eligible. */
 export const MIN_HEADROOM_PCT = 5;
-/** Usage data older than this is not trusted for a switch (refresh via get_usage, then re-rank). */
+/** Usage data older than this is not trusted for a switch (refresh via get_usage, then re-rank). A Grok account's: GROK_STALE_USAGE_MS. */
 export const STALE_USAGE_MS = 15 * 60_000;
+
+/** How old an account's usage may be before a switch calls it stale: a Grok account is polled every 30 min at most (D14). */
+export function staleUsageMsFor(a: Pick<Account, 'provider'>): number {
+  return providerOf(a) === 'grok' ? GROK_STALE_USAGE_MS : STALE_USAGE_MS;
+}
 /** Scores closer than this are ties, broken by sooner weekly reset, then fresher data, then extra usage disabled. */
 export const TIE_POINTS = 3;
 
@@ -177,7 +183,7 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
   }
 
   if (headroom === null) return reject(Category.NeedsRefresh, 'no usage data — refresh');
-  if (row.c.dataAgeMs === undefined || row.c.dataAgeMs > STALE_USAGE_MS) return reject(Category.NeedsRefresh, 'usage data stale — refresh');
+  if (row.c.dataAgeMs === undefined || row.c.dataAgeMs > staleUsageMsFor(a)) return reject(Category.NeedsRefresh, 'usage data stale — refresh');
 
   row.c.eligible = true;
   return row;

@@ -15,7 +15,7 @@ import { showSessionWindow } from '../../lib/sessionWindows';
 import { useProject, useProjectsStore, useSummary } from '../../state/projectsStore';
 import { Button } from '../ui/Button';
 import { needLine, useNeedsYou } from './NeedYouPill';
-import { PoppedStatusBox, poppedStatus, usePoppedItem } from './PoppedPlaceholder';
+import { PoppedStatusBox, poppedStatus, usePoppedItem, usePoppedProvider } from './PoppedPlaceholder';
 import { SessionStatusMark } from '../sidebar/SessionStatusMark';
 import { AppWindowArrowIn } from './windowIcons';
 
@@ -30,8 +30,9 @@ export function ProjectOutPlaceholder({ projectId, conversationId }: { projectId
   const needs = useNeedsYou();
   const needing = useMemo(() => needs.filter((i) => i.summary.conversation.projectId === projectId), [needs, projectId]);
   const item = usePoppedItem(conversationId ?? '');
+  const provider = usePoppedProvider(item);
   const now = Date.now();
-  const status = conversationId && item ? poppedStatus(item, now) : undefined;
+  const status = conversationId && item ? poppedStatus(item, now, provider) : undefined;
   const gone = projectsReady && !project;
   const name = project?.name.trim();
   const title = summary?.conversation.title.trim();

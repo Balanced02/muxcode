@@ -11,6 +11,14 @@
 import type { LimitBlock, UsageWindow } from '../models';
 import { decodeBilling, GROK_WEEKLY_PERIOD } from '../grok/wire';
 
+/** A Grok account's idle usage poll, at the least (grok design D14: every grok start rewrites the home's auth.json, TF 10.3). */
+export const GROK_MIN_POLL_MS = 30 * 60_000;
+/**
+ * A Grok account's usage counts as stale for a switch after this (rank.ts): its poll floor, the idle poll's 10 % jitter and some slack,
+ * so an idle Grok account's data is not called stale between two of its own polls (Claude's 15 min is under that floor).
+ */
+export const GROK_STALE_USAGE_MS = 40 * 60_000;
+
 /** The label of a Grok account's one window (DESIGN §6.7: the Usage column and the usage popover read it as is). */
 export const GROK_WEEKLY_CREDITS_LABEL = 'Weekly credits';
 

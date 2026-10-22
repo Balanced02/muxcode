@@ -5,7 +5,7 @@ import type { HandoffMode, PermissionMode } from '@shared/models';
 import {
   GROK_BYPASS_VERIFIED, GROK_NO_DEFAULT, GROK_NO_ROUTINES, GROK_REFUSED_SLASH, GROK_SESSIONS_UNAVAILABLE, GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS,
   PROVIDER_COMPANY, availableHandoffMode, crossProviderAckDetail, crossProviderModelLine, crossesProvider, defaultAccountUnavailable,
-  effectiveModeFor, handoffModeUnavailableReason, handoffModes, handoffUnavailable,
+  effectiveModeFor, grokMessageRefusal, grokSlashMenu, grokSlashRefusal, handoffModeUnavailableReason, handoffModes, handoffUnavailable,
   permissionModeUnavailableReason, providerOf, refusedGrokSlash, regenerateUnavailableReason, routineAccountUnavailable, summaryOnlyHandoff,
 } from '@shared/providers';
 import { isGrokTranscriptPath } from '@shared/grok/paths';
@@ -177,6 +177,18 @@ describe('refusedGrokSlash', () => {
     for (const name of ['auto-approve', 'reauth', 'oauth-refresh', 'permissions', 'set-permission-mode', 'relogin']) {
       expect(refusedGrokSlash(`/${name}`), name).toBe(name);
     }
+  });
+
+  it("refuses the TUI's Auto-review toggle and the /settings aliases, should a later ACP list carry them (D12)", () => {
+    for (const name of ['auto', 'auto-review', 'config', 'preferences', 'prefs']) expect(GROK_REFUSED_SLASH.has(name), name).toBe(true);
+    expect(refusedGrokSlash('/auto on')).toBe('auto');
+    expect(grokSlashRefusal('/auto')).toBe("MuxCode doesn't run /auto on Grok sessions: it would let a classifier approve tools while MuxCode shows Ask.");
+    expect(grokSlashRefusal('/prefs')).toBe("MuxCode doesn't run /prefs on Grok sessions: it edits the Grok home's own permissions.");
+    expect(grokMessageRefusal('/config')).toBe("MuxCode doesn't run /config on Grok sessions: it edits the Grok home's own permissions.");
+    expect(grokSlashMenu([{ name: 'compact' }, { name: 'auto' }, { name: 'config' }, { name: 'review' }, { name: 'x', aliases: ['prefs'] }]).map((c) => c.name))
+      .toEqual(['compact', 'review']);
+    // Not a fail-closed regex: an ordinary command that merely starts with "auto" still goes.
+    expect(refusedGrokSlash('/autofix')).toBeUndefined();
   });
 
   it('lets other commands and plain messages through', () => {

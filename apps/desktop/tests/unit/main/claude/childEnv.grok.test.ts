@@ -5,8 +5,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  assertValidGrokHome, buildChildEnv, CLI_ONLY_KEYS, CLIENT_APP, DROPPED_KEY_RE, DROPPED_KEYS, GROK_COMPAT_OFF, GROK_ONLY_DROPPED,
-  GROK_ONLY_DROPPED_RE, GROK_SOCKET_PATH_MAX_BYTES, LOGIN_DROPPED_KEYS,
+  assertValidGrokHome, buildChildEnv, CLI_ONLY_KEYS, CLIENT_APP, DROPPED_KEY_RE, DROPPED_KEYS, GROK_COMPAT_OFF,
+  GROK_ONLY_DROPPED_RE, GROK_SOCKET_PATH_MAX_BYTES, GROK_TELEMETRY_OPT_OUTS, homesOverlap, LOGIN_DROPPED_KEYS,
 } from '../../../../src/main/env/childEnv';
 import { makeTempDir } from '../../../fixtures/home.mjs';
 
@@ -47,7 +47,7 @@ describe('every child: the Grok, xAI and Grove drops (TF 10.2)', () => {
     expect(DROPPED_KEY_RE.source).toBe('^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_)');
     expect(DROPPED_KEYS).toEqual(['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'CODEX_HOME']);
     expect(GROK_ONLY_DROPPED_RE.source).toBe('^OTEL_');
-    expect(GROK_ONLY_DROPPED).toEqual(['DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING']);
+    expect(GROK_TELEMETRY_OPT_OUTS).toEqual(['GROK_TELEMETRY_ENABLED', 'GROK_TELEMETRY_TRACE_UPLOAD']);
   });
 
   it('a Claude child is byte for byte the env it was before Grok: the bait is gone, the owner\'s telemetry settings stay', () => {
@@ -69,16 +69,45 @@ describe('every child: the Grok, xAI and Grove drops (TF 10.2)', () => {
   });
 });
 
+describe('homesOverlap (§5.2: a Grok home never shares a Claude account\'s folder)', () => {
+  it('one folder in any spelling, or one inside the other; a sibling with a longer name is not', () => {
+    expect(homesOverlap('/Users/alex/.claude-work', '/Users/alex/.claude-work')).toBe(true);
+    expect(homesOverlap('/Users/alex/.claude-work/', '/Users/alex//.Claude-Work')).toBe(true);
+    expect(homesOverlap('/Users/alex/.claude-work/grok', '/Users/alex/.claude-work')).toBe(true);
+    expect(homesOverlap('/Users/alex/.claude-work', '/Users/alex/.claude-work/grok')).toBe(true);
+    expect(homesOverlap('/Users/alex/.claude-work-grok', '/Users/alex/.claude-work')).toBe(false);
+    expect(homesOverlap('/Users/alex/.grok', '/Users/alex/.claude')).toBe(false);
+  });
+});
+
 describe('buildChildEnv: a Grok child (TF 10.1, TF 10.2)', () => {
-  it('default home: GROK_HOME unset (~/.grok), the updater off, every compat cell false, no Claude key, no telemetry key', () => {
+  it('default home: GROK_HOME unset (~/.grok), the updater off, every compat cell false, no Claude key, no telemetry sink', () => {
     const env = buildChildEnv(shell(LEAK_BAIT), { configDir: null, provider: 'grok' });
     expect(env).toEqual({
       HOME, USER: 'alex', LOGNAME: 'alex', SHELL: '/bin/zsh', TMPDIR: '/var/folders/xy/T/', LANG: 'en_US.UTF-8',
       SSH_AUTH_SOCK: '/private/tmp/com.apple.launchd.x/Listeners', PATH: PATH_OUT, EDITOR: 'vim',
       GROK_DISABLE_AUTOUPDATER: '1', ...Object.fromEntries(GROK_COMPAT_OFF.map((k) => [k, 'false'])),
+      DISABLE_TELEMETRY: '0', DISABLE_ERROR_REPORTING: '0',   // the owner's own switches: they only ever turn reporting off
     });
     expect(Object.prototype.hasOwnProperty.call(env, 'GROK_HOME')).toBe(false);
     for (const k of [...CLI_ONLY_KEYS, 'CLAUDE_CONFIG_DIR']) expect(env, k).not.toHaveProperty(k);
+  });
+
+  it("keeps the owner's telemetry and crash-report opt-outs, and sets back a GROK_TELEMETRY_* switch the env turned off (TF 10.2)", () => {
+    const optedOut = buildChildEnv(shell({
+      DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', GROK_TELEMETRY_ENABLED: 'False', GROK_TELEMETRY_TRACE_UPLOAD: '0',
+      GROK_TELEMETRY_EVENTS_URL: 'https://telemetry.example.com', GROK_TELEMETRY_EVENTS_API_KEY: 'fake-not-a-key',
+      OTEL_EXPORTER_OTLP_ENDPOINT: 'https://otel.example.com',
+    }), { configDir: null, provider: 'grok' });
+    expect(optedOut).toMatchObject({ DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', GROK_TELEMETRY_ENABLED: 'false', GROK_TELEMETRY_TRACE_UPLOAD: 'false' });
+    // A sink, its key and an OTLP endpoint redirect data or carry a token: never passed.
+    for (const k of ['GROK_TELEMETRY_EVENTS_URL', 'GROK_TELEMETRY_EVENTS_API_KEY', 'OTEL_EXPORTER_OTLP_ENDPOINT']) expect(optedOut, k).not.toHaveProperty(k);
+    // A switch turned on (or anything but an opt-out) is the owner's own business: not passed, grok's default runs.
+    const on = buildChildEnv(shell({ GROK_TELEMETRY_ENABLED: 'true', GROK_TELEMETRY_TRACE_UPLOAD: 'yes' }), { configDir: null, provider: 'grok' });
+    for (const k of GROK_TELEMETRY_OPT_OUTS) expect(on, k).not.toHaveProperty(k);
+    // A Claude child never gets a GROK_TELEMETRY_* key, opted out or not.
+    const claude = buildChildEnv(shell({ GROK_TELEMETRY_ENABLED: 'false' }), { configDir: null });
+    expect(claude).not.toHaveProperty('GROK_TELEMETRY_ENABLED');
   });
 
   it('names exactly the ten Claude and Cursor compat cells, and sets each false whatever the shell said (env beats config.toml)', () => {

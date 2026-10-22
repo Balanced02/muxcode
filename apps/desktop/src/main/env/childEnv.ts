@@ -7,8 +7,9 @@
 // (the CLI runs `security` through PATH), then per provider:
 //   - claude: CLAUDE_CONFIG_DIR only for non-default accounts (exact string, validated), then CLAUDE_CODE_ENTRYPOINT /
 //     CLAUDE_AGENT_SDK_CLIENT_APP / CLAUDE_CODE_STARTUP_FAILURE_RESULTS;
-//   - grok (TF 10.2): OTEL_*, DISABLE_TELEMETRY and DISABLE_ERROR_REPORTING dropped too; GROK_HOME only for non-default accounts (exact
-//     string, validated), GROK_DISABLE_AUTOUPDATER=1 and the ten Claude/Cursor compat cells `false`; never a CLAUDE_* key;
+//   - grok (TF 10.2): OTEL_* dropped too (the owner's DISABLE_TELEMETRY / DISABLE_ERROR_REPORTING opt-outs stay); GROK_HOME only for
+//     non-default accounts (exact string, validated), GROK_DISABLE_AUTOUPDATER=1, the ten Claude/Cursor compat cells `false`, and `false`
+//     for each GROK_TELEMETRY_* switch the owner's env turned off; never a CLAUDE_* key;
 // then BROWSER, and caller extras last.
 
 import fs from 'node:fs';
@@ -26,11 +27,17 @@ export const DROPPED_KEY_RE = /^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_)/;
 /** Dropped for every child (ARCHITECTURE §0 rule 3). CODEX_HOME: grok's foreign-session scanners read it (TF 10.2). */
 export const DROPPED_KEYS: readonly string[] = ['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'CODEX_HOME'];
 /**
- * Also dropped for a Grok child (TF 10.2): telemetry sinks (`OTEL_EXPORTER_OTLP_HEADERS` can carry a token) and the switches that change
- * what grok reports. Only a Grok child: a Claude child and a shell keep the owner's own telemetry settings.
+ * Also dropped for a Grok child (TF 10.2): telemetry sinks (`OTEL_EXPORTER_OTLP_HEADERS` can carry a token). Only a Grok child: a Claude
+ * child and a shell keep the owner's own telemetry settings. `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` are NOT dropped: their only
+ * effect is to turn grok's usage metrics and crash reports off (TF 10.2), so an owner's opt-out holds for every grok MuxCode starts.
  */
 export const GROK_ONLY_DROPPED_RE = /^OTEL_/;
-export const GROK_ONLY_DROPPED: readonly string[] = ['DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING'];
+/**
+ * grok's own telemetry switches (TF 10.2). Every `GROK_*` key is dropped (DROPPED_KEY_RE), so one the owner's env turns off (`false`, `0`,
+ * `off`, `no`) is set back as `false` for a Grok child: an opt-out only reduces what leaves the Mac. Any other value is not passed.
+ */
+export const GROK_TELEMETRY_OPT_OUTS: readonly string[] = ['GROK_TELEMETRY_ENABLED', 'GROK_TELEMETRY_TRACE_UPLOAD'];
+const OPT_OUT_VALUE_RE = /^(false|0|off|no)$/i;
 /**
  * Grok's Claude and Cursor compatibility cells (TF 10.2), every one set `false` for a Grok child. Each defaults to on and reads the
  * DEFAULT Claude account's (`~/.claude`) agents, hooks, MCP servers, rules and skills, or Cursor's: a Grok session would cross the
@@ -156,6 +163,18 @@ export function assertValidGrokHome(dir: string, home: string): void {
   }
 }
 
+/**
+ * Whether two absolute home folders are one, or one is inside the other, in any spelling: NFC, `//`, `/./`, a trailing slash and case (an
+ * APFS volume is case-insensitive by default), by name and by real path. A Grok home and a Claude account's config dir must never overlap
+ * (§5.2): grok writes its home tree into its GROK_HOME (TF 10.2), which would be a Claude profile the app did not create (§0 rule 4).
+ */
+export function homesOverlap(a: string, b: string): boolean {
+  const canonical = (p: string) => path.posix.normalize(p.normalize('NFC')).replace(/(.)\/+$/, '$1').toLowerCase();
+  const spellings = (p: string) => [...new Set([canonical(p), canonical(realPathOf(p) ?? p)])];
+  const inside = (x: string, y: string) => x === y || (y === '/' ? x.startsWith('/') : x.startsWith(`${y}/`));
+  return spellings(a).some((x) => spellings(b).some((y) => inside(x, y) || inside(y, x)));
+}
+
 /** `p`'s real path: realpath of `p`, else of its nearest existing parent joined with the rest as given; undefined when nothing resolves. */
 function realPathOf(p: string): string | undefined {
   const rest: string[] = [];
@@ -214,7 +233,7 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
   for (const [key, value] of Object.entries(base)) {
     if (typeof value !== 'string') continue;
     if (DROPPED_KEY_RE.test(key) || DROPPED_KEYS.includes(key)) continue;
-    if (grok && (GROK_ONLY_DROPPED_RE.test(key) || GROK_ONLY_DROPPED.includes(key))) continue;
+    if (grok && GROK_ONLY_DROPPED_RE.test(key)) continue;
     if (o.forLogin && LOGIN_DROPPED_KEYS.includes(key)) continue;
     env[key] = value;
   }
@@ -232,6 +251,10 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
     }
     env[GROK_AUTOUPDATER_ENV] = '1';
     for (const key of GROK_COMPAT_OFF) env[key] = 'false';
+    for (const key of GROK_TELEMETRY_OPT_OUTS) {
+      const v = base[key];
+      if (typeof v === 'string' && OPT_OUT_VALUE_RE.test(v.trim())) env[key] = 'false';
+    }
   } else {
     if (account.configDir !== null) {
       assertValidConfigDir(account.configDir, home);

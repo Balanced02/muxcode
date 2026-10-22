@@ -92,6 +92,14 @@ describe('switcherRows (pure)', () => {
       const row = switcherRows({ accounts: all, usage: {}, scope, currentAccountId: 'a-work', now: NOW }).find((r) => r.account.id === 'a-grok')!;
       expect(row, scope).toMatchObject({ selectable: false, disabledReason: scope === 'session' ? GROK_SESSIONS_UNAVAILABLE : GROK_NO_DEFAULT });
     }
+    // The footer says the row's own reason, never "Use grok-team for all new sessions" nor the project allowed-accounts advice.
+    const info = (scope: 'session' | 'project' | 'global') =>
+      accountInfo(switcherRows({ accounts: all, usage: {}, scope, currentAccountId: 'a-work', now: NOW }).find((r) => r.account.id === 'a-grok')!, { scope, projectName: 'Harbor' });
+    expect(info('global')).toEqual({ title: GROK_NO_DEFAULT, detail: 'Pick a Claude account for new sessions.', tone: 'warning' });
+    expect(info('project')).toEqual({ title: GROK_NO_DEFAULT, detail: 'Pick a Claude account as the default for Harbor.', tone: 'warning' });
+    expect(info('session')).toEqual({
+      title: GROK_SESSIONS_UNAVAILABLE, detail: 'Install it with npm i -g @xai-official/grok, or pick a grok in Settings › Grok Build.', tone: 'warning',
+    });
     // Listed, with all the headroom there is, and still not suggested; nor anything at all for a session on one.
     expect(bestSwitchTarget({ accounts: [grok, accounts[2]!], usage: {}, currentAccountId: 'a-work', now: NOW })?.id).toBe('a-client');
     expect(bestSwitchTarget({ accounts: [grok], usage: {}, currentAccountId: 'a-work', now: NOW })).toBeUndefined();
@@ -335,5 +343,24 @@ describe('AccountSwitcher (mock backend)', () => {
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(useUiStore.getState().signIn).not.toBeNull();
     useUiStore.getState().closeSignIn();
+  });
+
+  it('with a grok found, Connect a Grok account… opens the Grok sign-in; without one it is not offered', async () => {
+    const info = useAppStore.getState().appInfo!;
+    useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '/usr/local/bin/grok', version: '1.0.62', source: 'system' } } });
+    const { input } = renderOpen('conv-carer-home');
+    await flush();
+    fireEvent.change(input, { target: { value: 'connect a grok' } });
+    await flush();
+    expect(screen.getByRole('option', { name: /Connect a Grok account/ })).toBeTruthy();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(useUiStore.getState().signIn).toEqual({ provider: 'grok' });
+    useUiStore.getState().closeSignIn();
+    cleanup();
+    useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '', version: null, source: 'system', warning: 'No grok was found' } } });
+    renderOpen('conv-carer-home');
+    await flush();
+    expect(screen.queryByRole('option', { name: /Connect a Grok account/ })).toBeNull();
+    useAppStore.setState({ appInfo: info });
   });
 });

@@ -38,7 +38,7 @@ import { JsonStore } from '../store/jsonStore';
 import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
 import { commandsFromList, probeAccount, type ProbeResult } from '../claude/probe';
 import { MAX_TIMER_MS } from '../claude/ClaudeProcess';
-import { assertValidConfigDir, assertValidGrokHome, buildChildEnv } from '../env/childEnv';
+import { assertValidConfigDir, assertValidGrokHome, buildChildEnv, homesOverlap } from '../env/childEnv';
 import { isGrokVerificationUrl, type GrokLoginRunner } from '../grok/GrokLoginRunner';
 import { homeMutex, type HomeMutex } from '../grok/homeMutex';
 import { GROK_AUTH_FILE } from '../grok/paths';
@@ -161,6 +161,11 @@ function identityKey(a: Pick<Account, 'identity' | 'provider'>): string | undefi
 /** The same home of the same provider: an exact configDir AND the provider, since `null` is ~/.claude for Claude and ~/.grok for Grok. */
 function sameHome(a: Pick<Account, 'configDir' | 'provider'>, configDir: string | null, provider: AgentProvider): boolean {
   return a.configDir === configDir && providerOf(a) === provider;
+}
+
+/** Why a Grok re-login waits: a session's engine runs in the account's home (D14). */
+export function grokHomeBusyText(alias: string, doing: string): string {
+  return `A Grok session is running on ${alias}. Stop its Grok sessions first: ${alias} ${doing} only while none runs.`;
 }
 
 /** A Grok account's flags: all false (no keychain item, no plaintext Claude credentials, no API key override, TF 10.3). */
@@ -461,9 +466,24 @@ export class AccountService extends EventEmitter {
     const all = [...finalAliases.values(), ...newAliases];
     const dup = all.find((alias, i) => all.indexOf(alias) !== i);
     if (dup !== undefined) throw new Error(`Alias ${dup} is already used by another account`);
+    // A Grok home and a Claude account's config dir never share a folder, either way round (§5.2): grok would write its home tree into a
+    // Claude profile the app did not create (§0 rule 4, TF 10.2), and two accounts would name one directory. Checked against the
+    // accounts and the rest of this import, before anything runs.
+    for (const { c } of plan) {
+      const provider = providerOf(c);
+      const dir = this.homeDirOf(provider, c.configDir);
+      const clash = this.accounts.find((a) => providerOf(a) !== provider && homesOverlap(dir, this.homeDirOf(providerOf(a), a.configDir)))
+        ?? plan.find((x) => providerOf(x.c) !== provider && homesOverlap(dir, this.homeDirOf(providerOf(x.c), x.c.configDir)));
+      if (clash) {
+        const other = 'alias' in clash ? clash.alias : clash.s.alias;
+        throw new Error(provider === 'grok'
+          ? `${dir} is also ${other}'s Claude Code folder: a Grok home can't share a Claude account's folder`
+          : `${dir} is also ${other}'s Grok home: a Claude account can't share a Grok home's folder`);
+      }
+    }
 
     const shell = this.o.baseEnv().SHELL;
-    const probed: { account: Account; result: GrokProbeResult }[] = [];
+    const probed: { account: Account; result?: GrokProbeResult }[] = [];
     for (const { s, c, existing } of plan) {
       if (providerOf(c) === 'grok') {
         probed.push(await this.importGrok(c, s, existing));
@@ -491,25 +511,33 @@ export class AccountService extends EventEmitter {
     }
     this.recomputeDuplicates();
     this.changed();
-    for (const { account, result } of probed) this.reportGrokProbe(account.id, result);
+    for (const { account, result } of probed) if (result) this.reportGrokProbe(account.id, result);
     return this.list();
+  }
+
+  /** The folder an account's home is: its configDir, else the provider's default (`<home>/.claude`, `<home>/.grok`, §0 rule 2). */
+  private homeDirOf(provider: AgentProvider, configDir: string | null): string {
+    return configDir ?? path.join(this.home, provider === 'grok' ? '.grok' : '.claude');
   }
 
   /**
    * One Grok candidate of an import (D15): grok runs in the home for the first time now, once, under its mutex (probeGrokAccount), and the
    * account takes what it found — a home that turns out signed out or unreadable is imported with that status. Never logged out or
-   * deleted later (`appOwned: false`, §0 rule 4).
+   * deleted later (`appOwned: false`, §0 rule 4). An account already imported whose home a live engine of this app holds is not probed
+   * (D14, as `refresh`): only its alias, colour and origins change, and its check waits for its next refresh (no `result`).
    */
-  private async importGrok(c: ScanCandidate, s: { alias: string; color?: string }, existing: Account | undefined): Promise<{ account: Account; result: GrokProbeResult }> {
-    const result = await this.runGrokProbe(c.configDir, existing?.id);
+  private async importGrok(c: ScanCandidate, s: { alias: string; color?: string }, existing: Account | undefined): Promise<{ account: Account; result?: GrokProbeResult }> {
     if (existing) {
+      // No await between this check and the probe, which queues on the home's mutex at once (refreshGrok).
+      const result = this.grokHomeBusy(existing) ? undefined : await this.runGrokProbe(c.configDir, existing.id);
       await this.applyAlias(existing, s.alias);
       delete existing.needsNaming;
       if (s.color !== undefined) existing.color = s.color;
       for (const o of c.origins) if (!existing.origins.some((x) => sameOrigin(x, o))) existing.origins.push({ ...o });
-      this.applyGrokProbe(existing, result, true);
-      return { account: existing, result };
+      if (result) this.applyGrokProbe(existing, result, true);
+      return { account: existing, ...(result ? { result } : {}) };
     }
+    const result = await this.runGrokProbe(c.configDir);
     const account: Account = {
       id: this.newId(), alias: s.alias, color: s.color ?? colorForIndex(this.accounts.length), configDir: c.configDir,
       origins: c.origins.map((o) => ({ ...o })), appOwned: false, identity: {}, kind: 'unknown', status: 'error', flags: { ...GROK_FLAGS },
@@ -1109,6 +1137,9 @@ export class AccountService extends EventEmitter {
     this.grokBinaryPath();
     if (relogin) {
       if (this.signInRunning(relogin.configDir, 'grok')) throw new Error(`A sign-in is already running for ${relogin.alias}`);
+      // `grok login` rewrites the home's sign-in file (TF 10.3). Beside a live engine — which holds the home's mutex only while it starts —
+      // that is two processes on one sign-in (TF 10.11), and a different xAI account would leave the running session on it (D14).
+      if (this.grokHomeBusy(relogin)) throw new Error(grokHomeBusyText(relogin.alias, 'signs in again'));
       if (relogin.configDir !== null) assertValidGrokHome(relogin.configDir, this.home);
       return this.track({ provider: 'grok', configDir: relogin.configDir, reloginAccountId: relogin.id, createdDir: false },
         runner.start({ configDir: relogin.configDir }));

@@ -79,6 +79,11 @@ export const INHERITED_SETTINGS_MAX_BYTES = 1024 * 1024;
 /** The opening of a turn's reply kept to recognise a limit text shown as the reply (isGrokLimitReply). */
 const REPLY_OPENING_CHARS = 2_000;
 
+/** The way on a Grok session that can't be resumed gets (its folder gone from the home, or held under another spelling of its path). */
+export const GROK_FRESH_SESSION_WAY_ON = 'Use /clear to start a fresh Grok session here, or continue it on another account.';
+/** The way on when the folder a Grok session ran in is gone. */
+export const GROK_FOLDER_MOVED_WAY_ON = 'Move the folder back to resume it, or continue it on another account.';
+
 /** What `auth_failed` says for a home without a sign-in (D13); SessionManager shows its own "<alias> needs to sign in again". */
 export const GROK_SIGNED_OUT_TEXT = 'Grok says this account is signed out';
 
@@ -149,6 +154,21 @@ export function grokConfigOverlay(model: string | undefined, effort: EffortLevel
   if (typeof model === 'string' && model.trim()) models.default = model;
   if (effort && GROK_EFFORT_LEVELS.includes(effort)) models.default_reasoning_effort = effort;
   return Object.keys(models).length > 0 ? JSON.stringify({ models }) : undefined;
+}
+
+/** What MuxCode says of prompt_complete's non-limit error kinds (TF 10.5), after "Grok's turn failed: ". */
+const GROK_ERROR_KIND_TEXTS: Readonly<Record<string, string>> = {
+  api: "Grok's API returned an error",
+  idle_timeout: 'the model stopped responding',
+  empty_response: 'the model sent an empty reply',
+  serialization: "Grok couldn't read the model's reply",
+  max_tokens_truncation: 'the reply was cut off at the output limit',
+};
+
+/** "the model sent an empty reply (empty_response)"; a kind MuxCode has no words for is named as Grok sent it. */
+export function grokErrorKindText(kind: string): string {
+  const said = GROK_ERROR_KIND_TEXTS[kind];
+  return said ? `${said} (${kind})` : `Grok reported ${kind}`;
 }
 
 // ---- R1: the Claude permission settings Grok obeys over ACP (TF 10.7, 10.12) ----
@@ -271,12 +291,14 @@ function settingsLabel(m: InheritedSettingsMode): string {
  * specific Ask (`default`) does not clear the warning, because folder trust, which decides whether a project's files apply at all
  * (TF 10.12), is not visible — the user's mode may be the one Grok runs. Both branches over-warn rather than miss one.
  */
-export function inheritedModeVerdict(found: readonly InheritedSettingsMode[], yolo: boolean): { refuse?: string; inherited?: InheritedPermissionMode } {
+export function inheritedModeVerdict(found: readonly InheritedSettingsMode[], yolo: boolean, allowBypass?: boolean): { refuse?: string; inherited?: InheritedPermissionMode } {
   const bypass = found.find((f) => BYPASS_MODES.has(foldMode(f.mode)));
   if (bypass && !yolo) {
+    // The way on besides editing the file (which changes the owner's own `claude` too): this session in Bypass, where it changes nothing.
+    const bypassWay = allowBypass === true ? 'or run this session in Bypass' : 'or run this session in Bypass (turn on Allow bypass permissions in Settings › Permissions first)';
     return {
       refuse: `MuxCode didn't start Grok: ${settingsLabel(bypass)} sets permissions.defaultMode to "${bypass.mode}", which Grok follows, `
-        + 'so it would run tools without asking while this session shows Ask. Remove that setting to run Grok here.',
+        + `so it would run tools without asking while this session shows Ask. Remove that setting to run Grok here, ${bypassWay}.`,
     };
   }
   const named = found
@@ -314,9 +336,14 @@ function isSessionOption(o: AcpPermissionOption): boolean {
   return o.kind === 'allow_always' && o.optionId.endsWith('-session');
 }
 
-/** `_x.ai/mcp/servers_updated`'s servers: names and status only, never a URL, a command or an env (§5.4c). */
-function mcpServersOf(params: unknown): McpServerInfo[] {
-  const servers = isObject(params) && Array.isArray(params.servers) ? params.servers : [];
+/**
+ * `_x.ai/mcp/servers_updated`'s servers: names and status only, never a URL, a command or an env (§5.4c). 1.0.62 sends
+ * `{mcpServers:[…]}` (TF 10.5; every capture's list was empty, so an entry's `name` / `status` are unverified); `servers` is read only when
+ * `mcpServers` is absent.
+ */
+export function mcpServersOf(params: unknown): McpServerInfo[] {
+  const list = isObject(params) ? (Array.isArray(params.mcpServers) ? params.mcpServers : params.servers) : undefined;
+  const servers = Array.isArray(list) ? list : [];
   const out: McpServerInfo[] = [];
   for (const s of servers) {
     const name = isObject(s) ? str(s.name) : undefined;
@@ -456,7 +483,7 @@ export class GrokDriver implements GrokDriverApi {
     try {
       if (!(await fsp.stat(o.grokCwd)).isDirectory()) throw new Error('not a folder');
     } catch {
-      throw new GrokStartError('path_moved', `The folder this Grok session ${resumeVerb} in moved or was renamed (${o.grokCwd}).`);
+      throw new GrokStartError('path_moved', `The folder this Grok session ${resumeVerb} in moved or was renamed (${o.grokCwd}). ${GROK_FOLDER_MOVED_WAY_ON}`);
     }
     let opening: 'new' | 'resume' = 'new';
     if (o.mode === 'resume') {
@@ -466,15 +493,15 @@ export class GrokDriver implements GrokDriverApi {
         const elsewhere = await grokSessionCwdElsewhere(this.grokHome, this.sid, o.grokCwd);
         if (elsewhere !== undefined) {
           throw new GrokStartError('path_moved',
-            `This Grok session was started in ${elsewhere}, and Grok resumes a session only from the exact path it started in (not ${o.grokCwd}).`);
+            `This Grok session was started in ${elsewhere}, and Grok resumes a session only from the exact path it started in (not ${o.grokCwd}). ${GROK_FRESH_SESSION_WAY_ON}`);
         }
         opening = 'resume';
       } else if (o.transcriptWritten !== false) {
-        throw new GrokStartError('session_missing', "This Grok session is no longer in its account's Grok home.");
+        throw new GrokStartError('session_missing', `This Grok session is no longer in its account's Grok home. ${GROK_FRESH_SESSION_WAY_ON}`);
       }
       // else: nothing was ever sent (a crash before the first prompt): a new session with the same id, as Claude's (§5.8).
     }
-    const verdict = inheritedModeVerdict(await readInheritedPermissionModes(o.home, o.grokCwd, [this.grokHome]), this.launched.yolo);
+    const verdict = inheritedModeVerdict(await readInheritedPermissionModes(o.home, o.grokCwd, [this.grokHome]), this.launched.yolo, o.allowBypass);
     if (verdict.refuse) throw new GrokStartError('inherited_bypass', verdict.refuse);
     this.inherited = verdict.inherited;
     const overlay = grokConfigOverlay(o.model, o.effort);
@@ -527,7 +554,7 @@ export class GrokDriver implements GrokDriverApi {
       if (e instanceof AcpRequestError && e.kind === 'error') {
         if (e.code === ACP_AUTH_REQUIRED) throw this.signedOut();
         if (/path not found/i.test(e.message)) {
-          throw new GrokStartError('path_moved', `The folder this Grok session ${resumeVerb} in moved or was renamed (${o.grokCwd}).`);
+          throw new GrokStartError('path_moved', `The folder this Grok session ${resumeVerb} in moved or was renamed (${o.grokCwd}). ${GROK_FOLDER_MOVED_WAY_ON}`);
         }
       }
       throw e;
@@ -806,6 +833,11 @@ export class GrokDriver implements GrokDriverApi {
       end.errorText = this.transientText(t.signals, billing && windowsFromGrokBilling(billing.raw).billing);
     } else if (errorText !== undefined) {
       end.errorText = errorText;
+    } else if (t.signals.errorKind !== undefined && stopReason !== 'cancelled' && !t.cancelledByUser) {
+      // prompt_complete named a failure on a turn whose answer looked normal (TF 10.5 errorKind; TF 10.11 q1 leaves open which form a
+      // failure takes): the turn failed, never a success. A limit-shaped kind went through the verdict above.
+      end.isError = true;
+      end.errorText = grokErrorKindText(t.signals.errorKind);
     }
     // The credits read that confirmed (or not) goes first, so the usage monitor holds the window the limit is judged on.
     if (billing) this.emitUsage(billing.raw);
@@ -958,8 +990,9 @@ export class GrokDriver implements GrokDriverApi {
         this.emit({ type: 'mcp_servers', servers: mcpServersOf(params) });
         return;
       default:
-        // `x.ai/yolo_mode_changed` exists in the binary (TF 10.7), its shape unseen: any yolo notification with a boolean is watched too.
-        if (/yolo/i.test(method)) this.watchYoloFlag(params);
+        // `x.ai/yolo_mode_changed` exists in the binary (TF 10.7), its shape unseen: any yolo or auto-mode notification with a boolean is
+        // watched too.
+        if (/yolo|auto_?mode|auto-?review/i.test(method)) this.watchYoloFlag(params);
     }
   }
 
@@ -967,7 +1000,14 @@ export class GrokDriver implements GrokDriverApi {
     if (!isObject(params)) return;
     const sid = str(params.sessionId);
     if (sid !== undefined && sid !== this.sid) return;
-    for (const key of ['yolo', 'yoloMode', 'enabled', 'value', 'on']) {
+    // Auto-review (`autoMode`, never launched true, D11): any report of it on fails closed.
+    for (const key of ['autoMode', 'auto_mode', 'auto']) {
+      if (params[key] === true) {
+        this.yoloMismatch(true, 'auto');
+        return;
+      }
+    }
+    for (const key of ['yolo', 'yoloMode', 'yolo_mode', 'enabled', 'value', 'on']) {
       const v = params[key];
       if (typeof v !== 'boolean') continue;
       if (v !== this.launched.yolo) this.yoloMismatch(v);
@@ -975,12 +1015,35 @@ export class GrokDriver implements GrokDriverApi {
     }
   }
 
-  /** D12: Grok runs another always-approve than MuxCode asked for. Fail closed: cancel now, stop, and say why. */
-  private yoloMismatch(reported: boolean): void {
+  /**
+   * A current_mode_update's id (TF 10.5): `plan` is a notice (MuxCode shows Ask); an always-approve spelling MuxCode did not launch, or any
+   * auto mode (Auto-review, never launched), stops the session (D12). Any other id is left alone: only `plan` was ever seen (TF 10.7).
+   */
+  private watchModeId(id: string | undefined): void {
+    if (id === undefined) return;
+    if (id === 'plan') {
+      this.emit({ type: 'notice', level: 'warn', text: 'Grok entered plan mode; MuxCode shows it as Ask' });
+      return;
+    }
+    if (/approve|yolo|bypass/i.test(id)) {
+      if (!this.launched.yolo) this.yoloMismatch(true);
+      return;
+    }
+    if (/auto/i.test(id)) this.yoloMismatch(true, 'auto');
+  }
+
+  /**
+   * D12: Grok runs another always-approve than MuxCode asked for, or turned on Auto-review (`what` 'auto', which MuxCode never launches).
+   * Fail closed: cancel now, stop, and say why.
+   */
+  private yoloMismatch(reported: boolean, what: 'yolo' | 'auto' = 'yolo'): void {
     if (this.fatalText !== undefined) return;
-    this.fatalText = reported
-      ? 'Grok turned on always-approve while MuxCode runs this session in Ask, so MuxCode stopped it.'
-      : 'Grok turned off always-approve while MuxCode runs this session in Bypass, so MuxCode stopped it.';
+    const shown = this.launched.yolo ? 'Bypass' : 'Ask';
+    this.fatalText = what === 'auto'
+      ? `Grok turned on Auto-review, which approves tools without asking, while MuxCode runs this session in ${shown}, so MuxCode stopped it.`
+      : reported
+        ? 'Grok turned on always-approve while MuxCode runs this session in Ask, so MuxCode stopped it.'
+        : 'Grok turned off always-approve while MuxCode runs this session in Bypass, so MuxCode stopped it.';
     this.interrupt();
     this.emit({ type: 'fatal', text: this.fatalText });
     void this.stop({ cancelWaitMs: 0, graceMs: this.exitGraceMs });
@@ -1020,7 +1083,8 @@ export class GrokDriver implements GrokDriverApi {
         }
         break;
       case 'current_mode_update':
-        if (update.currentModeId === 'plan') this.emit({ type: 'notice', level: 'warn', text: 'Grok entered plan mode; MuxCode shows it as Ask' });
+        // Only `plan` was ever seen (TF 10.5, 10.7). A mode that approves tools unasked fails closed like the yolo watch (D12).
+        this.watchModeId(str(update.currentModeId));
         break;
       case 'retry_state':
         if (update.is_rate_limited === true && this.turn) this.turn.signals.rateLimited = true;

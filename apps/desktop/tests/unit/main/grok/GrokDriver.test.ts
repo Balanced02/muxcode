@@ -77,7 +77,9 @@ describe('R1 preflight', () => {
     const projectLocal = at('/Users/alex/Projects/tempo/.claude/settings.local.json', 'project');
     for (const mode of ['bypassPermissions', 'always-approve', 'yolo', 'BYPASS_PERMISSIONS']) {
       expect(inheritedModeVerdict([user(mode)], false).refuse).toBe(`MuxCode didn't start Grok: ~/.claude/settings.json sets permissions.defaultMode to "${mode}", `
-        + 'which Grok follows, so it would run tools without asking while this session shows Ask. Remove that setting to run Grok here.');
+        + 'which Grok follows, so it would run tools without asking while this session shows Ask. Remove that setting to run Grok here, or run '
+        + 'this session in Bypass (turn on Allow bypass permissions in Settings › Permissions first).');
+      expect(inheritedModeVerdict([user(mode)], false, true).refuse).toMatch(/Remove that setting to run Grok here, or run this session in Bypass\.$/);
       expect(inheritedModeVerdict([user(mode)], true)).toEqual({});
     }
     expect(inheritedModeVerdict([user('plan'), projectLocal('bypassPermissions')], false).refuse).toContain('.claude/settings.local.json in this folder');
@@ -97,7 +99,8 @@ describe('R1 preflight', () => {
     const here = (mode: string) => ({ mode, file: '/Users/alex/Projects/harbor/packages/app/.claude/settings.json', scope: 'project' as const, level: 0 });
     expect(inheritedModeVerdict([root('bypassPermissions')], false).refuse).toBe('MuxCode didn\'t start Grok: .claude/settings.json in '
       + '/Users/alex/Projects/harbor sets permissions.defaultMode to "bypassPermissions", which Grok follows, so it would run tools without '
-      + 'asking while this session shows Ask. Remove that setting to run Grok here.');
+      + 'asking while this session shows Ask. Remove that setting to run Grok here, or run this session in Bypass (turn on Allow bypass '
+      + 'permissions in Settings › Permissions first).');
     expect(inheritedModeVerdict([root('acceptEdits'), here('plan')], false)).toEqual({ inherited: { mode: 'plan', source: 'project' } });
     expect(inheritedModeVerdict([here('plan'), root('acceptEdits')], false)).toEqual({ inherited: { mode: 'plan', source: 'project' } });
   });

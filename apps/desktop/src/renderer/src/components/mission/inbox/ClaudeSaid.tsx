@@ -1,13 +1,15 @@
 // "The last thing Claude said" (DESIGN §6.8 Inbox): the latest top-level assistant text of the session (a subagent's words are not
 // Claude's reply to the owner), clamped to five lines with "Show more". Hidden when there is none; a skeleton while the transcript loads.
+// A Grok session's words carry the Grok mark and are read out as Grok's (DESIGN §6.22).
 
 import { Asterisk } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
+import { PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
 import { cn } from '../../../lib/cn';
 import { Markdown } from '../../ui/Markdown';
-import { Skeleton } from '../../ui/Surfaces';
+import { ProviderMark, Skeleton } from '../../ui/Surfaces';
 
-export function ClaudeSaid({ text, loading }: { text: string; loading: boolean }) {
+export function ClaudeSaid({ text, loading, provider = 'claude' }: { text: string; loading: boolean; provider?: AgentProvider }) {
   const [expanded, setExpanded] = useState(false);
   const [clamped, setClamped] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -29,11 +31,15 @@ export function ClaudeSaid({ text, loading }: { text: string; loading: boolean }
   if (!text) return null;
   return (
     <div className="mt-5 flex gap-3" data-testid="inbox-claude-said">
-      <span aria-hidden className="mt-px flex size-5 shrink-0 items-center justify-center rounded-[6px] bg-primary-soft text-primary">
-        <Asterisk size={12} strokeWidth={2.4} />
-      </span>
+      {provider === 'grok' ? (
+        <ProviderMark provider="grok" size={20} className="mt-px" />
+      ) : (
+        <span aria-hidden className="mt-px flex size-5 shrink-0 items-center justify-center rounded-[6px] bg-primary-soft text-primary">
+          <Asterisk size={12} strokeWidth={2.4} />
+        </span>
+      )}
       <div className="min-w-0 max-w-[700px] flex-1">
-        <span className="sr-only">Claude said: </span>
+        <span className="sr-only">{PROVIDER_CAPS[provider].name} said: </span>
         <div ref={bodyRef} className={cn('overflow-hidden', !expanded && 'line-clamp-5')}>
           <Markdown className="text-[13.5px] leading-[1.55] text-transcript">{text}</Markdown>
         </div>

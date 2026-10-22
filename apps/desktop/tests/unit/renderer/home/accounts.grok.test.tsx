@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { Account } from '@shared/models';
 import { defaultAccountUnavailable, GROK_NO_DEFAULT } from '@shared/providers';
 import { AccountsView } from '../../../../src/renderer/src/components/accounts/AccountsView';
+import { HomeRail } from '../../../../src/renderer/src/components/home/HomeRail';
 import { credentialsFooterText, disconnectOptions, plaintextCredentialsNote } from '../../../../src/renderer/src/components/accounts/accountsModel';
 import { canAddShellAlias } from '../../../../src/renderer/src/components/accounts/ShellAliasDialog';
 import { AccountMonogram } from '../../../../src/renderer/src/components/ui/Account';
@@ -119,6 +120,21 @@ describe('AccountsView with a Grok account', () => {
     expect(row('acc-claude').querySelector('[data-monogram]')?.hasAttribute('data-provider')).toBe(false);
   });
 
+  it("the row menu's Set as default is disabled with its reason as a visible description, reachable without a hover (DESIGN §6.7)", async () => {
+    seedStores('grok');
+    render(<AccountsView />);
+    await act(tick);
+    const trigger = within(row(MOCK_GROK_ACCOUNT_ID)).getByRole('button', { name: 'More actions for grok-personal' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'Enter' });
+    await act(tick);
+    const item = within(await screen.findByRole('menu')).getByRole('menuitem', { name: /Set as default for new sessions/ });
+    expect(item.getAttribute('data-disabled')).not.toBeNull();
+    expect(item.hasAttribute('title')).toBe(false);
+    const describedBy = item.getAttribute('aria-describedby');
+    expect(describedBy && document.getElementById(describedBy)?.textContent).toBe(GROK_NO_DEFAULT);
+  });
+
   it('a Grok row with no snapshot (the meter down, Grok off, before the first probe) shows the credits form in both places', async () => {
     seedStores('grok');
     useUsageStore.setState({ states: { ...useUsageStore.getState().states, [MOCK_GROK_ACCOUNT_ID]: { accountId: MOCK_GROK_ACCOUNT_ID, probing: false } } });
@@ -149,19 +165,51 @@ describe('AccountsView with a Grok account', () => {
     expect(useUiStore.getState().signIn).toEqual({});
   });
 
-  it('with a grok resolved it opens a choice: Claude account or Grok account', async () => {
+  it('with a grok resolved it opens a choice: Claude account, Grok account, or an existing Grok home to import', async () => {
     seedStores('grok');
     render(<AccountsView />);
-    const trigger = screen.getByTestId('add-account-menu');
+    const open = async () => {
+      const trigger = screen.getByTestId('add-account-menu');
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: 'Enter' });
+      await act(tick);
+      return screen.findByRole('menu');
+    };
+    const menu = await open();
+    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
+      'Claude accountSign in on claude.ai in your browser', 'Grok accountConfirm a device code at xAI; MuxCode runs grok login',
+      'Import an existing Grok home…Check this Mac for a Grok home grok already signed in to',
+    ]);
+    fireEvent.click(within(menu).getByRole('menuitem', { name: /^Grok account/ }));
+    expect(useUiStore.getState().signIn).toEqual({ provider: 'grok' });
+    useUiStore.getState().closeSignIn();
+    cleanup();
+    render(<AccountsView />);
+    // An owner who set MuxCode up before Grok, or signed in to grok in a terminal: setup's scan offers ~/.grok (D15).
+    fireEvent.click(within(await open()).getByRole('menuitem', { name: /Import an existing Grok home/ }));
+    expect(window.location.hash).toBe('#/onboarding');
+  });
+
+  it("Home's account + opens the same choice with a grok resolved, and signs in to Claude directly without one (DESIGN §6.6)", async () => {
+    seedStores('grok');
+    render(<HomeRail now={Date.now()} />);
+    const trigger = screen.getByTestId('home-add-account-menu');
     trigger.focus();
     fireEvent.keyDown(trigger, { key: 'Enter' });
     await act(tick);
-    const menu = await screen.findByRole('menu');
-    expect(within(menu).getAllByRole('menuitem').map((i) => i.textContent)).toEqual([
-      'Claude accountSign in on claude.ai in your browser', 'Grok accountConfirm a device code at xAI; MuxCode runs grok login',
-    ]);
-    fireEvent.click(within(menu).getByRole('menuitem', { name: /Grok account/ }));
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: /^Grok account/ }));
     expect(useUiStore.getState().signIn).toEqual({ provider: 'grok' });
+    useUiStore.getState().closeSignIn();
+    cleanup();
+    const info = useAppStore.getState().appInfo!;
+    const { grokBinary: _, ...withoutGrok } = info;
+    useAppStore.setState({ appInfo: withoutGrok });
+    render(<HomeRail now={Date.now()} />);
+    expect(screen.queryByTestId('home-add-account-menu')).toBeNull();
+    fireEvent.click(within(screen.getByTestId('home-rail')).getAllByRole('button', { name: 'Connect another account' })[0]!);
+    expect(useUiStore.getState().signIn).toEqual({});
+    useUiStore.getState().closeSignIn();
+    useAppStore.setState({ appInfo: info });
   });
 
   it('the Grok choice is disabled, with why, when no grok was found', async () => {
@@ -173,9 +221,11 @@ describe('AccountsView with a Grok account', () => {
     trigger.focus();
     fireEvent.keyDown(trigger, { key: 'Enter' });
     await act(tick);
-    const item = within(await screen.findByRole('menu')).getByRole('menuitem', { name: /Grok account/ });
+    const menu = await screen.findByRole('menu');
+    const item = within(menu).getByRole('menuitem', { name: /Grok account/ });
     expect(item.getAttribute('data-disabled')).not.toBeNull();
     expect(item.textContent).toContain('No grok-native was found on the login-shell PATH.');
+    expect(within(menu).queryByRole('menuitem', { name: /Import an existing Grok home/ })).toBeNull();   // import runs grok (D15)
     expect(useUsageStore.getState().states[MOCK_GROK_ACCOUNT_ID]).toBeTruthy();
   });
 });

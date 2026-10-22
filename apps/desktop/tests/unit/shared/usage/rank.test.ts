@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Account, AccountUsageState, LimitBlock, RankedCandidate, SignInLoss, UsageWindow } from '@shared/models';
 import { ACCOUNT_COLORS } from '@shared/accounts';
 import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
+import { GROK_MIN_POLL_MS, GROK_STALE_USAGE_MS } from '@shared/usage/grokUsage';
 import {
   MIN_HEADROOM_PCT, STALE_USAGE_MS, TIE_POINTS, activeBlockFor, blockAppliesToModel, modelFamily, modelOffered, rankAccounts, rankAccountsWith,
   windowAppliesToModel,
@@ -164,6 +165,19 @@ describe('rankAccounts (TF 4.6)', () => {
         accountId: WORK.id, eligible: false, headroomPct: 54, score: 54, reason: 'usage data stale — refresh', dataAgeMs: 16 * MIN,
       });
       expect(byId(rank({ states: [CLAUDE_STATE, state(WORK.id, workWindows, { observedAt: NOW - 15 * MIN })] }), WORK.id).eligible).toBe(true);
+    });
+
+    it("a Grok account's data is stale only after 40 min: it is polled every 30 min at most (D14), so 20 min old is fresh", () => {
+      const GROK = account('acc-grok', 'grok', { configDir: null, provider: 'grok' });
+      const grokState = (age: number) => state(GROK.id, [w('seven_day', 30, at(19, 1))], { observedAt: NOW - age });
+      const r = (age: number) => byId(rank({ accounts: [CLAUDE, GROK], states: [CLAUDE_STATE, grokState(age)], grokSessions: true }), GROK.id);
+      expect(STALE_USAGE_MS).toBeLessThan(GROK_MIN_POLL_MS);
+      expect(GROK_STALE_USAGE_MS).toBe(40 * MIN);
+      expect(r(20 * MIN)).toMatchObject({ eligible: true, summaryOnly: true, dataAgeMs: 20 * MIN });
+      expect(r(40 * MIN)).toMatchObject({ eligible: true });
+      expect(r(41 * MIN)).toMatchObject({ eligible: false, reason: 'usage data stale — refresh' });
+      // A Claude account keeps its 15 min.
+      expect(byId(rank({ states: [CLAUDE_STATE, state(WORK.id, workWindows, { observedAt: NOW - 20 * MIN })] }), WORK.id).eligible).toBe(false);
     });
 
     it('future observedAt (clock skew) is age 0', () => {

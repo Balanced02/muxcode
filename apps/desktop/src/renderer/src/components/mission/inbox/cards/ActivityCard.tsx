@@ -7,9 +7,12 @@ import { Spinner } from '../../../ui/Spinner';
 import { cardTime } from '@shared/transcript/mission';
 import { useInbox } from '../inboxContext';
 import type { InboxItem } from '@shared/inbox/model';
+import type { Account } from '@shared/models';
+import { PROVIDER_CAPS } from '@shared/providers';
+import { providerOfSession } from '../../../../lib/provider';
 import { CardShell } from './CardShell';
 
-export function ActivityCard({ item }: { item: InboxItem }) {
+export function ActivityCard({ item, account }: { item: InboxItem; account?: Account }) {
   const { now } = useInbox();
   const s = item.summary;
   const running = item.kind === 'running';
@@ -27,7 +30,7 @@ export function ActivityCard({ item }: { item: InboxItem }) {
   }
   const activity = s.activity?.kind === 'tool' ? s.activity.text : 'working…';
   return (
-    <CardShell kind="running" tone="success" icon={ListStart} title="Claude is working" aside={cardTime(s, now)}>
+    <CardShell kind="running" tone="success" icon={ListStart} title={`${PROVIDER_CAPS[providerOfSession(item.live, s.conversation, account)].name} is working`} aside={cardTime(s, now)}>
       <div className="-mt-1 flex min-w-0 items-center gap-2 text-[12.5px] text-text-2">
         <Spinner size={12} className="text-success" />
         <span className="min-w-0 truncate font-mono text-[12px]">{activity}</span>

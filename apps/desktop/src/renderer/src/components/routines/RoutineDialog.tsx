@@ -91,8 +91,9 @@ export function RoutineDialog({ open, routine, onClose }: RoutineDialogProps) {
     setForm({
       name: routine?.name ?? '', prompt: routine?.prompt ?? '',
       projectId: project?.id ?? '', newProjectPath: '',
-      // Never a Grok account by default: no routine runs on one (routineAccountUnavailable).
-      accountId: routine?.accountId ?? project?.defaultAccountId ?? settings?.defaultAccountId
+      // Never a Grok account by default: no routine runs on one (routineAccountUnavailable), whatever a stored default names.
+      accountId: routine?.accountId ?? [project?.defaultAccountId, settings?.defaultAccountId]
+        .find((id) => !!id && !routineAccountUnavailable(accounts.find((a) => a.id === id)))
         ?? accounts.find((a) => !routineAccountUnavailable(a))?.id ?? '',
       model: routine?.model ?? ACCOUNT_DEFAULT_MODEL,
       permissionMode: routine?.permissionMode ?? settings?.defaultPermissionMode ?? 'default',

@@ -118,7 +118,7 @@ interface PromptCursor {
  * `running` among them, are never the cursor's: SessionManager ends a segment's open items itself.
  */
 export interface AcpCursor {
-  calls: Map<string, AcpToolCall>;           // the frames of each call still open; dropped when it completes or fails (the item keeps the result)
+  calls: Map<string, AcpToolCall>;           // the frames of each call still open; dropped when it completes, fails or is interrupted (the item keeps the result)
   ended: Set<string>;                         // toolCallIds whose call completed or failed: a later frame of theirs returns the item as it is
   adopted: Set<string>;                       // toolCallIds known only as items (a rebuilt state): their item's name and input stand until a tool_call frame
   tools: Map<string, string>;                 // toolCallId -> item id
@@ -395,13 +395,41 @@ function closeOpen(r: Run, prefix?: string): void {
   }
 }
 
-/** Every call still running becomes `error` "Interrupted", as SessionManager marks a call its process left behind (§5.8). */
+/**
+ * Every call still running becomes `error` "Interrupted", as SessionManager marks a call its process left behind (§5.8). Its frames go
+ * too (dropCall): the item holds what it shows, and they may hold whole files (a diff's oldText and newText, a write's content).
+ */
 function interruptRunning(r: Run): void {
   for (const id of [...r.C.running]) {
     r.C.running.delete(id);
     const item = get(r.s, id);
     if (item?.kind === 'tool_use' && item.status === 'running') put(r.s, r.tx, { ...item, status: 'error', result: { text: 'Interrupted', isError: true } });
+    if (item?.kind === 'tool_use') dropCall(r.C, item.toolUseId);
   }
+}
+
+/**
+ * A call that will get no end of its own (an interrupted turn, a process gone): its merged frames are dropped and it is `adopted`, as a
+ * rebuilt state's call is — a late update still lands, keeping the item's name and input, but nothing of its frames stays in memory.
+ */
+function dropCall(C: AcpCursor, toolCallId: string): void {
+  if (!C.calls.delete(toolCallId)) return;
+  if (!C.ended.has(toolCallId)) C.adopted.add(toolCallId);
+}
+
+/**
+ * The process whose frames this state reduced is gone (SessionManager.processGone, beside its own finishOpenItems): the frames still held
+ * for its calls, the chunk keys of prompts whose turn never completed and the streaming ids are dropped — nothing will apply them again
+ * (a resume replays nothing, a load's replay is dropped, TF 10.12). The items stay as they are. A state without a cursor is left alone.
+ */
+export function releaseAcpCursor(s: AcpTranscriptState): void {
+  const C = s.acp;
+  if (!C) return;
+  for (const toolCallId of [...C.calls.keys()]) dropCall(C, toolCallId);
+  C.running.clear();
+  C.prompts.clear();
+  C.open.clear();
+  delete C.prompt;
 }
 
 // ---------------------------------------------------------------------------------------------------------------

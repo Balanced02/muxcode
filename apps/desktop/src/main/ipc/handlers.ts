@@ -12,7 +12,7 @@ import path from 'node:path';
 import { MENU_ACTIONS, type MenuAction, type MuxHandlers } from '@shared/ipc';
 import { parseProjectCarries, parseSessionCarry, ROUTE_HASH_MAX_CHARS, sessionRouteHash, type WindowsList } from '@shared/sessionWindows';
 import type { AppSettings, BinaryInfo, DiscoveredSession, RemoteCaps } from '@shared/models';
-import { sessionProvider } from '@shared/providers';
+import { defaultAccountUnavailable, sessionProvider } from '@shared/providers';
 import { rankAccounts } from '@shared/usage/rank';
 import type { AccountService } from '../accounts/AccountService';
 import type { ActivityLog } from '../activity/ActivityLog';
@@ -208,6 +208,12 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     return projectOrThrow(id).id;
   };
 
+  /** A default account (Settings or a project's) is never a Grok account (§2, GROK_NO_DEFAULT), whichever client or path sets it. */
+  const assertDefaultAccount = (accountId: unknown) => {
+    const reason = typeof accountId === 'string' && accountId ? defaultAccountUnavailable(accounts.get(accountId)) : undefined;
+    if (reason) throw new Error(reason);
+  };
+
   /**
    * §5.10 Per window: only the scope that holds a terminal (the window, or the phone, that opened or took it over) types into it, sizes
    * it or closes it. From anyone else those calls are silent no-ops: a window that has just given a session away may still have an xterm
@@ -249,6 +255,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         };
       },
       async updateSettings(patch) {
+        assertDefaultAccount(patch?.defaultAccountId);   // as accounts.setDefault: never a Grok account (§2)
         const settings = await d.updateSettings(patch);
         // Turning the bypass gate off must reach live sessions: one still running in bypass drops to Ask and respawns without the
         // flag at the next idle boundary (docs/ARCHITECTURE.md §5.8; research §Bypass managed-policy fallback).
@@ -332,7 +339,10 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         }
         return project;
       },
-      update: async (id, patch) => store.updateProject(id, patch),
+      update: async (id, patch) => {
+        assertDefaultAccount(patch?.defaultAccountId);   // a project's default account is never a Grok account either (§2)
+        return store.updateProject(id, patch);
+      },
       async remove(id) {
         const conversations = store.listConversations(id, { includeArchived: true });
         await Promise.allSettled(conversations.map(async (c) => {
@@ -448,13 +458,15 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       async continueOn(id, toAccountId, opts) {
         // Every check the chat path makes, first and for every mode, before a terminal is switched or closed: a refused handoff (a Grok
         // side, a limited target, a missing org acknowledgement, a signed-out Grok home, …) never touches running work (grok design D17).
-        sessions.assertCanContinueOn(id, toAccountId, opts);
-        await sessions.assertTargetSignedIn(toAccountId);
+        // A TUI fork's model-scoped block is switchAccount's to judge, on the model the fork runs: the chat state's may be stale (§5.10).
         const terminalId = terminals.claudeTerminalFor(id);
+        sessions.assertCanContinueOn(id, toAccountId, opts, { terminalFork: !!terminalId && opts?.mode === 'full_history' });
+        await sessions.assertTargetSignedIn(toAccountId);
         if (!terminalId) return sessions.continueOn(id, toAccountId, opts);
         if (opts?.mode === 'full_history') {
           // The interactive TUI is the session's writer: fork it into the target profile in the same terminal (TF 3.5). switchAccount makes
-          // the chat path's checks too (policy, sign-in, org acknowledgement, a limited target, a model the target lacks) before the TUI stops.
+          // the chat path's checks too (policy, sign-in, org acknowledgement, a limited target, a model the target lacks) before the TUI stops,
+          // the block on the model the fork runs (the conversation's, else the TUI transcript's newest) among them.
           await terminals.switchAccount(terminalId, toAccountId, { acknowledgeCrossOrg: opts.acknowledgeCrossOrg });
           const conversation = store.getConversation(id);
           const project = conversation ? store.getProject(conversation.projectId) : undefined;

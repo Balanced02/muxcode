@@ -11,7 +11,7 @@
 
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
 import {
-  Check, ChevronDown, ChevronRight, CircleAlert, Ellipsis, FolderGit2, KeyRound, Lock, LogOut, Pencil, Plug, Plus, RefreshCw, RotateCw, SquareTerminal,
+  Check, ChevronDown, ChevronRight, CircleAlert, Ellipsis, FolderGit2, Lock, LogOut, Pencil, Plug, Plus, RefreshCw, RotateCw, SquareTerminal,
   Star, Trash2, UserPlus, X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -41,6 +41,7 @@ import {
   accountsHeaderLine, aliasError, credentialsFooterText, disconnectOptions, plaintextCredentialsNote, statusTone, type DisconnectAction,
 } from './accountsModel';
 import { canAddShellAlias, ShellAliasDialog } from './ShellAliasDialog';
+import { AddAccountMenuItems, useGrokAccountsOffered } from './AddAccountMenu';
 import { BackButton } from '../layout/BackButton';
 
 const MCP_CHIPS = 2;
@@ -197,13 +198,13 @@ export function AccountsView() {
 }
 
 /**
- * "+ Add account" (DESIGN §6.7). With a grok resolved (AppInfo.grokBinary, ARCHITECTURE §5.3b) it opens a choice of Claude account or
- * Grok account; Grok's is disabled, with why, when no grok was found. Without one (the resolve failed), the plain button that signs in
- * to Claude.
+ * "+ Add account" (DESIGN §6.7). With a grok resolved (AppInfo.grokBinary, ARCHITECTURE §5.3b) it opens a choice of Claude account, Grok
+ * account or Import an existing Grok home… (AddAccountMenuItems); the Grok ones are disabled, with why, when no grok was found. Without
+ * one (the resolve failed), the plain button that signs in to Claude.
  */
 function AddAccountButton() {
   const openSignIn = useUiStore((s) => s.openSignIn);
-  const grokBinary = useAppStore((s) => s.appInfo?.grokBinary);
+  const grokBinary = useGrokAccountsOffered();
   if (!grokBinary) {
     return (
       <Button variant="primary" icon={Plus} onClick={() => openSignIn()}>
@@ -211,7 +212,6 @@ function AddAccountButton() {
       </Button>
     );
   }
-  const noGrok = grokBinary.path ? undefined : grokBinary.warning ?? 'No grok was found on this Mac';
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
@@ -221,17 +221,7 @@ function AddAccountButton() {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-[300px]">
-        <DropdownMenuItem icon={UserPlus} description="Sign in on claude.ai in your browser" onSelect={() => openSignIn()}>
-          Claude account
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          icon={KeyRound}
-          disabled={!!noGrok}
-          description={noGrok ?? 'Confirm a device code at xAI; MuxCode runs grok login'}
-          onSelect={() => openSignIn({ provider: 'grok' })}
-        >
-          Grok account
-        </DropdownMenuItem>
+        <AddAccountMenuItems grokBinary={grokBinary} />
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -442,7 +432,7 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
               icon={Star}
               checked={isDefault}
               disabled={!!noDefault && !isDefault}
-              title={noDefault}
+              description={noDefault && !isDefault ? noDefault : undefined}
               onSelect={() => void setDefault(isDefault ? null : a.id)}
             >
               Set as default for new sessions

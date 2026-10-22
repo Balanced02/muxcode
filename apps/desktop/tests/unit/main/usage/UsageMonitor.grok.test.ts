@@ -176,6 +176,46 @@ describe('Grok accounts with Grok on', () => {
     expect(h.state('grok-new')).toMatchObject({ snapshot: { windows: [credits(7)], source: 'probe', provider: 'grok' }, nextProbeAt: T0 + GROK_MIN_POLL_MS });
   });
 
+  it('missing-reset follow-ups of a Grok block keep the 30 min floor, through a meter outage too (D14)', async () => {
+    const h = setup({ accounts: [account('grok-work')] });
+    const started: number[] = [];
+    h.setProbe(() => {
+      started.push(Date.now() - T0);
+      return started.length === 1 ? grokOk(37) : grokOk(0, { snapshot: undefined, error: "Grok's credits meter is unavailable for now (-32603 Billing service error)" });
+    });
+    h.m.start();
+    await advance(10 * MIN);
+    // A confirmed limit whose period end Grok left out: a block with no reset, which asks for a follow-up probe.
+    h.m.ingestBlock({ accountId: 'grok-work', kind: 'seven_day', scope: 'account', resetsAt: null, message: 'Weekly Grok credits used up', observedAt: Date.now() });
+    await advance(3 * HOUR);
+    const gaps = started.slice(1).map((t, i) => t - started[i]!);
+    expect(started.length).toBeGreaterThan(2);
+    expect(gaps.every((g) => g >= GROK_MIN_POLL_MS), gaps.map((g) => g / MIN).join(', ')).toBe(true);
+  });
+
+  it("a credits block clears once a fresh read of the weekly credits is below 100 % (a top-up or an upgrade); a read at 100 % keeps it", async () => {
+    const h = setup({ accounts: [account('grok-work')] });
+    h.m.start();
+    h.m.markActive('grok-work', true);
+    await advance(MIN);
+    // The turn's own read at 100 %, then its block (GrokDriver emits the usage first).
+    h.m.ingestLiveWindows('grok-work', [credits(100)]);
+    h.m.ingestBlock({ accountId: 'grok-work', kind: 'seven_day', scope: 'account', resetsAt: RESET, message: 'Weekly Grok credits used up', observedAt: Date.now() });
+    expect(h.state('grok-work')!.block).toMatchObject({ kind: 'seven_day', resetsAt: RESET });
+    h.m.ingestLiveWindows('grok-work', [credits(100)]);
+    expect(h.state('grok-work')!.block).toBeDefined();
+    h.m.ingestLiveWindows('grok-work', [credits(20)]);   // another session's turn on the account, served after a top-up
+    expect(h.state('grok-work')!.block).toBeUndefined();
+
+    // The same through a probe of an idle account.
+    h.m.markActive('grok-work', false);
+    h.m.ingestBlock({ accountId: 'grok-work', kind: 'seven_day', scope: 'account', resetsAt: RESET, observedAt: Date.now() });
+    h.setProbe(() => grokOk(35));
+    await advance(GROK_MIN_POLL_MS + MIN);
+    expect(h.calls('grok-work')).toBeGreaterThan(0);
+    expect(h.state('grok-work')!.block).toBeUndefined();
+  });
+
   it('with Grok off nothing changes: listed, never probed', async () => {
     const h = setup({ accounts: [account('grok-work')], grokProbes: false });
     h.m.start();

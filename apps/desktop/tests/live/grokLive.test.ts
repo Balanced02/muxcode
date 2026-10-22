@@ -9,8 +9,8 @@
 // - every grok process is MuxCode's own: exactly `grok agent --no-leader stdio` (D30), spawned by AcpProcess with buildChildEnv's Grok
 //   recipe (TF 10.2). The one addition is GROK_MEMORY=0, as grokCapture sets it, so the run leaves no memory notes in the home;
 // - the model is the cheapest listed one at its lowest effort, which MuxCode's GROK_CONFIG overlay opens session/new on (TF 10.12);
-// - at most six prompts, in fresh scratch git repos: a `/tmp/…` repo for the driver (so `/private/tmp/…` is another spelling of it)
-//   and the harness's own project for SessionManager;
+// - at most nine prompts, in fresh scratch git repos: a `/tmp/…` repo for the driver (so `/private/tmp/…` is another spelling of it),
+//   a second one for step 7b's second session at once, and the harness's own project for SessionManager;
 // - every request goes through an allow-list wrapped round AcpProcess: initialize, the three probe calls, session/new|resume|load|prompt|close
 //   and session/cancel. Nothing else is sent — no session/set_config_option or set_model (they persist in the home, TF 10.5), no
 //   set_mode, no sign-in — and a resume or load only of an id this run created, under the exact cwd it was created in;
@@ -48,7 +48,7 @@ import type { AgentEvent, AgentExit } from '../../src/main/agent/types';
 import { buildChildEnv, GROK_COMPAT_OFF } from '../../src/main/env/childEnv';
 import { runShellEnvCapture } from '../../src/main/env/shellEnv';
 import { GROK_AGENT_ARGS, GROK_TESTED_VERSION, resolveGrokBinary } from '../../src/main/grok/binary';
-import { GROK_EFFORT_LEVELS, GrokDriver, GrokStartError, type GrokDriverOptions } from '../../src/main/grok/GrokDriver';
+import { GROK_EFFORT_LEVELS, GROK_FRESH_SESSION_WAY_ON, GrokDriver, GrokStartError, type GrokDriverOptions } from '../../src/main/grok/GrokDriver';
 import { newGrokSessionId, UUID_V7_RE } from '../../src/main/grok/ids';
 import { probeGrokAccount, type GrokProbeResult } from '../../src/main/grok/probe';
 import { defaultSettings } from '../../src/main/settings';
@@ -71,7 +71,7 @@ vi.mock('../../src/main/env/childEnv', async (importOriginal) => {
 const ENABLED = process.env.MUXCODE_LIVE === '1' && process.env.MUXCODE_LIVE_GROK === '1';
 const PROMPT_TIMEOUT_MS = 180_000;
 const STEP_TIMEOUT_MS = 600_000;
-const MAX_PROMPTS = 6;
+const MAX_PROMPTS = 9;   // steps 2-7 take six; 7b (two sessions on one home) takes three more
 const HOME_DIR = os.homedir();
 /** The owner's default Grok home: a Grok account with `configDir: null` (§0 rule 2). */
 const GROK_HOME = path.join(HOME_DIR, '.grok');
@@ -791,7 +791,7 @@ describe.skipIf(!ENABLED)('Grok live suite: MuxCode against the real grok (TF 10
     expect(err).toBeInstanceOf(GrokStartError);
     expect((err as GrokStartError).kind).toBe('path_moved');
     expect((err as Error).message).toBe(
-      `This Grok session was started in ${cwdMain}, and Grok resumes a session only from the exact path it started in (not ${realCwd}).`);
+      `This Grok session was started in ${cwdMain}, and Grok resumes a session only from the exact path it started in (not ${realCwd}). ${GROK_FRESH_SESSION_WAY_ON}`);
     expect(procs.length).toBe(n);   // nothing spawned
     expect(procs.flatMap((r) => r.out).filter((m) => obj(m.params).cwd === realCwd)).toEqual([]);
     expect(C.d.exited).toBe(true);
@@ -860,6 +860,38 @@ describe.skipIf(!ENABLED)('Grok live suite: MuxCode against the real grok (TF 10
     await until(() => rec.proc?.exited, 'SessionManager\'s grok to exit', 15_000);
     await H.cleanup();
     H = undefined;
+  }, STEP_TIMEOUT_MS);
+
+  it('7b. two Grok sessions on one home at once: turns on C, D, then C again; neither loses its sign-in (D14, TF 10.3, 10.11)', async () => {
+    if (!model) throw new Error('step 1 picked no model');
+    // Every grok start rewrites the home's auth.json (TF 10.3); whether two engines in one home both refresh it safely was unverified.
+    const cwdSecond = path.join(scratchRoot, 'second');
+    fs.mkdirSync(cwdSecond, { recursive: true });
+    execFileSync('git', ['init', '-q'], { cwd: cwdSecond });
+    addScratchCwd(cwdSecond);
+    sessionCwds.add(cwdSecond);
+    const C = makeDriver('C');
+    const D = makeDriver('D', { grokCwd: cwdSecond });
+    await start(C);
+    await start(D);
+    expect(C.d.pid).not.toBe(D.d.pid);
+    const prompt = 'Reply with just the word READY and nothing else. Do not use any tools.';
+    const c1 = await turn(C, prompt);
+    const d1 = await turn(D, prompt);
+    const c2 = await turn(C, prompt);
+    const authStill = fs.existsSync(path.join(GROK_HOME, 'auth.json'));   // a stat, never a read (§0 rule 1)
+    facts.twoSessions = {
+      ends: [c1.end, d1.end, c2.end].map((e) => ({ stopReason: e.stopReason, isError: e.isError, answered: e.answered })),
+      ms: [c1.ms, d1.ms, c2.ms], authFailed: [...of(C.events, 'auth_failed'), ...of(D.events, 'auth_failed')].length, authStill,
+      exits: [C.exits.length, D.exits.length],
+    };
+    writeFacts();
+    for (const e of [c1.end, d1.end, c2.end]) expect(e).toMatchObject({ stopReason: 'end_turn', isError: false, answered: true });
+    expect([...of(C.events, 'auth_failed'), ...of(D.events, 'auth_failed')]).toEqual([]);
+    expect(authStill).toBe(true);
+    await C.d.stop({ cancelWaitMs: 2_000, graceMs: 4_000 });
+    await D.d.stop({ cancelWaitMs: 2_000, graceMs: 4_000 });
+    expect([...C.exits, ...D.exits]).toEqual([expect.objectContaining({ exitedCleanly: true }), expect.objectContaining({ exitedCleanly: true })]);
   }, STEP_TIMEOUT_MS);
 
   it('8. the weekly credits after the run (a probe, no session/*), beside the ones before', async () => {

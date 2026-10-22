@@ -28,7 +28,7 @@ import { windowsFromUsageBody } from '@shared/usage/classify';
 import { candidateKeyOf, GROK_DEFAULT_CANDIDATE_KEY, providerOf } from '@shared/providers';
 import type { KeychainProbe } from '../claude/keychain';
 import { CLAUDE_SERVICE_RE, credentialsServiceName } from '../claude/keychain';
-import { assertValidConfigDir, assertValidGrokHome } from '../env/childEnv';
+import { assertValidConfigDir, assertValidGrokHome, homesOverlap } from '../env/childEnv';
 import { runAuthStatus } from './authStatus';
 import { identityFromOauthAccount, profileDir, readGlobalConfig, readProfileFlags, readTextOrNull, type GlobalConfigInfo } from './globalConfig';
 import { accountKind, planLabel, proposeAlias, proposeGrokAlias } from './naming';
@@ -499,7 +499,13 @@ export async function scanSystemWith(d: ScanDeps, x: ScanExtras): Promise<ScanRe
     // grok design §6 (D15): an exported GROK_HOME is where the owner's own grok runs, so it is offered beside ~/.grok, which that grok
     // then no longer shares. One assertValidGrokHome refuses (~/.grok in any spelling, a relative or symlinked path…) adds nothing.
     const exported = exportedGrokHome(d.baseEnv.GROK_HOME, home);
-    for (const configDir of exported === undefined ? [null] : [null, exported]) {
+    // Never a Grok home in (or around) a Claude account's or candidate's folder (§5.2): import would run grok in that Claude profile.
+    const claudeDirs = [
+      ...claudeAccounts.map((a) => a.configDir ?? path.join(home, '.claude')),
+      ...candidates.filter((c) => providerOf(c) === 'claude').map((c) => c.configDir ?? path.join(home, '.claude')),
+    ];
+    const clear = exported !== undefined && !claudeDirs.some((dir) => homesOverlap(exported, dir)) ? exported : undefined;
+    for (const configDir of clear === undefined ? [null] : [null, clear]) {
       const grok = await grokHomeCandidate(home, configDir, d.existingAccounts, taken, configDir !== null || exported === undefined);
       if (grok) candidates.push(grok);
     }

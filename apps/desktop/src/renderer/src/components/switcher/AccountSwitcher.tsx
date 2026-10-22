@@ -61,6 +61,7 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
   const usage = useUsageStore((s) => s.states);
   const settings = useAppStore((s) => s.settings);
   const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
+  const grokSignIn = useAppStore((s) => !!s.appInfo?.grokBinary?.path);   // a grok found: a Grok sign-in can run (D16)
   const pushNotice = useAppStore((s) => s.pushNotice);
   const openSignIn = useUiStore((s) => s.openSignIn);
   const navigate = useUiStore((s) => s.navigate);
@@ -109,13 +110,14 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
   const items: Item[] = useMemo(() => {
     const actions: Item[] = [
       { kind: 'action', id: 'connect', icon: Plus, label: 'Connect another account…' },
+      ...(grokSignIn ? [{ kind: 'action' as const, id: 'connectGrok' as const, icon: Plus, label: 'Connect a Grok account…' }] : []),
       ...(renameTarget ? [{ kind: 'action' as const, id: 'rename' as const, icon: PencilLine, label: `Rename alias for ${renameTarget.alias}` }] : []),
       ...(project && scope !== 'project' ? [{ kind: 'action' as const, id: 'projectDefault' as const, icon: Settings2, label: 'Set default account for this project' }] : []),
     ];
     const q = query.trim().toLowerCase();
     const visibleActions = q ? actions.filter((a) => a.kind === 'action' && a.label.toLowerCase().includes(q)) : actions;
     return [...rows.map((row): Item => ({ kind: 'account', row })), ...visibleActions];
-  }, [rows, renameTarget, project, scope, query]);
+  }, [rows, renameTarget, project, scope, query, grokSignIn]);
 
   const selectable = useMemo(() => items.map((i) => (i.kind === 'account' ? i.row.selectable : true)), [items]);
 
@@ -190,6 +192,7 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
 
   function runAction(id: SwitcherActionId) {
     if (id === 'connect') return openSignIn();
+    if (id === 'connectGrok') return openSignIn({ provider: 'grok' });
     if (id === 'rename') {
       if (renameTarget) startRename(renameTarget.id);
       return;
@@ -411,7 +414,7 @@ function AccountRow({ id, index, row, scope, usage, missingModel, recommended, a
       role="option"
       aria-selected={active}
       aria-disabled={!selectable || undefined}
-      aria-label={`${account.alias}${account.identity.email ? `, ${account.identity.email}` : ''}, ${isCurrent ? (scope === 'session' ? 'current' : 'default') : availability.label}`}
+      aria-label={`${account.alias}${account.identity.email ? `, ${account.identity.email}` : ''}, ${isCurrent ? (scope === 'session' ? 'current' : 'default') : availability.label}${!selectable && !isCurrent && row.disabledReason ? `. ${row.disabledReason}` : ''}`}
       data-index={index}
       data-account-id={account.id}
       onMouseMove={onHover}

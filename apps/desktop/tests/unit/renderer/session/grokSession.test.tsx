@@ -202,6 +202,71 @@ describe('the composer on a Grok session', () => {
     expect(notices().at(-1)?.message).toBe("Grok can't read images yet. Remove the image to send this message.");
   });
 
+  it('an @-picked image is refused at the pick, by its extension, as main judges a mention; other files still attach', async () => {
+    seedGrok({ conversation: { cwd: TEMPO } });
+    vi.spyOn(api.files, 'search').mockImplementation(async (_cwd, query) => (query.startsWith('docs/s')
+      ? [{ path: 'docs/screenshot.PNG', name: 'screenshot.PNG', type: 'file' as const }]
+      : [{ path: 'docs/notes.md', name: 'notes.md', type: 'file' as const }]));
+    const pick = async (text: string, name: RegExp) => {
+      cleanup();
+      render(<Composer conversationId={CONV} cwd={TEMPO} account={GROK} />);
+      const box = screen.getByRole('textbox', { name: 'Message Grok' });
+      await act(async () => {
+        fireEvent.change(box, { target: { value: text, selectionStart: text.length } });
+      });
+      await screen.findByRole('option', { name });
+      await act(async () => {
+        fireEvent.keyDown(box, { key: 'Enter' });
+      });
+    };
+    await pick('Use this @docs/s', /screenshot/);
+    expect(screen.queryByTestId('composer-chip')).toBeNull();
+    expect(notices().at(-1)).toMatchObject({ level: 'error', message: "Couldn't attach screenshot.PNG", detail: "Grok can't read images yet" });
+    await pick('Use this @docs/n', /notes/);
+    expect(screen.getAllByTestId('composer-chip').map((c) => c.textContent)).toEqual(['notes.md']);
+  });
+
+  it('a file chip or a typed @mention whose extension is an image is marked and refused at the send, in MuxCode\'s words', async () => {
+    seedGrok();
+    useSessionStore.setState({ attachments: { [CONV]: [{ path: 'docs/screenshot.png', kind: 'file' }] } });
+    const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
+    render(<Composer conversationId={CONV} account={GROK} />);
+    expect(screen.getByTestId('composer-chip').getAttribute('data-unavailable')).toBe('');
+    const box = screen.getByRole('textbox', { name: 'Message Grok' });
+    fireEvent.change(box, { target: { value: 'Use this layout' } });
+    await act(async () => {
+      fireEvent.keyDown(box, { key: 'Enter' });
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(notices().at(-1)?.message).toBe("Grok can't read images yet. Remove the image to send this message.");
+    cleanup();
+    useSessionStore.setState({ attachments: { [CONV]: [] } });
+    render(<Composer conversationId={CONV} account={GROK} />);
+    const again = screen.getByRole('textbox', { name: 'Message Grok' });
+    fireEvent.change(again, { target: { value: 'What is in @/Users/alex/Desktop/shot.HEIC ?' } });
+    await act(async () => {
+      fireEvent.keyDown(again, { key: 'Enter' });
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().drafts[CONV]).toBe('What is in @/Users/alex/Desktop/shot.HEIC ?');
+  });
+
+  it('typing /effort ultracode is refused with the draft kept and nothing recorded in the prompt history', async () => {
+    seedGrok();
+    const record = vi.spyOn(api.prompts, 'record');
+    const setEffort = vi.spyOn(api.conversations, 'setEffort');
+    render(<Composer conversationId={CONV} account={GROK} />);
+    const box = screen.getByRole('textbox', { name: 'Message Grok' });
+    fireEvent.change(box, { target: { value: '/effort ultracode' } });
+    await act(async () => {
+      fireEvent.keyDown(box, { key: 'Enter' });
+    });
+    expect(notices().at(-1)).toMatchObject({ level: 'warn', message: featureUnavailableReason('ultracode', 'grok') });
+    expect(useSessionStore.getState().drafts[CONV]).toBe('/effort ultracode');
+    expect(record).not.toHaveBeenCalled();
+    expect(setEffort).not.toHaveBeenCalled();
+  });
+
   it('the "/" menu leaves out what MuxCode refuses, and typing one is refused before it is sent', async () => {
     seedGrok();
     vi.spyOn(api.conversations, 'slashCommands').mockResolvedValue([

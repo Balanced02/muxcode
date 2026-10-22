@@ -103,6 +103,34 @@ describe('Mission Control inbox (mock=inbox)', () => {
     expect(screen.getByTestId('mission-status').textContent).toContain('claude-work limited');
   });
 
+  it("a running Grok session names Grok: its card, its reply hint and the last thing it said (DESIGN §6.22)", async () => {
+    await mount();
+    const running = screen.getAllByTestId('inbox-item').find((r) => r.getAttribute('data-kind') === 'running')!;
+    const id = running.getAttribute('data-conversation-id')!;
+    const before = useProjectsStore.getState().summaries;
+    act(() => useProjectsStore.setState({
+      summaries: before.map((x) => (x.conversation.id === id && x.live ? { ...x, live: { ...x.live, provider: 'grok' as const } } : x)),
+    }));
+    await sleep(20);
+    fireEvent.click(row(id));
+    await arm();
+    // The opened session's own live state (the session store's, which wins over the summary) runs on Grok too.
+    act(() => useSessionStore.setState((st) => {
+      const e = st.sessions[id];
+      return e?.live ? { sessions: { ...st.sessions, [id]: { ...e, live: { ...e.live, provider: 'grok' as const } } } } : {};
+    }));
+    await sleep(20);
+    const detail = screen.getByTestId('inbox-detail');
+    expect(detail.getAttribute('data-conversation-id')).toBe(id);
+    expect(detail.textContent).toContain('Grok is working');
+    expect(detail.textContent).toContain('Grok is working: ↵ queues your message, ⌘↵ sends it now');
+    expect(detail.textContent).not.toContain('Claude is working');
+    const said = within(detail).getByTestId('inbox-claude-said');
+    expect(said.textContent).toContain('Grok said:');
+    expect(said.querySelector('[data-provider-mark="grok"]')).toBeTruthy();
+    act(() => useProjectsStore.setState({ summaries: before }));
+  });
+
   it('a allows, records it, announces it and moves on to the next request', async () => {
     const respond = vi.spyOn(api.conversations, 'respondPermission').mockResolvedValue(undefined);
     await mount();

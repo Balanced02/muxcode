@@ -36,7 +36,7 @@ import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react
 import type { MuxHandlers } from '@protocol/channels';
 import { basename, composePrompt } from '@shared/mentions';
 import { rankSlashCommands, type NativeSlash } from '@shared/slashCommands';
-import { PROVIDER_CAPS, grokSlashMenu, grokSlashRefusal, type AgentProvider } from '@shared/providers';
+import { PROVIDER_CAPS, grokSlashMenu, type AgentProvider } from '@shared/providers';
 import type { FileEntry, LiveSessionState, PromptAttachment, PromptHistoryEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
 import type { SendOptions } from '@shared/ipc';
 
@@ -47,8 +47,8 @@ import { useTheme } from '../theme';
 import { HistorySheet } from './HistorySheet';
 import { historyDraft, historyRows, recordedPrompt, type HistoryRow } from './history';
 import {
-  activeMention, activeSlash, addAttachment, completeCommand, insertMentionTrigger,
-  phoneSlashAction, pickMention, removeAttachment,
+  activeMention, activeSlash, addAttachment, attachRefusal, completeCommand, insertMentionTrigger,
+  phoneSlashAction, pickMention, removeAttachment, sendRefusal,
 } from './parsing';
 import { QueuedMessages } from './QueuedMessages';
 import {
@@ -90,7 +90,7 @@ export interface ComposerProps {
   now: number;
   /**
    * The agent the session runs on (ARCHITECTURE §2e): its name in the copy, and on Grok the commands MuxCode refuses there are left out of
-   * "/" and refused typed, with the Mac's sentence (grokSlashRefusal). The phone takes no images, so nothing else changes. Default Claude.
+   * "/" and refused typed, with the Mac's sentence (grokMessageRefusal); an "@"-picked or typed image is refused the same way. Default Claude.
    */
   provider?: AgentProvider;
 }
@@ -267,8 +267,9 @@ export function Composer({
       if (!api || !canSend(conditions)) return;
       const typed = draft;
       const chips = attachments;
-      // A command MuxCode refuses on Grok is refused here, before the round trip, and the draft stays (the Mac refuses it the same way).
-      const refused = provider === 'grok' ? grokSlashRefusal(typed) : undefined;
+      // A command MuxCode refuses on Grok, or an image mention, is refused here, before the round trip, and the draft stays (the Mac
+      // refuses both the same way).
+      const refused = sendRefusal(provider, typed, chips);
       if (refused) {
         onNotice(refused);
         return;
@@ -383,7 +384,9 @@ export function Composer({
           results={results}
           searching={searching}
           onPick={(entry) => {
-            setAttachments((list) => addAttachment(list, { path: entry.path, kind: 'file' }));
+            const refusedAttach = attachRefusal(provider, entry.path);
+            if (refusedAttach) onNotice(refusedAttach);
+            else setAttachments((list) => addAttachment(list, { path: entry.path, kind: 'file' }));
             applyEdit(pickMention(draft, caret, mention));
           }}
         />

@@ -4328,8 +4328,13 @@ prefixed `_x.ai/` and every frame shape below is undocumented or wrongly documen
 
 **Environment for a Grok child process.**
 - MuxCode's `buildChildEnv()` already drops `CLAUDE*` and `ANTHROPIC_*`.
-- For Grok, also drop every `GROK_*`, `XAI_*`, `GROVE_*` and `OTEL_*` variable, plus `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and
-  `CODEX_HOME`. Then set MuxCode's own values explicitly.
+- For Grok, also drop every `GROK_*`, `XAI_*`, `GROVE_*` and `OTEL_*` variable, plus `CODEX_HOME`. Then set MuxCode's own values
+  explicitly.
+- Keep `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING`: their only documented effect is to turn grok's usage metrics and crash reports
+  off (both "on by default") [D: 05-configuration.md, 24-monitoring-usage.md], and the pinned binary reads them [S]. Dropping them would
+  undo the owner's opt-out for every grok MuxCode starts. Likewise a `GROK_TELEMETRY_ENABLED` / `GROK_TELEMETRY_TRACE_UPLOAD` the login
+  shell turns off is one of MuxCode's own values to set back (`false`); any other value of them is dropped with the rest of `GROK_*`.
+  An opt-out in the home's `config.toml` (`[features] telemetry`, `[diagnostics] error_reporting`) applies either way.
 
 | Variable(s) | Why it matters | Source |
 |---|---|---|
@@ -4618,7 +4623,8 @@ Notes on these probes:
 - `_x.ai/session/setup`, `_x.ai/session/prompt_complete`
 - `_x.ai/sessions/changed`, `_x.ai/queue/changed`
 - `_x.ai/models/update`, `_x.ai/settings/update`, `_x.ai/announcements/update`
-- `_x.ai/mcp/servers_updated`, `_x.ai/mcp_initialized`
+- `_x.ai/mcp/servers_updated` (params `{"mcpServers":[…]}` on every process of TF 10.12, never `servers`; every list was empty, so an
+  entry's fields — MuxCode reads `name` and `status` — are unverified), `_x.ai/mcp_initialized`
 
 **`session/update` kinds** (`params.update.sessionUpdate`):
 
@@ -4837,6 +4843,11 @@ The reply was `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected"
     - Per session, the `allow-edits-session` answer gives edit auto-approval for that session ([R] for the option; the effect is [I]).
     - `/always-approve` (hint `on|off`) is in `availableCommands` [R]. `x.ai/yolo_mode_changed` exists [S]. The session's `yolo` flag is
       reported in `_x.ai/sessions/changed` [R].
+    - `/auto` (Auto-review, "a classifier approves safe tools", shown only when that feature is on) and the `/settings` aliases
+      `/config`, `/preferences`, `/prefs` are the TUI's [D: 04-slash-commands.md]. The ACP agent's slash table has no `auto` [S], no
+      capture's `availableCommands` listed one [R], and the TUI's auto mode reaches the agent only through `x.ai/yolo_mode_changed`, a
+      client-to-agent message [S]; a typed `/auto` over ACP is prompt text [I]. MuxCode refuses all four anyway, and stops a session that
+      reports an auto mode (D12), should a later CLI add one.
 - **Rules:**
   - The syntax is `ToolPrefix(glob)` with `Bash`, `Edit`, `Write`, `Read`, `Grep`, `WebFetch(… | domain:host)` and
     `MCPTool(server__tool)`. Claude's `mcp__server__tool` form is accepted too [D: 14-headless-mode.md, 22-permissions-and-safety.md].
@@ -5023,7 +5034,8 @@ The reply was `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected"
    Capture one before coding the decoder.
    - **Answered (§10.12):** `params.update.sessionUpdate`, for `session/update`, `_x.ai/session_notification` and
      `_x.ai/session/update` alike.
-9. **Several processes on one home.** Do `auth.json` refreshes race? What do the session `*.lock` files do when a second process (ACP plus
+9. **Several processes on one home.** Do `auth.json` refreshes race? (Two `grok agent` processes on one home, three turns between
+   them: neither lost its sign-in, §10.13. A TUI beside an ACP session on one session id is still open.) What do the session `*.lock` files do when a second process (ACP plus
    a TUI) opens the same session, which matters for the one-writer rule?
 10. **Cross-home fork against real xAI.** Is `-r <path> --fork-session` accepted server-side (conversation and session headers)? Is the
     fork uploaded to the new account's registry?
@@ -5496,5 +5508,15 @@ Everything here is [R] unless it is tagged otherwise.
 - the Ask ↔ Bypass restart through SessionManager (a `session/resume` with the other `yoloMode`), design §12's "yolo respawn both
   ways": the Bypass step opens a new session already in Bypass. Its halves are verified apart: §10.12 saw `yoloMode` honoured on
   `session/resume` both ways, and `tests/integration/sessions/grok.test.ts` checks the restart's resumes on fake-grok.
+
+**Runs after the branch's whole review (2026-10-22).** The review added step 7b: two `GrokDriver`s in the default home at once, two
+scratch cwds, a turn on one, the other, then the first, with no `auth_failed`, `auth.json` still there and both exits clean. Its three
+prompts took the run past the suite's cap of six, so the cap is nine.
+- **Two sessions on one home at once: passed** [R]. Neither lost its sign-in. This answers §10.11's question for two concurrent
+  `grok agent` processes on one home: both refreshed `auth.json` without logging the other out, over at least three turns.
+- **Three runs at nine prompts:** the first stopped at the old cap of six (the test's own guard). The second passed every step except
+  step 3: the permission request the model raised for "write the file" was not a `Write`, so the step's `toolName: 'Write'` check
+  failed. The third passed 9 of 9. That is the model choosing a different tool for the same instruction, not a MuxCode mismatch:
+  MuxCode drew the card from whatever tool it got. A failing step 3 alone is worth re-running before it is read as a regression.
 
 Re-run the suite on every Grok CLI bump.

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { createTranscriptState } from '@shared/transcript/reducer';
 import type { AgentEvent, AgentExit } from '../../../src/main/agent/types';
-import { GROK_SIGNED_OUT_TEXT, GrokDriver, GrokStartError, type GrokDriverOptions } from '../../../src/main/grok/GrokDriver';
+import { GROK_FOLDER_MOVED_WAY_ON, GROK_FRESH_SESSION_WAY_ON, GROK_SIGNED_OUT_TEXT, GrokDriver, GrokStartError, mcpServersOf, type GrokDriverOptions } from '../../../src/main/grok/GrokDriver';
 import { HomeMutex } from '../../../src/main/grok/homeMutex';
 import { newGrokSessionId } from '../../../src/main/grok/ids';
 import { locateGrokUpdatesPath } from '../../../src/main/grok/paths';
@@ -121,7 +121,7 @@ describe('start', () => {
     expect(of(r.events, 'context')).toContainEqual({ type: 'context', window: 256000 });
     const names = of(r.events, 'commands').at(-1)!.commands.map((c) => c.name);
     expect(names).toContain('compact');
-    for (const refused of ['always-approve', 'login', 'logout', 'import-claude', 'settings']) expect(names).not.toContain(refused);
+    for (const refused of ['always-approve', 'auto', 'login', 'logout', 'import-claude', 'settings', 'config']) expect(names).not.toContain(refused);
     expect(r.d.models().map((m) => [m.value, m.isDefault ?? false])).toEqual([['grok-4.7', true], ['grok-4.7-build-fast', false], ['grok-4.6', false], ['grok-4.5', false]]);
     expect(of(r.events, 'mcp_servers')).toEqual([{ type: 'mcp_servers', servers: [] }]);   // _x.ai/mcp/servers_updated after the open
     expect(of(r.events, 'notice')).toEqual([]);   // 1.0.62: no version warning
@@ -248,6 +248,7 @@ describe('start', () => {
   it('a missing folder is path_moved before anything runs', async () => {
     const err = await make({ grokCwd: h.path('gone') }).d.start().catch((e: unknown) => e);
     expect((err as GrokStartError).kind).toBe('path_moved');
+    expect((err as GrokStartError).message).toBe(`The folder this Grok session runs in moved or was renamed (${h.path('gone')}). ${GROK_FOLDER_MOVED_WAY_ON}`);
     expect(readGrokLog(log)).toEqual([]);
   });
 
@@ -393,6 +394,20 @@ describe('turns', () => {
     expect(end.transient).toBeUndefined();
   });
 
+  it("the home's MCP servers: `_x.ai/mcp/servers_updated {mcpServers}` (1.0.62's key) reaches mcp_servers, names and status only", async () => {
+    const r = await started({ extra: { FAKE_GROK_MCP_SERVERS: JSON.stringify([
+      { name: 'docs', status: 'connected', command: '/usr/local/bin/docs-mcp', env: { TOKEN: 'fake-not-a-token' } },
+      { name: 'tracker', status: 'Failed', url: 'https://mcp.example.com' }, { status: 'connected' },
+    ]) } });
+    expect(of(r.events, 'mcp_servers')).toEqual([{ type: 'mcp_servers', servers: [
+      { name: 'docs', source: 'unknown', status: 'connected' }, { name: 'tracker', source: 'unknown', status: 'failed' },
+    ] }]);
+    // The key 1.0.62 sends wins; `servers` is only a fallback for a frame without it.
+    expect(mcpServersOf({ mcpServers: [{ name: 'a' }], servers: [{ name: 'b' }] }).map((x) => x.name)).toEqual(['a']);
+    expect(mcpServersOf({ servers: [{ name: 'b' }] }).map((x) => x.name)).toEqual(['b']);
+    expect(mcpServersOf({ mcpServers: 'nope' })).toEqual([]);
+  });
+
   it('plan_mode: Grok entering plan mode is a warn notice', async () => {
     scenario('plan_mode');
     const r = await started();
@@ -509,6 +524,19 @@ describe('limits (TF 10.8: billing confirms, R3)', () => {
     expect(end).toMatchObject({ stopReason: 'end_turn', isError: true, transient: true });
     expect(end.limit).toBeUndefined();
     expect(end.errorText).toBe("Grok is rate-limited or overloaded for now. Try again in a moment. (this account's weekly credits: 40% used)");
+  });
+
+  it('error_kind: a non-limit prompt_complete errorKind on an end_turn is a failed turn with what Grok named, never a success', async () => {
+    scenario('error_kind');
+    const r = await started();
+    const { end } = await turn(r, 'hi');
+    expect(end).toMatchObject({ stopReason: 'end_turn', isError: true, errorText: 'the model sent an empty reply (empty_response)' });
+    expect(end.limit).toBeUndefined();
+    expect(end.transient).toBeUndefined();
+    const api = await started({ extra: { FAKE_GROK_ERROR_KIND: 'api' } });
+    expect((await turn(api, 'hi')).end).toMatchObject({ isError: true, errorText: "Grok's API returned an error (api)" });
+    const odd = await started({ extra: { FAKE_GROK_ERROR_KIND: 'novel_kind' } });
+    expect((await turn(odd, 'hi')).end).toMatchObject({ isError: true, errorText: 'Grok reported novel_kind' });
   });
 
   it('a reply that opens with "Rate limited" in prose is an answer; "Rate limited" as the whole first line is a candidate', async () => {
@@ -664,6 +692,17 @@ describe('the yolo watch (D12)', () => {
     expect(m.indexOf('session/close')).toBeGreaterThan(m.indexOf('session/cancel'));
     expect(m.filter((x) => x === 'session/cancel')).toHaveLength(1);
   });
+
+  it('auto_mode: a current_mode_update to Auto-review (never launched, D11) cancels, stops and is fatal', async () => {
+    scenario('auto_mode');
+    const r = await started();
+    send(r, 'hi');
+    const fatal = await until(() => of(r.events, 'fatal')[0]);
+    expect(fatal.text).toBe('Grok turned on Auto-review, which approves tools without asking, while MuxCode runs this session in Ask, so MuxCode stopped it.');
+    await until(() => r.exits[0]);
+    expect(methods()).toContain('session/cancel');
+    expect(of(r.events, 'notice')).toEqual([]);
+  });
 });
 
 describe('model and effort mid-session (D20)', () => {
@@ -735,7 +774,7 @@ describe('resume after a restart', () => {
     const err = await make({ mode: 'resume', sessionId: sid, grokCwd: link }).d.start().catch((e: unknown) => e);
     expect((err as GrokStartError).kind).toBe('path_moved');
     expect((err as Error).message).toBe(
-      `This Grok session was started in ${cwd}, and Grok resumes a session only from the exact path it started in (not ${link}).`);
+      `This Grok session was started in ${cwd}, and Grok resumes a session only from the exact path it started in (not ${link}). ${GROK_FRESH_SESSION_WAY_ON}`);
     expect(readGrokLog(log)).toHaveLength(startsBefore);
     expect(sent()).toEqual([]);
     // The spelling it started with still resumes.

@@ -33,12 +33,15 @@ full history between Claude accounts, and with a summary or a clean start when t
    (TF 10.2: `XAI_API_KEY` is Grok's credential fallback, `GROK_AUTH*`/`GROK_HOME`/`GROK_CONFIG*`/`GROK_LEADER_SOCKET` re-point its sign-in,
    home and leader). Keep `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`/`LC_*`, `SSH_AUTH_SOCK` and `PATH` (with `/usr/bin` ahead of any other
    `security`). Set `CLAUDE_CONFIG_DIR` only for non-default accounts.
-   - **A Grok child** (`buildChildEnv(base, { configDir, provider: 'grok' })`, TF 10.1, 10.2) also drops `OTEL_*`, `DISABLE_TELEMETRY`
-     and `DISABLE_ERROR_REPORTING`; sets `GROK_HOME` only for a non-default home, `GROK_DISABLE_AUTOUPDATER=1`, and all ten
+   - **A Grok child** (`buildChildEnv(base, { configDir, provider: 'grok' })`, TF 10.1, 10.2) also drops `OTEL_*` (a sink; its headers
+     can carry a token); sets `GROK_HOME` only for a non-default home, `GROK_DISABLE_AUTOUPDATER=1`, and all ten
      `GROK_{CLAUDE,CURSOR}_{AGENTS,HOOKS,MCPS,RULES,SKILLS}_ENABLED=false` (each defaults to on and would load the default Claude
      account's hooks, MCP servers, rules, skills and agents, or Cursor's, into the session; env beats `config.toml`, so nothing is
      written into the home); and never sets `CLAUDE_CONFIG_DIR` or a `CLI_ONLY_KEYS` key. `extra` may set neither `CLAUDE_CONFIG_DIR`
-     nor `GROK_HOME`.
+     nor `GROK_HOME`. The owner's opt-outs hold for every grok MuxCode starts: `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` are kept
+     (they only turn grok's usage metrics and crash reports off), and a `GROK_TELEMETRY_ENABLED` / `GROK_TELEMETRY_TRACE_UPLOAD` the
+     login shell turns off (`false`, `0`, `off`, `no`) is set back as `false` (`GROK_TELEMETRY_OPT_OUTS`); any other value of them, and
+     the telemetry sinks (`GROK_TELEMETRY_EVENTS_URL`, `_API_KEY`), are dropped with every `GROK_*` key.
 4. **Never modify imported profiles** (the default `~/.claude`, `~/.claude-work`, etc.). The only writes allowed are the ones the CLI makes itself during
    sessions and login. The app never deletes or logs out a dir it did not create.
    An imported Grok home (`~/.grok` or a discovered dir) is never logged out, deleted or written by MuxCode either; grok's own writes
@@ -52,9 +55,13 @@ full history between Claude accounts, and with a summary or a clean start when t
    - **Grok** is talked to over ACP, `grok agent --no-leader stdio` and nothing else (no TUI, `-p`, `-r` or `--leader`), through
      `AcpProcess` and `GrokDriver` (§5.4b, §5.4c). Never send `_meta.systemPromptOverride`, `rules`, `agentProfile` or `pluginDirs`;
      always send boolean `_meta.yoloMode` and `_meta.autoMode` on `session/new|load|resume`, the ACP form of `--permission-mode`
-     (TF 10.7). The yolo watch stops a session whose always-approve differs from what MuxCode launched, and a start is refused while a
-     `~/.claude` or project (up to its repository root) `permissions.defaultMode` would approve tools that the session shows as Ask
-     (TF 10.7, 10.12). A session's starting
+     (TF 10.7). The yolo watch stops a session whose always-approve differs from what MuxCode launched (or that reports an auto mode,
+     never launched), and a start is refused while a `~/.claude` or project (up to its repository root) `permissions.defaultMode` is
+     bypass-like (`bypassPermissions`, `always-approve`, `yolo`) and the session is not in Bypass; any other inherited mode (`acceptEdits`,
+     `plan`, `auto`, `dontAsk`) starts, reported as `LiveSessionState.inheritedPermissionMode`, the header chip (TF 10.7, 10.12). Grok also
+     honours `~/.claude`'s and a project's `permissions.allow` / `ask` / `deny` rules and a top-level `CLAUDE.md` whatever the compat
+     cells say (TF 10.2, 10.7, [D]); MuxCode does not read or detect them, so an allow rule there can approve a tool in a Grok session
+     shown as Ask, as it would in a Claude one on the default account. A session's starting
      model and effort go in a `GROK_CONFIG` overlay, which writes nothing; `session/set_config_option`, which persists in the home
      (TF 10.5), is sent only for the owner's own pick.
 6. **One writer per session.** A conversation segment has at most one live CLI process, whether chat or terminal. Before starting a
@@ -64,9 +71,10 @@ full history between Claude accounts, and with a summary or a clean start when t
    ever signalled.
    A **Grok** session's id (MuxCode's UUIDv7, grok design D19) takes the same app lock before its `grok` starts, and the lock is the whole
    check: Grok keeps no registry of its live processes (TF 10.11 q9), so a `grok` the owner runs outside MuxCode on the same session could
-   not be detected. MuxCode therefore offers no Grok terminal or copyable resume command in v1, refuses the Claude TUI, a terminal handover
-   and a TUI fork on a Grok session (`GROK_NO_TERMINAL`), and records its Grok chat process in the crash registry like a Claude one (§5.8
-   Grok sessions).
+   not be detected. MuxCode therefore offers no Grok terminal (no Grok TUI) or copyable resume command in v1, refuses the Claude TUI, a
+   terminal handover and a TUI fork on a Grok session (`GROK_NO_TERMINAL`), and records its Grok chat process in the crash registry like a
+   Claude one (§5.8 Grok sessions). A Grok session's Terminal tab still opens shells, which export its account's `GROK_HOME` (§5.9): a
+   `grok` the owner types there is on that account and is such an outside writer, owner-initiated (grok design R5).
 7. **Account switching is user-initiated.** v1 has no automatic failover. Continuing a conversation across an org boundary
    (personal ↔ organization account, or different `organizationUuid`) needs an explicit confirmation, and a project can restrict which accounts may run it.
 8. **Tests never touch real profiles.** Unit and E2E tests use a temp `HOME` (`MUXCODE_HOME`), a temp userData dir (`MUXCODE_USER_DATA`), a fake
@@ -81,7 +89,7 @@ full history between Claude accounts, and with a summary or a clean start when t
    notes; each deletes only the sessions it created (`grok sessions delete <id>`) and the scratch cwds' session folders that hold
    nothing else. The suite runs MuxCode's own code — grok resolved as the app resolves it, the probe, `GrokDriver`, and one
    SessionManager round trip on the sessions harness (`makeHarness({ managerHome })`, which then gives the manager no Claude account) —
-   in at most six prompts, behind an allow-list round `AcpProcess`: initialize, the three probe calls and `session/new|resume|load|
+   in at most nine prompts, behind an allow-list round `AcpProcess`: initialize, the three probe calls and `session/new|resume|load|
    prompt|close` and `session/cancel` only, a resume only of an id it created and only in the exact cwd it was created in; it ends by
    checking that no scratch cwd's folder and none of its grok processes is left. The unit and integration setup (`tests/setup/scrubEnv.ts`) and the E2E launch env (`scrubbedEnv`) drop inherited
    `GROK_*`, `XAI_*`, `GROVE_*`, `FAKE_GROK_*` and `CODEX_HOME` as they drop `CLAUDE*`, and `MUXCODE_GROK_BIN` (the E2E one every
@@ -847,7 +855,7 @@ export interface AppSettings {
   defaultEffort?: EffortLevel | null;     // reasoning effort for new sessions; undefined/null = the model's default. Clamped to the chosen model at create (§5.8)
   claudeInChrome?: boolean;               // default false: new sessions start with Conversation.chrome (Claude in Chrome, TF 5.13)
   defaultBrowserProfileId?: string;       // default undefined: new sessions drive this agent browser profile (Conversation.browserProfileId, §5.19)
-  defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault, never a Grok account yet); undefined = first ready Claude account
+  defaultAccountId?: AccountId;    // "All new sessions" (accounts.setDefault, never a Grok account yet: main refuses one on every write path, §5.10); undefined = first ready Claude account
   worktreesRoot: string;           // default "<home>/.muxcode/worktrees"
   reposRoots: string[];            // default: the existing ones of ~/Projects ~/Developer ~/code ~/src
   rightPanelOpen: boolean;         // default true
@@ -1166,7 +1174,7 @@ export function permissionModeUnavailableReason(mode: PermissionMode, provider: 
 export function effectiveModeFor(provider: AgentProvider, stored: PermissionMode): PermissionMode;   // the stored mode, or 'default' when unsupported; never persisted
 export function handoffModes(from: AgentProvider | undefined, to: AgentProvider): readonly HandoffMode[];
 export function handoffModeUnavailableReason(mode: HandoffMode, from: AgentProvider | undefined, to: AgentProvider, toAlias: string): string | undefined;
-export const GROK_REFUSED_SLASH: ReadonlySet<string>;   // always-approve, yolo, login, logout, import-claude, settings
+export const GROK_REFUSED_SLASH: ReadonlySet<string>;   // always-approve, yolo, auto, auto-review, login, logout, import-claude, settings, config, preferences, prefs
 export const GROK_REFUSED_SLASH_RE: RegExp;             // /approve|yolo|auth|login|logout|permission/i on the command name
 export function refusedGrokSlash(text: string): string | undefined;   // the refused command `text` opens with (lowercase, no "/"), else undefined
 export const GROK_SIGN_IN_UNAVAILABLE: string;          // what accounts.beginLogin({ provider: 'grok' }) says with no grok resolved at all
@@ -1234,9 +1242,13 @@ export function isGrokTranscriptPath(p: unknown): p is string;
   read: "Grok over ACP has no Accept edits mode", "Grok over ACP has no Don't ask mode", "Grok's plan mode is not supported yet",
   "Grok's auto mode is not supported yet". A stored mode Grok does not have runs as Ask (`effectiveModeFor`) and stays stored for a later
   Claude segment. `availableCycleModes` (`permissionModes.ts`) takes `provider` in `ModeAvailability` and drops every unsupported mode,
-  so a Grok session's ⇧Tab cycle is Ask ↔ Bypass (Ask alone without the opt-in); a Claude session's is unchanged. One thing `yoloMode`
-  does not cover (TF 10.12): in a trusted folder a user-level `~/.claude/settings.json` `defaultMode` (e.g. `acceptEdits`) applies over
-  ACP whatever `yoloMode` says, and `_x.ai/sessions/changed` does not show it, so the Grok launch has to check it before a session opens.
+  so a Grok session's ⇧Tab cycle is Ask ↔ Bypass (Ask alone without the opt-in); a Claude session's is unchanged. Two things `yoloMode`
+  does not cover. In a trusted folder a user-level `~/.claude/settings.json` `defaultMode` (e.g. `acceptEdits`) applies over ACP
+  whatever `yoloMode` says, and `_x.ai/sessions/changed` does not show it (TF 10.12), so the Grok launch checks it before a session opens
+  (a bypass-like one refuses the start outside Bypass, another is the header chip; §0 rule 5, §5.4c R1). And `~/.claude`'s and a
+  project's `permissions.allow` / `ask` / `deny` rules, which Grok honours whatever the compat cells say (TF 10.2, 10.7, [D]), are not
+  read or detected: an allow rule there can approve a tool in a Grok session shown as Ask, as it does in a Claude session on the default
+  account.
 - **Handoffs.** Claude → Claude takes `full_history`, `summary` and `clean`; any pair involving Grok takes `summary` and `clean` only:
   Claude ↔ Grok full history is impossible on Grok 1.0.62 (TF 10.4), and Grok → Grok's fork is deferred. `from` undefined (no segment
   yet) is read as Claude. The refusal names the target: "grok-work is a Grok account and can't read a Claude conversation. Continue with
@@ -1244,9 +1256,11 @@ export function isGrokTranscriptPath(p: unknown): p is string;
   for the other company ("xAI (<team>)", "Anthropic (…)"), whatever `confirmCrossOrgSwitch` says: the summary, or the owner's first
   message, goes to another company (grok design R6). No model crosses (D20). The regenerate turn runs on a Claude target only. All of it
   is in §5.16 Across providers.
-- **Refused slash commands.** `/always-approve` (alias `/yolo`) would turn on always-approve while MuxCode shows Ask (TF 10.7); `/login`
-  and `/logout` start or end a sign-in outside the visible dialog (TF 10.3); `/import-claude` copies a Claude profile's permissions, hooks
-  and MCP servers into the home; `/settings` edits them. Any other command whose name matches `GROK_REFUSED_SLASH_RE` is refused too, so a
+- **Refused slash commands.** `/always-approve` (alias `/yolo`) would turn on always-approve while MuxCode shows Ask (TF 10.7); `/auto`
+  (alias `/auto-review`), the TUI's Auto-review toggle — a classifier approving tools unasked — is not in 1.0.62's ACP command list, and
+  is refused should a later one add it; `/login` and `/logout` start or end a sign-in outside the visible dialog (TF 10.3);
+  `/import-claude` copies a Claude profile's permissions, hooks and MCP servers into the home; `/settings` (aliases `/config`,
+  `/preferences`, `/prefs`) edits them. Any other command whose name matches `GROK_REFUSED_SLASH_RE` is refused too, so a
   renamed or new one fails closed. Only a first word with no further `/` is a command name: a message that opens with an absolute path is
   not one.
 - **Lasting answers** (`shared/permissions.ts`). A Grok permission request's lasting option is offered as a suggestion,
@@ -1275,10 +1289,13 @@ export function isGrokTranscriptPath(p: unknown): p is string;
   session's controls from `PROVIDER_CAPS.grok`; main refuses whatever a stale client still offers, with the same sentences:
   - the mode chip, the mode sheet, the badges and ⇧Tab: Ask and Bypass only (Bypass still behind `allowBypassPermissions`), the other
     four disabled with `permissionModeUnavailableReason`; a stored mode Grok lacks shows as the Ask it runs as (`effectiveModeFor`);
-  - images (Attach image, a pasted, picked or dropped image, an image chip kept from before), Ultracode (the effort control's top stop,
+  - images (Attach image, a pasted, picked or dropped image, an "@"-picked file, a chip kept from before or a typed `@` mention whose
+    extension is an image's — `isImagePath`, the rule main's `imageMentions` refuses a mention by, so the client refuses at the attach or
+    the send what main would refuse after the round trip), Ultracode (the effort control's top stop,
     the palette's entry, `/effort ultracode`), Claude in Chrome, the agent browser (its tab and the right panel's browser dock are
     hidden, the palette has no "Show the browser" and ⌘⇧J does nothing), computer control and the Agents tab (drawn, off, with its
-    reason): `featureUnavailableReason`; the Claude TUI and the copyable resume command: `GROK_NO_TERMINAL`;
+    reason): `featureUnavailableReason` (a typed `/effort ultracode` is refused in the composer like a refused command: the draft stays
+    and nothing goes into the prompt history); the Claude TUI and the copyable resume command: `GROK_NO_TERMINAL`;
   - the model and effort controls read and set `agentSettings.grok` (main stores the pick there, `conversations.setModel` /
     `setEffort`); the Mac's picker lists the session's own models (`conversations.listModels`) and has no "Use a specific model…" row;
   - the "/" menu is `grokSlashMenu` of the session's list, and a refused command typed is refused with `grokSlashRefusal` before it is
@@ -1488,6 +1505,10 @@ export function grokToolView(call: AcpToolCall): AcpToolView;      // the AcpCon
   segment starts a list of its own (a new segment is a new agent session).
 - **A call's frames are let go when it ends.** The cursor holds a call's merged frames (a diff's whole old and new text) only while it runs;
   once it completes or fails they are dropped, the item keeping the capped result, and a later frame of that call returns the item as it is.
+  A call a `turn_completed` interrupts ("Interrupted") is let go too, and kept `adopted` (a late update lands on its card, name and input
+  as they are). `releaseAcpCursor(state)`, which SessionManager calls as a driver's process goes (`processGone` → `finishOpenItems`), drops
+  the frames of every call still open, the chunk keys of prompts whose turn never completed and the streaming ids: a resume replays
+  nothing and a load's replay is dropped (TF 10.12), so nothing would apply them again. A Claude state has no cursor and is left alone.
   A state rebuilt from items keeps a call's card (name and input) through its updates until a `tool_call` frame names it again, and never
   touches another provider's items (a Claude call a crash left `running`): only its own `acp:tool:` items are in the rebuilt tool map, and
   nothing is rebuilt as running or streaming.
@@ -2089,8 +2110,8 @@ export function assertValidConfigDir(configDir: string, home: string): void;   /
 export function assertValidGrokHome(dir: string, home: string): void;          // a Grok account's GROK_HOME (TF 10.2)
 ```
 Implemented behaviour (additive exports: `sanitizePathFor(path, home)`, `DROPPED_KEY_RE`, `DROPPED_KEYS`, `LOGIN_DROPPED_KEYS`,
-`CLIENT_APP`, `STARTUP_FAILURE_RESULTS_ENV`, `CLI_ONLY_KEYS`, `GROK_ONLY_DROPPED_RE`, `GROK_ONLY_DROPPED`, `GROK_COMPAT_OFF`,
-`GROK_AUTOUPDATER_ENV`, `GROK_SOCKET_PATH_MAX_BYTES`; `runShellEnvCapture({ shell?, timeoutMs?, env? })`, `parseMarkedEnv`,
+`CLIENT_APP`, `STARTUP_FAILURE_RESULTS_ENV`, `CLI_ONLY_KEYS`, `GROK_ONLY_DROPPED_RE`, `GROK_TELEMETRY_OPT_OUTS`, `GROK_COMPAT_OFF`,
+`GROK_AUTOUPDATER_ENV`, `GROK_SOCKET_PATH_MAX_BYTES`, `homesOverlap(a, b)`; `runShellEnvCapture({ shell?, timeoutMs?, env? })`, `parseMarkedEnv`,
 `resetLoginShellEnvCache`):
 - **shellEnv:** `$SHELL` (else the user-database shell, else `/bin/zsh`) `-lic` in its own process group; the start/end markers are random
   and assembled by `printf` at run time; only the bytes between them are parsed; it finishes as soon as the end marker arrives (a background
@@ -2113,8 +2134,11 @@ Implemented behaviour (additive exports: `sanitizePathFor(path, home)`, `DROPPED
   Grok's credential fallback; `CODEX_HOME` is read by grok's foreign-session scanners). A Claude child built from a shell without them is
   byte for byte what it was before Grok.
 - **A Grok child** (`account.provider === 'grok'`; any other value, or none, builds a Claude child): the common drops, then
-  `GROK_ONLY_DROPPED_RE` (`^OTEL_`, whose OTLP headers can carry a token) and `GROK_ONLY_DROPPED` (`DISABLE_TELEMETRY`,
-  `DISABLE_ERROR_REPORTING`) — a Claude child and a shell keep those, the owner's own settings; `HOME`, `USER` and `PATH` as above;
+  `GROK_ONLY_DROPPED_RE` (`^OTEL_`, whose OTLP headers can carry a token) — a Claude child and a shell keep those, the owner's own
+  settings. `DISABLE_TELEMETRY` and `DISABLE_ERROR_REPORTING` are kept: their only effect is to turn grok's usage metrics and crash
+  reports off (TF 10.2), so the owner's opt-out holds for every grok MuxCode starts; for each of `GROK_TELEMETRY_OPT_OUTS`
+  (`GROK_TELEMETRY_ENABLED`, `GROK_TELEMETRY_TRACE_UPLOAD`) the base env turns off (`false`, `0`, `off`, `no`, any case), the child gets
+  `false` — MuxCode's own value, not the inherited one, which the common drop removed with every `GROK_*` key; `HOME`, `USER` and `PATH` as above;
   `GROK_HOME` = the exact `configDir` only when it is not null (validated by `assertValidGrokHome` against the child's HOME), never
   `CLAUDE_CONFIG_DIR`; `GROK_DISABLE_AUTOUPDATER=1` (TF 10.1: MuxCode pins the binary it runs); every `GROK_COMPAT_OFF` cell
   (`GROK_{CLAUDE,CURSOR}_{AGENTS,HOOKS,MCPS,RULES,SKILLS}_ENABLED`) `false`, whatever the shell said (env beats `config.toml`, TF 10.2:
@@ -2130,8 +2154,12 @@ Implemented behaviour (additive exports: `sanitizePathFor(path, home)`, `DROPPED
   own real path (grok refuses a symlinked GROK_HOME, TF 10.2; another spelling of a dir would be a second account on it) — realpath of
   the dir, or for one not made yet of its nearest existing parent, joined with the rest as given. It and the `.claude` real path are the
   only checks that touch the disk; a test home under `os.tmpdir()` must be its real path and short (a temp dir's real path is about 70
-  bytes already). A Grok home equal to another Claude account's `configDir` is AccountService's to refuse when Grok accounts can be added
-  (grok design P4).
+  bytes already). A Grok home and a Claude account's config dir never share a folder: `homesOverlap(a, b)` (the same folder, or one
+  inside the other, in any of those spellings, by name and by real path) is checked by the scan, which offers no Grok home overlapping a
+  Claude account's or candidate's folder, and by `setup.importCandidates`, which refuses a Grok candidate overlapping a Claude account (or
+  a Claude candidate of the same selection) and a Claude candidate overlapping a Grok account's home, before grok runs anywhere (§0 rule
+  4: grok would write its home tree into a Claude profile the app did not create). A new Grok sign-in's home never overlaps one: it is
+  always a new folder (§5.6).
 - **sanitizePath:** `/usr/bin` first, then the input order; empty and relative entries are dropped (they resolve against the child's cwd),
   `~`/`~/…` entries are expanded, trailing slashes trimmed, duplicates removed; `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` are
   appended when missing; an unset/empty PATH, or one with no usable entry (`:`, `.`), starts from launchd's `/usr/bin:/bin:/usr/sbin:/sbin`. `sanitizePath` expands `~` with
@@ -2597,12 +2625,14 @@ Implemented behaviour:
 - **start**, under the home's mutex (D14), the process ended within it on any failure (stdin closed, 1 s, SIGTERM, SIGKILL):
   1. Preflight, nothing spawned. `<home>/auth.json` is stat'ed (never opened, §0 rule 1): none is an `auth_failed` event
      ("Grok says this account is signed out") and `signed_out` (D13). A grokCwd that is not a folder is `path_moved` ("The folder this
-     Grok session ran in moved or was renamed (<grokCwd>)."). A resume runs only when the home holds the session
+     Grok session ran in moved or was renamed (<grokCwd>). Move the folder back to resume it, or continue it on another account.",
+     `GROK_FOLDER_MOVED_WAY_ON`). A resume runs only when the home holds the session
      (`grokSessionDirExists`: an id it does not have is looked up on xAI's server and can start a sign-in, TF 10.3, 10.4), and holds it
      under grokCwd's own spelling: one held under another (`grokSessionCwdElsewhere`: `/tmp/x` for a grokCwd of `/private/tmp/x`) is
      `path_moved` ("This Grok session was started in <cwd>, and Grok resumes a session only from the exact path it started in (not
-     <grokCwd>).") with nothing spawned, never a resume with the other string (TF 10.4, 10.13); otherwise `session_missing` ("This Grok
-     session is no longer in its account's Grok home."), or — `transcriptWritten: false`, nothing was ever sent — `session/new` with the
+     <grokCwd>). Use /clear to start a fresh Grok session here, or continue it on another account.", `GROK_FRESH_SESSION_WAY_ON`) with
+     nothing spawned, never a resume with the other string (TF 10.4, 10.13); otherwise `session_missing` ("This Grok
+     session is no longer in its account's Grok home. Use /clear to start a fresh Grok session here, or continue it on another account."), or — `transcriptWritten: false`, nothing was ever sent — `session/new` with the
      same id. Then the R1 check below.
   2. Spawn `GROK_AGENT_ARGS` in grokCwd with `buildChildEnv(baseEnv, { configDir, provider: 'grok' }, { home, extra: { GROK_CONFIG } })`,
      the overlay only when a model or an effort is chosen: `{"models":{"default":<id>,"default_reasoning_effort":<level>}}` with the
@@ -2635,7 +2665,9 @@ Implemented behaviour:
   rule 1): the real path is opened with O_NOFOLLOW and checked on the handle. A bypass-like mode (`bypassPermissions`,
   `always-approve`, `yolo`, any case or punctuation) while MuxCode does not launch yolo refuses the start, nothing spawned: `inherited_bypass`, "MuxCode didn't start
   Grok: ~/.claude/settings.json sets permissions.defaultMode to "bypassPermissions", which Grok follows, so it would run tools without
-  asking while this session shows Ask. Remove that setting to run Grok here." (a file in a folder above names it: ".claude/settings.json
+  asking while this session shows Ask. Remove that setting to run Grok here, or run this session in Bypass (turn on Allow bypass
+  permissions in Settings › Permissions first)." — the parenthesis only while the Settings opt-in is off (`inheritedModeVerdict`'s
+  `allowBypass`): removing the setting changes the owner's own `claude` too (a file in a folder above names it: ".claude/settings.json
   in /Users/alex/Projects/harbor"; in Bypass it changes nothing and starts). Any other mode MuxCode has a name for (`acceptEdits`,
   `plan`, `auto`, `dontAsk`, any case or punctuation) is the session's warning, the getter `inheritedPermissionMode` `{ mode, source:
   'user' | 'project' }` that SessionManager copies to `LiveSessionState.inheritedPermissionMode`: the most specific such file's, by
@@ -2653,15 +2685,20 @@ Implemented behaviour:
   turn Grok started: `turn_started`, ended by its `turn_completed` (promptIds []). A turn's first text, thought or new call (never an
   update to a call: that is the tool's) is `answered`, once per turn: the API accepted its request (§5.8 Auth). The driver also reads:
   `available_commands_update` → `commands`; `config_option_update` → `model` / `effort_applied` / `context.window`; `current_mode_update`
-  plan → a warn notice "Grok entered plan mode; MuxCode shows it as Ask"; `background_tasks` → `background.running` (the count only,
+  plan → a warn notice "Grok entered plan mode; MuxCode shows it as Ask" (an always-approve or auto mode id is the yolo watch's, below);
+  `background_tasks` → `background.running` (the count only,
   TF 10.9); `retry_state`
   `is_rate_limited` / `rate_limit` / `_x.ai/session/prompt_complete.errorKind` → limit signals; `login_refused` and
   `_x.ai/settings/update allow_access:false` → `auth_failed` (once per driver); `_x.ai/mcp/servers_updated` → `mcp_servers` (names and
-  status only); `interaction_resolved` → the card it names is withdrawn.
+  status only, from `params.mcpServers`, the key 1.0.62 sends — `params.servers` only when it is absent; every capture's list was
+  empty, so an entry's `name` / `status` are unverified, TF 10.5); `interaction_resolved` → the card it names is withdrawn.
 - **Turn end** is the prompt's answer (it comes last, TF 10.5): `turn_ended { promptIds, stopReason (end_turn | cancelled | max_tokens |
   max_turn_requests | refusal; anything newer reads end_turn), isError (not end_turn or cancelled, or a limit or transient), cancelledBy
   ('permission_rejected' for PermissionRejected, else 'user' for a cancelled turn), answered (a message, thought or new call arrived) }`.
-  A JSON-RPC error is `stopReason: 'error'` with its text; -32000 is `auth_failed` first and never a limit; an exit is no turn end
+  A normal result after `_x.ai/session/prompt_complete` named a non-limit `errorKind` (`api`, `idle_timeout`, `empty_response`,
+  `serialization`, `max_tokens_truncation`, TF 10.5; TF 10.11 q1 leaves open which form a failure takes) is a failed turn, never a quiet
+  success: `isError` with `errorText` from `grokErrorKindText` ("the model sent an empty reply (empty_response)"), which SessionManager
+  notes as "Grok's turn failed: …"; not for a cancelled turn. A JSON-RPC error is `stopReason: 'error'` with its text; -32000 is `auth_failed` first and never a limit; an exit is no turn end
   (`onExit`) — a prompt rejected because the process is going (its exit seen, its pipes not closed) stays the running turn, so the exit
   is one mid-turn, never clean. A limit candidate (`grokLimitCandidate`: the signals, a JSON-RPC error's text, or a reply that is a
   GROK_LIMIT_TEXTS line, `isGrokLimitReply`; the retry flag alone only on a turn that did not end normally — `retry_state` comes on every
@@ -2684,8 +2721,13 @@ Implemented behaviour:
 - **interrupt** sends `session/cancel` (once per turn) and answers every card `{outcome:{outcome:'cancelled'}}` with an `ask_withdrawn`
   (TF 10.12: Grok then ends the turn PermissionCancelled, or MidTurnAbort).
 - **The yolo watch** (D12). `_x.ai/sessions/changed` upserting this session with a boolean `yolo` other than `launched.yolo`, or any
-  `*yolo*` notification of this session carrying one (`yolo`, `yoloMode`, `enabled`, `value`, `on`), cancels the turn and its cards, emits
-  `fatal` ("Grok turned on always-approve while MuxCode runs this session in Ask, so MuxCode stopped it.") and stops the process.
+  `*yolo*` notification of this session carrying one (`yolo`, `yoloMode`, `yolo_mode`, `enabled`, `value`, `on`), cancels the turn and its
+  cards, emits `fatal` ("Grok turned on always-approve while MuxCode runs this session in Ask, so MuxCode stopped it.") and stops the
+  process. So does an auto mode, which MuxCode never launches (`autoMode:false`, D11): a `*yolo*`, `*auto_mode*` or `*auto-review*`
+  notification of this session with `autoMode`, `auto_mode` or `auto` true, and a `current_mode_update` whose id names an auto mode ("Grok
+  turned on Auto-review, which approves tools without asking, while MuxCode runs this session in Ask, …") or an always-approve one
+  (`approve`, `yolo`, `bypass`) MuxCode did not launch. 1.0.62's ACP agent has no auto toggle and sent `plan` only (TF 10.7): this is
+  hardening against a later CLI.
 - **Model and effort mid-session** (D20): `setModel` / `setEffort` send `session/set_config_option` with a bare string (the object form is
   -32602, TF 10.5) only when the value differs from the session's `currentValue`; an unoffered model or a level the model does not take
   throws; `setEffort(null)` sends nothing. Both persist in the home (TF 10.5): only ever the owner's pick. `models()` is initialize's
@@ -3065,14 +3107,20 @@ Implemented behaviour (accounts):
     the Grok account with that `configDir`; the default's `proposedAlias` is `grok` (`proposeGrokAlias`). `importCandidates` of it validates the home
     (`assertValidGrokHome` for a non-null one) and that a grok can run, then probes it **once** (§5.5b, under the home's mutex) and creates
     or updates `{ provider: 'grok', configDir, appOwned: false, origins }` with what the probe found (a home that turns out signed out or
-    unreadable is imported with that status); `onGrokProbe` hands the probe to UsageMonitor after `accounts.changed`.
+    unreadable is imported with that status); `onGrokProbe` hands the probe to UsageMonitor after `accounts.changed`. An account already
+    imported whose home a live engine of this app holds (`homeBusy`, D14, as `refresh`) is not probed: only its alias, colour and origins
+    change, and its check waits for its next refresh — never a second grok beside the engine (every start rewrites `auth.json`, TF 10.3).
+    The scan offers no Grok home overlapping a Claude account's or candidate's folder, and the import refuses a Grok candidate overlapping
+    a Claude account (and a Claude candidate overlapping a Grok account's home) before grok runs anywhere (`homesOverlap`, §5.2).
   - **Add a Grok account** (D16). `beginLogin({ provider: 'grok' })` (the alias, when given, validated first) creates
     `<newGrokAccountDirPrefix><grokSlugForDir(alias ?? 'grok')>` (default prefix `<home>/.grok-`; non-recursive `mkdir` 0700, `EEXIST`
     retries, every account dir and `.grok-*` name counted) checked by `assertValidGrokHome` (absolute, not `~/.grok` in any spelling, its
     own real path, `leader.sock` under 104 bytes; TF 10.2), then GrokLoginRunner runs `grok login --device-auth` there. A re-login is
     `beginLogin({ reloginAccountId })` of a Grok account (with or without `provider: 'grok'`; `provider: 'grok'` with a Claude account is
     refused) in the account's own home, refused while another sign-in runs for that home of that provider (a Grok `null` and a Claude
-    `null` are two homes). There is no email hint or SSO; `submitLoginCode` refuses a Grok attempt (`GROK_NO_CODE_TO_PASTE`);
+    `null` are two homes), and while a Grok session's engine of this app runs in the home (`homeBusy`): "A Grok session is running on
+    grok-work. Stop its Grok sessions first: grok-work signs in again only while none runs." — `grok login` rewrites the sign-in file the
+    engine holds (TF 10.3, 10.11), and a different xAI account would leave the running session on it. There is no email hint or SSO; `submitLoginCode` refuses a Grok attempt (`GROK_NO_CODE_TO_PASTE`);
     `openLoginUrl` opens the verification URL with `openExternal` only when it is https on x.ai (`isGrokVerificationUrl`); `cancelLogin`
     and the quit go to the attempt's own runner. On the runner's `success`, AccountService reports `verifying` and runs the probe: it must
     find `signedIn` (`cached_token` and `authenticated: true`), else the attempt fails ("Sign-in finished, but grok reports no sign-in in
@@ -3185,7 +3233,9 @@ export function rankAccounts(i: { accounts: Account[]; states: AccountUsageState
 // `boostCandidates` polls the session's own provider only. `usage.rankFor` passes `grokSessions` from `grokBinary` (§5.10).
 // helpers (additive): rankAccountsWith(i, o: UsageFormatOptions) (fixed zone/locale for the reason text),
 // modelFamily(model): 'opus'|'sonnet'|'haiku'|'fable'|undefined, windowAppliesToModel(key, sessionModel): boolean,
-// MIN_HEADROOM_PCT = 5, STALE_USAGE_MS = 15 min, TIE_POINTS = 3
+// MIN_HEADROOM_PCT = 5, STALE_USAGE_MS = 15 min, TIE_POINTS = 3; a Grok account's data is stale only past GROK_STALE_USAGE_MS (40 min,
+// shared/usage/grokUsage.ts, beside GROK_MIN_POLL_MS 30 min, which UsageMonitor polls it at), `staleUsageMsFor(account)`: an idle Grok account
+// is polled at most every 30 min (D14), so 15 min would call it stale between two of its own polls
 
 // shared/usage/format.ts
 export function formatResetsIn(resetsAt: number | null, now: number): string;   // "resets in 2h 13m · 3:00 PM" / "Thu 9:00 PM" / "window not started"
@@ -3280,7 +3330,7 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
 }
 // constructor options (additive): grokProbes?: () => boolean (Grok accounts are probed only while it says so; services: a grok was found,
 // `grokBinary().path`), homeBusy?: (a: Account) => boolean (services: homeMutex.held(configDir) || sessions.grokHomeBusy(a));
-// GROK_MIN_POLL_MS = 30 min
+// GROK_MIN_POLL_MS = 30 min (re-exported from @shared/usage/grokUsage, where rank.ts reads its staleness from it)
 // helpers (additive): snapshotFromGetUsage(accountId, usage, observedAt, o?: { source?; subscriptionType? }): UsageSnapshot,
 // snapshotFromCachedUsage(accountId, cachedUsageUtilization, expectedAccountUuid): UsageSnapshot | undefined (uuid must match, TF 4.3),
 // needsCandidateBoost(state, now): boolean (unexpired warning, five_hour >= 80 %, seven_day >= 90 %),
@@ -3299,7 +3349,9 @@ UsageMonitor rules (implemented):
   probed and get no `nextProbeAt`: their state is `{ accountId, probing: false }` until a block arrives. With it, `probe` is called for
   them too (services dispatches a Grok account to the Grok probe, §5.5b), but sparingly, since every grok start rotates the home's sign-in
   file (TF 10.3; D14): they are never cache-read (`readCached` is not asked; services also answers undefined for one) and never boosted;
-  their idle interval is `max(idlePollMinutes, GROK_MIN_POLL_MS)` (30 min), and their failure backoff starts from it; a probe that comes
+  their idle interval is `max(idlePollMinutes, GROK_MIN_POLL_MS)` (30 min), and their failure backoff starts from it — a missing-reset
+  follow-up's too (a credits block with no `currentPeriod.end`): its retry backs off from the idle interval, and it never starts sooner
+  than `GROK_MIN_POLL_MS` after the last probe began (the single probe after a known reset is exempt); a probe that comes
   due while `homeBusy` says the home is held (a sign-in, an engine starting) is put off by 3 min (reads of the usage meanwhile keep it, as
   the clock-set-back guard bounds that retry at 3 min, not at the start stagger), and `refresh` skips it. Active accounts
   are not polled, as for Claude: a live Grok session reports its own credits through `ingestLiveWindows` (its driver's `usage` event
@@ -3313,6 +3365,10 @@ UsageMonitor rules (implemented):
 - **Live windows** (`ingestLiveWindows`): sanitised windows merged like a rate-limit event's (same-key windows replaced, the rest kept,
   source `live`, `provider: 'grok'` for a Grok account, `subscriptionType` when given), the identical-probe run reset and block resets
   filled; an empty list or an unknown id changes nothing.
+- **A Grok credits block clears early** (`clearGrokCreditsBlock`): Grok sends no `allowed` event, so a fresh read of a Grok account's
+  weekly credits below 100 % — a live window (another session's turn on the account) or a probe — deletes its account-scoped `seven_day`
+  and `unknown` blocks (a top-up, an upgrade or a new period served it again); a read at 100 % keeps them, and so does a probe of stale,
+  repeated data.
 - **start()** asks `readCached` once per account. Only a cached snapshot newer than the one held is kept. The first automatic probes run at
   2 s + 1 s × index, or later when a cached snapshot is fresh. `stop()` clears every poll and emit timer. A probe still running keeps its
   60 s watchdog (cleared when it settles), so a `refresh()` waiting on it still resolves; it updates the state without emitting.
@@ -3505,7 +3561,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   previewRemoveWorktree(conversationId: string): Promise<WorktreeRemovalPreview>;   // git.previewRemoveWorktree
   noteGitStatus(cwd: string, status: GitStatus): void;                // git.status answers: summaries use them; summaries.changed when the counts change
   assertWorktreeRemovable(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;   // no force: rejects changed or ignored files; force: rejects any not in opts.expected
-  assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): { mode: HandoffMode; to: Account; fromId: string | undefined };   // continueOn's checks, no side effects
+  assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions, check?: { terminalFork?: boolean }): { mode: HandoffMode; to: Account; fromId: string | undefined };   // continueOn's checks, no side effects; terminalFork: account-wide blocks only (§5.10)
   assertTargetSignedIn(toAccountId: string): Promise<void>;          // a Grok target's home holds auth.json (stat only, TF 10.3), else "<alias> needs to sign in again"; a Claude target passes; read-only
   activeTimerCount(): number;                                          // test seam
   // events besides 'event': 'auth-failed' ({ accountId, conversationId, reason: SignInLoss }), 'auth-ok' ({ accountId, conversationId })
@@ -3699,6 +3755,8 @@ grokHomeBusy(account: ProviderTagged & Pick<Account, 'configDir'>): boolean;   /
 export const GROK_BINARY_MISSING = 'The grok CLI was not found on this Mac';
 export const GROK_CRASH_ALERT = 'Grok stopped unexpectedly';                       // the alert a Grok session that ends mid-turn rings (§5.8b)
 export const GROK_BYPASS_LEAVE_NOTE = 'Restarting session to turn off bypass permissions';
+export const GROK_BYPASS_LEAVE_BACKGROUND_NOTE = "Grok's background work ends with this restart: leaving bypass permissions doesn't wait for it.";
+export const AGENT_TRANSIENT_WAY_ON = 'Send it again in a moment, or continue this session on another account.';   // ends a transient note
 export const agentTurnFailedText: (agent: string, why: string) => string;          // "Grok's turn failed: <what grok said>"
 // sessions/live.ts (additive)
 sentOn?: Set<string>;   // the Grok segments known to have sent a prompt (this run, or their history as read): spawnGrok's transcriptWritten
@@ -3711,7 +3769,10 @@ sentOn?: Set<string>;   // the Grok segments known to have sent a prompt (this r
   (`grokSlashRefusal`, D12) or an image mention (D25: `promptCapabilities.image:false`, TF 10.5). The rest is the generic path: while a
   turn runs the message queues; Grok has no send now (`PROVIDER_CAPS.sendNow`), so ⌘↵ / Send now queues it at the front and cancels the
   turn (`session/cancel`), and the cancelled turn's end sends it alone. `flushQueue` hands a driver the batch as ONE prompt, a text block
-  per message (TF 10.12), each keeping its queue id as its user item's id; `writeUser` hands it a one-part prompt (`promptAgent`), and
+  per message (TF 10.12), each keeping its queue id as its user item's id — but never a slash command with anything else: grok joins a
+  prompt's blocks with a blank line (TF 10.12), so a command would take the next message as its argument, or not run at all behind one
+  (Claude's CLI never merges one either, TF 5.4). A queued command goes alone, and a batch stops before the next one; the rest goes at
+  the next turn's end; `writeUser` hands it a one-part prompt (`promptAgent`), and
   `promptWritten` does the rest as for Claude.
 - **The start** (`startForSend` → `spawnGrok`): a Grok segment runs on its own Grok account, connected and allowed by the project. A
   new segment opens with `newGrokSessionId()` (UUIDv7, D19) in `conv.cwd` exactly as stored; the latest Grok segment resumes with its
@@ -3721,7 +3782,8 @@ sentOn?: Set<string>;   // the Grok segments known to have sent a prompt (this r
   `spawnPermissionMode` (Bypass needs the Settings opt-in; launched yolo is `grokYoloFor`), `agentSettings.grok`'s model and effort
   (the GROK_CONFIG overlay, D20), the crash registry, and on a resume `transcriptWritten: segmentWritten(…)` — true unless the history has
   been read and holds no prompt of the segment (`live.sentOn`): a session folder gone after something was sent fails closed
-  (`session_missing`, "This Grok session is no longer in <alias>'s Grok home."); one gone before the history was first read (nothing of
+  (`session_missing`, "This Grok session is no longer in <alias>'s Grok home. Use /clear to start a fresh Grok session here, or continue
+  it on another account." — `GROK_FRESH_SESSION_WAY_ON`); one gone before the history was first read (nothing of
   it shown, as Claude's transcript that is not on disk) opens new with the same id (D13). Once open, the segment is appended
   (`{ provider: 'grok', accountId, configDir, claudeSessionId: <the id the driver took>, grokCwd, transcriptPath: <the located
   updates.jsonl>, startedAt }`) or reopened (an ended one, a moved path), `LiveSessionState` gets `pid`, `inheritedPermissionMode` (R1) and
@@ -3731,8 +3793,8 @@ sentOn?: Set<string>;   // the Grok segments known to have sent a prompt (this r
 - **Events** (`onAgentEvent`): as the agent seam says, plus a new session's `session_id` during its start (no segment yet) moves the lock
   to the id the driver took (a `warn` notice); `usage` → `usage.ingestLiveWindows(account, windows, { subscriptionType })` (weekly credits
   as `seven_day`, D9); `turn_ended` with a `limit` → `onLimit` (phase `limited`, the limit item, the segment ends `limit_week`, the block
-  ingested, the alert), with `transient` → a `warn` note (what Grok said and the week's credits, R3), with another error → an `error` note
-  (`agentTurnFailedText`); `auth_failed` (a signed-out home, -32000 on a prompt, `login_refused`) → `authFailed` (the account's lost
+  ingested, the alert), with `transient` → a `warn` note (what Grok said and the week's credits, R3, then `AGENT_TRANSIENT_WAY_ON`: the
+  account is not marked limited, so no banner offers a way on), with another error → an `error` note (`agentTurnFailedText`); `auth_failed` (a signed-out home, -32000 on a prompt, `login_refused`) → `authFailed` (the account's lost
   sign-in, §5.6); `fatal` (the yolo watch, D12) → the engine stopped at once (the driver has sent `session/cancel`: no wait for the turn's
   end, then `session/close`, EOF and the driver's 4 s grace), phase `error`; `background` → `LiveSessionState.backgroundTasks`, the count
   that holds a restart (below) and lets a waiting one run once it drops to 0.
@@ -3749,9 +3811,13 @@ sentOn?: Set<string>;   // the Grok segments known to have sent a prompt (this r
   unexpectedly (…)" and its stderr, running tools "Interrupted", the alert).
 - **Modes** (§2e): `setPermissionMode` refuses the four Grok lacks (`permissionModeUnavailableReason`); Ask ↔ Bypass is a launch flag
   (`_meta.yoloMode`, TF 10.7), so a change restarts the engine at the next idle boundary (`respawnNeeded`'s driver branch compares
-  `grokYoloFor(mode)` with `launched.yolo`: `BYPASS_RESTART_NOTE` in, `GROK_BYPASS_LEAVE_NOTE` out; the pending chip and note while a turn
-  or background work runs, as for Claude). Bypass switched off in Settings is that restart alone (a driver cannot leave it live). A stored
-  mode Grok lacks runs as Ask and stays stored.
+  `grokYoloFor(mode)` with `launched.yolo`: `BYPASS_RESTART_NOTE` in, `GROK_BYPASS_LEAVE_NOTE` out). Entering Bypass waits, with the
+  pending chip and note, while a turn or background work runs, as for Claude. Leaving it (`GROK_BYPASS_LEAVE_NOTE`, or `BYPASS_OFF_NOTE`
+  when Settings turns the opt-in off) waits for a running turn only, never for background work (`leavesAlwaysApprove`): a driver cannot
+  leave always-approve live, and Claude leaves it at once (`set_permission_mode default`), so waiting would keep every tool approved —
+  the owner's next message's, a turn Grok starts by itself — under an Ask chip for as long as a dev server runs (§0 rule 4). The restart
+  ends that background work, and a `warn` note says so first (`GROK_BYPASS_LEAVE_BACKGROUND_NOTE`). A stored mode Grok lacks runs as Ask
+  and stays stored.
 - **Model and effort** (D20): `setModel` / `setEffort` store `agentSettings.grok` (the Claude fields untouched); a running engine gets
   `session/set_config_option` only when the value differs (it persists in the home, TF 10.5), a model it does not offer and a level its
   model does not take (Grok's end at `xhigh`) are refused. A pick made while the engine starts waits for the start, as the other setters
@@ -4465,7 +4531,10 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   …`, secret-looking `key=value` pairs, `scheme://user:password@` credentials and the values of secret-looking child env keys are redacted
   before the text is cut (§0 rule 1).
 - **continueOn** also rejects the current account, an unknown mode, and a target whose usage state holds an unexpired block that applies
-  to the session's model. Its checks are `assertCanContinueOn` (public, no side effects: no live entry is created and nothing loads), run
+  to the session's model (`conv.model ?? live.state.model` between Claude accounts). With `check.terminalFork` — the IPC glue's Claude TUI
+  `full_history` fork — only account-wide blocks are judged here: the chat state's model may be one the TUI has since moved off with
+  `/model`, so a model-scoped block is `TerminalManager.switchAccount`'s to judge, on the model the fork runs (the conversation's, else
+  the TUI transcript's newest), before the TUI stops (§5.9). Its checks are `assertCanContinueOn` (public, no side effects: no live entry is created and nothing loads), run
   once up front and again after the history loaded and a start in flight finished, and `assertTargetSignedIn` (a Grok target's home, once,
   up front). Once the checks pass it cancels a scheduled resume, sets `switching`, waits for a start already in flight, and
   prepares everything that can fail on input (source transcript, model, rendered summary, argv) before it stops the source. Stopping
@@ -5541,7 +5610,7 @@ walks `IPC_CHANNELS`):
 | IPC | served by |
 |---|---|
 | `app.getInfo` | `{ name: 'MuxCode', version: app.getVersion(), platform, home, userDataDir, binary (incl. warning, systemPath/systemVersion), settings, git: await git.info() }`, plus `grokBinary` (`HandlerDeps.grokBinary`, §5.3b) whenever its resolve did not throw (`path: ''` when none was found) |
-| `app.updateSettings(patch)` | `migrateSettings({ ...current, ...patch }, defaults)` → store; re-resolve the binary when `claudeBinary`/`customBinaryPath` changed; `usage.syncAccounts()`; then `settings.changed { settings }` to every window |
+| `app.updateSettings(patch)` | a `defaultAccountId` naming a Grok account is refused with `GROK_NO_DEFAULT`, as `accounts.setDefault` refuses it (a phone may set the field with no capability, §4c); `migrateSettings({ ...current, ...patch }, defaults)` → store; re-resolve the binary when `claudeBinary`/`customBinaryPath` changed; `usage.syncAccounts()`; then `settings.changed { settings }` to every window |
 | `app.openExternal/pickDirectory/revealPath/copyText` | Electron `shell.openExternal` (scheme-checked) / `dialog.showOpenDialog(the calling window, openDirectory + createDirectory)` → first path or null (`electron.pickDirectory(scope.owner)`: a sheet on the window whose page asked, standing alone only if that window has gone) / `shell.showItemInFolder` (absolute) / `clipboard.writeText` |
 | `setup.scan/importCandidates`, `accounts.*` (13) | AccountService (scan gets `gitInfo` = GitService.info, `discoverRepos` = RecentRepos.discover); `mcpServers` cwd-guarded |
 | `setup.completeOnboarding` | `updateSettings({ onboardingComplete: true })` |
@@ -5549,6 +5618,7 @@ walks `IPC_CHANNELS`):
 | `usage.rankFor(id)` | `rankAccounts({ accounts, states: usage.getAll(), currentAccountId: store.currentAccountId(id) ?? '', sessionModel, now, allowedAccountIds: project.allowedAccountIds, grokSessions: true when grokBinary() is defined (the Mac runs Grok sessions, §2e) })`; `sessionModel` is `sessions.liveState(id)?.model ?? conversation.model`, except on a session that runs on Grok (`sessionProvider(live, store.latestSegment(id), its account)`): there `conversation.model`, the Claude model a Claude target runs (D20) and `assertCanContinueOn` checks its blocks against, never the Grok engine's (Grok's credit windows are not model-scoped, so a Grok candidate ranks the same) |
 | `projects.list/update` | ConversationStore |
 | `projects.add` | `store.addProject`; when the project count grew, activity `workspace_created` "Added project <name>" |
+| `projects.update` | a `defaultAccountId` naming a Grok account is refused with `GROK_NO_DEFAULT` (a project's default is never a Grok account either); else `store.updateProject` |
 | `projects.remove` | close the terminals, `sessions.stop`, `sessions.releaseBrowser` and `windows.closeFor` (§5.10: a session window of it closes, giving nothing back) of each of its conversations (archived included), then `store.removeProject` |
 | `projects.sessions` | `{ conversations: store.listConversations(id), discovered }`: `index.scanProject` of the project path and of every app worktree path of its conversations, deduped by `transcriptPath`, newest first, `linkedConversationId` from `store.findBySessionId` |
 | `projects.recentRepos` / `projects.summaries` | `repos.list()` / `sessions.summaries()` |
@@ -5563,7 +5633,7 @@ walks `IPC_CHANNELS`):
 | `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`, `electron.windows?.closeFor(id)` (as archive); with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content — `activity.forgetConversation(id)`, the entries that name it, and `attachments.removeConversation(id)`, the files dropped or pasted into it (§5.12b; a failure is logged, never thrown: the removal already happened). Its screenshots went inside `sessions.remove` (§5.8 "Removing a session"). Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), and a routine's runs are the routine's record |
 | `conversations.setBrowserProfile` | `sessions.setBrowserProfile(id, a string profile id or null)` |
 | `conversations.saveAttachment` | `conversationOrThrow(id)` (unknown → "Unknown session: <id>"), then `attachments.save(conversation.id, file)` (§5.12b) |
-| `conversations.continueOn` | `sessions.assertCanContinueOn` and `await sessions.assertTargetSignedIn(to)` **first, for every mode** (a refused handoff — a Grok side without Grok sessions, a mode the pair can't take such as `full_history` to or from Grok, a Grok target with no grok to start or a signed-out Grok home, a limited target, a missing org or provider acknowledgement, … — switches and closes nothing; grok design D17: `full_history` used to reach `switchAccount` unchecked by the chat rules), then `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` (which refuses a non-Claude target itself, §5.9) + activity `account_switched`; other modes → close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
+| `conversations.continueOn` | `sessions.assertCanContinueOn` (with `{ terminalFork: true }` for a `full_history` fork of a Claude terminal: a model-scoped block is judged by `switchAccount` on the model the fork runs, never on the chat state's, which may be stale) and `await sessions.assertTargetSignedIn(to)` **first, for every mode** (a refused handoff — a Grok side without Grok sessions, a mode the pair can't take such as `full_history` to or from Grok, a Grok target with no grok to start or a signed-out Grok home, a limited target, a missing org or provider acknowledgement, … — switches and closes nothing; grok design D17: `full_history` used to reach `switchAccount` unchecked by the chat rules), then `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` (which refuses a non-Claude target itself, §5.9) + activity `account_switched`; other modes → close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
 | every other `conversations.*` | SessionManager method of the same name (sync `scheduleResumeAtReset`, `cancelScheduledResume`, `terminalCommand` wrapped) |
 | `git.status/diff/branches/watch/unwatch` | GitService (cwd guard; per-window watch refs); `git.status` also passes its answer to `sessions.noteGitStatus(cwd, status)` |
 | `git.commit` | `git.status` first (branch, file count), `git.commit(cwd, message, paths, { staged })`; on `ok` activity `committed` "Committed N files on <branch>" (N = the staged files in that status for `opts.staged`, else `paths.length` or the files in that status) |
@@ -9954,7 +10024,20 @@ Grok accounts in the pickers (§2e): while the Mac runs no Grok sessions every c
 suggests one, nor anything for a session on one), the handoff screen's Continue and Regenerate (`continueBlocker` and `regenerateBlocker`
 take the session's `source` account beside the target and `grokSessions`; `handoffContext` reads them from the preview's `fromAccountId`
 and `appInfo.grokBinary`) — and the default scopes and the Settings and project default-account selects always, with `GROK_NO_DEFAULT`
-(`defaultAccountUnavailable`: no Grok default in v1). With Grok sessions (§5.16 Across providers) a move to or from Grok is a choice, summary only: the switcher row carries
+(`defaultAccountUnavailable`: no Grok default in v1; the routine dialog never preselects a Grok account a stored default names). The
+switcher's info footer (`switcherInfo.accountInfo`) gives such a row its own reason and a way on that fits it (`GROK_NO_DEFAULT`: "Pick a
+Claude account for new sessions." / "… as the default for <project>."; `GROK_SESSIONS_UNAVAILABLE`: install grok or pick one in Settings ›
+Grok Build), never the project allowed-accounts advice, and an unselectable row in "All new sessions" never reads "Use <alias> for all new
+sessions"; the row's `aria-label` ends with its reason. With a grok found (`appInfo.grokBinary.path`) an account can be added as a Grok
+one wherever one can be added: the switcher's `connectGrok` action ("Connect a Grok account…"), the palette's `add-grok-account` ("Add
+Grok account", meta "device code"; `PaletteContext.grokSignIn`), and `accounts/AddAccountMenu` (`AddAccountMenuItems`: Claude account,
+Grok account, Import an existing Grok home… → the onboarding scan), which Accounts' + Add account and the Home rail's + share. The
+Mission Control inbox names the session's agent (`providerOfSession`): `ClaudeSaid {provider}` draws `ProviderMark` and "Grok said:",
+`ActivityCard {account}` "Grok is working", the Reply hint too, and the popped-out placeholder's mark; `UsageMeters` reads a Grok
+account's weekly credits ("wk", "weekly credits N%"). The phone's deck `cardMeta` carries `provider: 'grok'` (the card's `ProviderMark`
+tile) and the mode the session runs (`effectiveModeFor`), and `sessionStatus` says "<agent> is waiting for an answer"; its composer
+refuses an "@"-picked image (`attachRefusal`) and an image or a refused command at the send (`sendRefusal`: the Mac's
+`grokMessageRefusal` over the text with its chips). With Grok sessions (§5.16 Across providers) a move to or from Grok is a choice, summary only: the switcher row carries
 `summaryOnly` ("Summary only" tag, its info line says why), `bestSwitchTarget({ …, grokSessions })` puts the session's own provider first
 (another one only when none of its own can take the session), the palette's "Continue session with another account" says "<alias> ·
 summary only" for such a suggestion, and the handoff screen disables every mode in `preview.unavailableModes` with its reason
@@ -10084,8 +10167,9 @@ function showMainWindow(o: { hash?; action? }): Promise<void>;   // windows.show
   list has loaded, or archived as this window loaded it) keeps its card, since main's route is untouched: "“<title>” is no longer open in
   MuxCode" (the name this window last knew, `useWindowConversation`), "It was archived or deleted while it was out. Its window stays open
   for its unsaved edits, and nothing of it comes back here. Archived sessions are in Settings › Storage.", no status box, and only
-  [Show window]; `moveBackHere` says nothing for a gone session whatever `dock` answers. The card's status is `poppedStatus(classify(summary, live))`, the Inbox's
-  classification, with a `hint` for the footer when it waits on the owner (answer / continue / reply in its window). `setSessionTab` (⌘1–7) returns on a route whose session this window does not hold. `liveConversationId(route)` is
+  [Show window]; `moveBackHere` says nothing for a gone session whatever `dock` answers. The card's status is `poppedStatus(classify(summary, live), now, provider)`, the Inbox's
+  classification in the words of the session's agent (`usePoppedProvider`, i.e. `providerOfSession`: a Grok request reads "Allow Grok to use
+  Write?" whatever the tool call's title, DESIGN §6.22; the same for `ProjectOutPlaceholder`), with a `hint` for the footer when it waits on the owner (answer / continue / reply in its window). `setSessionTab` (⌘1–7) returns on a route whose session this window does not hold. `liveConversationId(route)` is
   what the palette's context, `openSwitcher`'s default and the menu's Interrupt / Rename / Close Tab act on, and `lib/back.ts`
   `routeUsable` is false for a session another window holds (Back skips it). A unit test pins that nothing in the renderer but
   `lib/router.ts` writes `location.hash` (or pushes history), so the gate has one door.
@@ -10524,8 +10608,8 @@ reference (every env var, control file and scenario); `tests/fixtures/fake-grok.
 - **Exit 64:** anything else not emulated — the TUI, `-p`, `-r`, `-c`, `agent` without `stdio`, `models`, `sessions …`, `inspect`, ….
 - **Logs.** `FAKE_GROK_LOG` gets `{event:'start', argv, cwd, grokHome, leakedKeys, autoUpdaterOff, compatOff, pid, envKeys}` per invocation
   (names, never values; `leakedKeys` = `CLAUDE*`, `ANTHROPIC_*`, `XAI_*`, `GROK_*`, `GROVE_*`, `OTEL_*`, `CODEX_HOME`, `AI_AGENT`,
-  `NODE_OPTIONS`, `DEBUG`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, minus `GROK_HOME`, `GROK_DISABLE_AUTOUPDATER`, the cells and a
-  `GROK_CONFIG` of MuxCode's shape) and `{event, exit, rule, pid}` for every 3, 64 and 97. `FAKE_GROK_WIRE_LOG` gets every stdin line verbatim.
+  `NODE_OPTIONS`, `DEBUG`, minus `GROK_HOME`, `GROK_DISABLE_AUTOUPDATER`, the cells, a `GROK_TELEMETRY_ENABLED` / `_TRACE_UPLOAD` of
+  `false` (an owner's opt-out MuxCode sets back) and a `GROK_CONFIG` of MuxCode's shape) and `{event, exit, rule, pid}` for every 3, 64 and 97. `FAKE_GROK_WIRE_LOG` gets every stdin line verbatim.
 - **Home control files** (re-read on every use): `auth.json` (signed in when present; rewritten at every agent start, the rotation of
   TF 10.3), `.fake-logged-out`, `.fake-scenario`, `.fake-identity.json` (default `alex@example.com`, SuperGrok; `userBlockedReason`,
   `teamBlockedReasons` and `gate` make a refused account), `.fake-login-identity.json`, `.fake-billing.json` (`{pct, periodType, startMs,
@@ -10535,15 +10619,16 @@ reference (every env var, control file and scenario); `tests/fixtures/fake-grok.
   `.fake-outcomes.jsonl` (every permission answer received). An always-option picked for a shell or a fetch is written into
   `sessions/<cwd>/permission.toml`, as Grok writes its grants (TF 10.7).
 - **ACP** (one JSON-RPC 2.0 object per line; the agent's own request ids start at 0). `initialize` follows the home (`authMethods`,
-  `_meta.defaultAuthMethodId` `cached_token` or null, the signed-in or signed-out model list, the commands with `/always-approve`, `/login`,
-  `/logout`, `/import-claude` and `/settings`, `promptCapabilities.image:false`); `_x.ai/auth/check_subscription`, `_x.ai/auth/info` and
+  `_meta.defaultAuthMethodId` `cached_token` or null, the signed-in or signed-out model list, the commands with `/always-approve`, `/auto`,
+  `/login`, `/logout`, `/import-claude`, `/settings` and `/config`, `promptCapabilities.image:false`); `_x.ai/auth/check_subscription`, `_x.ai/auth/info` and
   `_x.ai/billing` have TF 10.3 / 10.8's shapes (billing -32000 signed out, -32603 "meter unavailable" on request). `session/new` honours
   `_meta.sessionId` (any UUID, -32602 otherwise; `FAKE_GROK_OTHER_ID` answers another id), opens on the `GROK_CONFIG` overlay's model
   and effort when the env carries exactly MuxCode's shape, `{"models":{"default"?,"default_reasoning_effort"?}}` (a listed model, an
   offered level; persisted nowhere, TF 10.12; any other `GROK_CONFIG` is a leaked key and ignored), is -32000 signed out while still leaving a
   `summary.json`, and writes `sessions/<encodeURIComponent(cwd)>/<id>/{summary.json, updates.jsonl}` (epoch-second timestamps; past 255
   bytes the folder is `<slug>-<sha256 16 hex>`, the fake's own form, with the cwd in `.cwd`); setup phases arrive before and after the
-  reply, then `mcp_initialized`, `available_commands_update` and `model_changed`. `session/resume` and `session/load` need the same cwd
+  reply, then `_x.ai/mcp/servers_updated {mcpServers}` (the key 1.0.62 sends, TF 10.5; `FAKE_GROK_MCP_SERVERS`, a JSON array, else
+  `[]`), `mcp_initialized`, `available_commands_update` and `model_changed`. `session/resume` and `session/load` need the same cwd
   string (-32603 "Path not found."); `load` replays `updates.jsonl` with `_meta.isReplay` (a tool call as one `tool_call` with its final
   status, where the call's last persisted frame was and with that frame's envelope `_meta`, its frames merged as grok's are: `rawInput` and
   `_meta` key by key, the `tool_call`'s own `x.ai/tool` kept; user chunks with `promptIndex` in the update's own `_meta`, where it is
@@ -10569,13 +10654,15 @@ reference (every env var, control file and scenario); `tests/fixtures/fake-grok.
   `limit` (`retry_state.is_rate_limited`, the U+2019 rate-limit text, `prompt_complete.errorKind:'rate_limited'`, billing at 100), `overload`
   (the same candidate, the overload text, billing at 40; `FAKE_GROK_LIMIT_AS=error` makes either a JSON-RPC error), `retried`
   (`retry_state.is_rate_limited`, then the ordinary reply and `end_turn`), `retry_exhausted` (`Retrying` then `Exhausted`, then a JSON-RPC
-  error with no limit text), `limit_kind` (`errorKind:'rate_limited'` on an ordinary reply, nothing else), `parrot` (the reply is the
+  error with no limit text), `limit_kind` (`errorKind:'rate_limited'` on an ordinary reply, nothing else), `error_kind` (the same with a
+  non-limit `errorKind`, `FAKE_GROK_ERROR_KIND`, default `empty_response`), `parrot` (the reply is the
   prompt), `auth_lost` (-32000 on the prompt), `crash` (exit 1 mid-turn), `title` (`session_info_update`), `fs_request`, `subagent_ask`
   (another `x.ai/requestingSessionId`), `resolved_elsewhere` (a write asking, then its `interaction_resolved` 30 ms later), `yolo_flip`
   (`sessions/changed` reports the other `yolo`), `resume_unsupported` (`session/resume` -32601), `background` (a non-empty
   `background_tasks`; with `FAKE_GROK_BACKGROUND_MS` an empty one that long after the answer, outside any turn), `turn_error` (a reply, then
   a JSON-RPC -32603 with no limit signal), `no_access` (`settings/update` `allow_access:false`), `unprompted` (`ok`, then a turn grok starts by itself: a
-  message and its `turn_completed`, no prompt), `plan_mode` (`current_mode_update` plan), `model_switch` (`config_option_update` to
+  message and its `turn_completed`, no prompt), `plan_mode` (`current_mode_update` plan), `auto_mode` (`current_mode_update` auto, never
+  seen on 1.0.62), `model_switch` (`config_option_update` to
   another model and effort), `login_refused` (`login_refused` with a remedy, then -32000). `FAKE_GROK_AGENT_VERSION` sets initialize's
   `agentVersion`; `FAKE_GROK_EXIT_AFTER_OPEN=<code>` exits right after answering `session/new`, and with `FAKE_GROK_HOLD_PIPES_MS` a
   grandchild holds the pipes that long, so the exit comes well before the close.
@@ -10588,7 +10675,8 @@ reference (every env var, control file and scenario); `tests/fixtures/fake-grok.
   `MUXCODE_GROK_BIN` (§0 rule 8) and its two logs (`World.grokLog`, `World.grokWire`). A world has no Grok home until a journey seeds one
   (`fx.addGrokHome(w.home, null)` makes `World.grokHome`, `<home>/.grok`). Journey 31 (`31-grok-chat.spec.ts`) seeds a Grok account in
   `grok-accounts.json` and drives native Grok chat end to end: weekly credits on Accounts, send and stream, Allow and the diff card, Deny
-  with a note, Stop, resume after a relaunch, and the summary handoff to Claude.
+  with a note, Stop, resume after a relaunch, the summary handoff to Claude, and back: a limited Claude session's banner, the Grok row's
+  Summary only tag, the provider acknowledgement, and the summary as Grok's first prompt.
 
 ---
 
@@ -13886,6 +13974,33 @@ on its own branch, each green with the Claude goldens byte-equal, behind `MUXCOD
   `searchPath` is forced, so the case is not vacuous), a login-shell capture that fell back and whose retry brings the grok-native
   stub's `PATH` (grok resolved again on the retried env, and not when the retry fails too), Settings › Grok Build (6), the new default
   and routine words, and the routine dialog's disabled, never preselected Grok account.
+- **Whole-branch review (2026-10-22).** A review of the whole branch against main confirmed 24 findings and 10 completeness gaps; all 34
+  were acted on, none skipped, and each behaviour fix has a test that fails without it (checked by reverting).
+  - Main, behaviour: a Claude TUI `full_history` fork is judged on the model the fork runs, not a stale chat model
+    (`assertCanContinueOn`'s `terminalFork`, §5.10); leaving Bypass on Grok no longer waits for background work, which kept every tool
+    approved under an Ask chip (§5.8 Modes); a re-import never probes, and a re-login is refused, beside a live engine (D14, §5.6); a
+    Grok home never shares a folder with a Claude account (`homesOverlap`, §5.2); the owner's `DISABLE_TELEMETRY` /
+    `DISABLE_ERROR_REPORTING` and a disabling `GROK_TELEMETRY_*` now hold for grok (§0 rule 3); MCP servers are read from `mcpServers`,
+    the key 1.0.62 sends (the fake and the fixture sent `servers`); a queued slash command goes alone, never merged into a batch; a
+    normal turn whose `prompt_complete` names a non-limit `errorKind` is a failed turn; an interrupted call's frames and a gone process's
+    chunk keys leave the ACP cursor; a Grok follow-up probe keeps the 30 min floor, and a credits read below 100 % clears a Grok block;
+    Settings' and a project's `defaultAccountId` refuse a Grok account as `setDefault` does; `/auto`, `/auto-review` and `/settings`'s
+    aliases are refused and an auto mode reported by grok stops the session — hardening only: 1.0.62's ACP agent has no `/auto` (TF 10.7).
+  - Clients: the switcher footer says a Grok row's own reason; `/effort ultracode` keeps the draft; an "@"-picked or extension-only image
+    is refused at the attach (Mac and phone); the row menu's disabled Set as default shows its reason; the Inbox names Grok (its words,
+    card, hint, the popped-out card, the phone's deck mark and waiting line) and meters a Grok account by its weekly credits; the phone's
+    deck card reads the mode a Grok session runs; Grok accounts can be added from the switcher, the palette and the Home rail, and an
+    existing `~/.grok` imported from Accounts (Re-run setup now names Grok Build); Grok usage is stale after 40 min, not 15, so an idle
+    Grok account still ranks; the inherited-bypass refusal, a missing session folder, a moved folder and a transient note each end with
+    a way on.
+  - Docs: §0 rules 3, 5 and 6, §2e (the inherited allow / ask / deny rules Grok honours and MuxCode does not detect), README (tagline,
+    intro, the xAI non-affiliation and trademark notices, TF §10 in the docs list, the privacy line that claimed checks no code made, a
+    Grok session's shells), CLAUDE.md, DESIGN §6.2, §6.4, §6.6, §6.7, §6.8, §6.22, TF 10.2, 10.5, 10.7 and 10.13.
+  - The live suite's new step 7b, two Grok sessions on one home at once, then ran on the real CLI and passed (its three prompts raised
+    the suite's cap from six to nine; TF 10.13). E2E journey 31 gained the owner's main path, a limited Claude session continued on Grok.
+  - Verification: typecheck clean; desktop 6,066 of 6,067 (the one failure is the known Chrome viewport race in
+    integration/browser/interactive.test.ts, untouched by this change, which passes alone), mobile 515 of 515, protocol 287 of 287; E2E
+    journey 31 9 of 9, the app never in front; the Claude goldens byte-equal; `check:privacy`'s generic rules clean.
 - Verification (P9, lifting the flag, with its review's fixes): typecheck clean; desktop 6,036 of 6,038 in the full run (one case of
   integration/browser/interactive.test.ts, the known Chrome flake, which fails alone too and is untouched by this change; and one of
   integration/computer/menu.test.ts, a timing case that passed alone), mobile 514 of 514, protocol 287 of 287; E2E 181 of 181 (journey

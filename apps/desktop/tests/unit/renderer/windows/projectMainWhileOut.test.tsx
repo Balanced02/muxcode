@@ -11,7 +11,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { createRef } from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildInbox, rowLine, rowTime, type InboxItem } from '@shared/inbox/model';
-import type { SessionSummary } from '@shared/models';
+import type { PermissionRequest, SessionSummary } from '@shared/models';
 import App from '../../../../src/renderer/src/App';
 import { DetailHeader } from '../../../../src/renderer/src/components/mission/inbox/DetailHeader';
 import { InboxRow } from '../../../../src/renderer/src/components/mission/inbox/InboxRow';
@@ -206,6 +206,41 @@ describe('the out project’s card on its page', () => {
     const picked = useProjectsStore.getState().summaries.find((s) => listed[0]!.startsWith(s.conversation.title))!.conversation.id;
     fireEvent.click(needs[0]!);
     expect(focus).toHaveBeenCalledWith(picked, { hash: `#/s/${picked}` });
+  });
+});
+
+describe('the out project’s card for one of its sessions', () => {
+  beforeEach(() => {
+    window.history.replaceState(null, '', `/#/s/${AVAILABILITY}`);
+    useUiStore.setState({ route: { name: 'session', conversationId: AVAILABILITY, tab: 'chat' } });
+  });
+
+  it('a Grok session waiting on a Write asks "Allow Grok to use Write?" under the Grok mark, with or without the tool call’s own title (DESIGN §6.22)', async () => {
+    const write = {
+      requestId: 'acp-1-1', toolName: 'Write', toolUseId: 'call-w', input: { file_path: '/Users/alex/Projects/harbor/a.txt', content: 'hello\n' },
+      denyEndsTurn: true, createdAt: 0,
+    } as PermissionRequest;
+    const waitOn = (request: PermissionRequest) => useProjectsStore.setState({
+      summaries: loaded.projects.summaries.map((x) => (x.conversation.id === AVAILABILITY && x.live
+        ? { ...x, live: { ...x.live, provider: 'grok' as const, pendingPermissions: [request] } }
+        : x)),
+    });
+    render(<App />);
+    // A Claude session's card keeps the CLI's own title, under Claude's mark.
+    const card = await screen.findByTestId('project-out-placeholder');
+    expect(card.getAttribute('data-conversation-id')).toBe(AVAILABILITY);
+    const claude = within(card).getByTestId('popped-status');
+    expect(claude.textContent).toContain('Overwrite the generated migration?');
+    expect(claude.querySelector('[data-provider-mark]')).toBeNull();
+    // Real grok titles its tool call "Write `<path>`" (TF 10.5), and GrokDriver copies that onto the request.
+    act(() => waitOn({ ...write, title: 'Write `/Users/alex/Projects/harbor/a.txt`' }));
+    await waitFor(() => expect(screen.getByTestId('popped-status').textContent).toContain('Allow Grok to use Write?'));
+    expect(screen.getByTestId('popped-status').querySelector('[data-provider-mark="grok"]')).toBeTruthy();
+    expect(screen.getByTestId('popped-status').textContent).not.toContain('Write `');
+    act(() => waitOn(write));
+    await waitFor(() => expect(screen.getByTestId('popped-status').textContent).toContain('Allow Grok to use Write?'));
+    expect(screen.getByTestId('popped-status').textContent).not.toContain('Claude');
+    expect(screen.getByTestId('project-out-hint').textContent).toBe('Answer it in its window');
   });
 });
 

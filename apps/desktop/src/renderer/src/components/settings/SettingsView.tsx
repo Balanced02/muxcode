@@ -731,7 +731,7 @@ function AboutSection({ home }: { home?: string }) {
           Reveal
         </Button>
       </Row>
-      <Row label="Setup" description="Check this Mac again for Claude Code, accounts, git and projects. Nothing is removed.">
+      <Row label="Setup" description="Check this Mac again for Claude Code, Grok Build, accounts, git and projects. Nothing is removed.">
         <Button variant="secondary" size="sm" icon={RotateCcw} onClick={() => navigate({ name: 'onboarding' })}>
           Re-run setup
         </Button>

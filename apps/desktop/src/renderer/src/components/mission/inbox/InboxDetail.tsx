@@ -167,7 +167,7 @@ export function InboxDetail(props: InboxDetailProps) {
               onDismissError={item.kind === 'error' ? () => inbox.run('dismiss') : undefined}
               onBackToQueue={props.onBackToQueue}
             />
-            <ClaudeSaid text={said} loading={loading} />
+            <ClaudeSaid text={said} loading={loading} provider={provider} />
             <div className="mt-4">
               <ActionCard
                 item={item}
@@ -213,7 +213,7 @@ export function InboxDetail(props: InboxDetailProps) {
                   {/* A disabled composer explains itself in its placeholder; the label never promises a send that cannot happen. */}
                   {!composerBlocked && (
                     <span className="text-[11.5px] font-normal text-text-3">
-                      {running ? 'Claude is working: ↵ queues your message, ⌘↵ sends it now' : 'Sends a message in this session'}
+                      {running ? `${PROVIDER_CAPS[provider].name} is working: ↵ queues your message, ⌘↵ sends it now` : 'Sends a message in this session'}
                     </span>
                   )}
                 </div>

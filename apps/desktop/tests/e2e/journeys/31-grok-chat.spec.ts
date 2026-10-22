@@ -16,6 +16,8 @@
 //      segment's exact cwd string (TF 10.4) — and never opens a new one.
 //   7. Switch Account… to claude: Full history is listed, disabled, with its reason; Continue waits for the provider acknowledgement;
 //      Continue with summary starts a Claude session whose first user record is the handoff summary (D17).
+//   8. The owner's main path back: claude hits its session limit; the banner's Switch account lists the Grok account with its Summary
+//      only tag; the handoff waits for the provider acknowledgement (xAI), and Grok's first session/prompt is the handoff summary.
 //
 // Placeholder data only (ARCHITECTURE §0 rule 9): alex@example.com, project Harbor, a zero-run placeholder account id.
 import { expect, test, type Page } from '@playwright/test';
@@ -361,6 +363,56 @@ test('the handoff to claude: Full history is disabled with its reason, and a sum
   expect(run?.argv).not.toContain('--resume');
   expect(run?.argv).not.toContain('--fork-session');
   expect(run?.cwd).toBe(project.path);
+});
+
+test('a limited Claude session continues on Grok: the banner, the Summary only row, the acknowledgement, the summary as Grok\'s first prompt', async () => {
+  const page = s!.page;
+  const before = wire().length;
+  // claude (the default profile) hits its session limit on the next turn (journey 4's scenario).
+  w.fx.setScenario(w.defaultProfile, 'limit_on_first_turn');
+  await sendMessage(page, 'Plan the berths for Sunday');
+  const banner = page.getByTestId('availability-banner');
+  await expect(banner).toBeVisible({ timeout: 20_000 });
+  await expect(banner).toHaveAttribute('data-kind', 'limited');
+  w.fx.setScenario(w.defaultProfile, null);
+  await banner.getByRole('button', { name: 'Switch account' }).first().click();
+  const dialog = page.getByRole('dialog', { name: 'Account switcher' });
+  await expect(dialog).toBeVisible();
+  const grokRow = dialog.locator(`[role="option"][data-account-id="${GROK_ID}"]`);
+  await expect(grokRow).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(grokRow.getByTestId('switcher-summary-only')).toHaveText('Summary only');
+  await shoot(page, w, '11-switcher-summary-only');
+  await grokRow.click();
+
+  const view = page.getByTestId('handoff-view');
+  await expect(view.getByRole('heading', { name: 'Continue this session with grok' })).toBeVisible({ timeout: 20_000 });
+  await expect(view.getByRole('radio', { name: /Continue with full history/ })).toBeDisabled();
+  await expect(view.getByRole('radio', { name: /Continue with summary/ })).toBeChecked();
+  const cont = page.getByTestId('handoff-continue');
+  await expect(cont).toBeDisabled();   // the provider change is always acknowledged (R6)
+  const ack = view.getByTestId('handoff-cross-org');
+  await expect(ack).toContainText('xAI');
+  await ack.getByRole('checkbox').click();
+  await expect(cont).toBeEnabled();
+  await cont.click();
+
+  await expect(page.getByTestId('session-view')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('composer-account')).toHaveText('grok', { timeout: 20_000 });
+  await expect(page.getByTestId('continuation-divider').last()).toContainText('grok');
+  await waitIdle(page);
+  await shoot(page, w, '12-continued-on-grok');
+
+  const conv = await conversation(page, session.id);
+  expect(conv.segments).toHaveLength(3);
+  expect(conv.segments[2]).toMatchObject({ accountId: GROK_ID, provider: 'grok', handoffMode: 'summary', grokCwd: project.path });
+  // A new Grok session (never a resume of the first), whose first prompt is the handoff summary (D17).
+  const since = wire().slice(before);
+  const [open] = requests('session/new', since);
+  expect(open.params._meta).toMatchObject({ sessionId: conv.segments[2]!.claudeSessionId, yoloMode: false, autoMode: false });
+  expect(requests('session/resume', since)).toEqual([]);
+  const [first] = requests('session/prompt', since);
+  expect(promptText(first).startsWith(PREAMBLE)).toBe(true);
+  expect(promptText(first)).toMatch(/\n\nPROJECT\nharbor/);
 });
 
 test('no grok rule was broken, and the app was never the frontmost app', async () => {

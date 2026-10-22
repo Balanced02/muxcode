@@ -10,12 +10,12 @@ import type { ChatItem } from '@shared/chat';
 import type { Account, LiveSessionState, PermissionRequest } from '@shared/models';
 import { featureUnavailableReason, GROK_NO_TERMINAL, GROK_SESSIONS_UNAVAILABLE, grokSlashRefusal, permissionModeUnavailableReason } from '@shared/providers';
 import { PLAIN_DENY_MESSAGE } from '@shared/permissionRequest';
-import { GrokDriver } from '../../../src/main/grok/GrokDriver';
+import { GROK_FRESH_SESSION_WAY_ON, GrokDriver } from '../../../src/main/grok/GrokDriver';
 import { homeMutex } from '../../../src/main/grok/homeMutex';
 import { UUID_V7_RE } from '../../../src/main/grok/ids';
 import {
-  agentTurnFailedText, BYPASS_OFF_NOTE, BYPASS_OFF_PENDING_NOTE, BYPASS_PENDING_BACKGROUND_NOTE, BYPASS_RESTART_NOTE, GROK_BYPASS_LEAVE_NOTE,
-  GROK_CRASH_ALERT,
+  agentTurnFailedText, BYPASS_OFF_NOTE, BYPASS_OFF_PENDING_BACKGROUND_NOTE, BYPASS_OFF_PENDING_NOTE, BYPASS_PENDING_BACKGROUND_NOTE,
+  BYPASS_RESTART_NOTE, GROK_BYPASS_LEAVE_BACKGROUND_NOTE, GROK_BYPASS_LEAVE_NOTE, GROK_CRASH_ALERT,
 } from '../../../src/main/sessions/SessionManager';
 import {
   addGrokHome, FAKE_GROK_BIN, readGrokLog, readGrokOutcomes, readGrokWire, setGrokLoggedOut, setGrokScenario, type FakeGrokScenario,
@@ -133,6 +133,13 @@ describe('create, start, send', () => {
     expect(H.log()).toEqual([]);
   });
 
+  it("the Grok home's MCP servers reach the session state from `_x.ai/mcp/servers_updated {mcpServers}` (1.0.62's key)", async () => {
+    H.extraEnv.FAKE_GROK_MCP_SERVERS = JSON.stringify([{ name: 'docs', status: 'connected' }, { name: 'tracker', status: 'needs-auth' }]);
+    const id = await grokSession();
+    await sendAndSettle(id, 'hello grok', 1);
+    expect(state(id).mcpServers).toEqual([{ name: 'docs', source: 'unknown', status: 'connected' }, { name: 'tracker', source: 'unknown', status: 'needs-auth' }]);
+  });
+
   it('the first send starts our UUIDv7 in the exact cwd, Ask as yoloMode:false/autoMode:false, nothing leaked, and streams the reply', async () => {
     const id = await grokSession();
     const s = await sendAndSettle(id, 'hello grok', 1);
@@ -194,6 +201,19 @@ describe('turns: the queue and send now', () => {
     expect(prompts()).toEqual([['one'], ['two', 'three']]);
     expect(state(id).queuedMessages).toBeUndefined();
     expect(ofKind(id, 'user').map((u) => u.text)).toEqual(['one', 'two', 'three']);
+  });
+
+  it('a queued slash command is never batched: it goes alone, and a batch stops before it (TF 5.4, 10.12)', async () => {
+    H.extraEnv.FAKE_GROK_DELAY_MS = '120';
+    scenario('long');
+    const id = await grokSession();
+    await H.sm.send(id, 'one');
+    await H.waitFor(() => state(id)?.phase === 'running', 'the first turn');
+    scenario('ok');
+    for (const text of ['a', 'b', '/compact', 'c', '/review', '/compact']) await H.sm.send(id, text);
+    expect(state(id).queuedMessages?.map((m) => m.text)).toEqual(['a', 'b', '/compact', 'c', '/review', '/compact']);
+    await H.waitFor(() => prompts().length === 6 && settled(state(id)) && !state(id).queuedMessages, 'every queued prompt', 20_000);
+    expect(prompts()).toEqual([['one'], ['a', 'b'], ['/compact'], ['c'], ['/review'], ['/compact']]);
   });
 
   it('send now leads the queue and cancels the turn; the cancelled turn\'s end sends it alone, then the rest', async () => {
@@ -404,10 +424,10 @@ describe('resume after a restart', () => {
     fs.rmSync(path.dirname(seg.transcriptPath), { recursive: true });
     const locked = lockedIds();
     const marks = activeMarks();
-    await expect(H.sm.send(id, 'second')).rejects.toThrow("This Grok session is no longer in grok's Grok home.");
+    await expect(H.sm.send(id, 'second')).rejects.toThrow(`This Grok session is no longer in grok's Grok home. ${GROK_FRESH_SESSION_WAY_ON}`);
     expect(starts()).toHaveLength(1);
     expect(requests('session/new')).toHaveLength(1);
-    expect(state(id)).toMatchObject({ phase: 'error', lastError: "This Grok session is no longer in grok's Grok home." });
+    expect(state(id)).toMatchObject({ phase: 'error', lastError: `This Grok session is no longer in grok's Grok home. ${GROK_FRESH_SESSION_WAY_ON}` });
     // The failed start let go of the id it locked and of the account (spawnGrok's catch: a failed start reports no exit).
     expect(locked()).toEqual([seg.claudeSessionId]);
     expect(H.sm.lock.holder(seg.claudeSessionId)).toBeUndefined();
@@ -420,7 +440,7 @@ describe('resume after a restart', () => {
     const seg = H.store.getConversation(id)!.segments[0]!;
     await H.sm.stop(id);
     fs.rmSync(path.dirname(seg.transcriptPath), { recursive: true });
-    await expect(H.sm.send(id, 'second')).rejects.toThrow("This Grok session is no longer in grok's Grok home.");
+    await expect(H.sm.send(id, 'second')).rejects.toThrow(`This Grok session is no longer in grok's Grok home. ${GROK_FRESH_SESSION_WAY_ON}`);
     expect(starts()).toHaveLength(1);
     expect(requests('session/new')).toHaveLength(1);
     expect(requests('session/resume')).toEqual([]);
@@ -478,7 +498,7 @@ describe('sign-in and the fail-closed checks', () => {
 
   it('/always-approve, any refused command and an image are refused before anything runs, also while a turn runs', async () => {
     const id = await grokSession();
-    for (const text of ['/always-approve', '/yolo on', '/login', '/import-claude now']) {
+    for (const text of ['/always-approve', '/yolo on', '/auto', '/auto on', '/prefs', '/login', '/import-claude now']) {
       await expect(H.sm.send(id, text)).rejects.toThrow(grokSlashRefusal(text)!);
     }
     const image = `${featureUnavailableReason('images', 'grok')}. Remove the image to send this message.`;
@@ -541,7 +561,7 @@ describe('limits, a lost sign-in, a crash', () => {
     expect(s.limit).toBeUndefined();
     expect(H.store.getConversation(id)!.segments[0]!.endReason).toBeUndefined();
     const notes = ofKind(id, 'system_note').filter((n) => n.level === 'warn');
-    expect(notes.map((n) => n.text)).toEqual([expect.stringMatching(/overloaded.*\(this account's weekly credits: 40% used\)/)]);
+    expect(notes.map((n) => n.text)).toEqual([expect.stringMatching(/overloaded.*\(this account's weekly credits: 40% used\) Send it again in a moment, or continue this session on another account\.$/)]);
     expect(ofKind(id, 'limit')).toEqual([]);
   });
 
@@ -604,9 +624,14 @@ describe('limits, a lost sign-in, a crash', () => {
     await failed('again', 2);
     expect(ofKind(id, 'system_note').map((n) => n.level)).toEqual(['error', 'warn']);
     expect(ofKind(id, 'limit')).toEqual([]);
+    // An ordinary end_turn whose prompt_complete names a failure (empty_response) is a failed turn too, never a quiet success.
+    scenario('error_kind');
+    await failed('once more', 3);
+    expect(ofKind(id, 'system_note').at(-1)).toMatchObject({ level: 'error', text: agentTurnFailedText('Grok', 'the model sent an empty reply (empty_response)') });
+    expect(ofKind(id, 'limit')).toEqual([]);
     scenario('ok');
-    await sendAndSettle(id, 'and again', 1);
-    expect(prompts()).toEqual([['go'], ['again'], ['and again']]);
+    await sendAndSettle(id, 'and again', 2);
+    expect(prompts()).toEqual([['go'], ['again'], ['once more'], ['and again']]);
   });
 
   it('a crash mid-turn: error with what grok said, the running tool Interrupted, its card gone, the alert', async () => {
@@ -705,6 +730,43 @@ describe('modes, model and effort', () => {
     expect(prompts()).toEqual([['start the dev server']]);
   });
 
+  it('leaving Bypass never waits for background work: Grok cannot leave always-approve live, so the restart ends that work (§0 rule 4)', async () => {
+    H.settings.allowBypassPermissions = true;
+    H.extraEnv.FAKE_GROK_BACKGROUND_MS = '60000';   // a dev server: it would hold a restart for as long as it runs
+    scenario('background');
+    const id = await grokSession({ permissionMode: 'bypassPermissions' });
+    await sendAndSettle(id, 'start the dev server', 1);
+    expect(requests('session/new')[0]!.params._meta).toMatchObject({ yoloMode: true });
+    expect(state(id).backgroundTasks).toEqual({ running: 1, total: 1 });
+    scenario(null);
+
+    // Settings › Allow bypass permissions off: the restart into Ask runs now, and says the background work ends.
+    H.settings.allowBypassPermissions = false;
+    H.sm.applySettingsChanged();
+    await H.waitFor(() => requests('session/resume').length === 1 && state(id).phase === 'idle', 'the restart into Ask', 10_000);
+    expect(requests('session/resume')[0]!.params._meta).toEqual({ yoloMode: false, autoMode: false });
+    const notes = ofKind(id, 'system_note').map((n) => n.text);
+    expect(notes).toContain(GROK_BYPASS_LEAVE_BACKGROUND_NOTE);
+    expect(notes).toContain(BYPASS_OFF_NOTE);
+    expect(notes).not.toContain(BYPASS_OFF_PENDING_BACKGROUND_NOTE);
+    expect(state(id).permissionModePending).toBeUndefined();
+
+    // Picking Ask in the mode menu over background work: the same, at once.
+    H.settings.allowBypassPermissions = true;
+    await H.sm.setPermissionMode(id, 'bypassPermissions');
+    await H.waitFor(() => requests('session/resume').length === 2 && state(id).phase === 'idle', 'the restart into Bypass');
+    scenario('background');
+    await sendAndSettle(id, 'start it again', 2);
+    expect(state(id).backgroundTasks?.running).toBe(1);
+    scenario(null);
+    await H.sm.setPermissionMode(id, 'default');
+    await H.waitFor(() => requests('session/resume').length === 3 && state(id).phase === 'idle', 'the restart back to Ask', 10_000);
+    expect(requests('session/resume')[2]!.params._meta).toEqual({ yoloMode: false, autoMode: false });
+    expect(ofKind(id, 'system_note').map((n) => n.text)).toContain(GROK_BYPASS_LEAVE_NOTE);
+    expect(ofKind(id, 'system_note').filter((n) => n.text === GROK_BYPASS_LEAVE_BACKGROUND_NOTE)).toHaveLength(2);
+    expect(prompts()).toEqual([['start the dev server'], ['start it again']]);
+  });
+
   it('Bypass turned off in Settings restarts a Bypass Grok session in Ask: at once when idle, after the turn when one runs', async () => {
     H.settings.allowBypassPermissions = true;
     const id = await grokSession({ permissionMode: 'bypassPermissions' });
@@ -770,7 +832,7 @@ describe('modes, model and effort', () => {
     expect((await H.sm.listModels(id)).map((m) => m.value)).toEqual(['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5']);
     const commands = (await H.sm.slashCommands(id)).map((c) => c.name);
     expect(commands).toContain('compact');
-    for (const refused of ['always-approve', 'login', 'logout', 'import-claude', 'settings']) expect(commands).not.toContain(refused);
+    for (const refused of ['always-approve', 'auto', 'login', 'logout', 'import-claude', 'settings', 'config']) expect(commands).not.toContain(refused);
     const sid = H.store.getConversation(id)!.segments[0]!.claudeSessionId;
     await H.sm.setModel(id, 'grok-4.6');
     await H.sm.setModel(id, 'grok-4.6');   // the same pick again sends nothing (D20)

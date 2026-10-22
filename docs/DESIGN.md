@@ -1021,7 +1021,14 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     conversation: it continues from a summary or a clean start. Repository, branch, files and local transcript stay here." It is
     suggested (**Recommended**) only when no account of the session's own provider can take the session. The defaults never offer one
     (no Grok default in v1).
-- **ACCOUNT ACTIONS:** Connect another account…, Rename alias for <current>, Set default account for this workspace.
+- **ACCOUNT ACTIONS:** Connect another account…, Rename alias for <current>, Set default account for this workspace. With a grok found
+  (MuxCode addition, §6.22), **Connect a Grok account…** after the first, which opens the Grok sign-in (its info line: "Connect a Grok
+  account" / "Confirm a device code at xAI; MuxCode runs grok login in a Grok home of its own. …").
+- **A row that can't be picked says why in the info footer**, in `warning`: its own reason as the title, and a way on that fits it — a
+  Grok row in a default scope "A Grok account can't be the default account yet" / "Pick a Claude account for new sessions." (or "… as the
+  default for Harbor."), one while the Mac runs no Grok sessions "Grok sessions need the grok CLI, which wasn't found on this Mac" /
+  "Install it with npm i -g @xai-official/grok, or pick a grok in Settings › Grok Build."; never the project's allowed-accounts advice for
+  either. The row's accessible name ends with its reason too.
 - **Info footer:** an ⓘ line explaining what stays and what changes, e.g. "Use claude for this session only. Repository, branch, files and local transcript stay here. claude connects its own MCP servers (linear, github). Other sessions in Harbor keep the account they already use."
 - **Footer hints:** ↑↓ Navigate · ↵ Select · esc Close.
 
@@ -1073,7 +1080,8 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Right column (300):**
   - **Accounts:** monogram, mono alias, email, status line "Connected · 3 workspaces", a coloured status dot, and a "+ Connect another account" row.
     An account whose sign-in a turn found dead says which in its status line, in warning, instead of "Disconnected": "Sign-in was revoked ·
-    2 projects" (MuxCode addition; ARCHITECTURE §5.6).
+    2 projects" (MuxCode addition; ARCHITECTURE §5.6). With a grok resolved, the header's **+** opens Accounts' Add account menu (Claude
+    account, Grok account, Import an existing Grok home…, §6.7; MuxCode addition).
   - **Recent activity:** icon + text + time, e.g. "Switched Harbor to claude-work", "Summarised session for handoff", "Committed 4 files on feat/routines", "Connected claude-client", "Created workspace Lumen Studio".
 - **New session popover** (anchored to "New session"):
   - Title "New session in Harbor · ~/Projects/harbor" and a Session name input.
@@ -1137,7 +1145,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 ### 6.6 Command palette (A `hDHZ0`, ⌘K)
 - **Search input.** A context chip on the right shows the session title and account.
 - **Sections:**
-  - **ACCOUNTS:** Switch account for this session ⌘⇧A (meta `claude-work → claude`); Continue session with another account (meta "carries local context"); Add Claude account ("OAuth"); Rename account alias.
+  - **ACCOUNTS:** Switch account for this session ⌘⇧A (meta `claude-work → claude`); Continue session with another account (meta "carries local context"); Add Claude account ("OAuth"); with a grok found, Add Grok account ("device code"; MuxCode addition, §6.22); Rename account alias.
   - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show the browser ⌘⇧J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt (meta "stops this turn"; listed disabled, "Claude is not working", when no turn runs — it never stops the process or the background agents); **Open in new window** ⌘⇧O (meta "everything goes with it", or why it cannot go: "Wait for the handoff to finish"; §6.20).
   - **WORKSPACES:** Open workspace — <name> (mono path); New workspace ⌘N; Mission Control ⌘O.
   - **APP:** Accounts, Settings ⌘,, Toggle theme; Increase text size ⌘+, Decrease text size ⌘−, Actual size ⌘0 (meta: the current
@@ -1182,9 +1190,14 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     signed in for grok in your terminal." for an imported home, and for an app-created one also **Log out and delete**: "Runs grok logout for
     grok-work and deletes the Grok home MuxCode created for it, including its local sessions."
 - **Add account** (MuxCode addition): with a grok resolved (`AppInfo.grokBinary`, found or not) the header's **+ Add account** gains a chevron and
-  opens a menu of two: **Claude account** ("Sign in on claude.ai in your browser") and **Grok account** ("Confirm a device code at xAI;
-  MuxCode runs grok login"), each opening its variant of the sign-in dialog (§6.5). With no grok found the Grok item is disabled, the
-  binary's warning as its description. Without `AppInfo.grokBinary` (main's resolve failed) it is the plain button that signs in to Claude.
+  opens a menu: **Claude account** ("Sign in on claude.ai in your browser") and **Grok account** ("Confirm a device code at xAI;
+  MuxCode runs grok login"), each opening its variant of the sign-in dialog (§6.5), and **Import an existing Grok home…** ("Check this Mac
+  for a Grok home grok already signed in to"), which opens setup's scan (§6.5; the same as Settings › About › Re-run setup) for an owner
+  who set MuxCode up before Grok or signed in to grok in a terminal. With no grok found the Grok item is disabled, the binary's warning as
+  its description, and Import is not offered (importing runs grok). Without `AppInfo.grokBinary` (main's resolve failed) it is the plain
+  button that signs in to Claude. The Home rail's account **+** (§6.4) opens the same menu.
+- **The row menu's Set as default** on a Grok account is disabled with its reason as a visible description under the label, "A Grok account
+  can't be the default account yet" (a disabled menu item gets no hover, so a tooltip would never show).
 
 ### 6.8 Mission Control (C `HnVxs`, ⌘O)
 Two views behind an **Inbox | Board** toggle in the toolbar (the `SegmentedControl`; the Inbox segment reads "Inbox, N need you" to a
@@ -1192,7 +1205,8 @@ screen reader; it sits right after Back in both toolbars). **Inbox** is the defa
 unchanged apart from that toggle.
 
 **Inbox (MuxCode addition; ARCHITECTURE §6 "Mission Control inbox").** Act on sessions without opening them.
-- **Toolbar (48):** Back · Inbox | Board · "5h usage" meters per account (alias, a thin bar in the account colour, %, and a warning chip
+- **Toolbar (48):** Back · Inbox | Board · "5h usage" meters per account (a Grok account's is its weekly credits, "wk" before the %, read
+  out "grok-work, weekly credits 23%": it has no five-hour window; MuxCode addition) (alias, a thin bar in the account colour, %, and a warning chip
   "limited · resets 6:13 PM" when limited; aliases drop below 1180 px of toolbar, the caption below 1040, the meters below 860) ·
   **+ New session ⌘⇧N**.
 - **Queue (left; resizable from 300 px to 42% of the body, default 520):** "N need you" with a "✓ M cleared today" line and a progress strip (one segment per
@@ -1209,7 +1223,9 @@ unchanged apart from that toggle.
   account monogram and the keys that act on it. Errors stay 24 h unless dismissed; dismissing is local, and a new error resurfaces.
 - **Detail (right):** a kicker ("NEEDS YOU · PERMISSION"), a "1 of 5" pager with k / j, the title, **Open session o** and a "…" menu (copy
   the resume command, dismiss an error); a meta row of project · branch · account + mode · "waiting 6m" (each item carries its own dot,
-  so a wrapped line never starts or ends on one); the last thing Claude said; then the **action card** for the item's kind — the
+  so a wrapped line never starts or ends on one); the last thing Claude said (a Grok session's under the Grok mark, read out "Grok said:",
+  its running card "Grok is working" and its Reply hint "Grok is working: ↵ queues your message, ⌘↵ sends it now"; §6.22); then the
+  **action card** for the item's kind — the
   session's own permission / plan / question cards in their inbox variant (a request Claude Code asks to have confirmed deliberately keeps
   its Deny-first layout, §6.1, and its row's keys read `d`), or a limit card (continue on the best account / resume at the
   reset), an error card (reply, reconnect, dismiss), a review card (changed files and the real commit box), a scheduled-resume card or a
@@ -2372,18 +2388,19 @@ Grok over ACP does not have is left out, or drawn disabled with its reason; noth
 | Where | On a Grok session |
 |---|---|
 | Transcript | Grok's turns carry the Grok mark (§6.1). |
-| Composer | "Ask Grok to change something…", "Grok is working — ↵ queues a message, ⌘↵ sends now", accessible name "Message Grok". **Attach image** stays in the footer, dimmed (40%), not pressable, its tooltip "Attach image — Grok can't read images yet" (`promptCapabilities.image` is false, TF 10.5). A dropped, picked or pasted image is refused with the error toast "Couldn't attach image.png" and that reason; other files still attach as chips. An image chip kept from before is drawn in the `warning` tint (`warning-soft` fill, `warning`/40 border, `warning-text`), and a send with it is refused: "Grok can't read images yet. Remove the image to send this message." |
-| "/" menu | Grok's own commands less those MuxCode refuses there: `/always-approve`, `/yolo`, `/login`, `/logout`, `/import-claude`, `/settings`, and any whose name says approve, auth, login, logout or permission. Typed anyway, a `warn` toast "MuxCode doesn't run /always-approve on Grok sessions: it would approve every tool while MuxCode shows Ask." and the draft stays. `/effort ultracode` is refused the same way ("Ultracode is Claude Code's workflow orchestration; Grok doesn't have it"). |
+| Composer | "Ask Grok to change something…", "Grok is working — ↵ queues a message, ⌘↵ sends now", accessible name "Message Grok". **Attach image** stays in the footer, dimmed (40%), not pressable, its tooltip "Attach image — Grok can't read images yet" (`promptCapabilities.image` is false, TF 10.5). A dropped, picked, pasted or "@"-picked image — judged by its extension too, as main judges a mention — is refused with the error toast "Couldn't attach image.png" and that reason; other files still attach as chips. An image chip kept from before (or a file chip whose extension is an image's) is drawn in the `warning` tint (`warning-soft` fill, `warning`/40 border, `warning-text`), and a send with it, or with a typed `@…/shot.png`, is refused: "Grok can't read images yet. Remove the image to send this message." and the draft stays. |
+| "/" menu | Grok's own commands less those MuxCode refuses there: `/always-approve`, `/yolo`, `/auto` and `/auto-review` (the TUI's Auto-review; not in 1.0.62's ACP list), `/login`, `/logout`, `/import-claude`, `/settings` with its aliases `/config`, `/preferences` and `/prefs`, and any whose name says approve, auth, login, logout or permission. Typed anyway, a `warn` toast "MuxCode doesn't run /always-approve on Grok sessions: it would approve every tool while MuxCode shows Ask." and the draft stays. `/effort ultracode` is refused the same way ("Ultracode is Claude Code's workflow orchestration; Grok doesn't have it"): the draft stays and nothing is added to the prompt history. A command queued while a turn runs goes alone when the turn ends, never merged into one prompt with other queued messages. |
 | Permission mode chip | The menu lists the six; only **Ask** and **Bypass** can be picked (Bypass still behind Settings › Permissions), their descriptions ending "Switching restarts Grok." The other four are disabled with "Grok over ACP has no Accept edits mode", "Grok's plan mode is not supported yet", "Grok's auto mode is not supported yet" and "Grok over ACP has no Don't ask mode". ⇧Tab cycles Ask ↔ Bypass (nothing without the opt-in). A mode Grok lacks, stored from a Claude segment, shows as Ask. The bypass confirmation reads "Grok will run tools and edit files without asking." |
 | Model & effort | The pill names the Grok model ("Grok 4.7 · High"); the list is the session's own (Grok's models, the running one checked); with nothing chosen the home's default model is the one checked. No "Use a specific model…" row. The effort dragger has no Ultracode stop: its scale ends at Max, dimmed when the model does not advertise it, and the right-hand end label reads "Max". |
 | Toolbar | No Computer chip, no browser or Chrome indicator, no Browser tab, and no browser dock in the right panel, open or collapsed (⌘⇧J does nothing there). The **Agents** tab stays in its place, dimmed (60%, `text-4`), not openable and skipped by the arrow keys, its tooltip "MuxCode can't show Grok's background work yet"; ⌘6 lands on an empty state saying the same ("No Agents view on Grok sessions"). |
 | Header | No "Saved locally" (what Grok uploads is not known, TF 10.11 q11) and no running-agents pill; the inherited-mode chip (below). |
 | Terminal and menus | No "Open in Claude TUI"; "Copy resume command" (the sidebar row menu, the Inbox's "…") greyed with "A Grok session doesn't run in a terminal: a second Grok process on it could not be detected". |
-| Palette | No "Set effort: Ultracode" and no "Show the browser"; the four modes Grok lacks listed disabled with their reason. "Continue session with another account" may suggest an account on the other provider only when none of the session's own can take it, its meta then "<alias> · summary only". |
+| Palette | No "Set effort: Ultracode" and no "Show the browser"; the four modes Grok lacks listed disabled with their reason; Stop / Interrupt, with no turn running, is listed disabled with "Grok is not working". "Continue session with another account" may suggest an account on the other provider only when none of the session's own can take it, its meta then "<alias> · summary only". |
 | Handoff and `/clear` | Continuing on another account — a Claude one, or another Grok one — takes a summary or a clean start, never the whole history (§6.2 Summary only, §6.3 A Grok side); so does a Claude session continuing on a Grok account. `/clear` works as on Claude: the seam "Context cleared" and a fresh Grok session on the same account; the old one's history stays above the seam. |
 | New session popover (§6.4) | A Grok account is offered while the Mac runs Grok sessions. With it picked, the model list is the account's Grok models (its default checked), the effort scale has no Ultracode, and the Permission mode select disables Accept edits, Plan, Auto and Don't ask with the reasons above; a default mode Grok lacks shows, and starts, as Ask. |
-| Transcript notes | Switching to Bypass restarts the session with "Restarting session to enable bypass permissions", and back with "Restarting session to turn off bypass permissions" (while a turn runs, "Bypass permissions will start / turns off when the current task finishes."). A turn that failed with no limit leaves an `error` note "Grok's turn failed: <what Grok said>"; an overload a `warn` note with what Grok said and "(this account's weekly credits: 40% used)". |
-| Errors | A crash mid-turn rings "Grok stopped unexpectedly" and the session's error reads "Grok exited unexpectedly (code 1)" with Grok's last lines. A session whose folder left its Grok home: "This Grok session is no longer in grok-work's Grok home." A signed-out home: "grok-work needs to sign in again", as for Claude. |
+| Transcript notes | Switching to Bypass restarts the session with "Restarting session to enable bypass permissions", and back with "Restarting session to turn off bypass permissions" (while a turn runs, "Bypass permissions will start / turns off when the current task finishes."; entering also waits for background work, "… when the background work finishes.", but leaving never does: a `warn` note "Grok's background work ends with this restart: leaving bypass permissions doesn't wait for it." comes first). A turn that failed with no limit leaves an `error` note "Grok's turn failed: <what Grok said>" — a turn Grok answered normally whose completion named a failure too ("Grok's turn failed: the model sent an empty reply (empty_response)"); an overload a `warn` note with what Grok said, "(this account's weekly credits: 40% used)" and "Send it again in a moment, or continue this session on another account." |
+| Errors | A crash mid-turn rings "Grok stopped unexpectedly" and the session's error reads "Grok exited unexpectedly (code 1)" with Grok's last lines. A session whose folder left its Grok home: "This Grok session is no longer in grok-work's Grok home. Use /clear to start a fresh Grok session here, or continue it on another account." (the same way on for one started under another spelling of its path); one whose folder moved: "The folder this Grok session ran in moved or was renamed (…). Move the folder back to resume it, or continue it on another account." A signed-out home: "grok-work needs to sign in again", as for Claude. An inherited bypass (below) names the way on too: remove the setting, "or run this session in Bypass (turn on Allow bypass permissions in Settings › Permissions first)". |
+| Inbox (§6.8) | The last thing Grok said carries the Grok mark and reads "Grok said:" to a screen reader; the running card is "Grok is working" and the Reply hint "Grok is working: ↵ queues your message, ⌘↵ sends it now"; the main window's card for a Grok session out in a window of its own (§6.20) or in its project's window (§6.21) carries the Grok mark and names Grok: "Allow Grok to use Write?" (whatever title Grok gave the tool call, as on the permission card), "Grok has a plan ready", "Grok asked a question"; the toolbar meter of a Grok account is its weekly credits ("wk 23%"). On the phone the deck card's mark beside Grok's words is the Grok tile, its meta line reads the mode the session runs (a stored Accept edits reads "Ask"), and a session waiting on a reply says "Grok is waiting for an answer". |
 
 **Permission card.** The title asks "Allow Grok to use Write?", or "Allow Grok's subagent to use Write?" when one of the session's
 subagents asked. The buttons are **Allow** ↵, **Allow for this session** only when Grok offers a session-scoped option

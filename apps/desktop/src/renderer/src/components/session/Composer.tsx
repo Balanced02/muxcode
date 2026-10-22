@@ -1,6 +1,8 @@
 import { ArrowUp, AtSign, Clock3, CornerDownLeft, FileCode, GitBranch, ImageIcon, Paperclip, Pencil, Square, X } from 'lucide-react';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { attachmentLabel } from '@shared/attachments';
+import { isUltracodeChoice } from '@shared/effort';
+import { imageMentions, isImagePath } from '@shared/mentions';
 import type { SendOptions } from '@shared/ipc';
 import type { Account, FileEntry, PromptAttachment, PromptHistoryEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
 import { api } from '../../lib/api';
@@ -26,6 +28,8 @@ import { useFileDrop } from './useFileDrop';
 /** An attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
 export type ComposerAttachment = PromptAttachment;
 const NO_ATTACHMENTS: ComposerAttachment[] = [];
+/** An image chip, or a file chip whose extension is an image's (an @-picked screenshot): what a Grok session refuses (main: imageMentions). */
+const isImageChip = (a: ComposerAttachment): boolean => a.kind === 'image' || isImagePath(a.path);
 
 export interface ComposerProps {
   conversationId: string;
@@ -260,7 +264,10 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     const caret = el?.selectionStart ?? draft.length;
     const next = draft.slice(0, mention.start) + draft.slice(caret);
     setDraft(conversationId, next);
-    addAttachment({ path: entry.path, kind: 'file' });
+    // Grok: an image is judged by its extension, as main judges a mention (DESIGN §6.22): refused here, not at the send.
+    if (imagesOff && isImagePath(entry.path)) {
+      useAppStore.getState().pushNotice({ level: 'error', message: `Couldn't attach ${entry.path.split('/').pop() || entry.path}`, detail: imagesOff });
+    } else addAttachment({ path: entry.path, kind: 'file' });
     setMention(null);
     requestAnimationFrame(() => {
       el?.focus();
@@ -311,7 +318,8 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       useAppStore.getState().pushNotice({ level: 'warn', message: refusal });
       return;
     }
-    if (imagesOff && chips.some((a) => a.kind === 'image')) {
+    // An image chip, a chip or a typed @mention whose extension is an image's: main's rule (grokMessageRefusal, imageMentions).
+    if (imagesOff && (chips.some(isImageChip) || imageMentions(draft).length > 0)) {
       useAppStore.getState().pushNotice({ level: 'warn', message: `${imagesOff}. Remove the image to send this message.` });
       return;
     }
@@ -325,6 +333,11 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     if (native) {
       if (native.kind === 'refuse') {
         useAppStore.getState().pushNotice({ level: 'warn', message: native.message });
+        return;
+      }
+      // `/effort ultracode` on Grok: refused like any refused command, the draft kept and nothing recorded (DESIGN §6.22).
+      if (native.kind === 'effort' && isUltracodeChoice(native.choice) && provider === 'grok') {
+        useAppStore.getState().pushNotice({ level: 'warn', message: featureUnavailableReason('ultracode', 'grok')! });
         return;
       }
       const store = useSessionStore.getState();
@@ -503,7 +516,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     for (const file of Array.from(e.target.files ?? [])) {
       const path = api.pathForFile(file) || file.name;
       const image = kind === 'image' || file.type.startsWith('image/');
-      if (image && imagesOff) {
+      if ((image || isImagePath(file.name)) && imagesOff) {
         useAppStore.getState().pushNotice({ level: 'error', message: `Couldn't attach ${file.name}`, detail: imagesOff });
         continue;
       }
@@ -528,7 +541,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     const id = conversationId;
     textareaRef.current?.focus();
     // Grok takes no images: each is refused with the reason (a pasted screenshot too), and the other files still attach.
-    const accepted = imagesOff ? files.filter((f) => !f.type.startsWith('image/')) : files;
+    const accepted = imagesOff ? files.filter((f) => !f.type.startsWith('image/') && !isImagePath(f.name)) : files;
     if (imagesOff) {
       for (const f of files) {
         if (!accepted.includes(f)) useAppStore.getState().pushNotice({ level: 'error', message: `Couldn't attach ${f.name || 'the pasted image'}`, detail: imagesOff });
@@ -640,7 +653,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
               <div className="flex flex-wrap gap-1.5" aria-label="Attached files">
                 {attachments.map((a) => {
                   // An image chip a Grok session cannot send (one kept from before the session moved to Grok): marked, and the send says so.
-                  const refused = a.kind === 'image' ? imagesOff : undefined;
+                  const refused = isImageChip(a) ? imagesOff : undefined;
                   return (
                   <span
                     key={a.path}

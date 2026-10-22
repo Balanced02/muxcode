@@ -46,6 +46,7 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
   const uiScale = useAppStore((s) => s.settings?.uiScale);
   const home = useAppStore((s) => s.appInfo?.home);
   const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
+  const grokSignIn = useAppStore((s) => !!s.appInfo?.grokBinary?.path);
   const session = useSessionStore((s) => (conversationId ? s.sessions[conversationId] : undefined));
 
   const last = useRef<{ commands: PaletteCommand[]; chip?: { title: string; alias?: string; color?: string } }>({ commands: [] });
@@ -56,7 +57,7 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
     const project = projects.find((p) => p.id === projectId);
     const messageCount = session?.status === 'ready' ? countMessages(session.items, session.earlier) : undefined;
     const commands = buildCommands({
-      route, summary, project, projects, accounts, usage, home, theme, uiScale, messageCount, grokSessions,
+      route, summary, project, projects, accounts, usage, home, theme, uiScale, messageCount, grokSessions, grokSignIn,
       sessionWindow: isSessionWindow(),
       ...(conversationId ? { popOutBlocked: popOutBlocker(conversationId) } : {}),
       ...(projectWindowId() !== undefined ? { projectWindow: projectWindowId() } : {}),
@@ -71,7 +72,7 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
         : undefined;
     last.current = { commands, chip };
     return last.current;
-  }, [open, route, conversationId, summaries, projects, selectedProjectId, accounts, usage, theme, uiScale, home, grokSessions, session, projectsOut]);
+  }, [open, route, conversationId, summaries, projects, selectedProjectId, accounts, usage, theme, uiScale, home, grokSessions, grokSignIn, session, projectsOut]);
 }
 
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {

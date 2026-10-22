@@ -20,6 +20,7 @@ import {
   classifyRateLimitEvent, effectiveUsedPct, limitScopeForKind, WINDOW_KEYS, windowLabel, windowsFromGetUsage, windowsFromUsageBody,
 } from '@shared/usage/classify';
 import { providerOf } from '@shared/providers';
+import { GROK_MIN_POLL_MS } from '@shared/usage/grokUsage';
 import type { ProbeResult } from '../claude/probe';
 
 const MINUTE = 60_000;
@@ -59,8 +60,9 @@ export const MAX_WAKE_DELAY_MS = 5 * 60_000;
 /** TF 4.7 trigger for `boostCandidates`: the active account's five_hour / seven_day window at or above these. */
 export const BOOST_FIVE_HOUR_PCT = 80;
 export const BOOST_SEVEN_DAY_PCT = 90;
-/** A Grok account's idle poll, at the least (grok design D14: every grok start rewrites the home's auth.json, TF 10.3). */
-export const GROK_MIN_POLL_MS = 30 * MINUTE;
+/** A Grok account's idle poll, at the least (grok design D14: every grok start rewrites the home's auth.json, TF 10.3); in @shared, beside
+ *  the staleness rank.ts reads from it. */
+export { GROK_MIN_POLL_MS };
 /** `UsageSnapshot.error` while the data is suspected stale. */
 export const STALE_USAGE_ERROR = 'usage data may be stale: unchanged across several checks with reset times in the past';
 
@@ -436,6 +438,7 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     e.fingerprint = undefined;
     e.identicalCount = 0;
     this.fillBlockResets(e, snapshot, now);
+    this.clearGrokCreditsBlock(e, snapshot);
     this.reschedule(e);
     this.markChanged();
   }
@@ -663,10 +666,10 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     const failure = error ?? probeFailure(result);
     if (failure !== undefined) {
       // TF 4.7: keep serving the last snapshot (with its age) and back off. A wanted missing-reset probe is retried on the same backoff
-      // (from 3 min), also for an active account, which has no other probes.
+      // (from 3 min; a Grok account's from its idle interval, D14), also for an active account, which has no other probes.
       e.backoffLevel = Math.min(e.backoffLevel + 1, MAX_BACKOFF_LEVEL);
       e.lastProbeError = failure;
-      if (e.infoProbeWantedAt !== undefined) e.infoProbeWantedAt = now + this.backoffMs(MIN_PROBE_SPACING_MS, e.backoffLevel);
+      if (e.infoProbeWantedAt !== undefined) e.infoProbeWantedAt = now + this.backoffMs(isGrok(e) ? this.idleIntervalMs(e) : MIN_PROBE_SPACING_MS, e.backoffLevel);
     } else {
       e.infoProbeWantedAt = undefined;
       const snapshot = result!.snapshot
@@ -689,6 +692,7 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
       } else {
         e.backoffLevel = 0;
         this.fillBlockResets(e, snapshot, now);
+        this.clearGrokCreditsBlock(e, snapshot);
       }
       e.lastProbeError = undefined;
       e.snapshot = snapshot;
@@ -714,6 +718,18 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
       }
       if (reset !== undefined) e.blocks.set(kind, { ...b, resetsAt: reset });
     }
+  }
+
+  /**
+   * A Grok account's credits block (classifyGrokTurn: account-scoped `seven_day`, or `unknown` for a period that is not weekly; R3) stands
+   * only while the credits are used up: a fresh read (a probe's, or a session's after a turn) of the weekly credits below 100 % — a top-up,
+   * an upgrade, a new period — clears it, as a served request's `allowed` event clears a Claude block (TF 4.5). Grok sends no such event.
+   */
+  private clearGrokCreditsBlock(e: Entry, snapshot: UsageSnapshot): void {
+    if (!isGrok(e)) return;
+    const week = snapshot.windows.find((w) => w.key === 'seven_day');
+    if (!week || week.usedPct === null || week.usedPct >= 100) return;
+    for (const kind of ['seven_day', 'unknown'] as const) if (e.blocks.get(kind)?.scope === 'account') e.blocks.delete(kind);
   }
 
   private addBlock(e: Entry, b: LimitBlock, now: number): void {
@@ -769,7 +785,9 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     let due = Infinity;
     for (const b of e.blocks.values()) {
       if (b.resetsAt === null) {
-        if (e.infoProbeWantedAt !== undefined) due = Math.min(due, e.infoProbeWantedAt);
+        // A Grok home is probed sparingly (D14: every grok start rewrites its sign-in file, TF 10.3): its missing-reset follow-ups keep
+        // GROK_MIN_POLL_MS from the last probe. The single probe after a known reset (below) is exempt.
+        if (e.infoProbeWantedAt !== undefined) due = Math.min(due, isGrok(e) ? Math.max(e.infoProbeWantedAt, last + GROK_MIN_POLL_MS) : e.infoProbeWantedAt);
         continue;
       }
       const t = b.resetsAt + RESET_PROBE_DELAY_MS;

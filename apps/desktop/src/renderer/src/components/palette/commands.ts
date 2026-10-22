@@ -83,6 +83,8 @@ export interface PaletteContext {
   projectPopOutBlocked?: string;
   /** The Mac runs Grok sessions (AppInfo.grokBinary present): a Grok account may be suggested, summary only (ARCHITECTURE §2e). */
   grokSessions?: boolean;
+  /** A grok was found (AppInfo.grokBinary.path): "Add Grok account" is offered (device-code sign-in, D16). */
+  grokSignIn?: boolean;
 }
 
 /** A turn runs (§5.8 phases): what Stop / Interrupt can stop. */
@@ -295,6 +297,17 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       icon: UserRoundPlus,
       run: () => ui().openSignIn(),
     });
+    if (c.grokSignIn) {
+      out.push({
+        id: 'add-grok-account',
+        section: 'accounts',
+        label: 'Add Grok account',
+        keywords: ['connect', 'sign in', 'login', 'xai', 'grok build'],
+        meta: 'device code',
+        icon: UserRoundPlus,
+        run: () => ui().openSignIn({ provider: 'grok' }),
+      });
+    }
   }
   if (c.accounts.length > 0 && !sessionWindow) {
     out.push({
@@ -399,7 +412,7 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
         section: 'session',
         label: 'Stop / Interrupt',
         keywords: ['cancel', 'halt', 'kill'],
-        meta: turn ? 'stops this turn' : 'Claude is not working',
+        meta: turn ? 'stops this turn' : `${PROVIDER_CAPS[provider].name} is not working`,   // "Grok is not working" (DESIGN §6.22)
         icon: CircleStop,
         disabled: !turn,
         // The store's interrupt brings queued messages back into the draft first (§5.8) and reports its own errors.

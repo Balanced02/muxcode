@@ -19,7 +19,7 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { timeAgo } from '@shared/format';
 
 import { AccountBadge } from '../components/AccountBadge';
-import { ClaudeMark } from '../components/ClaudeMark';
+import { ProviderMark } from '../components/ProviderMark';
 import { Text } from '../components/Text';
 import { useTheme } from '../theme/ThemeProvider';
 import type { CardContext, CardMeta, FooterAction, RecentCall } from './deck';
@@ -37,7 +37,7 @@ export interface DeckCardProps {
   context?: CardContext;
   /** The summary's one-line activity: all the card has to go on until the context lands (REMOTE.md §7, a round trip per item). */
   activityLine?: string;
-  /** False for a plan, whose own card already shows what Claude wrote. */
+  /** False for a plan, whose own card already shows what the agent wrote. */
   showSaid: boolean;
   children: ReactNode;
   footer: FooterAction;
@@ -88,13 +88,13 @@ export function DeckCard({ title, kicker, waited, countdown, meta, context, acti
         {showSaid ? (
           said ? (
             <View style={styles.said}>
-              <ClaudeMark size={20} />
+              <ProviderMark provider={meta.provider ?? 'claude'} size={20} />
               <Text variant="transcript" style={styles.saidText} numberOfLines={6}>{said}</Text>
             </View>
           ) : !context && activityLine ? (
             // The round trip has not come back yet: the summary's line is what the Mac already said about this session.
             <View style={styles.said}>
-              <ClaudeMark size={20} />
+              <ProviderMark provider={meta.provider ?? 'claude'} size={20} />
               <Text variant="secondary" tone="text3" style={styles.saidText} numberOfLines={2}>{activityLine}</Text>
             </View>
           ) : null

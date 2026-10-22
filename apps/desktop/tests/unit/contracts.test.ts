@@ -945,7 +945,7 @@ describe('ARCHITECTURE §5.4c GrokDriver', () => {
     expectTypeOf<typeof GrokDriverMod.readInheritedPermissionModes>().toEqualTypeOf<
       (home: string, cwd: string, grokHomes?: readonly string[]) => Promise<GrokDriverMod.InheritedSettingsMode[]>>();
     expectTypeOf<typeof GrokDriverMod.inheritedModeVerdict>().toEqualTypeOf<
-      (found: readonly GrokDriverMod.InheritedSettingsMode[], yolo: boolean) => { refuse?: string; inherited?: { mode: PermissionMode; source: 'user' | 'project' } }>();
+      (found: readonly GrokDriverMod.InheritedSettingsMode[], yolo: boolean, allowBypass?: boolean) => { refuse?: string; inherited?: { mode: PermissionMode; source: 'user' | 'project' } }>();
   });
 });
 
@@ -1231,8 +1231,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['previewRemoveWorktree']>().toEqualTypeOf<(conversationId: string) => Promise<WorktreeRemovalPreview>>();
     expectTypeOf<RemoveWorktreeOptions>().toEqualTypeOf<{ force?: boolean; expected?: { changedFiles: string[]; ignoredFiles: string[]; ignoredTruncated?: boolean } }>();
     expectTypeOf<M['assertWorktreeRemovable']>().toEqualTypeOf<(conversationId: string, opts?: RemoveWorktreeOptions) => Promise<void>>();
-    expectTypeOf<M['assertCanContinueOn']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o: ContinueOnOptions) =>
-      { mode: HandoffMode; to: Account; fromId: string | undefined }>();
+    expectTypeOf<M['assertCanContinueOn']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o: ContinueOnOptions,
+      check?: { terminalFork?: boolean }) => { mode: HandoffMode; to: Account; fromId: string | undefined }>();
     expectTypeOf<M['assertTargetSignedIn']>().toEqualTypeOf<(toAccountId: string) => Promise<void>>();
     expectTypeOf<M['send']>().toEqualTypeOf<(conversationId: string, text: string, opts?: SendOptions, internal?: { generated?: boolean }) => Promise<void>>();
     expectTypeOf<M['dequeue']>().toEqualTypeOf<(conversationId: string, messageId?: string) => Promise<string[]>>();

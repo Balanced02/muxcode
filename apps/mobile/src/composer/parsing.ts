@@ -8,11 +8,29 @@
 //
 // Pure TypeScript: no React, no React Native.
 
-import { activeMention, formatMention } from '@shared/mentions';
+import { activeMention, basename, composePrompt, formatMention, isImagePath } from '@shared/mentions';
 import { activeSlash, nativeSlashAction, type NativeSlash, type NativeSlashHints } from '@shared/slashCommands';
 import type { PromptAttachment, SlashCommandInfo } from '@shared/models';
+import { featureUnavailableReason, grokMessageRefusal, type AgentProvider } from '@shared/providers';
 
 export { activeMention, activeSlash };
+
+/**
+ * Why an "@"-picked file can't attach to this session, else undefined: on Grok, an image by its extension, the rule the Mac refuses a
+ * mention by (DESIGN §6.22) — said at the pick, not after a round trip.
+ */
+export function attachRefusal(provider: AgentProvider, path: string): string | undefined {
+  const reason = featureUnavailableReason('images', provider);
+  return reason && isImagePath(path) ? `Couldn't attach ${basename(path) || path}: ${reason}` : undefined;
+}
+
+/**
+ * Why a message can't go to this session, else undefined: on Grok, the Mac's own sentence for a refused command or an image mention
+ * (grokMessageRefusal over the text with its chips folded in, as it is sent). The draft stays.
+ */
+export function sendRefusal(provider: AgentProvider, typed: string, chips: readonly PromptAttachment[]): string | undefined {
+  return provider === 'grok' ? grokMessageRefusal(composePrompt(typed, chips.map((a) => a.path))) : undefined;
+}
 
 /**
  * Where the phone sends someone whose command MuxCode refuses. The desktop names ⌘⇧N and the esc key; neither exists here, so

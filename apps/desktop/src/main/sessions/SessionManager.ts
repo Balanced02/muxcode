@@ -57,6 +57,7 @@ import {
   regenerateUnavailableReason, sessionModelSettings, type AgentProvider, type ProviderFeature, type ProviderTagged,
 } from '@shared/providers';
 import { denyEndsTurnNote } from '@shared/permissionRequest';
+import { releaseAcpCursor } from '@shared/transcript/acp';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
 import { HISTORY_PAGE_ITEMS, historyWindow } from '@shared/transcript/window';
@@ -65,7 +66,7 @@ import { formatResetsIn } from '@shared/usage/format';
 import { activeBlockFor, blockAppliesToModel as blockApplies, modelOffered, rankAccounts } from '@shared/usage/rank';
 import { DEFAULT_CONVERSATION_TITLE, type ConversationStore, type NewSegmentInput } from './ConversationStore';
 import type { AgentDriver, AgentEvent, PromptPart } from '../agent/types';
-import { GrokDriver, GrokStartError, GROK_EFFORT_LEVELS, grokYoloFor } from '../grok/GrokDriver';
+import { GrokDriver, GrokStartError, GROK_EFFORT_LEVELS, GROK_FRESH_SESSION_WAY_ON, grokYoloFor } from '../grok/GrokDriver';
 import { newGrokSessionId } from '../grok/ids';
 import { grokAuthFileExists, grokHomeDir, grokSessionsDir, grokUpdatesPath, GROK_UPDATES_FILE } from '../grok/paths';
 import type { Live, QueuedEntry } from './live';
@@ -232,6 +233,16 @@ export const GROK_CRASH_ALERT = 'Grok stopped unexpectedly';
  * TF 10.7), so unlike Claude it cannot leave it live. Entering it is BYPASS_RESTART_NOTE, as for Claude.
  */
 export const GROK_BYPASS_LEAVE_NOTE = 'Restarting session to turn off bypass permissions';
+/**
+ * The warn note when a driver leaves Bypass over running background work (§5.8 Modes): it cannot leave always-approve live, and waiting
+ * for the work would keep every tool approved while the session shows Ask, so the restart goes ahead and ends that work.
+ */
+export const GROK_BYPASS_LEAVE_BACKGROUND_NOTE = "Grok's background work ends with this restart: leaving bypass permissions doesn't wait for it.";
+/**
+ * The way on a driver's transient note ends with (an overload, or a limit the credits don't confirm, R3): nothing marks the account
+ * limited, so the note says what the owner can do — try again, or move the session (the switcher, ⌘⇧A on the Mac).
+ */
+export const AGENT_TRANSIENT_WAY_ON = 'Send it again in a moment, or continue this session on another account.';
 /** The note a driver's turn that failed with no limit and no overload leaves: what the agent said (grok design §4.5). */
 export const agentTurnFailedText = (agent: string, why: string): string => `${agent}'s turn failed: ${why}`;
 /**
@@ -1609,9 +1620,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         return;
       }
       const entering = note === BYPASS_RESTART_NOTE;
+      // Leaving waits for a running turn only, never for background work (leavesAlwaysApprove).
       const pending = entering
         ? this.pendingNote(live, BYPASS_PENDING_NOTE, BYPASS_PENDING_BACKGROUND_NOTE)
-        : this.pendingNote(live, BYPASS_OFF_PENDING_NOTE, BYPASS_OFF_PENDING_BACKGROUND_NOTE);
+        : this.pendingNote(live, BYPASS_OFF_PENDING_NOTE, undefined);
       if (pending) {
         live.pendingRespawn = { note };
         live.state.permissionModePending = true;
@@ -1707,15 +1719,31 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       : backgroundCounts(materialiseBackground(live.bg, { parentAlive: true })).running > 0);
   }
 
-  /** A queued respawn has to wait: a turn runs, the session is limited or in error, or background work runs that the restart would end. */
-  private respawnWaits(live: Live): boolean {
-    return this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error' || this.hasRunningBackground(live);
+  /**
+   * A queued respawn has to wait: a turn runs, the session is limited or in error, or background work runs that the restart would end —
+   * except a driver's restart out of always-approve (leavesAlwaysApprove), which never waits for background work.
+   */
+  private respawnWaits(live: Live, note: string | undefined = live.pendingRespawn?.note): boolean {
+    return this.isTurnActive(live) || live.state.phase === 'limited' || live.state.phase === 'error'
+      || (!this.leavesAlwaysApprove(live, note) && this.hasRunningBackground(live));
   }
 
-  /** The note a deferred respawn leaves in the transcript: the task's while a turn runs, the background work's when only that holds it. */
-  private pendingNote(live: Live, turnNote: string, backgroundNote: string): string | undefined {
+  /**
+   * The restart takes a driver out of always-approve (§5.8 Modes, §0 rule 4): Grok cannot leave it live (a launch flag, TF 10.7), so while
+   * the restart waited every tool — the owner's next message's, a turn Grok starts by itself — would run unasked under an Ask chip. It waits
+   * for the running turn only; the background work ends with the restart (GROK_BYPASS_LEAVE_BACKGROUND_NOTE). Claude leaves bypass live.
+   */
+  private leavesAlwaysApprove(live: Live, note: string | undefined): boolean {
+    return !!live.agent && live.agent.launched.yolo && (note === BYPASS_OFF_NOTE || note === GROK_BYPASS_LEAVE_NOTE);
+  }
+
+  /**
+   * The note a deferred respawn leaves in the transcript: the task's while a turn runs, the background work's when only that holds it (none
+   * when background work does not hold this restart).
+   */
+  private pendingNote(live: Live, turnNote: string, backgroundNote: string | undefined): string | undefined {
     if (this.isTurnActive(live)) return turnNote;
-    return this.hasRunningBackground(live) ? backgroundNote : undefined;
+    return backgroundNote !== undefined && this.hasRunningBackground(live) ? backgroundNote : undefined;
   }
 
   /**
@@ -1732,9 +1760,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       live.state.permissionMode = 'default';
       this.emitState(live, { summaries: false });
       if (live.agent) {
-        // A driver leaves always-approve by the restart alone (a launch flag, TF 10.7): while it waits for the turn or the background
-        // work, the pending chip and a note say so.
-        const pending = this.pendingNote(live, BYPASS_OFF_PENDING_NOTE, BYPASS_OFF_PENDING_BACKGROUND_NOTE);
+        // A driver leaves always-approve by the restart alone (a launch flag, TF 10.7): while it waits for the turn, the pending chip and a
+        // note say so. It never waits for background work (leavesAlwaysApprove): the restart ends it.
+        const pending = this.pendingNote(live, BYPASS_OFF_PENDING_NOTE, undefined);
         if (pending) {
           live.state.permissionModePending = true;
           this.emitState(live, { summaries: false });
@@ -1834,6 +1862,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.cancel(live.respawnTimer);
       live.respawnTimer = undefined;
       live.state.permissionModePending = undefined;   // B2: the queued mode change is now being applied (the respawn carries it)
+      if (this.leavesAlwaysApprove(live, note) && this.hasRunningBackground(live)) this.pushSystemNote(live, 'warn', GROK_BYPASS_LEAVE_BACKGROUND_NOTE);
       await this.stopProcess(live, true, STOP_WAIT_MS);   // idle: interrupt is a no-op, just closeInput + wait
       // A stop that came while the old process was ending (Stop, archive, a Claude terminal) wins: nothing starts after it.
       if (live.stops !== stops || this.disposed) return;
@@ -2109,9 +2138,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * a known session and target, no switch in flight, a target other than the current account, connected, allowed by the project,
    * the cross-organization acknowledgement (§0 rule 7) and not limited for the session's model; for a Grok target, a grok to start.
    * The IPC glue calls it — and `assertTargetSignedIn` — before it closes a Claude terminal for a summary or clean handoff (§5.10), so a
-   * refused handoff never kills running work.
+   * refused handoff never kills running work. `check.terminalFork`: the IPC glue's Claude TUI `full_history` fork, judged against
+   * account-wide blocks only — TerminalManager.switchAccount judges a model-scoped one against the model the fork runs (the conversation's,
+   * else the TUI transcript's newest), before the TUI stops; the chat state's model may be one the TUI has since moved off (`/model`).
    */
-  assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): { mode: HandoffMode; to: Account; fromId: string | undefined } {
+  assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions, check?: { terminalFork?: boolean }): { mode: HandoffMode; to: Account; fromId: string | undefined } {
     this.assertNotDisposed();
     const mode = o?.mode;
     if (mode !== 'full_history' && mode !== 'summary' && mode !== 'clean') throw new Error('A handoff mode is required');
@@ -2142,8 +2173,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.assertConnected(to);
     if (project?.allowedAccountIds && !project.allowedAccountIds.includes(to.id)) throw new Error(`${to.alias} is not allowed in ${project.name}`);
     this.assertAcknowledged(`Continuing on ${to.alias}`, fromProvider, from, to, o.acknowledgeCrossOrg !== true);
-    // The model the target would run: the session's for a Claude → Claude move; across providers the target's own (D20), as continueOn.
-    this.assertNotBlocked(to, fromProvider === providerOf(to) ? conv.model ?? live?.state.model : sessionModelSettings(conv, providerOf(to)).model);
+    // The model the target would run: the session's for a Claude → Claude move; across providers the target's own (D20), as continueOn. A
+    // Claude TUI fork: no model here (account-wide blocks only), since switchAccount checks the fork's own model before the TUI stops.
+    const blockModel = check?.terminalFork === true && mode === 'full_history' ? undefined
+      : fromProvider === providerOf(to) ? conv.model ?? live?.state.model : sessionModelSettings(conv, providerOf(to)).model;
+    this.assertNotBlocked(to, blockModel);
     return { mode, to, fromId };
   }
 
@@ -4376,7 +4410,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     } catch (e) {
       const signedOut = e instanceof GrokStartError && e.kind === 'signed_out';
       const message = signedOut ? live.state.lastError ?? e.message
-        : e instanceof GrokStartError && e.kind === 'session_missing' ? `This Grok session is no longer in ${account.alias}'s Grok home.`
+        : e instanceof GrokStartError && e.kind === 'session_missing' ? `This Grok session is no longer in ${account.alias}'s Grok home. ${GROK_FRESH_SESSION_WAY_ON}`
           : errorMessage(e);
       if (!driver.exited) {
         // Opened, then refused (a switch cancelled meanwhile, a segment that could not be recorded): never left running unwatched (§0
@@ -4787,7 +4821,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!o.force && (live.state.phase === 'limited' || live.state.phase === 'error' || live.authFailed || live.queueHeld)) return;
     const batch = live.queue[0]!.interrupt ? live.queue.slice(0, 1) : live.queue.slice();
     if (live.agent) {
-      // A driver takes the batch as ONE prompt, a part per message (Grok: a text block each, TF 10.12), each keeping its queue id.
+      // A driver takes the batch as ONE prompt, a part per message (Grok: a text block each, TF 10.12), each keeping its queue id — but
+      // never a slash command with anything else: grok joins the blocks with a blank line (TF 10.12), so a command would take the next
+      // message as its argument, or not run at all behind one (Claude's CLI never merges a command either, TF 5.4). A command goes alone,
+      // and a batch stops before the next one; the rest goes at the next turn's end, as a send-now message's does.
+      const cut = isSlashText(batch[0]!.text) ? 1 : batch.findIndex((m, i) => i > 0 && isSlashText(m.text));
+      if (cut > 0) batch.splice(cut);
       for (const m of batch) live.queue.splice(live.queue.indexOf(m), 1);
       this.syncQueueState(live);
       try {
@@ -5037,6 +5076,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
     });
     if (changed.length) this.queueItems(live, changed, false);
+    // A driver's reducer cursor: the gone process's open calls and prompts drop what they held (a Claude transcript has none).
+    releaseAcpCursor(live.tx);
   }
 
   // ---------------------------------------------------------------------------------------------------------------
@@ -5157,7 +5198,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         // As onResult: the limit first (it ends the segment and owns the phase), else a turn that went well clears the last error.
         if (end.limit) this.onLimit(live, end.limit, undefined);
         else if (!live.authFailed && live.state.phase !== 'limited' && !end.isError) live.state.lastError = undefined;
-        if (end.transient && end.errorText) this.pushSystemNote(live, 'warn', end.errorText);
+        if (end.transient && end.errorText) this.pushSystemNote(live, 'warn', `${end.errorText} ${AGENT_TRANSIENT_WAY_ON}`);
         // A turn that failed for another reason (a JSON-RPC error, retries exhausted) leaves what Grok said; a lost sign-in said its own.
         else if (end.isError && !end.limit && end.errorText && !live.authFailed) this.pushSystemNote(live, 'error', agentTurnFailedText(PROVIDER_CAPS[driver.provider].name, end.errorText));
         for (const id of end.promptIds) live.outstanding.delete(id);

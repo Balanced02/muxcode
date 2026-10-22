@@ -259,7 +259,8 @@ describe('source hygiene', () => {
     const imports = [...src.matchAll(/^import\s[^;]*?from\s+'([^']+)'/gm)].map((m) => m[1]);
     // '../accounts' (pure; rank.ts reads a lost sign-in's line from it, §5.6) imports only './usage/format' back: no cycle, no clock.
     // '../providers' (pure; rank.ts leaves Grok accounts out, §2e) imports only types from '../models'.
-    for (const spec of imports) expect(['../models', '../protocol', '../accounts', '../providers', './classify', './format']).toContain(spec);
+    // './grokUsage' (pure; rank.ts reads a Grok account's staleness from it, D14) imports '../models' types and '../grok/wire' (pure).
+    for (const spec of imports) expect(['../models', '../protocol', '../accounts', '../providers', './classify', './format', './grokUsage']).toContain(spec);
     expect(src).not.toMatch(/\brequire\(|\bprocess\.|Date\.now\(|new Date\(\s*\)|performance\.now/);
   });
   afterEach(() => vi.restoreAllMocks());

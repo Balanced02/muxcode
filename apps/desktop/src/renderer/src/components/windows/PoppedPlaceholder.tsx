@@ -13,6 +13,7 @@
 import { AppWindow, GitBranch } from 'lucide-react';
 import { useMemo } from 'react';
 import { classify, rowLine, rowTime, sinceOf, type InboxItem } from '@shared/inbox/model';
+import { PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { moveBackHere, showSessionWindow } from '../../lib/sessionWindows';
 import { useAccount, useAccountsStore } from '../../state/accountsStore';
@@ -27,7 +28,8 @@ import { useNowTick } from '../mission/inbox/useInboxModel';
 import { requestTitle } from '../session/permissionDecisions';
 import { AccountMonogram } from '../ui/Account';
 import { Button } from '../ui/Button';
-import { ClaudeMark } from '../ui/Surfaces';
+import { ProviderMark } from '../ui/Surfaces';
+import { providerOfSession } from '../../lib/provider';
 import { useSessionGone, useWindowConversation } from './SessionWindowShell';
 import { AppWindowArrowIn } from './windowIcons';
 
@@ -48,20 +50,24 @@ export interface PoppedStatus {
   hint?: string;
 }
 
-/** The card's status from the Inbox's classification of the session (one rule for both, @shared/inbox/model). */
-export function poppedStatus(item: InboxItem, now: number): PoppedStatus {
+/**
+ * The card's status from the Inbox's classification of the session (one rule for both, @shared/inbox/model), in the words of the agent
+ * it runs on (`provider`, providerOfSession): a Grok request asks "Allow Grok to use Write?" as its permission card does (DESIGN §6.22).
+ */
+export function poppedStatus(item: InboxItem, now: number, provider: AgentProvider = 'claude'): PoppedStatus {
   const line = rowLine(item, { now, cwd: item.summary.conversation.cwd });
   const time = rowTime(item, now);
+  const agent = PROVIDER_CAPS[provider].name;
   switch (item.kind) {
     case 'permission':
       return {
         label: 'Awaiting you · permission', tone: 'warning', time, needsYou: true, hint: 'Answer it in its window',
-        headline: item.request ? requestTitle(item.request) : 'Claude asks for permission', detail: line.text || undefined,
+        headline: item.request ? requestTitle(item.request, provider) : `${agent} asks for permission`, detail: line.text || undefined,
       };
     case 'plan':
-      return { label: 'Awaiting you · plan', tone: 'warning', time, needsYou: true, hint: 'Answer it in its window', headline: 'Claude has a plan ready', detail: undefined };
+      return { label: 'Awaiting you · plan', tone: 'warning', time, needsYou: true, hint: 'Answer it in its window', headline: `${agent} has a plan ready`, detail: undefined };
     case 'question':
-      return { label: 'Awaiting you · question', tone: 'warning', time, needsYou: true, hint: 'Answer it in its window', headline: line.text || 'Claude asked a question' };
+      return { label: 'Awaiting you · question', tone: 'warning', time, needsYou: true, hint: 'Answer it in its window', headline: line.text || `${agent} asked a question` };
     case 'limit':
       return { label: 'Hit a usage limit', tone: 'warning', time, needsYou: true, hint: 'Continue it in its window', headline: line.text || undefined };
     case 'error':
@@ -102,11 +108,18 @@ export function usePoppedItem(conversationId: string): InboxItem | undefined {
   }, [summary, live, accounts, usage, dismissed, now]);
 }
 
+/** The agent a classified session runs on (its live state's tag, its latest segment, else its account's): the card's mark and words. */
+export function usePoppedProvider(item: InboxItem | undefined): AgentProvider {
+  const account = useAccount(item?.accountId);
+  return providerOfSession(item?.live, item?.summary.conversation, account);
+}
+
 export function PoppedPlaceholder({ conversationId }: { conversationId: string }) {
   const summary = useSummary(conversationId);
   const item = usePoppedItem(conversationId);
+  const provider = usePoppedProvider(item);
   const now = Date.now();
-  const status = item ? poppedStatus(item, now) : undefined;
+  const status = item ? poppedStatus(item, now, provider) : undefined;
   // Archived or deleted while out (no longer listed once the list has loaded, or archived as this window knows it): its window is open
   // only for its unsaved edits, and it keeps the name this window last knew.
   const gone = useSessionGone(conversationId) !== null;
@@ -175,6 +188,7 @@ export function PoppedStatusBox({ conversationId, status }: { conversationId: st
   const project = useProject(summary?.conversation.projectId);
   const item = usePoppedItem(conversationId);
   const account = useAccount(item?.accountId);
+  const provider = usePoppedProvider(item);
   const agents = summary?.backgroundTasks?.running ?? 0;
   return (
     <div
@@ -190,7 +204,7 @@ export function PoppedStatusBox({ conversationId, status }: { conversationId: st
       </div>
       {status.headline && (
         <div className="flex min-w-0 items-center gap-2">
-          <ClaudeMark size={16} className="shrink-0" />
+          <ProviderMark provider={provider} size={16} className="shrink-0" />
           <span className="truncate text-[12.5px] font-semibold text-text">{status.headline}</span>
         </div>
       )}

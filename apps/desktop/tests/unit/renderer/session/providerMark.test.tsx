@@ -8,6 +8,7 @@ import type { LiveSessionState } from '@shared/models';
 import { SessionChatProvider, currentProviderOf, segmentProviders } from '../../../../src/renderer/src/components/session/chat/SessionContext';
 import { Transcript } from '../../../../src/renderer/src/components/session/chat/Transcript';
 import { ProviderMark } from '../../../../src/renderer/src/components/ui/Surfaces';
+import { ClaudeSaid } from '../../../../src/renderer/src/components/mission/inbox/ClaudeSaid';
 import { HARBOR, installDomShims, result, seedAccounts, text, tool, user } from './fixtures';
 
 beforeAll(installDomShims);
@@ -54,6 +55,18 @@ describe('the turn header follows the segment\'s agent', () => {
     cleanup();
     render(withProviders(<Transcript items={items.slice(0, 3)} running />, segmentProviders([], 0, 'claude')));
     expect(screen.getByRole('status', { name: 'Claude is working' })).toBeTruthy();
+  });
+});
+
+describe("the Inbox's last words (ClaudeSaid)", () => {
+  it('a Grok session\'s carry the Grok mark and read "Grok said:"; a Claude one keeps the asterisk and "Claude said:"', () => {
+    const { rerender } = render(<ClaudeSaid text="Wrote probe.txt." loading={false} provider="grok" />);
+    const said = screen.getByTestId('inbox-claude-said');
+    expect(said.textContent).toContain('Grok said: ');
+    expect(said.querySelector('[data-provider-mark="grok"]')?.textContent).toBe('G');
+    rerender(<ClaudeSaid text="Here is the plan." loading={false} />);
+    expect(screen.getByTestId('inbox-claude-said').textContent).toContain('Claude said: ');
+    expect(document.querySelector('[data-provider-mark]')).toBeNull();
   });
 });
 

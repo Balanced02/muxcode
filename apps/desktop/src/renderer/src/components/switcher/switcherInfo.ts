@@ -1,10 +1,10 @@
 // Text for the account switcher's info footer and scope hint (DESIGN §6.2): what stays, what changes, and why a row can't be picked.
 // Pure so the copy can be tested without rendering.
 
-import { PROVIDER_CAPS, providerOf } from '@shared/providers';
+import { GROK_NO_DEFAULT, GROK_SESSIONS_UNAVAILABLE, PROVIDER_CAPS, providerOf } from '@shared/providers';
 import type { SwitchScope, SwitcherRow } from '../../state/switcherStore';
 
-export type SwitcherActionId = 'connect' | 'rename' | 'projectDefault';
+export type SwitcherActionId = 'connect' | 'connectGrok' | 'rename' | 'projectDefault';
 
 export interface SwitcherInfo {
   title: string;
@@ -27,6 +27,15 @@ export function accountInfo(row: SwitcherRow, c: SwitcherInfoContext): SwitcherI
   const project = c.projectName ?? 'this project';
   const mcp = (row.account.mcpServers ?? []).map((s) => s.name);
   const mcpLine = mcp.length ? `${alias} connects its own MCP servers (${list(mcp)}).` : `${alias} has no MCP servers configured.`;
+
+  // A Grok row's own reasons (§6.22): neither is a project's allowed-accounts setting, so neither gets that advice.
+  if (!row.isCurrent && !row.selectable && row.disabledReason === GROK_NO_DEFAULT) {
+    const detail = c.scope === 'project' ? `Pick a Claude account as the default for ${project}.` : 'Pick a Claude account for new sessions.';
+    return { title: GROK_NO_DEFAULT, detail, tone: 'warning' };
+  }
+  if (!row.isCurrent && !row.selectable && row.disabledReason === GROK_SESSIONS_UNAVAILABLE) {
+    return { title: GROK_SESSIONS_UNAVAILABLE, detail: 'Install it with npm i -g @xai-official/grok, or pick a grok in Settings › Grok Build.', tone: 'warning' };
+  }
 
   if (c.scope === 'session') {
     if (row.isCurrent) {
@@ -73,6 +82,9 @@ export function accountInfo(row: SwitcherRow, c: SwitcherInfoContext): SwitcherI
   if (row.isCurrent) {
     return { title: `${alias} is already the default for new sessions`, detail: 'Projects with their own default account keep it.', tone: 'neutral' };
   }
+  if (!row.selectable) {
+    return { title: row.disabledReason ?? `${alias} can't be the default for new sessions`, detail: 'Pick another account for new sessions.', tone: 'warning' };
+  }
   const later = row.availability.kind === 'limited' || row.availability.kind === 'disconnected' ? ` ${alias} is ${lowerFirst(row.availability.label)} right now.` : '';
   return {
     title: `Use ${alias} for all new sessions`,
@@ -87,6 +99,12 @@ export function actionInfo(action: SwitcherActionId, c: SwitcherInfoContext): Sw
       return {
         title: 'Connect another Claude account',
         detail: 'Sign in with Claude in your browser. The account gets its own Claude Code config dir; credentials stay in the macOS Keychain.',
+        tone: 'neutral',
+      };
+    case 'connectGrok':
+      return {
+        title: 'Connect a Grok account',
+        detail: 'Confirm a device code at xAI; MuxCode runs grok login in a Grok home of its own. Grok keeps the sign-in there, in a file MuxCode never opens.',
         tone: 'neutral',
       };
     case 'rename':

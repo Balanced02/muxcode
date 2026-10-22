@@ -34,8 +34,8 @@
 // Logs
 //   FAKE_GROK_LOG       one JSON line per invocation: {event:'start', argv, cwd, grokHome (GROK_HOME or null), leakedKeys, autoUpdaterOff,
 //                       compatOff, pid, envKeys (names only)}. leakedKeys = CLAUDE* | ANTHROPIC_* | XAI_* | GROK_* | GROVE_* | OTEL_* |
-//                       CODEX_HOME | AI_AGENT | NODE_OPTIONS | DEBUG | DISABLE_TELEMETRY | DISABLE_ERROR_REPORTING, minus GROK_HOME,
-//                       GROK_DISABLE_AUTOUPDATER, the compat cells (D23) and a GROK_CONFIG of MuxCode's shape (below).
+//                       CODEX_HOME | AI_AGENT | NODE_OPTIONS | DEBUG, minus GROK_HOME, GROK_DISABLE_AUTOUPDATER, the compat cells (D23),
+//                       a GROK_TELEMETRY_ENABLED / _TRACE_UPLOAD of `false` (an owner's opt-out) and a GROK_CONFIG of MuxCode's shape (below).
 //   FAKE_GROK_WIRE_LOG  every stdin line, verbatim.
 //
 // Home control files (in GROK_HOME, else $HOME/.grok; re-read on every use)
@@ -66,14 +66,15 @@
 //   FAKE_GROK_LIMIT_AS=error (limit/overload end the prompt with a JSON-RPC error instead of a result), FAKE_GROK_EXIT_ON_START=<code>
 //   (+ FAKE_GROK_EXIT_MESSAGE), FAKE_GROK_ALLOWED_ROOT, FAKE_GROK_AGENT_VERSION (initialize's `_meta.agentVersion`, default 1.0.62),
 //   FAKE_GROK_EXIT_AFTER_OPEN=<code> (exit with it right after answering session/new and its after-phases; with
-//   FAKE_GROK_HOLD_PIPES_MS=<ms> a grandchild keeps stdout and stderr open that long, so the client sees the exit long before the close).
+//   FAKE_GROK_HOLD_PIPES_MS=<ms> a grandchild keeps stdout and stderr open that long, so the client sees the exit long before the close),
+//   FAKE_GROK_MCP_SERVERS (a JSON array: `_x.ai/mcp/servers_updated`'s `mcpServers`, default [], the only shape 1.0.62 sent).
 //   GROK_CONFIG          the overlay MuxCode starts a session's model and effort with (TF 10.12): exactly
 //                        `{"models":{"default"?,"default_reasoning_effort"?}}` is honoured by session/new (a listed model, an offered
 //                        level) and written nowhere (.fake-model / .fake-effort stay as they are); any other value is a leaked key.
 //
 // ACP (one JSON-RPC 2.0 object per line; the agent's own request ids start at 0, TF 10.5)
 //   initialize                   authMethods and _meta.defaultAuthMethodId ('cached_token' | null) follow the home; modelState, the
-//                                commands (with /always-approve, /login, /logout, /import-claude, /settings), promptCapabilities.image:false
+//                                commands (with /always-approve, /auto, /login, /logout, /import-claude, /settings, /config), promptCapabilities.image:false
 //   _x.ai/auth/check_subscription, _x.ai/auth/info, _x.ai/billing   TF 10.3 / 10.8 shapes; billing is -32000 signed out
 //   session/new                  honours _meta.sessionId (any UUID; -32602 otherwise); opens on GROK_CONFIG's model and effort, else
 //                                the home's; -32000 signed out, still leaving summary.json;
@@ -105,14 +106,16 @@
 //   prompt_complete errorKind rate_limited, billing at 100) · overload (the same candidate with the overload text, billing at 40) ·
 //   retried (retry_state is_rate_limited, then the ordinary reply and end_turn: a retry grok recovered from) · retry_exhausted
 //   (retry_state Retrying then Exhausted, then a JSON-RPC error with no limit text) · limit_kind (prompt_complete errorKind
-//   rate_limited on an ordinary reply, nothing else) · parrot (the reply is the prompt, verbatim) ·
+//   rate_limited on an ordinary reply, nothing else) · error_kind (the same with a non-limit errorKind: FAKE_GROK_ERROR_KIND, default
+//   empty_response) · parrot (the reply is the prompt, verbatim) ·
 //   auth_lost (-32000 on the prompt) · crash (exit 1 mid-turn) · title (session_info_update + session_summary_generated) ·
 //   fs_request (asks fs/read_text_file, expects -32601) · subagent_ask (a write whose requestingSessionId is another session) ·
 //   resolved_elsewhere (a write asking, then interaction_resolved for it 30 ms later, as when another client answered) ·
 //   yolo_flip (sessions/changed reports the other yolo) · resume_unsupported · background (a non-empty background_tasks; with
 //   FAKE_GROK_BACKGROUND_MS an empty one that long after the answer) · turn_error (a reply, then a JSON-RPC -32603 with no limit signal) ·
 //   no_access (settings/update allow_access:false) · unprompted (ok, then 40 ms after the answer a turn grok starts by itself: a
-//   message and its turn_completed, no prompt) · plan_mode (current_mode_update plan, then ok) · model_switch (config_option_update to
+//   message and its turn_completed, no prompt) · plan_mode (current_mode_update plan, then ok) · auto_mode (current_mode_update auto,
+//   never seen on 1.0.62, then ok) · model_switch (config_option_update to
 //   grok-4.6 and low, then ok) · login_refused (login_refused with a remedy, then -32000 on the prompt)
 //
 // Placeholders only (ARCHITECTURE §0 rule 9). Everything is written under the temp HOME / GROK_HOME the guard allows.
@@ -139,6 +142,16 @@ const SESSION_OPENS = new Set(['session/new', 'session/load', 'session/resume'])
 const EFFORTS = ['xhigh', 'high', 'medium', 'low'];
 const LIMIT_TEXT = 'You’ve hit the rate limit for your plan. Upgrade your account or try again later.';
 const OVERLOAD_TEXT = 'Grok is temporarily overloaded. Please try again in a moment. (HTTP 529).';
+
+/** FAKE_GROK_MCP_SERVERS (a JSON array) else []: 1.0.62's `_x.ai/mcp/servers_updated` carries `{mcpServers}` (every capture's empty). */
+function mcpServerList() {
+  try {
+    const v = JSON.parse(env.FAKE_GROK_MCP_SERVERS ?? '[]');
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+}
 
 function intEnv(name, def) {
   const v = Number.parseInt(env[name] ?? '', 10);
@@ -270,8 +283,10 @@ function muxcodeOverlay() {
 }
 
 function leakedKeys() {
-  const allowed = new Set(['GROK_HOME', 'GROK_DISABLE_AUTOUPDATER', ...COMPAT_CELLS, ...(muxcodeOverlay() ? ['GROK_CONFIG'] : [])]);
-  const dropped = new Set(['CODEX_HOME', 'AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING']);
+  // A GROK_TELEMETRY_* switch MuxCode sets back only as `false` (the owner's opt-out, TF 10.2): any other value is a leak.
+  const optOuts = ['GROK_TELEMETRY_ENABLED', 'GROK_TELEMETRY_TRACE_UPLOAD'].filter((k) => env[k] === 'false');
+  const allowed = new Set(['GROK_HOME', 'GROK_DISABLE_AUTOUPDATER', ...COMPAT_CELLS, ...optOuts, ...(muxcodeOverlay() ? ['GROK_CONFIG'] : [])]);
+  const dropped = new Set(['CODEX_HOME', 'AI_AGENT', 'NODE_OPTIONS', 'DEBUG']);
   return Object.keys(env)
     .filter((k) => (/^(CLAUDE|ANTHROPIC_|XAI_|GROK_|GROVE_|OTEL_)/.test(k) && !allowed.has(k)) || dropped.has(k))
     .sort();
@@ -452,6 +467,9 @@ const COMMANDS = [
   { name: 'model', description: 'Switch the model', input: { hint: 'model id' } },
   { name: 'effort', description: 'Set the reasoning effort', input: { hint: 'low|medium|high|xhigh' } },
   { name: 'always-approve', description: 'Toggle always-approve mode', input: { hint: 'on|off' } },
+  // The TUI's Auto-review toggle and a /settings alias: not in 1.0.62's ACP list (TF 10.7), advertised here so the filter is exercised.
+  { name: 'auto', description: 'Toggle Auto-review (classifier approves safe tools)' },
+  { name: 'config', description: 'Open the settings' },
   { name: 'login', description: 'Sign in' },
   { name: 'logout', description: 'Sign out' },
   { name: 'import-claude', description: 'Import Claude Code settings' },
@@ -838,7 +856,7 @@ function sessionNew(params) {
   };
   return new Reply(result, () => {
     for (const phase of ['git_discovery', 'finalize_response', 'tool_overrides', 'response_ready']) setupPhase(phase);
-    notify('_x.ai/mcp/servers_updated', { servers: [] });
+    notify('_x.ai/mcp/servers_updated', { mcpServers: mcpServerList() });
     afterOpen(s);
     if (env.FAKE_GROK_EXIT_AFTER_OPEN !== undefined) exitAfterOpen();
   });
@@ -1357,6 +1375,11 @@ const SCENARIOS = {
     await say(turn, 'The request did not complete.');
     return { stopReason: 'end_turn', errorKind: 'rate_limited' };
   },
+  async error_kind(turn) {
+    // An ordinary end_turn whose prompt_complete names a non-limit failure (TF 10.5's kinds; FAKE_GROK_ERROR_KIND, default empty_response).
+    await say(turn, 'Partial');
+    return { stopReason: 'end_turn', errorKind: env.FAKE_GROK_ERROR_KIND || 'empty_response' };
+  },
   async parrot(turn, texts) {
     if (!(await say(turn, texts.join('\n\n')))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
     return { stopReason: 'end_turn' };
@@ -1399,6 +1422,11 @@ const SCENARIOS = {
   },
   async plan_mode(turn, texts) {
     emitUpdate('session/update', turn.s.sid, { sessionUpdate: 'current_mode_update', currentModeId: 'plan' }, frameMeta(turn));
+    return SCENARIOS.ok(turn, texts);
+  },
+  async auto_mode(turn, texts) {
+    // Never seen on 1.0.62 (only `plan` was, TF 10.7): a later grok moving the session to Auto-review by itself.
+    emitUpdate('session/update', turn.s.sid, { sessionUpdate: 'current_mode_update', currentModeId: 'auto' }, frameMeta(turn));
     return SCENARIOS.ok(turn, texts);
   },
   async model_switch(turn, texts) {

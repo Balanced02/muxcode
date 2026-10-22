@@ -46,6 +46,8 @@ let claudeCalls: string[];
 let opened: string[];
 let probes: { accountId: string; result: GrokProbeResult }[];
 let logins: LoginAttemptInfo[];
+/** Accounts whose home a live Grok engine of this app holds (SessionManager.grokHomeBusy in services). */
+let busyHomes: Set<string>;
 let ids: number;
 let log: string;
 let wire: string;
@@ -88,7 +90,7 @@ async function makeService(): Promise<AccountService> {
     // Anything that would run `claude` is recorded: a Grok account must never get there.
     runAuthStatus: async (x) => { claudeCalls.push(`auth status ${x.configDir}`); return { loggedIn: true, exitCode: 0 }; },
     probe: async (x) => { claudeCalls.push(`probe ${x.configDir}`); return { ok: true, durationMs: 1 }; },
-    grokBinary: () => (grokOn ? grokBin : undefined), grokLogin, homeMutex: mutex,
+    grokBinary: () => (grokOn ? grokBin : undefined), grokLogin, homeMutex: mutex, homeBusy: (a) => busyHomes.has(a.id),
     onGrokProbe: (accountId, result) => probes.push({ accountId, result }),
     now: () => 1_800_000_000_000, newId: () => `grok-new-${++ids}`,
   });
@@ -116,6 +118,7 @@ beforeEach(() => {
   opened = [];
   probes = [];
   logins = [];
+  busyHomes = new Set();
   ids = 0;
   log = path.join(userData, 'grok.log');
   wire = path.join(userData, 'grok-wire.log');
@@ -208,6 +211,34 @@ describe('the scan (D15): stat only', () => {
     expect((await service.scan()).candidates.find((c) => c.key === `grok:${work}`)?.alreadyImportedAccountId).toBe(all.find((a) => a.provider === 'grok')!.id);
   });
 
+  it("never offers or imports a Grok home in a Claude account's folder, either way round (§5.2): grok would write into that profile", async () => {
+    addGrokHome(h.home, null);
+    const shared = addGrokHome(h.home, 'shared').dir;   // a folder holding a grok sign-in…
+    const claudeWork: Account = {
+      id: 'c-work', alias: 'claude-work', color: '#C96442', configDir: shared, origins: [{ kind: 'discoveredDir' }], appOwned: false,
+      identity: { email: 'alex@example.com' }, kind: 'personal', status: 'ready',
+      flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: true }, tierWeight: 1, addedAt: 1, monogram: 'CW',
+    };
+    shellEnv = { GROK_HOME: shared };
+    // …that is also a Claude account's config dir: the scan leaves it out.
+    writeFileSync(path.join(userData, 'accounts.json'), `${JSON.stringify({ version: 1, accounts: [claudeWork] })}\n`);
+    service = await makeService();
+    expect((await service.scan()).candidates.filter((c) => c.provider === 'grok').map((c) => c.key)).toEqual([GROK_DEFAULT_CANDIDATE_KEY]);
+    await service.dispose();
+    for (const s of stores.splice(0)) s.dispose();
+
+    // A scan from before that Claude account existed: the import refuses the candidate, before grok runs anywhere.
+    rmSync(path.join(userData, 'accounts.json'));
+    service = await makeService();
+    const scan = await service.scan();
+    expect(scan.candidates.some((c) => c.key === `grok:${shared}`)).toBe(true);
+    (service as unknown as { accounts: Account[] }).accounts.push(structuredClone(claudeWork));
+    await expect(service.importCandidates([{ key: `grok:${shared}`, alias: 'grok-shared' }])).rejects.toThrow(
+      `${shared} is also claude-work's Claude Code folder: a Grok home can't share a Claude account's folder`);
+    expect(existsSync(log)).toBe(false);
+    expect(service.list().filter((a) => a.provider === 'grok')).toEqual([]);
+  });
+
   it('an exported GROK_HOME grok would refuse adds nothing, and one that is ~/.grok leaves ~/.grok shared', async () => {
     addGrokHome(h.home, null);
     const target = addGrokHome(h.home, 'target').dir;
@@ -253,7 +284,7 @@ describe('import (D15): grok runs in the home once, under its mutex', () => {
     expect(a.models?.[0]).toMatchObject({ displayName: 'Grok 4.7', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], isDefault: true });
     const names = a.slashCommands?.map((c) => c.name) ?? [];
     expect(names).toContain('compact');
-    for (const refused of ['always-approve', 'login', 'logout', 'import-claude', 'settings']) expect(names).not.toContain(refused);
+    for (const refused of ['always-approve', 'auto', 'login', 'logout', 'import-claude', 'settings', 'config']) expect(names).not.toContain(refused);
 
     expect(starts()).toHaveLength(1);
     expect(starts()[0]).toMatchObject({ argv: ['agent', '--no-leader', 'stdio'], grokHome: null, leakedKeys: [], autoUpdaterOff: true, compatOff: true });
@@ -503,5 +534,41 @@ describe('one home, one grok at a time (D14)', () => {
     const { starts: s, overlaps } = readGrokStarts(dir);
     expect(s.map((x) => x.cmd)).toEqual(['login', 'agent', 'agent']);
     expect(overlaps).toEqual([]);
+  });
+
+  it('a re-import never probes a home a live engine holds: only the alias, colour and origins change (as refresh)', async () => {
+    const { dir } = addGrokHome(h.home, null, { identity: { email: 'alex@example.com', principalId: PRINCIPAL_A } });
+    seedGrokAccounts([grokAccount({ id: 'g1', alias: 'grok', configDir: null, identity: { email: 'alex@example.com', accountUuid: PRINCIPAL_A } })]);
+    service = await makeService();
+    const scan = await service.scan();
+    expect(scan.candidates.find((c) => c.key === GROK_DEFAULT_CANDIDATE_KEY)).toMatchObject({ alreadyImportedAccountId: 'g1' });
+    busyHomes.add('g1');   // a Grok session's engine runs in ~/.grok
+    const all = await service.importCandidates([{ key: GROK_DEFAULT_CANDIDATE_KEY, alias: 'grok-home', color: '#3366CC' }]);
+    expect(all.find((a) => a.id === 'g1')).toMatchObject({ alias: 'grok-home', color: '#3366CC', status: 'ready' });
+    expect(existsSync(log)).toBe(false);   // no grok started beside the engine (TF 10.3: every start rewrites auth.json)
+    expect(probes).toEqual([]);
+    expect(readGrokStarts(dir).starts).toEqual([]);
+
+    // The engine gone, a re-import checks the home again.
+    busyHomes.clear();
+    await service.scan();
+    await service.importCandidates([{ key: GROK_DEFAULT_CANDIDATE_KEY, alias: 'grok-home' }]);
+    expect(starts()).toHaveLength(1);
+    expect(probes.map((p) => p.accountId)).toEqual(['g1']);
+  });
+
+  it('a re-login is refused while a live engine holds the home, before grok login runs there', async () => {
+    const { dir } = addGrokHome(h.home, 'team', { identity: { email: 'alex@example.com', principalId: PRINCIPAL_A } });
+    seedGrokAccounts([grokAccount({ id: 'g1', alias: 'grok-team', configDir: dir, appOwned: true, identity: { accountUuid: PRINCIPAL_A } })]);
+    service = await makeService();
+    busyHomes.add('g1');
+    await expect(service.beginLogin({ reloginAccountId: 'g1' })).rejects.toThrow(
+      'A Grok session is running on grok-team. Stop its Grok sessions first: grok-team signs in again only while none runs.');
+    expect(existsSync(log)).toBe(false);
+    expect(readGrokStarts(dir).starts).toEqual([]);
+    busyHomes.clear();
+    const login = await service.beginLogin({ reloginAccountId: 'g1' });
+    await loginState(login.attemptId, (i) => i.state === 'awaiting_browser', 'the code');
+    await service.cancelLogin(login.attemptId);
   });
 });

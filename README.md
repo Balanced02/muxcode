@@ -1,16 +1,17 @@
 # MuxCode
 
-**Run Claude Code across several Claude accounts. When one hits its usage limit, continue the same conversation on another.**
+**Run Claude Code and Grok Build across several accounts. When one hits its usage limit, continue the same conversation on another.**
 
-MuxCode is an open-source macOS app for people who use more than one Claude account, such as a personal Pro plan and a work Team seat.
-It drives the real `claude` CLI, one config directory per account, and builds a desktop workspace around it: projects, one inbox for
-everything that needs you, background agents, git, a terminal, a browser for agents and a companion phone app.
+MuxCode is an open-source macOS app for people who use more than one Claude account, such as a personal Pro plan and a work Team seat,
+and, beside them, xAI's Grok Build. It drives the real `claude` CLI, one config directory per account, and the real `grok` CLI, one Grok
+home per account, and builds a desktop workspace around them: projects, one inbox for everything that needs you, background agents, git,
+a terminal, a browser for agents and a companion phone app.
 
 > **Status:** early. macOS on Apple Silicon only. There are no pre-built releases yet, so you build it from source
 > ([Getting started](#getting-started)).
 >
-> MuxCode is an independent project. It is not affiliated with or endorsed by Anthropic. "Claude" and "Claude Code" are trademarks
-> of Anthropic PBC, used here only to say what MuxCode runs.
+> MuxCode is an independent project. It is not affiliated with or endorsed by Anthropic or xAI. "Claude" and "Claude Code" are
+> trademarks of Anthropic PBC, and "Grok" is a trademark of xAI, used here only to say what MuxCode runs.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop-session-limit-dark.png">
@@ -105,20 +106,25 @@ MuxCode also runs xAI's Grok Build CLI. Install it (`npm i -g @xai-official/grok
 `PATH`; Settings › Grok Build shows the binary and version in use, or takes a custom path. It was tested with Grok 1.0.62: another
 version still runs, with a warning there.
 
-- **Accounts.** Each Grok account is one Grok home (`GROK_HOME`). First launch offers your signed-in `~/.grok`, checked only when you
-  import it. **Add account › Grok account** runs grok's own `grok login --device-auth` in a new home MuxCode creates: the dialog shows
+- **Accounts.** Each Grok account is one Grok home (`GROK_HOME`). First launch (or **Add account › Import an existing Grok home…**, the
+  same scan as Settings › About › Re-run setup) offers your signed-in `~/.grok`, checked only when you import it. **Add account › Grok account** runs grok's own `grok login --device-auth` in a new home MuxCode creates: the dialog shows
   the device code, and you confirm it at xAI in your browser. MuxCode never opens grok's `auth.json`.
 - **Weekly credits.** A Grok account's usage is its weekly credit period, shown as a **Weekly credits** meter with its reset time and
   ranked like a weekly limit. It comes from grok's billing call, checked at most every 30 minutes and after each turn of a session.
 - **Chat.** A session on a Grok account streams, queues, stops and resumes after a restart like a Claude one, with tool cards, diffs
   and permission cards (Deny ends Grok's turn; a note you type goes out as your next message). Its permission modes are Ask, and
   Bypass behind the same Settings opt-in. Grok runs with its Claude and Cursor compatibility off, so it never loads your
-  `~/.claude` hooks, MCP servers, skills, rules or agents.
+  `~/.claude` hooks, MCP servers, skills, rules or agents. Two things of `~/.claude` (and of a project's `.claude/`) Grok follows
+  anyway: the permission rules (`permissions.allow`, `ask`, `deny`), which MuxCode doesn't read, so an allow rule there can approve a
+  tool in a session shown as Ask, as it would in Claude Code; and `permissions.defaultMode`, which MuxCode does read: a bypass-like one
+  refuses the start unless the session runs in Bypass, and another shows a warning chip in the session header. A top-level `CLAUDE.md`
+  is read too.
 - **Across providers.** Claude → Grok, Grok → Claude and Grok → Grok continue with a summary or a clean start. Full history moves only
   between Claude accounts. A move to the other provider always asks you to confirm that the conversation goes to xAI or Anthropic.
 - **Not in this version:** images, the Accept edits, Plan, Auto and Don't ask modes, ultracode, Claude in Chrome, the agent browser,
-  computer control, the Agents view of background work, routines, a Grok account as the default account, and the Grok TUI (a Grok
-  session has no terminal or copyable resume command).
+  computer control, the Agents view of background work, routines, a Grok account as the default account, and the Grok TUI (no Grok
+  TUI, no Claude TUI and no copyable resume command for a Grok session; its Terminal tab's shells export its account's `GROK_HOME`, so a
+  `grok` you run there is on that account, and MuxCode can't see it as a second writer on the session).
 
 ### Mission Control
 
@@ -291,8 +297,8 @@ Verified facts about the CLI's behaviour that these rules rest on are collected 
     stay where Claude Code keeps them: normally the macOS Keychain, or a profile's own plaintext `.credentials.json`, which MuxCode
     checks for (and flags) but never opens. It checks `settings.json` only for whether an API key is set.
   - **Grok:** `grok login --device-auth`, in the sign-in dialog. You confirm the device code at xAI in your browser, and grok keeps
-    the credentials in its home's `auth.json`. MuxCode only checks that that file, `mcp_credentials.json` and `logs/unified.jsonl`
-    exist, and never opens them.
+    the credentials in its home's `auth.json`. MuxCode only checks that `auth.json` exists, and never opens it, `mcp_credentials.json`
+    or `logs/unified.jsonl` (an agent's Read monitor never shows them either).
 - **Access to Claude's Keychain items is attribute-only.** MuxCode checks whether they exist and never asks for a secret; a unit
   test fails if that code ever gains a flag that would read one. MuxCode's own remote-control keys are encrypted with Electron
   `safeStorage`.
@@ -304,7 +310,8 @@ Verified facts about the CLI's behaviour that these rules rest on are collected 
   headers, arguments and URLs are never shown or sent anywhere.
 - **No telemetry.** MuxCode sends no analytics and has no update check. Network traffic comes from the `claude` CLI, the `grok`
   CLI, git, Chrome and, if you turn it on, the LAN listener. What the `grok` CLI uploads beyond the conversation isn't known, so a
-  Grok session never claims to be "Saved locally".
+  Grok session never claims to be "Saved locally". Your own opt-outs hold for every grok MuxCode starts: `DISABLE_TELEMETRY=1`,
+  `DISABLE_ERROR_REPORTING=1` and a `GROK_TELEMETRY_ENABLED` / `GROK_TELEMETRY_TRACE_UPLOAD` set to `false` in your shell.
 - **A hardened Electron app.** The renderer runs sandboxed with context isolation and a strict content security policy. Main accepts
   IPC only from its own windows, and file and git calls stay inside known project folders.
 - **Remote control is LAN-only and off by default.** The listener accepts only loopback and private or link-local addresses, and
@@ -493,7 +500,8 @@ docs                contracts, specs and verified CLI behaviour
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the contracts, including domain types, the IPC API and module APIs.
 - [`docs/DESIGN.md`](docs/DESIGN.md): the UI spec (dark-first, Geist Sans and Geist Mono), and the source of truth for the UI.
 - [`docs/technical-findings.md`](docs/technical-findings.md): verified facts about the Claude Code CLI (keychain naming, the
-  environment recipe, resume and fork, rate-limit frames, the control protocol).
+  environment recipe, resume and fork, rate-limit frames, the control protocol), and in §10 the same for the Grok Build CLI 1.0.62
+  (homes, ACP, sessions, permissions, billing).
 - [`docs/REMOTE.md`](docs/REMOTE.md): the remote-control contract, covering the wire protocol, the policy and capabilities,
   pairing, the LAN transport and the threat model. Phases 0 to 5 are built, apart from the phone's offline cache and local notifications; the later phases are still open.
 - [`docs/BUILD-NOTES.md`](docs/BUILD-NOTES.md): versions, including the pinned CLI, and build quirks.
@@ -547,7 +555,7 @@ describes what is in scope.
 
 ## Licence
 
-MuxCode is an independent project, not affiliated with or endorsed by Anthropic. It is [MIT licensed](LICENSE). Two things in a
+MuxCode is an independent project, not affiliated with or endorsed by Anthropic or xAI. It is [MIT licensed](LICENSE). Two things in a
 build are not covered by that licence:
 
 - **Claude Code itself.** `@anthropic-ai/claude-agent-sdk` brings the `claude` binary (© Anthropic PBC, all rights reserved), which

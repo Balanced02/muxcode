@@ -124,6 +124,16 @@ describe('CommandPalette (mock backend)', () => {
   };
   const activeOption = () => screen.getAllByRole('option').find((o) => o.getAttribute('aria-selected') === 'true');
 
+  it('offers Add Grok account (a device code) only with a grok found', () => {
+    const base = { route: { name: 'home' as const }, projects: [], accounts: [], usage: {}, theme: 'dark' as const };
+    const grok = buildCommands({ ...base, grokSessions: true, grokSignIn: true }).find((c) => c.id === 'add-grok-account')!;
+    expect(grok).toMatchObject({ section: 'accounts', label: 'Add Grok account', meta: 'device code' });
+    grok.run();
+    expect(useUiStore.getState().signIn).toEqual({ provider: 'grok' });
+    useUiStore.getState().closeSignIn();
+    expect(buildCommands({ ...base, grokSessions: true }).some((c) => c.id === 'add-grok-account')).toBe(false);
+  });
+
   it('lists the session commands with the context chip and footer count', async () => {
     renderOpen();
     await flush();
@@ -271,6 +281,22 @@ describe('CommandPalette (mock backend)', () => {
     }
     expect(interrupt).toHaveBeenCalledTimes(2);
     expect(stopSession).not.toHaveBeenCalled();
+  });
+
+  it('Stop / Interrupt on an idle Grok session says "Grok is not working" (DESIGN §6.22)', () => {
+    const summary = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-carer-home')!;
+    const base = {
+      route: { name: 'session' as const, conversationId: 'conv-carer-home', tab: 'chat' as const },
+      projects: useProjectsStore.getState().projects,
+      accounts: useAccountsStore.getState().accounts,
+      usage: useUsageStore.getState().states,
+      theme: 'dark' as const,
+    };
+    const stop = (phase: 'running' | 'idle' | 'starting') =>
+      buildCommands({ ...base, summary: { ...summary, live: { ...summary.live!, provider: 'grok', phase } } }).find((c) => c.id === 'stop-interrupt')!;
+    expect(stop('running')).toMatchObject({ disabled: false, meta: 'stops this turn' });
+    expect(stop('idle')).toMatchObject({ disabled: true, meta: 'Grok is not working' });
+    expect(stop('starting')).toMatchObject({ disabled: true, meta: 'Grok is not working' });
   });
 
   it('permission-mode commands: one per mode, bypass gated by the Settings opt-in, plus Cycle ⇧⇥ (PERMISSION_SPEC §D6)', () => {

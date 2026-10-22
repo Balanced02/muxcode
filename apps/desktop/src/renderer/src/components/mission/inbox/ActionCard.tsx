@@ -41,6 +41,6 @@ export function ActionCard({ item, account, best, disconnected, limited, planTex
     case 'scheduled':
       return <ScheduledCard item={item} account={account} best={best} />;
     default:
-      return <ActivityCard item={item} />;
+      return <ActivityCard item={item} account={account} />;
   }
 }

@@ -9,7 +9,7 @@ import { grokToolView } from '@shared/grok/tools';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { historyWindow } from '@shared/transcript/window';
 import {
-  ACP_TICKS_PER_USD, ACP_UPDATE_METHODS, acpContentText, acpDeniedNote, applyAcpUpdate, echoAcpPrompt, itemsFromAcpLines,
+  ACP_TICKS_PER_USD, ACP_UPDATE_METHODS, acpContentText, acpDeniedNote, applyAcpUpdate, echoAcpPrompt, itemsFromAcpLines, releaseAcpCursor,
   type AcpContext, type AcpTranscriptState,
 } from '@shared/transcript/acp';
 
@@ -431,6 +431,37 @@ describe('frames in the shapes the real CLI sends (TF 10.12)', () => {
     expect(done.changed[0]).toMatchObject({ status: 'error', result: { text: 'Interrupted' } });
     expect(done.changed[1]).toMatchObject({ id: `acp:${SID}:r:p3:stopped`, text: 'Interrupted by user' });
     expect(done.changed[2]).toMatchObject({ id: `acp:${SID}:r:p3`, durationMs: 3183, costUsd: 0.03047, isError: false, ts: 1_792_000_000_500 });
+  });
+
+  it("an interrupted call's frames are let go (they may hold whole files); a late update still lands on its card", () => {
+    const big = 'x'.repeat(300_000);
+    const call = (n: number) => ({ method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'tool_call', toolCallId: `call-0000000${n}-0`, title: 'write', rawInput: { file_path: `/Users/alex/${n}.txt`, content: big } }, _meta: { promptId: `p${n}` } } });
+    const completed = (n: number) => ({ method: '_x.ai/session_notification', params: { sessionId: SID, update: { sessionUpdate: 'turn_completed', prompt_id: `p${n}`, stop_reason: 'cancelled' } } });
+    const s = state();
+    applyAcpUpdate(s, call(1), { ...CTX, now: 1 });
+    applyAcpUpdate(s, completed(1), { ...CTX, now: 2 });
+    expect(s.acp!.calls.size).toBe(0);
+    const write = ofKind(s.items, 'tool_use')[0]!;
+    expect(write).toMatchObject({ name: 'Write', status: 'error', result: { text: 'Interrupted' } });
+    // A late end of that call (never seen, TF 10.12) keeps its name and input, as a rebuilt state's call does.
+    const late = applyAcpUpdate(s, { method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'tool_call_update', toolCallId: 'call-00000001-0', status: 'completed' } } }, CTX);
+    expect(late.changed).toEqual([expect.objectContaining({ id: write.id, name: 'Write', input: write.input, status: 'done' })]);
+    expect(s.acp!.calls.size).toBe(0);
+
+    // A process gone mid-call and mid-prompt (EOF, SIGTERM: no turn_completed, TF 10.12): releaseAcpCursor drops its frames and chunk keys.
+    applyAcpUpdate(s, { method: 'session/update', params: { sessionId: SID, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Writing' } }, _meta: { promptId: 'p2', eventId: `${SID}-7` } } }, { ...CTX, now: 3 });
+    applyAcpUpdate(s, call(2), { ...CTX, now: 4 });
+    expect(s.acp!.calls.size).toBe(1);
+    expect(s.acp!.prompts.size).toBe(1);
+    const items = structuredClone(s.items);
+    releaseAcpCursor(s);
+    expect(s.items).toEqual(items);   // the items are SessionManager's to finish (finishOpenItems)
+    expect([s.acp!.calls.size, s.acp!.prompts.size, s.acp!.running.size, s.acp!.open.size]).toEqual([0, 0, 0, 0]);
+    expect(s.acp!.adopted.has('call-00000002-0')).toBe(true);
+    // A Claude transcript state (no cursor) is left alone.
+    const claude = state();
+    releaseAcpCursor(claude);
+    expect(claude).toEqual(state());
   });
 
   it('max_tokens, max_turn_requests and refusal end the turn with a warning naming the agent', () => {

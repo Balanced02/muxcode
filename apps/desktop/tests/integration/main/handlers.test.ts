@@ -12,6 +12,7 @@ import { modelLabel } from '@shared/modelNames';
 import { commandsProbeArgs, probeArgs } from '../../../src/main/claude/args';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { GROK_PATH_NOT_SEARCHED } from '../../../src/main/grok/binary';
+import { GROK_NO_DEFAULT } from '@shared/providers';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
 import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
@@ -530,6 +531,33 @@ describe('handlers', () => {
     await api.terminal.close(claude.terminalId);
   });
 
+  it('conversations.continueOn (full_history) with a Claude terminal: a model-scoped block is judged on the model the fork runs, not a stale chat model', async () => {
+    const { personal, team } = await onboard();
+    const project = await api.projects.add(repo);
+    const conv = await api.conversations.create(project.id, { accountId: personal.id });   // no model picked
+    await api.conversations.send(conv.id, 'Plan the routine editor');
+    await waitFor(() => lastState(conv.id)?.phase === 'idle' && events.some((e) => e.type === 'session.items' && e.conversationId === conv.id
+      && e.items.some((i) => i.kind === 'turn_result')), 'the chat turn');
+    expect(lastState(conv.id)?.model).toBe('claude-opus-5-5');   // the chat's init: the plan default, never stored on the conversation
+    expect(s.store.getConversation(conv.id)!.model).toBeUndefined();
+    const claude = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'claude' });   // the chat process stops; its state stays
+    const output = () => events.filter((e) => e.type === 'terminal.data' && e.terminalId === claude.terminalId).map((e) => (e as { data: string }).data).join('');
+    await api.terminal.write(claude.terminalId, 'remember the lighthouse\n');
+    await waitFor(() => output().includes('Echo: remember the lighthouse'), 'the TUI reply');
+    // `/model sonnet` and a turn in the TUI: its transcript's newest assistant record runs Sonnet; the chat state still says Opus.
+    const transcript = s.store.latestSegment(conv.id)!.transcriptPath;
+    const lines = fs.readFileSync(transcript, 'utf8').trim().split('\n');
+    const assistant = JSON.parse([...lines].reverse().find((l) => JSON.parse(l).type === 'assistant')!);
+    fs.appendFileSync(transcript, `${JSON.stringify({ ...assistant, uuid: 'sonnet-turn', message: { ...assistant.message, id: 'msg-sonnet', model: 'claude-sonnet-5-5' } })}\n`);
+
+    // An Opus-only block on the target: the fork runs Sonnet, so it goes ahead (main's TerminalManager rule, TF 4.5).
+    s.usage.ingestBlock({ accountId: team.id, kind: 'seven_day_opus', scope: 'model', resetsAt: Date.now() + 3_600_000, observedAt: Date.now() });
+    await api.conversations.continueOn(conv.id, team.id, { mode: 'full_history', acknowledgeCrossOrg: true });
+    expect(s.store.latestSegment(conv.id)).toMatchObject({ accountId: team.id, handoffMode: 'full_history' });
+    expect(s.terminals.info(claude.terminalId)).toMatchObject({ accountId: team.id });
+    await api.terminal.close(claude.terminalId);
+  });
+
   it('conversations.continueOn (summary / clean) with a Claude terminal: every check runs before it closes, and only the Claude terminal closes', async () => {
     const { personal, team } = await onboard();
     const project = await api.projects.add(repo);
@@ -598,6 +626,13 @@ describe('handlers', () => {
     await waitFor(() => output().includes('Echo: still there?'), 'the TUI still answers');
     // Nothing ran `claude` against the Grok account's home: a Grok null is ~/.grok, never the default Claude profile.
     expect((await api.usage.getAll()).find((u) => u.accountId === 'acc-grok')).toEqual({ accountId: 'acc-grok', probing: false });
+    // A default account is never a Grok one, whichever path sets it (§2): Settings and a project refuse it as accounts.setDefault does.
+    await expect(api.app.updateSettings({ defaultAccountId: 'acc-grok' })).rejects.toThrow(GROK_NO_DEFAULT);
+    await expect(api.projects.update(project.id, { defaultAccountId: 'acc-grok' })).rejects.toThrow(GROK_NO_DEFAULT);
+    await expect(api.accounts.setDefault('acc-grok')).rejects.toThrow(GROK_NO_DEFAULT);
+    expect((await api.app.getInfo()).settings.defaultAccountId).not.toBe('acc-grok');
+    expect(s.store.getProject(project.id)?.defaultAccountId).toBeUndefined();
+    expect((await api.projects.update(project.id, { defaultAccountId: personal.id })).defaultAccountId).toBe(personal.id);
     await api.terminal.close(claude.terminalId);
   });
 

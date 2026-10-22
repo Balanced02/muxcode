@@ -294,10 +294,14 @@ export function handoffModeUnavailableReason(mode: HandoffMode, from: AgentProvi
 
 /**
  * Slash commands MuxCode never sends to a Grok session (and leaves out of its "/" menu). `/always-approve` (alias `/yolo`) would turn on
- * always-approve while MuxCode shows Ask (TF 10.7); `/login` and `/logout` start or end a sign-in outside the visible dialog (TF 10.3);
- * `/import-claude` copies a Claude profile's permissions, hooks and MCP servers into the home (TF 10.7); `/settings` edits them.
+ * always-approve while MuxCode shows Ask (TF 10.7); `/auto` (alias `/auto-review`) is the TUI's other permission toggle, Auto-review, a
+ * classifier approving tools unasked — not in the ACP agent's list on 1.0.62, refused should a later one add it; `/login` and `/logout`
+ * start or end a sign-in outside the visible dialog (TF 10.3); `/import-claude` copies a Claude profile's permissions, hooks and MCP servers
+ * into the home (TF 10.7); `/settings` (aliases `/config`, `/preferences`, `/prefs`) edits them.
  */
-export const GROK_REFUSED_SLASH: ReadonlySet<string> = new Set(['always-approve', 'yolo', 'login', 'logout', 'import-claude', 'settings']);
+export const GROK_REFUSED_SLASH: ReadonlySet<string> = new Set([
+  'always-approve', 'yolo', 'auto', 'auto-review', 'login', 'logout', 'import-claude', 'settings', 'config', 'preferences', 'prefs',
+]);
 
 /** Any other command whose name could change approvals or the sign-in: refused too, so a renamed or new one fails closed. */
 export const GROK_REFUSED_SLASH_RE = /approve|yolo|auth|login|logout|permission/i;
@@ -317,10 +321,15 @@ export function refusedGrokSlash(text: string): string | undefined {
 const GROK_SLASH_REASONS: Readonly<Record<string, string>> = {
   'always-approve': 'it would approve every tool while MuxCode shows Ask',              // TF 10.7
   yolo: 'it would approve every tool while MuxCode shows Ask',
+  auto: 'it would let a classifier approve tools while MuxCode shows Ask',
+  'auto-review': 'it would let a classifier approve tools while MuxCode shows Ask',
   login: "sign in from Accounts, where you can see grok's own sign-in",                  // TF 10.3: no background sign-in
   logout: 'disconnect the account from Accounts instead',
   'import-claude': "it would copy a Claude profile's permissions, hooks and MCP servers into the Grok home",
   settings: "it edits the Grok home's own permissions",
+  config: "it edits the Grok home's own permissions",
+  preferences: "it edits the Grok home's own permissions",
+  prefs: "it edits the Grok home's own permissions",
 };
 
 /**

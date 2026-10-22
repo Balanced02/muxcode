@@ -15,6 +15,7 @@ import { PLAIN_DENY_MESSAGE } from '@shared/permissionRequest';
 
 import { alwaysAllow, denyDecision, DENY_MESSAGE } from '@mobile/approvals/decisions';
 import { refusedNoteProblem } from '@mobile/approvals/errors';
+import { attachRefusal, sendRefusal } from '@mobile/composer/parsing';
 import { composerPlaceholder } from '@mobile/composer/queue';
 import {
   currentEffortChoice, effortChipLabel, effortOptions, effortPickSteps, modelChipLabel, modelSheetRows, permissionModeControl, ultracodeRefusal,
@@ -94,6 +95,18 @@ describe('the composer on a Grok session', () => {
   it('leaves the refused commands out of "/" and refuses one typed, in the Mac\'s words', () => {
     expect(grokSlashMenu([{ name: 'compact' }, { name: 'always-approve' }, { name: 'logout' }]).map((c) => c.name)).toEqual(['compact']);
     expect(grokSlashRefusal('/yolo on')).toBe("MuxCode doesn't run /yolo on Grok sessions: it would approve every tool while MuxCode shows Ask.");
+  });
+
+  it('refuses an "@"-picked image at the pick and an image mention at the send, by its extension, as the Mac does', () => {
+    expect(attachRefusal('grok', 'docs/screenshot.PNG')).toBe("Couldn't attach screenshot.PNG: Grok can't read images yet");
+    expect(attachRefusal('grok', 'docs/notes.md')).toBeUndefined();
+    expect(attachRefusal('claude', 'docs/screenshot.png')).toBeUndefined();
+    const image = "Grok can't read images yet. Remove the image to send this message.";
+    expect(sendRefusal('grok', 'Use this layout', [{ path: 'docs/screenshot.png', kind: 'file' }])).toBe(image);
+    expect(sendRefusal('grok', 'What is in @/Users/alex/Desktop/shot.heic ?', [])).toBe(image);
+    expect(sendRefusal('grok', '/always-approve', [])).toBe(grokSlashRefusal('/always-approve'));
+    expect(sendRefusal('grok', 'Fix it', [{ path: 'src/a.ts', kind: 'file' }])).toBeUndefined();
+    expect(sendRefusal('claude', 'Use this layout', [{ path: 'docs/screenshot.png', kind: 'file' }])).toBeUndefined();
   });
 });
 

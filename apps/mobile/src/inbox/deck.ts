@@ -34,7 +34,7 @@ import { requestTarget, requestVerb } from '@shared/permissionRequest';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { EDIT_TOOLS, toolMeta, toolTarget, toolVerb, type ToolItem } from '@shared/transcript/tools';
 import { isTaskLive } from '@shared/agents/tasks';
-import { latestSegmentOf, sessionProvider } from '@shared/providers';
+import { effectiveModeFor, latestSegmentOf, sessionProvider } from '@shared/providers';
 import { formatDuration, formatResetTime, limitName } from '@shared/usage/format';
 import { rankAccounts } from '@shared/usage/rank';
 
@@ -222,6 +222,8 @@ export interface CardMeta {
   account?: { id: string; alias: string; monogram: string; account?: Account };
   /** The permission mode's short name ("Ask", "Edits", "Plan"), on the cards that ask because of it. */
   mode?: string;
+  /** 'grok' for a session on Grok: the mark beside what it said is Grok's (DESIGN §6.22). Absent for Claude. */
+  provider?: 'grok';
 }
 
 /** Harbor · feature/carer-home · CW claude-work · Ask. */
@@ -238,8 +240,11 @@ export function cardMeta(item: InboxItem, projects: readonly Project[], accounts
       ? { id: account.id, alias: account.alias, monogram: account.monogram || accountMonogram(account.alias), account }
       : { id: item.accountId, alias: item.accountId, monogram: '··' };
   }
+  const provider = sessionProvider(item.live, latestSegmentOf(c.segments), accounts.find((a) => a.id === item.accountId));
+  if (provider === 'grok') out.provider = 'grok';
   if (item.kind === 'permission' || item.kind === 'plan') {
-    const mode: PermissionMode = item.live?.permissionMode ?? c.permissionMode;
+    // The mode the session runs (DESIGN §6.1, §6.22): a Plan or Accept edits stored from a Claude segment runs, and reads, as Ask on Grok.
+    const mode: PermissionMode = effectiveModeFor(provider, item.live?.permissionMode ?? c.permissionMode);
     const meta = MODE_META[mode];
     if (meta) out.mode = meta.short;
   }

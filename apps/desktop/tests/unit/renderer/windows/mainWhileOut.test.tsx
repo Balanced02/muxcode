@@ -31,6 +31,11 @@ import { installDomShims, resetSessionStore } from '../session/fixtures';
 
 const OUT = 'conv-carer-home';
 const OTHER = 'conv-routine-editor';
+/** A Grok session asking to write a file, as GrokDriver raises it: no title (a title, when grok sends one, is the tool call's). */
+const GROK_WRITE = {
+  requestId: 'acp-1-1', toolName: 'Write', toolUseId: 'call-w', input: { file_path: '/Users/alex/Projects/harbor/a.txt', content: 'hello\n' },
+  denyEndsTurn: true, createdAt: 0,
+} as PermissionRequest;
 const initialUi = useUiStore.getState();
 const loaded = { projects: useProjectsStore.getState() };
 
@@ -87,6 +92,37 @@ describe('the main window shows a popped session as its card', () => {
     act(() => go({ name: 'handoff', conversationId: OUT, toAccountId: 'acc-claude-work' }));
     expect(screen.getByTestId('popped-placeholder')).toBeTruthy();
     expect(screen.queryByText(/Continue this session with/)).toBeNull();
+  });
+
+  it("a popped Grok session's status line carries the Grok mark, a Claude one the asterisk (DESIGN §6.22)", async () => {
+    render(<App />);
+    const status = await screen.findByTestId('popped-status');
+    expect(status.querySelector('[data-provider-mark]')).toBeNull();   // Claude: ClaudeMark, as before
+    const before = useProjectsStore.getState().summaries;
+    act(() => useProjectsStore.setState({
+      summaries: before.map((x) => (x.conversation.id === OUT && x.live ? { ...x, live: { ...x.live, provider: 'grok' as const } } : x)),
+    }));
+    await waitFor(() => expect(screen.getByTestId('popped-status').querySelector('[data-provider-mark="grok"]')?.textContent).toBe('G'));
+  });
+
+  it('a popped Grok session waiting on a Write asks "Allow Grok to use Write?", with or without the tool call’s own title (DESIGN §6.22)', async () => {
+    const before = useProjectsStore.getState().summaries;
+    const waitOn = (request: PermissionRequest) => useProjectsStore.setState({
+      summaries: before.map((x) => (x.conversation.id === OUT && x.live
+        ? { ...x, live: { ...x.live, provider: 'grok' as const, phase: 'requires_action' as const, pendingPermissions: [request] } }
+        : x)),
+    });
+    // Real grok titles its tool call "Write `<path>`" (TF 10.5), and GrokDriver copies that onto the request.
+    act(() => waitOn({ ...GROK_WRITE, title: 'Write `/Users/alex/Projects/harbor/a.txt`' }));
+    render(<App />);
+    const status = await screen.findByTestId('popped-status');
+    expect(status.getAttribute('data-tone')).toBe('warning');
+    expect(status.querySelector('[data-provider-mark="grok"]')).toBeTruthy();
+    expect(status.textContent).toContain('Allow Grok to use Write?');
+    expect(status.textContent).not.toContain('Write `');
+    act(() => waitOn(GROK_WRITE));
+    await waitFor(() => expect(screen.getByTestId('popped-status').textContent).toContain('Allow Grok to use Write?'));
+    expect(screen.getByTestId('popped-status').textContent).not.toContain('Claude');
   });
 
   it('shows the live session again the moment it comes back', async () => {
@@ -272,6 +308,19 @@ describe('the card says what the session is doing', () => {
       label: 'Stopped with an error', tone: 'error', detail: 'API Error: 500', hint: 'Reply in its window',
     });
     expect(poppedStatus(item({ kind: 'limit' }), now)).toMatchObject({ label: 'Hit a usage limit', hint: 'Continue it in its window' });
+  });
+
+  it('on a Grok session it names Grok: "Allow Grok to use Write?" whatever the tool call’s own title, and Grok’s plan or question (DESIGN §6.22)', () => {
+    const titled = { ...GROK_WRITE, title: 'Write `/Users/alex/Projects/harbor/a.txt`' };
+    expect(poppedStatus(item({ request: titled }), now, 'grok')).toMatchObject({ headline: 'Allow Grok to use Write?', detail: 'a.txt' });
+    expect(poppedStatus(item({ request: GROK_WRITE }), now, 'grok')).toMatchObject({ headline: 'Allow Grok to use Write?', detail: 'a.txt' });
+    expect(poppedStatus(item({ request: { ...GROK_WRITE, fromSubagent: true } }), now, 'grok').headline).toBe('Allow Grok\'s subagent to use Write?');
+    expect(poppedStatus(item({}), now, 'grok').headline).toBe('Grok asks for permission');
+    expect(poppedStatus(item({ kind: 'plan' }), now, 'grok').headline).toBe('Grok has a plan ready');
+    expect(poppedStatus(item({ kind: 'question' }), now, 'grok').headline).toBe('Grok asked a question');
+    // A Claude card keeps the CLI's own title (the default provider).
+    expect(poppedStatus(item({ request: { ...request, title: 'Overwrite the generated migration?' } }), now).headline).toBe('Overwrite the generated migration?');
+    expect(poppedStatus(item({ kind: 'question' }), now).headline).toBe('Claude asked a question');
   });
 
   it('working, or idle: no "Answer it"', () => {

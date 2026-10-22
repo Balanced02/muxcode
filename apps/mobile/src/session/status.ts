@@ -15,6 +15,7 @@ import { accountAvailability } from '@shared/accounts';
 import { timeAgo } from '@shared/format';
 import type { Account, AccountUsageState, LiveSessionState, PermissionRequest, SessionSummary } from '@shared/models';
 import { formatResetTime } from '@shared/usage/format';
+import { latestSegmentOf, PROVIDER_CAPS, sessionProvider } from '@shared/providers';
 
 /**
  * The five tones of DESIGN §5, plus `review` — which the Mac computes and would be a lie to drop, because a session with
@@ -90,7 +91,11 @@ export function sessionStatus(s: SessionSummary, o: StatusContext = {}): Session
   const live = s.live;
   const pending = live?.pendingPermissions[0];
   if (pending) return { tone: 'needs-you', label: 'Needs you', detail: permissionLine(pending) };
-  if (waitsForAHuman(live)) return { tone: 'needs-you', label: 'Needs you', detail: 'Claude is waiting for an answer' };
+  if (waitsForAHuman(live)) {
+    // The agent the session runs on (DESIGN §6.22): a Grok session's wait is Grok's.
+    const agent = PROVIDER_CAPS[sessionProvider(live, latestSegmentOf(s.conversation.segments), accountOf(s, o.accounts))].name;
+    return { tone: 'needs-you', label: 'Needs you', detail: `${agent} is waiting for an answer` };
+  }
   if (live?.limit || live?.phase === 'limited') return { tone: 'limited', label: 'Limited', detail: limitLine(s, o) };
   if (live?.phase === 'error') return { tone: 'error', label: 'Stopped', detail: firstLine(live.lastError) ?? 'The session stopped with an error' };
   if (s.activity?.kind === 'error' && s.status !== 'running') return { tone: 'error', label: 'Stopped', detail: firstLine(s.activity.text) };

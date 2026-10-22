@@ -35,6 +35,9 @@ describe('sessionStatus', () => {
     const s = summary({ conversation: conversation('c1', 'x'), status: 'awaiting', live: live('c1', { phase: 'requires_action' }) });
     expect(sessionStatus(s).label).toBe('Needs you');
     expect(sessionStatus(s).detail).toBe('Claude is waiting for an answer');
+    // A Grok session's wait names Grok, as the Mac's Inbox does (DESIGN §6.22).
+    const g = summary({ conversation: conversation('c2', 'x'), status: 'awaiting', live: live('c2', { phase: 'requires_action', provider: 'grok' }) });
+    expect(sessionStatus(g).detail).toBe('Grok is waiting for an answer');
   });
 
   it('says which account is limited and when it comes back', () => {

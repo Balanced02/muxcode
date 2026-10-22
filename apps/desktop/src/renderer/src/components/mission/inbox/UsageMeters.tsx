@@ -1,11 +1,13 @@
 // Account usage in the inbox toolbar (DESIGN §6.8 Inbox): one meter per account — monogram, alias, the five-hour window's fill in the
 // account's colour (warning tone near the limit), the percentage — or, for a limited account, a full warning bar and "limited · resets
 // 3:40 PM"; a disconnected one says "needs sign-in" and opens sign-in. Real data only: usageWindows / windowPct / accountAvailability.
-// Narrow toolbars drop the caption, then the aliases, then the meters (the status bar still names limited accounts).
+// Narrow toolbars drop the caption, then the aliases, then the meters (the status bar still names limited accounts). A Grok account has
+// no five-hour window: its meter is its weekly credits, "wk" before the percentage (grok design D9, DESIGN §6.22).
 
 import { Hourglass } from 'lucide-react';
 import type { Account, AccountUsageState } from '@shared/models';
 import { NEAR_LIMIT_PCT, accountAvailability } from '@shared/accounts';
+import { providerOf } from '@shared/providers';
 import { cn } from '../../../lib/cn';
 import { formatPct, usageDetailLines, usageWindows, windowPct } from '../../../lib/format';
 import { useUiStore } from '../../../state/uiStore';
@@ -25,14 +27,16 @@ export function UsageMeters({ accounts, usage, now }: {
       {accounts.map((a) => {
         const u = usage[a.id];
         const av = accountAvailability(a, u, undefined, now);
-        const pct = windowPct(usageWindows(u).fiveHour, now);
+        const credits = providerOf(a) === 'grok' || u?.snapshot?.provider === 'grok';
+        const windows = usageWindows(u);
+        const pct = windowPct(credits ? windows.week : windows.fiveHour, now);
         const limited = av.kind === 'limited';
         const disconnected = av.kind === 'disconnected';
         const label = disconnected
           ? `${a.alias}, needs sign-in`
           : limited
             ? `${a.alias}, ${av.label.charAt(0).toLowerCase()}${av.label.slice(1)}`
-            : `${a.alias}, 5-hour usage ${formatPct(pct)}`;
+            : `${a.alias}, ${credits ? 'weekly credits' : '5-hour usage'} ${formatPct(pct)}`;
         const lines = usageDetailLines(u, now);
         const near = pct !== null && pct >= NEAR_LIMIT_PCT;
         return (
@@ -65,7 +69,10 @@ export function UsageMeters({ accounts, usage, now }: {
                   needs sign-in
                 </span>
               ) : (
-                <span className="w-[26px] text-left font-mono text-[11px] text-text-3 tabular">{formatPct(pct)}</span>
+                <span className="text-left font-mono text-[11px] text-text-3 tabular">
+                  {credits && <span className="mr-[3px]">wk</span>}
+                  <span className="inline-block w-[26px]">{formatPct(pct)}</span>
+                </span>
               )}
             </button>
           </Tooltip>

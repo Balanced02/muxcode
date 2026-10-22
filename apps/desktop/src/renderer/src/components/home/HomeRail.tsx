@@ -17,6 +17,8 @@ import { useUsageStore } from '../../state/usageStore';
 import { AccountMonogram } from '../ui/Account';
 import { Button } from '../ui/Button';
 import { IconButton } from '../ui/IconButton';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../ui/DropdownMenu';
+import { AddAccountMenuItems, useGrokAccountsOffered } from '../accounts/AddAccountMenu';
 import { Skeleton } from '../ui/Surfaces';
 import { accountProjectIds } from './homeModel';
 
@@ -60,6 +62,7 @@ function AccountsSection({ now }: { now: number }) {
   const summaries = useProjectsStore((s) => s.summaries);
   const navigate = useUiStore((s) => s.navigate);
   const openSignIn = useUiStore((s) => s.openSignIn);
+  const grokBinary = useGrokAccountsOffered();
 
   return (
     <section aria-labelledby="home-accounts-title" className="flex shrink-0 flex-col">
@@ -67,7 +70,19 @@ function AccountsSection({ now }: { now: number }) {
         <h2 id="home-accounts-title" className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-text">
           Accounts
         </h2>
-        <IconButton icon={Plus} size="sm" label="Connect another account" onClick={() => openSignIn()} />
+        {grokBinary ? (
+          // With a grok resolved, the same choice as Accounts' Add account: Claude, Grok, or an existing Grok home (DESIGN §6.6).
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <IconButton icon={Plus} size="sm" label="Connect another account" data-testid="home-add-account-menu" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-[300px]">
+              <AddAccountMenuItems grokBinary={grokBinary} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : (
+          <IconButton icon={Plus} size="sm" label="Connect another account" onClick={() => openSignIn()} />
+        )}
       </div>
       <div className="flex flex-col gap-0.5 p-2" data-testid="account-list">
         {status === 'loading' && accounts.length === 0 && (

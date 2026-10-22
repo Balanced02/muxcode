@@ -123,6 +123,12 @@ describe('one card\'s words', () => {
     });
     expect(cardMeta(card(STORY, 'conv-copy'), PROJECTS, ACCOUNTS).mode).toBeUndefined();
     expect(cardMeta(card(STORY, 'conv-invoice'), PROJECTS, []).account).toEqual({ id: CL.id, alias: CL.id, monogram: '··' });
+    // A Grok session still storing a Claude segment's Accept edits runs (and reads) as Ask, as the Mac's header and the session chip say.
+    const carer = card(STORY, 'conv-carer');
+    const onGrok = { ...carer, live: { ...carer.live!, provider: 'grok' as const, permissionMode: 'acceptEdits' as const } };
+    expect(cardMeta(onGrok, PROJECTS, ACCOUNTS)).toMatchObject({ mode: 'Ask', provider: 'grok' });   // its words carry the Grok mark
+    expect(cardMeta(carer, PROJECTS, ACCOUNTS)).not.toHaveProperty('provider');
+    expect(cardMeta({ ...carer, live: { ...carer.live!, permissionMode: 'acceptEdits' as const } }, PROJECTS, ACCOUNTS).mode).toBe('Edits');
   });
 
   it('the footer counts agents from the task list — a workflow is as many agents as it runs — and never a shell', () => {

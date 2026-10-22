@@ -140,8 +140,8 @@ export declare function grokHomeOf(home: string, configDir: string | null): stri
 
 export type FakeGrokScenario = 'ok' | 'long' | 'think' | 'write' | 'edit' | 'bash' | 'cancelled_outcome' | 'slow' | 'limit' | 'overload'
   | 'retried' | 'retry_exhausted' | 'limit_kind' | 'parrot' | 'auth_lost' | 'crash' | 'title' | 'fs_request' | 'subagent_ask' | 'resolved_elsewhere'
-  | 'yolo_flip' | 'resume_unsupported' | 'background' | 'no_access' | 'unprompted' | 'plan_mode' | 'model_switch' | 'login_refused'
-  | 'turn_error';
+  | 'yolo_flip' | 'resume_unsupported' | 'background' | 'no_access' | 'unprompted' | 'plan_mode' | 'auto_mode' | 'model_switch' | 'login_refused'
+  | 'turn_error' | 'error_kind';
 export interface FakeGrokIdentity {
   email?: string;
   firstName?: string;
@@ -193,8 +193,8 @@ export interface GrokLogLine {
   argv?: string[];
   cwd?: string;
   grokHome?: string | null;
-  /** CLAUDE*, ANTHROPIC_*, XAI_*, GROK_*, GROVE_*, OTEL_*, CODEX_HOME, AI_AGENT, NODE_OPTIONS, DEBUG, DISABLE_TELEMETRY,
-   *  DISABLE_ERROR_REPORTING, minus GROK_HOME, GROK_DISABLE_AUTOUPDATER and the compat cells (D23). */
+  /** CLAUDE*, ANTHROPIC_*, XAI_*, GROK_*, GROVE_*, OTEL_*, CODEX_HOME, AI_AGENT, NODE_OPTIONS, DEBUG, minus GROK_HOME,
+   *  GROK_DISABLE_AUTOUPDATER, the compat cells (D23) and a `false` GROK_TELEMETRY_ENABLED / _TRACE_UPLOAD (an owner's opt-out). */
   leakedKeys?: string[];
   autoUpdaterOff?: boolean;
   compatOff?: boolean;
