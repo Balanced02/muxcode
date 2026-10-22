@@ -69,6 +69,7 @@ test.beforeAll(async () => {
       MUXCODE_USER_DATA: userData,
       MUXCODE_CLAUDE_BIN: fakeBin,
       MUXCODE_KEYCHAIN_FILE: keychainFile,
+      MUXCODE_MDNS: 'off',   // remote control's DNS-SD announcement: a test run never announces anything on the network it runs on
       FAKE_CLAUDE_LOG: logFile,
       GIT_CONFIG_GLOBAL: gitconfig,
       GIT_CONFIG_NOSYSTEM: '1',

@@ -64,6 +64,9 @@ import { findChrome } from './browser/chrome';
 import { defaultSettings, migrateSettings } from './settings';
 import { JsonStore } from './store/jsonStore';
 import { RemoteService } from './remote/RemoteService';
+import { createMdnsAdvertiser, ADVERTISE_PID_FILE, type CreateAdvertiserOptions } from './remote/advertise';
+import { consoleRemoteLogger } from './remote/log';
+import type { PortReclaim } from './remote/server';
 import { TerminalManager, type PtySpawn } from './terminal/TerminalManager';
 import { createTerminalParking, isRemoteScope, PARKED_SWEEP_MS } from './terminal/parking';
 import { snapshotFromCachedUsage, UsageMonitor } from './usage/UsageMonitor';
@@ -242,6 +245,14 @@ export interface CreateServicesOptions {
   storeDebounceMs?: number;
   /** The parked-shell sweep: how often it runs (default PARKED_SWEEP_MS) and how long a parked shell may idle (IDLE_TERMINAL_CLOSE_MS). */
   parkedSweep?: { everyMs?: number; idleMs?: number };
+  /** How long the remote listener holds out for its configured port before taking another (remote/server.ts). Default: PORT_RECLAIM. */
+  remotePortReclaim?: PortReclaim;
+  /**
+   * The DNS-SD announcement's two outside connections (remote/advertise.ts): the `MUXCODE_MDNS` it reads (default `process.env`) and
+   * the `dns-sd` it starts (default `child_process.spawn`), plus `ps` and `kill` for the previous run's orphan. A test passes a spawn
+   * that records, to see that the graph really announces — and, with the setup's `MUXCODE_MDNS=off`, that it really does not.
+   */
+  remoteMdns?: Pick<CreateAdvertiserOptions, 'env' | 'spawn' | 'readArgs' | 'kill'>;
 }
 
 export interface Services {
@@ -866,6 +877,10 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     notice: (level, message) => notice(level, message),
     activity,
     toolImageFile: (url) => toolImages.fileFor(url),
+    // The DNS-SD announcement a paired phone finds the Mac by when its address moves (REMOTE.md §2.2). MUXCODE_MDNS=off turns it
+    // into a no-op, which the test setup and the E2E harness set so that no run announces anything on its network.
+    advertiser: createMdnsAdvertiser({ pidFile: path.join(userData, 'remote', ADVERTISE_PID_FILE), log: consoleRemoteLogger, baseEnv: baseEnvFn, home, ...o.remoteMdns }),
+    ...(o.remotePortReclaim ? { portReclaim: o.remotePortReclaim } : {}),
   });
 
   // handlers (per owner = per webContents, or `remote:<deviceId>` for a paired phone)

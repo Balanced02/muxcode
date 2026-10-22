@@ -11,7 +11,7 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
 import { RecordChannel, encodePairingInvite, type PairingInvite } from '@protocol/crypto';
-import { REMOTE_CLOSE, type ClientFrame, type HostFrame } from '@protocol/frames';
+import { REMOTE_CLOSE, type ByeReason, type ClientFrame, type HostFrame } from '@protocol/frames';
 import {
   buildPrologue,
   createPairingHandshake,
@@ -20,18 +20,37 @@ import {
   generateKeyPair,
   type NoiseKeyPair,
 } from '@protocol/noise/index';
-import { createHostSession, decodeHandshakeEnvelope, type RemoteSession } from '@protocol/session';
+import { closeCodeForBye, closeCodeForHandshakeFailure, createHostSession, decodeHandshakeEnvelope, type RemoteSession } from '@protocol/session';
 import { PROTOCOL_VERSION } from '@protocol/version';
 
 import type { RemoteSocket, SocketFactory, SocketHandlers } from '@mobile/remote/socket';
 
 export const randomBytes = (n: number): Uint8Array => new Uint8Array(nodeRandomBytes(n));
 
+/** The address every Mac listens at unless a test moves it: the one `invite()` puts in the QR. */
+export const DEFAULT_ADDRESS = { host: '192.168.1.24', port: 7845 };
+
 export interface FakeMacOptions {
+  /**
+   * Where this Mac answers. A connect anywhere else fails the way a refused TCP connect does, which is what makes "the Mac has moved"
+   * mean something: a fake that answered at every address would pass a test of the phone dialling the wrong one.
+   */
+  listensAt?: { host: string; port: number }[];
+  /**
+   * Close every handshake with this code, having read nothing: what a stranger that announced itself as this Mac does. 4403 is the
+   * one that matters, because it is the one close that makes the phone wipe its key, and it needs no key to send.
+   */
+  closeHandshakeWith?: number;
   /** Refuse to accept the phone's static key on reconnect — an unknown device, or a revoked one: indistinguishable (§4.1). */
   refuseReconnect?: boolean;
   /** Never answer `hello`. What an owner who has not yet typed the six digits looks like. */
   withholdWelcome?: boolean;
+  /**
+   * Be a second listener for another Mac: the same static key and the same registry of paired phones. What a transparent relay looks
+   * like to the phone — it passes the handshake and `welcome` because the real Mac behind it would — and what the same Mac on its
+   * second interface looks like. Behaviour (where it listens, what it refuses) stays its own.
+   */
+  like?: FakeMac;
   /** Refuse the connect entirely: no Mac at this address. */
   refuseConnect?: boolean;
   caps?: Record<string, boolean>;
@@ -49,6 +68,18 @@ export interface FakeMacConnection {
   send(frame: HostFrame): void;
   /** Close with one of the Mac's own codes. */
   close(code: number): void;
+  /**
+   * How the real Mac ends a live session (`RemoteSession.bye`): a sealed `bye` with this reason, then the socket closes with the code
+   * that goes with it — 4403 for `revoked`, 4400 for the rest.
+   */
+  bye(reason: ByeReason): void;
+  /** Whether this socket is closed, by either side. */
+  readonly closed: boolean;
+  /**
+   * The link goes half-open: nothing more reaches the phone and nothing it sends is answered, and neither side is told. What a
+   * socket opened on the old Wi-Fi looks like on the new one.
+   */
+  mute(): void;
   /** Every client frame this connection opened, in order. */
   readonly received: ClientFrame[];
   readonly handshake: 'pair' | 'reconnect' | undefined;
@@ -57,14 +88,52 @@ export interface FakeMacConnection {
 }
 
 export class FakeMac {
-  readonly staticKeyPair: NoiseKeyPair = generateKeyPair(randomBytes);
+  readonly staticKeyPair: NoiseKeyPair;
   /** Fresh per pairing attempt, and destroyed with it (§4.1). One attempt is all a test needs. */
   readonly psk: Uint8Array = randomBytes(32);
   readonly connections: FakeMacConnection[] = [];
+  private listening: Set<string>;
+  private readonly alone = fakeNetwork(this);
   /** Static keys this Mac's registry knows. Pairing adds one; `refuseReconnect` ignores the list. */
-  readonly known: Uint8Array[] = [];
+  readonly known: Uint8Array[];
 
-  constructor(private readonly options: FakeMacOptions = {}) {}
+  private readonly options: FakeMacOptions;
+
+  constructor(options: FakeMacOptions = {}) {
+    this.options = { ...options };
+    this.staticKeyPair = options.like?.staticKeyPair ?? generateKeyPair(randomBytes);
+    this.known = options.like?.known ?? [];
+    this.listening = new Set((options.listensAt ?? [DEFAULT_ADDRESS]).map((a) => `${a.host}:${a.port}`));
+  }
+
+  /** Every `host:port` a phone dialled through `factory()`, answered or not, in order. */
+  get dialed(): string[] {
+    return this.alone.dialed;
+  }
+
+  /** From now on, `hello` is (or is no longer) left unanswered: a Mac that took the handshake and then went quiet. */
+  withholdWelcome(on: boolean): void {
+    this.options.withholdWelcome = on;
+  }
+
+  /** From now on, a reconnect is (or is no longer) refused with 4403 before any sealed frame: an unknown key, a revoked one, or a relay's say-so. */
+  refuseReconnects(on: boolean): void {
+    this.options.refuseReconnect = on;
+  }
+
+  /** The Mac moves: it stops answering where it was and answers here instead. The pinned key goes with it. */
+  moveTo(host: string, port: number): void {
+    this.listening = new Set([`${host}:${port}`]);
+  }
+
+  /** The Mac also answers here, as one with two interfaces does. */
+  listenAlso(host: string, port: number): void {
+    this.listening.add(`${host}:${port}`);
+  }
+
+  isListeningAt(host: string, port: number): boolean {
+    return this.listening.has(`${host}:${port}`);
+  }
 
   get last(): FakeMacConnection | undefined {
     return this.connections[this.connections.length - 1];
@@ -79,16 +148,18 @@ export class FakeMac {
     return encodePairingInvite(this.invite(host, port));
   }
 
-  /** The `SocketFactory` to hand the phone. Every call is a new connection to this Mac. */
+  /** The `SocketFactory` to hand the phone. A connect to an address this Mac is not listening at is refused. */
   factory(): SocketFactory {
-    return (_url, handlers) => this.accept(handlers);
+    return this.alone.factory;
   }
 
-  private accept(handlers: SocketHandlers): RemoteSocket {
+  /** @internal Reached through `fakeNetwork`, which has already chosen this Mac for the address. */
+  accept(handlers: SocketHandlers): RemoteSocket {
     const o = this.options;
     let closed = false;
+    let muted = false;
     const toPhone = (bytes: Uint8Array): void => {
-      if (closed) return;
+      if (closed || muted) return;
       queueMicrotask(() => {
         if (!closed) handlers.onMessage(bytes);
       });
@@ -119,6 +190,18 @@ export class FakeMac {
         toPhone(session.send(frame));
       },
       close: (code) => shut(code),
+      bye: (reason) => {
+        connection.send({ t: 'bye', reason });
+        // One microtask later, so the frame is delivered ahead of the close as a real socket would (`toPhone` drops what is still
+        // queued once `closed` is set).
+        queueMicrotask(() => shut(closeCodeForBye(reason)));
+      },
+      get closed() {
+        return closed;
+      },
+      mute: () => {
+        muted = true;
+      },
       received,
       get handshake() {
         return handshake;
@@ -135,6 +218,10 @@ export class FakeMac {
     });
 
     const onHandshake = (bytes: Uint8Array): void => {
+      if (o.closeHandshakeWith !== undefined) {
+        shut(o.closeHandshakeWith);
+        return;
+      }
       const envelope = decodeHandshakeEnvelope(bytes);
       if (!envelope) {
         shut(REMOTE_CLOSE.HANDSHAKE);
@@ -192,8 +279,11 @@ export class FakeMac {
       try {
         hs.readMessage(envelope.message);
         toPhone(hs.writeMessage());
-      } catch {
-        shut(REMOTE_CLOSE.UNAUTHORISED);
+      } catch (e) {
+        // The real Mac's own rule (`closeCodeForHandshakeFailure`): 4403 only when it decrypted the phone's key and does not know
+        // it; 4401 for everything else, including a message sealed to a key that is not this Mac's - which is what a different Mac
+        // at a stale address makes of the phone's first message.
+        shut(closeCodeForHandshakeFailure(e));
         return;
       }
       const transport = hs.split();
@@ -203,7 +293,7 @@ export class FakeMac {
 
     return {
       send: (bytes) => {
-        if (closed) return;
+        if (closed || muted) return;
         if (pending) {
           const take = pending;
           pending = undefined;
@@ -261,4 +351,31 @@ function defaultRequest(ch: string): unknown {
 /** Waits for the microtask queue to drain a few times, which is all the fake's delivery ever needs. */
 export async function settle(times = 8): Promise<void> {
   for (let i = 0; i < times; i += 1) await Promise.resolve();
+}
+
+/** `ws://host:port/` back into its parts, the way the connection built it. */
+function dialedAddress(url: string): { host: string; port: number } | undefined {
+  const m = /^ws:\/\/(.+):(\d+)\/?$/.exec(url);
+  return m ? { host: m[1] as string, port: Number(m[2]) } : undefined;
+}
+
+/**
+ * Several Macs on one network, and a socket factory that connects each dial to whichever of them listens at that address — or
+ * refuses it, as a connect to an address nothing is behind does. `dialed` is every address in the order the phone tried it.
+ */
+export function fakeNetwork(...macs: FakeMac[]): { factory: SocketFactory; dialed: string[] } {
+  const dialed: string[] = [];
+  const factory: SocketFactory = (url, handlers) => {
+    const at = dialedAddress(url);
+    const key = at ? `${at.host}:${at.port}` : url;
+    dialed.push(key);
+    const answering = at ? macs.find((mac) => mac.isListeningAt(at.host, at.port)) : undefined;
+    if (!answering) {
+      // A refused TCP connect: the socket never opens and closes with no code of ours (§9 reads that as "not listening").
+      queueMicrotask(() => handlers.onClose(0));
+      return { send: () => {}, close: () => {}, open: false };
+    }
+    return answering.accept(handlers);
+  };
+  return { factory, dialed };
 }

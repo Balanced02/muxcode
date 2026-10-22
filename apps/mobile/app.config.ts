@@ -35,12 +35,21 @@ const config: ExpoConfig = {
     // A one-handed phone client, not a Mac replacement (docs/REMOTE.md §7: a deliberate subset).
     supportsTablet: false,
     infoPlist: {
-      // iOS asks the owner before any connection to a LAN address; without this string the prompt cannot be shown and the
-      // connection simply fails (§5.3). A denial is indistinguishable from an unreachable Mac, so the app has to name it as one
-      // of the possibilities rather than spin.
+      // iOS asks the owner before any connection to a LAN address or any Bonjour browse; without this string the prompt cannot be
+      // shown and the connection simply fails (§5.3). A denial is indistinguishable from an unreachable Mac, so the app has to name
+      // it as one of the possibilities rather than spin.
       NSLocalNetworkUsageDescription: LOCAL_NETWORK_REASON,
-      // NSBonjourServices is deliberately absent: there is no mDNS discovery. The address comes from the QR or is typed in
-      // (§4.1, §5.3). Adding `_muxcode._tcp` here without shipping discovery would only widen the permission for nothing.
+      // The Bonjour service types this app may browse (§2.2, §5.3). iOS refuses a browse for a type that is not listed, and the app
+      // sees that only as a scan that found nothing, so each entry is load-bearing:
+      //  - `_muxcode._tcp` is what the Mac announces and this phone browses, to find the Mac again when its address has moved: a new
+      //    DHCP lease, another network, a Mac that fell back to an ephemeral port. It is a lookup, never a trust anchor - the
+      //    handshake against the key pinned at pairing still decides who is at the address (§1.1).
+      //  - `_bonjour._tcp` and `_lnp._tcp` are what @dawidzawada/bonjour-zeroconf's own Local Network permission check browses and
+      //    publishes (ios/LocalNetworkAuthorization.swift). They come FIRST and are not optional: with them missing the check reports
+      //    "denied" without ever showing the prompt, and no scan runs at all - which looks exactly like a Mac that is not on the
+      //    network. The library's README says the same: the first two are needed for permissions, ours goes after them.
+      // No trailing dot on any of them; that is how Info.plist spells a service type.
+      NSBonjourServices: ['_bonjour._tcp', '_lnp._tcp', '_muxcode._tcp'],
       NSAppTransportSecurity: {
         // The link is plain ws:// with Noise above it, on purpose (§5.2). NSAllowsLocalNetworking permits cleartext to private
         // addresses and .local names only — it is the narrow key for exactly this case, and NOT NSAllowsArbitraryLoads.
@@ -56,6 +65,13 @@ const config: ExpoConfig = {
     adaptiveIcon: { foregroundImage: './assets/adaptive-icon.png', backgroundColor: '#16181C' },
     // The cleartext declaration that matches NSAllowsLocalNetworking above is NOT here: `usesCleartextTraffic` is not a key of
     // ExpoConfig, so it is the local plugin below (§5.3).
+    //
+    // Nothing here for discovery, and that is deliberate rather than forgotten. Android browses with NsdManager, which needs no
+    // permission and no multicast lock (the system's mDNS daemon does the listening, not this process), and
+    // @dawidzawada/bonjour-zeroconf's own AndroidManifest declares nothing. `INTERNET` is already in the generated manifest for the
+    // socket itself, and expo-network's manifest adds the ACCESS_NETWORK_STATE and ACCESS_WIFI_STATE that the network-change
+    // listener needs. If targetSdk is ever raised past 36, check whether the platform has put a local-network permission in front of
+    // NSD by then.
   },
   plugins: [
     'expo-router',

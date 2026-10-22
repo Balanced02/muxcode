@@ -63,6 +63,17 @@ describe('reading a close', () => {
     expect(causeFromClose(1006)).toBe('dropped');
   });
 
+  it('reads a bare 4403 as revoked only until the session is up; after that only a sealed bye says so', () => {
+    // Before the Noise session exists the close code is all there is, and the store decides whether to believe it by where it came from.
+    expect(causeFromClose(REMOTE_CLOSE.UNAUTHORISED, undefined, { sealed: false })).toBe('revoked');
+    // After it, the real Mac only ever closes 4403 behind a sealed `bye{revoked}`; a code on its own is whoever sits on the path.
+    expect(causeFromClose(REMOTE_CLOSE.UNAUTHORISED, undefined, { sealed: true })).toBe('dropped');
+    expect(causeFromClose(REMOTE_CLOSE.UNAUTHORISED, 'revoked', { sealed: true })).toBe('revoked');
+    // ...and the other codes mean what they always meant.
+    expect(causeFromClose(REMOTE_CLOSE.IDLE, undefined, { sealed: true })).toBe('idle');
+    expect(causeFromClose(REMOTE_CLOSE.HANDSHAKE, undefined, { sealed: true })).toBe('handshake');
+  });
+
   it('lets the bye win over the close code, because 4400 means two different sentences', () => {
     expect(causeFromClose(REMOTE_CLOSE.GOING_AWAY, 'sleep')).not.toBe(causeFromClose(REMOTE_CLOSE.GOING_AWAY));
   });
@@ -203,6 +214,67 @@ describe('the app leaving the screen', () => {
     const { state, effects } = run([{ type: 'connect' }], away);
     expect(state.phase).toBe('offline');
     expect(kinds(effects)).toEqual([]);
+  });
+});
+
+describe('the phone changing network', () => {
+  const connected = run([{ type: 'restored', paired: true, needsUnlock: false }, { type: 'welcome' }]).state;
+  const waiting = run([{ type: 'lost', cause: 'unreachable' }], { ...connected, attempt: 2 }).state;
+
+  it('is a fresh chance for a phone waiting on a retry: try now, and start the backoff over', () => {
+    expect(waiting.phase).toBe('reconnecting');
+    expect(waiting.attempt).toBe(3);
+    const { state, effects } = run([{ type: 'network' }], waiting);
+    expect(state.phase).toBe('connecting');
+    expect(state.attempt).toBe(0);
+    // The timer the old network earned is cancelled, not left to fire a second attempt on top of this one.
+    expect(kinds(effects)).toEqual(['cancel-retry', 'open']);
+  });
+
+  it('is one for a phone that has run out of patience too, because it is still retrying', () => {
+    const offline = run([{ type: 'lost', cause: 'unreachable' }], { ...connected, attempt: RETRY_PATIENCE }).state;
+    expect(offline.phase).toBe('offline');
+    const { state, effects } = run([{ type: 'network' }], offline);
+    expect(state.phase).toBe('connecting');
+    expect(state.attempt).toBe(0);
+    expect(kinds(effects)).toEqual(['cancel-retry', 'open']);
+  });
+
+  it('changes nothing where there is nothing to retry', () => {
+    const idle: [string, MachineState][] = [
+      ['connected', connected],
+      ['connecting', run([{ type: 'connect' }], waiting).state],
+      ['locked', { ...initialMachineState, phase: 'locked' }],
+      ['unpaired', { ...initialMachineState, phase: 'unpaired' }],
+      ['revoked', run([{ type: 'lost', cause: 'revoked' }], connected).state],
+      // A mismatch is not something a different network fixes, and off screen there is no socket worth opening (§9).
+      ['version', run([{ type: 'lost', cause: 'version' }], connected).state],
+      ['backgrounded', run([{ type: 'active', active: false }], connected).state],
+    ];
+    for (const [name, state] of idle) {
+      const result = step(state, { type: 'network' }, NO_JITTER);
+      expect(result.state, name).toBe(state);
+      expect(result.effects, name).toEqual([]);
+    }
+  });
+});
+
+describe('a key that is not there when a connect needs it', () => {
+  it('can leave `connecting` through `relock`, which is the way out the unlock screen draws', () => {
+    const connecting = run([{ type: 'restored', paired: true, needsUnlock: false }]).state;
+    expect(connecting.phase).toBe('connecting');
+    // `connect` is ignored here - that is what made a silent return from the store a permanent wedge...
+    expect(run([{ type: 'connect' }], connecting).state).toBe(connecting);
+    // ...and `relock` is what gets out of it, and `unlocked` is what comes back.
+    const locked = run([{ type: 'relock' }], connecting);
+    expect(locked.state.phase).toBe('locked');
+    expect(kinds(locked.effects)).toEqual(['cancel-retry', 'close']);
+    expect(run([{ type: 'unlocked' }], locked.state).state.phase).toBe('connecting');
+  });
+
+  it('leaves an unpaired phone alone', () => {
+    const unpaired = run([{ type: 'restored', paired: false, needsUnlock: false }]).state;
+    expect(run([{ type: 'relock' }], unpaired).state).toBe(unpaired);
   });
 });
 

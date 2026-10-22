@@ -194,12 +194,16 @@ packages/protocol/            @muxcode/protocol — the remote-control wire cont
     ipc/handlers.ts           MuxHandlers from the services (guards, per-window git watch refs / terminals)
     remote/RemoteService.ts   Services.remote: the identity, the registry, the pairing window, the listener, one session per
                               connection, and the `remote.state` event (§5.20, docs/REMOTE.md §5.1)
-    remote/server.ts          the `ws` listener: the dual-stack bind and its ephemeral fallback, the private-address allowlist,
-                              the connection id and the close codes
+    remote/server.ts          the `ws` listener: the dual-stack bind, ~2 s holding out for the configured port, then its
+                              ephemeral fallback, the private-address allowlist, the connection id and the close codes
+    remote/advertise.ts       the DNS-SD announcement (`_muxcode._tcp`, `MuxCode <id>`) through /usr/bin/dns-sd, up while the
+                              listener is, so a phone finds a Mac whose address moved (§5.20, docs/REMOTE.md §2.2, §5.1)
     remote/RemoteSession.ts   one connection: the event pipeline, the request path, blob chunks, which lanes yield
     remote/dispatch.ts        a paired device's { ch, args } -> REMOTE_POLICY + the guards -> dispatchChannel (docs/REMOTE.md)
-    remote/identity.ts        the Mac's Noise static key pair, encrypted through ElectronBindings.encryptSecret
-    remote/devices.ts         the paired devices: the pinned key, the four capabilities and the expiry they share (devices.enc)
+    remote/identity.ts        the Mac's Noise static key pair, encrypted through ElectronBindings.encryptSecret; an unreadable
+                              identity.enc is set aside only once its replacement is encrypted (§5.20)
+    remote/devices.ts         the paired devices: the pinned key, the four capabilities and the expiry they share (devices.enc;
+                              held, not set aside, while the keychain cannot encrypt, §5.20)
     remote/pairing.ts         the 90-second single-use window, the claim, and the six digits the owner types
     remote/addresses.ts       the private-address allowlist, and the address the pairing QR carries
     remote/blobs.ts           muxblob:// refs (tool images) served per connection
@@ -340,7 +344,7 @@ vite.renderer.config.ts       standalone renderer (plain browser + mock): `npm r
 See `docs/BUILD-NOTES.md` for pinned versions, native-module and binary-resolution notes.
 
 App data dir: `~/Library/Application Support/MuxCode/` (`app.setName('MuxCode')`), holding `accounts.json`, `grok-accounts.json` (only once a Grok account exists, §2e), `projects.json`,
-`conversations.json`, `settings.json`, `activity.json`, `browser-profiles.json`, `browser-profiles/<id>/` (agent browser Chrome folders, §5.19), `cache/tool-images/`, `login/` (per-attempt BROWSER helper scripts + url files), `probe/` (fixed probe cwd), `remote/` (0700; `identity.enc` and `devices.enc`, both encrypted with `safeStorage`, §5.20), and `logs/`.
+`conversations.json`, `settings.json`, `activity.json`, `browser-profiles.json`, `browser-profiles/<id>/` (agent browser Chrome folders, §5.19), `cache/tool-images/`, `login/` (per-attempt BROWSER helper scripts + url files), `probe/` (fixed probe cwd), `remote/` (0700; `identity.enc` and `devices.enc`, both encrypted with `safeStorage`, any `*.unreadable-<ms>` set aside from them, and `advertise.pid`, the DNS-SD child's pid, §5.20), and `logs/`.
 Worktrees the app creates live under `settings.worktreesRoot` (default `~/.muxcode/worktrees/<repo>/<branch-slug>`), outside the data dir.
 Attachments with no path on disk (a web-page image dropped on the chat, a pasted screenshot) live beside them, in
 `~/.muxcode/attachments/<conversationId>/` (§5.12b): a path with no spaces, so the composer's `@`-mention of it needs no quotes.
@@ -7733,12 +7737,16 @@ push. The listener is not bound at all unless `settings.remoteEnabled` is on.
 RemoteService          // §5.20's entry point: Services.remote, created by createServices, dispose() awaited in the quit sequence.
                        //   owns the identity, the registry, the pairing window, the listener and one session per live connection;
                        //   emits `remote.state`; start/stop with the master switch and with powerMonitor suspend/resume.
-server.ts              // the `ws` listener: bind (dual-stack `::`, ephemeral fallback), the private-address allowlist, the
-                       //   connection id, one mode byte and one Noise message, the 20 s WebSocket ping, the close codes.
+server.ts              // the `ws` listener: bind (dual-stack `::`, the configured port asked for again for ~2 s, then an
+                       //   ephemeral fallback), the private-address allowlist, the connection id, one mode byte and one Noise
+                       //   message, the 20 s WebSocket ping, the close codes.
+advertise.ts           // the DNS-SD announcement (`_muxcode._tcp`, `MuxCode <id>`) through /usr/bin/dns-sd, advertised on bind
+                       //   and withdrawn on unbind, so a phone finds a Mac whose address or port moved (docs/REMOTE.md §2.2, §5.1).
 RemoteSession.ts       // one connection: the event pipeline (filter -> coalesce -> project -> delta), the request path with the
                        //   per-channel token buckets and the msgId replay, blob chunks, and which lanes yield.
 dispatch.ts            // createRemoteDispatch: { ch, args } -> REMOTE_POLICY + the guards -> dispatchChannel(handlersFor('remote:<id>'))
-identity.ts devices.ts // the Mac's static key pair and the device registry, both through ElectronBindings.encryptSecret
+identity.ts devices.ts // the Mac's static key pair and the device registry, both through ElectronBindings.encryptSecret;
+                       //   an unreadable blob is set aside only once its replacement is encrypted, never overwritten
 pairing.ts             // the 90-second single-use window, the claim, and the six digits the owner types
 addresses.ts blobs.ts  // the allowlist and the address the QR carries; muxblob:// refs served per connection
 secretFile.ts log.ts   // 0600-in-0700 encrypted files; the structured log (no bodies, no names, an address bucketed to its /24)
@@ -7769,7 +7777,10 @@ no new policy row.
 // RemoteService — the surface the rest of the app sees. Everything else in remote/ is reached through it.
 export class RemoteService {
   constructor(o: RemoteServiceOptions);   // settings/updateSettings, crypto (safeStorage), handlers, releaseOwner, scopeFor,
-                                          // onEvent, emit, notice, activity, toolImageFile; randomBytes/now/log are test seams
+                                          // onEvent, emit, notice, activity, toolImageFile, advertiser (createServices passes
+                                          // createMdnsAdvertiser; absent means none); randomBytes/now/log/portReclaim are
+                                          // test seams (createServices' remotePortReclaim reaches the last one, and its
+                                          // remoteMdns the advertiser's env, spawn, ps and kill)
   start(): Promise<void>;                 // load the registry, expire capabilities, revoke the 30-days-idle, bind when enabled
   setEnabled(on: boolean): Promise<RemoteState>;   // the master switch; off says `bye` to every phone, then unbinds
   suspend(): Promise<void>; resume(): Promise<void>;   // powerMonitor: "Your Mac went to sleep" rather than a dropped socket
@@ -7785,14 +7796,21 @@ export class RemoteService {
 **The pieces, and the one rule each carries.**
 - **`identity.ts`** — the Mac's X25519 static key pair, generated once and stored encrypted. A *new* identity with devices still in
   the registry means the blob was lost, so every pin is stale: the owner is told to pair again rather than left reading an
-  authentication failure.
+  authentication failure. A blob that is present and will not decrypt (`identity.enc` or `devices.enc`) is never overwritten, and
+  is renamed aside to `<name>.unreadable-<epoch ms>` only once its replacement has been encrypted (`writeSecretFile(…, setAsideAt)`:
+  encrypt, write the temp file, set aside, rename); both report it (`replacedUnreadable`). When nothing can be encrypted — a locked
+  keychain, a refused Safe Storage prompt — `RemoteIdentity.load` throws `SecretsUnavailableError` and `DeviceRegistry` is `held`
+  (file kept, nothing loaded, writes refused) with both files untouched, so `bind` lands in `error` with that error's plain sentence
+  and the next switch-on or wake retries. An unreadable identity raises the re-pair warning even over an empty registry; an
+  unreadable registry under a readable identity raises its own ("The list of paired devices on this Mac could not be read…").
+  Either fires once, when the identity is loaded, not on every rebind.
 - **`devices.ts`** — one record per device: the pinned public key, the name the phone gave, the four capabilities and the single
   expiry they share. Encrypted, never plaintext. `findByStaticKey` returns nothing for a **revoked** key exactly as for an unknown
   one, so the handshake dies at the same byte and a scanner learns nothing. A record with a capability set and no expiry reads as
   no capabilities at all: it fails closed.
 - **`pairing.ts`** — one attempt at a time, 90 seconds, single use, and it exists only while the owner has the dialog open. The psk
   is fresh per attempt, lives in memory, and is wiped when the attempt ends. The six digits stay in this module.
-- **`server.ts`** — binds `::` with an ephemeral fallback when the port is taken, refuses any peer that is not on a private address
+- **`server.ts`** — binds `::`, asking for a taken port again for about two seconds before an ephemeral fallback, refuses any peer that is not on a private address
   **before** the handshake, writes the connection id that both prologues bind to, and closes with the codes of REMOTE.md §2.2.
 - **`RemoteSession.ts`** — one live connection: `hello`/`welcome`, the subscription, the event pipeline, the request path with its
   token buckets and `msgId` replay, blob chunks, and `bye`. The pipeline runs **two flush clocks** (REMOTE.md §2.4 step 2): the `live`

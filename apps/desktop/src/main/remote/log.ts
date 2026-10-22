@@ -16,7 +16,8 @@ export type RemoteLogEvent =
   | 'refused'          // the pre-handshake address check, or a rate limit
   | 'handshake' | 'handshake-failed'
   | 'session' | 'session-closed'
-  | 'paired' | 'revoked';
+  | 'paired' | 'revoked'
+  | 'advertise' | 'advertise-stopped' | 'advertise-failed';   // the DNS-SD announcement (advertise.ts): a port and an error class, nothing else
 
 export interface RemoteLogLine {
   at: number;

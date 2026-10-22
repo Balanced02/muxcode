@@ -107,6 +107,74 @@ describe('reconnecting', () => {
   });
 });
 
+describe('a close after the session is up', () => {
+  /** Pairs and says hello, so the Noise session is established and `welcome` is in. */
+  async function live(mac: FakeMac, signals: ConnectionSignal[]) {
+    const connection = await open(mac, { signals });
+    await connection.pair(mac.invite());
+    await connection.hello();
+    return connection;
+  }
+  const closed = (signals: ConnectionSignal[]) => signals.find((s) => s.type === 'closed');
+
+  it('is not revoked on a bare 4403: a code is not authenticated, and only a peer on the path can send one here', async () => {
+    const mac = new FakeMac();
+    const signals: ConnectionSignal[] = [];
+    const connection = await live(mac, signals);
+
+    mac.last?.close(REMOTE_CLOSE.UNAUTHORISED);
+    await settle();
+
+    expect(connection.closed).toBe(true);
+    expect(closed(signals)).toMatchObject({ type: 'closed', code: REMOTE_CLOSE.UNAUTHORISED, cause: 'dropped' });
+  });
+
+  it('is revoked when the Mac says so in a sealed bye, whatever it closes with after it', async () => {
+    const mac = new FakeMac();
+    const signals: ConnectionSignal[] = [];
+    const connection = await live(mac, signals);
+
+    mac.last?.bye('revoked');                          // what `RemoteSession.bye('revoked')` does: the frame, then 4403
+    await settle();
+
+    expect(connection.closed).toBe(true);
+    expect(closed(signals)).toMatchObject({ type: 'closed', cause: 'revoked' });
+    expect(signals.some((s) => s.type === 'bye' && s.reason === 'revoked')).toBe(true);
+  });
+
+  it('is not revoked on a bare 4403 while still waiting for welcome either', async () => {
+    const mac = new FakeMac();
+    const keyPair = generateKeyPair(randomBytes);
+    const first = await open(mac, { keyPair });
+    await first.pair(mac.invite());
+    await first.hello();
+    first.close();
+
+    // A reconnect whose IK went through and whose `welcome` has not come: the session is up, so a code on its own is not the Mac's.
+    mac.withholdWelcome(true);
+    const second = await open(mac, { keyPair });
+    await second.reconnect({ macStatic: mac.staticKeyPair.publicKey, deviceId: 'phone-test' });
+    const welcome = second.hello({ timeoutMs: 5_000 }).catch((e: unknown) => e);
+    await settle();
+    mac.last?.close(REMOTE_CLOSE.UNAUTHORISED);
+
+    const failure = await welcome;
+    expect(isConnectionFailure(failure)).toBe(true);
+    expect(isConnectionFailure(failure) && failure.lostCause).toBe('dropped');
+  });
+
+  it('still reads every other close code as before', async () => {
+    const mac = new FakeMac();
+    const signals: ConnectionSignal[] = [];
+    await live(mac, signals);
+
+    mac.last?.close(REMOTE_CLOSE.IDLE);
+    await settle();
+
+    expect(closed(signals)).toMatchObject({ cause: 'idle' });
+  });
+});
+
 describe('streaming', () => {
   it('expands append deltas back into whole items before any screen sees them', async () => {
     const mac = new FakeMac();
@@ -168,6 +236,57 @@ describe('streaming', () => {
     await settle();
     expect(mac.last?.received.some((f) => f.t === 'pong' && f.n === 7)).toBe(true);
     connection.close();
+  });
+});
+
+describe('asking a live connection whether it is still there', () => {
+  async function connected(o: { signals?: ConnectionSignal[] } = {}) {
+    const mac = new FakeMac();
+    const connection = await open(mac, o);
+    await connection.pair(mac.invite());
+    await connection.hello();
+    return { mac, connection };
+  }
+
+  it('is answered by the Mac, and costs the connection nothing', async () => {
+    const { mac, connection } = await connected();
+    const alive = connection.probe(500);
+    await settle();
+    await expect(alive).resolves.toBe(true);
+    expect(connection.closed).toBe(false);
+    expect(mac.last?.received.some((f) => f.t === 'ping')).toBe(true);
+    connection.close();
+  });
+
+  it('counts any frame as an answer, not only the matching pong', async () => {
+    const { mac, connection } = await connected();
+    const alive = connection.probe(500);
+    mac.last?.send({ t: 'bye', reason: 'other' });
+    await expect(alive).resolves.toBe(true);
+    connection.close();
+  });
+
+  it('closes a connection that says nothing, as dropped, so the store reconnects it', async () => {
+    const signals: ConnectionSignal[] = [];
+    const { mac, connection } = await connected({ signals });
+    mac.last?.mute();                                  // half-open: the phone thinks it is connected, and nothing gets through
+
+    const alive = await connection.probe(20);
+
+    expect(alive).toBe(false);
+    expect(connection.closed).toBe(true);
+    // Not `idle`: that is the Mac's word for its own heartbeat, and the silence is as likely to be this phone's network.
+    expect(signals.find((s) => s.type === 'closed')).toMatchObject({ cause: 'dropped' });
+  });
+
+  it('shares one answer between callers, and does not probe a connection that is already closed', async () => {
+    const { mac, connection } = await connected();
+    mac.last?.mute();
+    const a = connection.probe(20);
+    const b = connection.probe(20);
+    expect(b).toBe(a);
+    await expect(a).resolves.toBe(false);
+    await expect(connection.probe(20)).resolves.toBe(false);
   });
 });
 

@@ -91,6 +91,16 @@ export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 8_000;
  * the Mac**, and the Mac's own window is 90 s, so anything shorter here would time out a pairing that was about to succeed.
  */
 export const WELCOME_TIMEOUT_MS = 120_000;
+/**
+ * `hello` to `welcome` on a **reconnect**, where nobody is typing anything: the Mac answers in a round trip or not at all. The
+ * 120 seconds above is for pairing, and applied here it let a half-open socket — a Mac that took the handshake and then went quiet,
+ * or a Wi-Fi that dropped under it — hold the phone in "Connecting…" for two minutes with no retry (§9). Fifteen seconds is well
+ * past a slow Wi-Fi round trip and short enough that the next address, or the next attempt, is not far behind.
+ */
+export const RECONNECT_WELCOME_TIMEOUT_MS = 15_000;
+
+/** The `n` of a probe's ping. The session's own heartbeat counts up from 1; the Mac echoes whatever it is sent, so this is only a label. */
+const PROBE_PING_N = 1_000_000;
 
 /** Calls that must not run twice if the socket dies mid-flight (§2.3). Read-only phase 4 makes none of them; phase 5 does. */
 const IDEMPOTENT_CHANNELS: ReadonlySet<string> = new Set<string>([
@@ -161,8 +171,14 @@ export class RemoteConnection {
   private ticker: ReturnType<typeof setInterval> | undefined;
   private done = false;
   private closeCause: LostCause | undefined;
+  /** The Noise session is up (`pair` or `reconnect` finished): from here a bare 4403 is no longer the Mac's word (`causeFromClose`). */
+  private sealed = false;
   private sub: SubscriptionFrame = { focus: null };
   private opened = false;
+  /** The probe in flight, if any: anything at all that arrives is proof of life, which is all it waits for. */
+  private probing: Promise<boolean> | undefined;
+  private probeWaiter: ((alive: boolean) => void) | undefined;
+  private probes = 0;
   private openWaiter: { resolve: () => void; reject: (e: Error) => void } | undefined;
   private readonly closedAt: Promise<LostCause>;
   private settleClosed!: (cause: LostCause) => void;
@@ -266,6 +282,7 @@ export class RemoteConnection {
     this.macStatic = macStatic;
     this.sas = deriveSas(transport.handshakeHash);
     this.session.established(RecordChannel.fromHandshake(transport), this.now());
+    this.sealed = true;
     this.timings.handshakeMs = this.now() - started;
     return { sas: this.sas, macStatic };
   }
@@ -299,6 +316,7 @@ export class RemoteConnection {
     const transport = hs.split();
     this.macStatic = o.macStatic;
     this.session.established(RecordChannel.fromHandshake(transport), this.now());
+    this.sealed = true;
     this.timings.handshakeMs = this.now() - started;
   }
 
@@ -373,6 +391,44 @@ export class RemoteConnection {
     return this.closedAt;
   }
 
+  // ---- probing -----------------------------------------------------------------------------------------------------------------
+
+  /**
+   * Asks the Mac, now, whether this connection still reaches it: sends an app-level `ping` and waits for **any** frame. Resolves
+   * `true` the moment one arrives. If none does within `timeoutMs` it closes the connection — as `dropped`, so the store's ordinary
+   * `closed` path reconnects it — and resolves `false`.
+   *
+   * It exists for the moment the phone's own network changes. A socket that was open on the old Wi-Fi is usually half-open on the
+   * new one: the phone thinks it is connected and nothing it sends goes anywhere, and the heartbeat only notices 25 to 40 seconds
+   * later (`RemoteSession.tick`: a ping after 25 s of silence, and 15 s to answer it). This is the same ping, sent when there is a
+   * reason to doubt the link rather than when a timer says so. It does not touch the heartbeat's own bookkeeping: that stays the
+   * backstop, and a probe that finds the link alive costs one small frame.
+   *
+   * One probe at a time; a second call while one is outstanding shares its answer.
+   */
+  probe(timeoutMs: number): Promise<boolean> {
+    if (this.done) return Promise.resolve(false);
+    if (this.probing) return this.probing;
+    const result = new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.done) return;
+        // `idle` is what the Mac's own heartbeat would call this, and it would put the Mac's name on a silence that is as likely to be
+        // this phone's network. `dropped` is the honest word, and it is the ordinary case the copy already explains.
+        this.closeCause ??= 'dropped';
+        this.close(REMOTE_CLOSE.IDLE);
+      }, timeoutMs);
+      this.probeWaiter = (alive) => {
+        clearTimeout(timer);
+        this.probeWaiter = undefined;
+        this.probing = undefined;
+        resolve(alive);
+      };
+    });
+    this.probing = result;
+    this.send({ t: 'ping', n: PROBE_PING_N + this.probes++ });
+    return result;
+  }
+
   // ---- closing -----------------------------------------------------------------------------------------------------------------
 
   /** Closes politely. The Mac logs the code and releases this device's owner scope after the 90-second grace (§2.5). */
@@ -438,6 +494,7 @@ export class RemoteConnection {
       this.close(isSessionError(e) ? e.close.code : REMOTE_CLOSE.HANDSHAKE);
       return;
     }
+    this.probeWaiter?.(true);                          // an unknown frame type is still traffic, so it answers a probe too
     if (received.reply) this.send(received.reply as ClientFrame);
     if (!received.frame) return;                       // an unknown frame type: ignored, never fatal
     const frame = received.frame;
@@ -603,7 +660,7 @@ export class RemoteConnection {
     this.done = true;
     if (this.ticker !== undefined) clearInterval(this.ticker);
     this.ticker = undefined;
-    const cause = this.closeCause ?? causeFromClose(code, this.bye?.reason);
+    const cause = this.closeCause ?? causeFromClose(code, this.bye?.reason, { sealed: this.sealed });
     this.closeCause = cause;
     const w = this.waiting;
     this.waiting = undefined;
@@ -612,6 +669,7 @@ export class RemoteConnection {
       w.reject(new ConnectionFailure(cause, 'The connection to your Mac ended.'));
     }
     this.openWaiter?.reject(new ConnectionFailure(cause, 'The connection to your Mac ended.'));
+    this.probeWaiter?.(false);
     this.mux?.failAll(new RemoteError('CANCELLED', 'The connection to your Mac ended.'));
     this.settleClosed(cause);
     this.onSignal({ type: 'closed', code, cause });

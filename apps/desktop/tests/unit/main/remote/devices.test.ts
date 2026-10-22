@@ -8,7 +8,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CAP_TTL_MS, capActive } from '@protocol/policy';
 import { DEVICE_IDLE_REVOKE_MS, DeviceRegistry, MAX_PAIRED_DEVICES } from '../../../../src/main/remote/devices';
-import { fakeSecretCrypto } from '../../../setup/fakeSecrets';
+import { SecretsUnavailableError, writeSecretFile } from '../../../../src/main/remote/secretFile';
+import { fakeSecretCrypto, lockableSecretCrypto } from '../../../setup/fakeSecrets';
 
 const crypto = fakeSecretCrypto();
 
@@ -158,5 +159,143 @@ describe('revocation', () => {
     const stale = await r.pruneStale(now);
     expect(stale.map((d) => d.id)).toEqual(['dev-1']);
     expect(r.views().map((d) => d.id)).toEqual(['dev-2']);
+  });
+});
+
+describe('a registry that cannot be read', () => {
+  it('is set aside, not overwritten, and reads as no devices so remote access keeps working', async () => {
+    await withOneDevice();
+    const file = path.join(dir, 'devices.enc');
+    fs.writeFileSync(file, 'this blob came from another Mac');
+
+    const r = registry();
+    await r.load();
+    expect(r.list()).toEqual([]);
+    expect(r.replacedUnreadable).toBe(true);
+    // Renamed, byte for byte, with the time it happened in the name: the next save has nothing of the old blob to replace.
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.readFileSync(`${file}.unreadable-${now}`, 'utf8')).toBe('this blob came from another Mac');
+
+    // The registry works after it, and what it writes is a new file beside the old one.
+    await r.add({ id: 'dev-2', staticKey: key(2), name: 'Alex iPad', platform: 'ios' });
+    expect(fs.readdirSync(dir).sort()).toEqual(['devices.enc', `devices.enc.unreadable-${now}`]);
+    const again = registry();
+    await again.load();
+    expect(again.views().map((d) => d.id)).toEqual(['dev-2']);
+    expect(again.replacedUnreadable).toBe(false);
+  });
+
+  it('sets aside a blob that decrypts to something that is not a registry too', async () => {
+    const r0 = registry();
+    await writeSecretFile(path.join(dir, 'devices.enc'), 'this is not JSON', crypto);
+    await r0.load();
+    expect(r0.replacedUnreadable).toBe(true);
+    expect(fs.existsSync(path.join(dir, `devices.enc.unreadable-${now}`))).toBe(true);
+
+    await writeSecretFile(path.join(dir, 'devices.enc'), '{"version":1}', crypto);
+    const r1 = registry();
+    now += 1;
+    await r1.load();
+    expect(r1.replacedUnreadable).toBe(true);
+    expect(fs.existsSync(path.join(dir, `devices.enc.unreadable-${now}`))).toBe(true);
+  });
+
+  it('does not call an absent registry unreadable, or an empty one', async () => {
+    const r = registry();
+    await r.load();
+    expect(r.replacedUnreadable).toBe(false);
+    expect(fs.readdirSync(dir)).toEqual([]);
+
+    await writeSecretFile(path.join(dir, 'devices.enc'), '{"version":1,"devices":[]}', crypto);
+    const again = registry();
+    await again.load();
+    expect(again.replacedUnreadable).toBe(false);
+    expect(fs.readdirSync(dir)).toEqual(['devices.enc']);
+  });
+});
+
+describe('a registry that cannot be unlocked right now', () => {
+  const listing = () => fs.readdirSync(dir).sort();
+
+  it('is left where it is, loads nothing and refuses every write while the Mac is locked', async () => {
+    await withOneDevice();
+    const file = path.join(dir, 'devices.enc');
+    const stored = fs.readFileSync(file, 'utf8');
+
+    // Decrypting fails, and so does encrypting the empty registry that would take its place: the blob is not touched.
+    const mac = lockableSecretCrypto();
+    const r = new DeviceRegistry({ dir, crypto: mac, now: () => now });
+    await r.load();
+    expect(r.held).toBe(true);
+    expect(r.replacedUnreadable).toBe(false);
+    expect(r.list()).toEqual([]);
+    expect(listing()).toEqual(['devices.enc']);
+    expect(fs.readFileSync(file, 'utf8')).toBe(stored);
+
+    // Nothing may write the empty list over it, whichever mutator asks — including the ones that run at every launch.
+    await expect(r.add({ id: 'dev-2', staticKey: key(2), name: 'Alex iPad', platform: 'ios' })).rejects.toBeInstanceOf(SecretsUnavailableError);
+    expect(fs.readFileSync(file, 'utf8')).toBe(stored);
+    // …and the refusal came before the memory changed, so a refused pairing is not half in the list.
+    expect(r.list()).toEqual([]);
+    expect(await r.pruneStale(now + DEVICE_IDLE_REVOKE_MS * 2)).toEqual([]);
+    expect(listing()).toEqual(['devices.enc']);
+  });
+
+  it('is read again, devices and all, by the next load once the Mac is unlocked, and says nothing was replaced', async () => {
+    await withOneDevice();
+    const stored = fs.readFileSync(path.join(dir, 'devices.enc'), 'utf8');
+
+    const mac = lockableSecretCrypto();
+    const r = new DeviceRegistry({ dir, crypto: mac, now: () => now });
+    await r.load();
+    expect(r.held).toBe(true);
+
+    mac.unlock();
+    await r.load();
+    expect(r.held).toBe(false);
+    expect(r.replacedUnreadable).toBe(false);
+    expect(r.views().map((d) => d.name)).toEqual(['Alex iPhone']);
+    expect(r.findByStaticKey(key(1))?.id).toBe('dev-1');
+    // And it writes again.
+    await r.add({ id: 'dev-2', staticKey: key(2), name: 'Alex iPad', platform: 'ios' });
+    expect(listing()).toEqual(['devices.enc']);
+    expect(fs.readFileSync(path.join(dir, 'devices.enc'), 'utf8')).not.toBe(stored);
+  });
+
+  it('sets a blob it cannot read aside as soon as the Mac can encrypt its replacement', async () => {
+    const file = path.join(dir, 'devices.enc');
+    fs.writeFileSync(file, 'this blob came from another Mac');
+
+    const mac = lockableSecretCrypto();
+    const r = new DeviceRegistry({ dir, crypto: mac, now: () => now });
+    await r.load();
+    expect(r.held).toBe(true);
+    expect(listing()).toEqual(['devices.enc']);
+
+    // Unlocked now, and the blob really is garbage: the retry replaces it, once, and says so.
+    mac.unlock();
+    await r.load();
+    expect(r.held).toBe(false);
+    expect(r.replacedUnreadable).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.readFileSync(`${file}.unreadable-${now}`, 'utf8')).toBe('this blob came from another Mac');
+  });
+
+  it('does not hold an absent registry, which a locked Mac has nothing to lose from', async () => {
+    const r = new DeviceRegistry({ dir, crypto: lockableSecretCrypto(), now: () => now });
+    await r.load();
+    expect(r.held).toBe(false);
+    expect(r.replacedUnreadable).toBe(false);
+    expect(listing()).toEqual([]);
+  });
+
+  it('still sets a blob that decrypts to something else aside when the Mac can encrypt', async () => {
+    // The existing behaviour, from the other side: the replacement can be encrypted, so the blob moves and nothing is held.
+    await writeSecretFile(path.join(dir, 'devices.enc'), 'this is not JSON', crypto);
+    const r = registry();
+    await r.load();
+    expect(r.held).toBe(false);
+    expect(r.replacedUnreadable).toBe(true);
+    expect(listing()).toEqual([`devices.enc.unreadable-${now}`]);
   });
 });

@@ -65,6 +65,13 @@ export class TestTimers {
     return [...this.pending.values()].map((t) => t.ms);
   }
 
+  /** Fires only the timers set for exactly this many milliseconds, oldest first: one of several that are waiting. */
+  fire(ms: number): void {
+    const due = [...this.pending.entries()].filter(([, timer]) => timer.ms === ms);
+    for (const [handle] of due) this.pending.delete(handle);
+    for (const [, timer] of due) timer.fn();
+  }
+
   /** Fires everything waiting, oldest first. Anything scheduled *by* those callbacks waits for the next call. */
   run(): void {
     const due = [...this.pending.entries()];

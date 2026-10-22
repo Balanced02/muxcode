@@ -18,3 +18,34 @@ export function fakeSecretCrypto(): { encryptSecret(plain: string): string; decr
     },
   };
 }
+
+export interface LockableSecretCrypto {
+  encryptSecret(plain: string): string;
+  decryptSecret(cipher: string): string;
+  /** True while the Mac is "locked": both methods throw, as `ElectronBindings` does when `safeStorage.isEncryptionAvailable()` is false. */
+  locked: boolean;
+  lock(): void;
+  unlock(): void;
+}
+
+/**
+ * `fakeSecretCrypto` for a Mac whose login keychain is locked, or whose Safe Storage prompt was denied: while `locked`, decrypting
+ * what it wrote and encrypting anything new both throw, which is exactly what `index.ts` does (REMOTE.md §4.4). Starts locked.
+ */
+export function lockableSecretCrypto(o: { locked?: boolean } = {}): LockableSecretCrypto {
+  const inner = fakeSecretCrypto();
+  const crypto: LockableSecretCrypto = {
+    locked: o.locked ?? true,
+    lock: () => void (crypto.locked = true),
+    unlock: () => void (crypto.locked = false),
+    encryptSecret(plain) {
+      if (crypto.locked) throw new Error('This Mac cannot store remote-control keys securely yet.');
+      return inner.encryptSecret(plain);
+    },
+    decryptSecret(cipher) {
+      if (crypto.locked) throw new Error('This Mac cannot read its stored remote-control keys.');
+      return inner.decryptSecret(cipher);
+    },
+  };
+  return crypto;
+}

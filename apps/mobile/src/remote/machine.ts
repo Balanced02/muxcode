@@ -10,8 +10,9 @@
 //  1. **A spinner is never a state.** §9 requires the phone to name which of the three situations it is in — not on this network,
 //     the Mac is not listening, the Mac is asleep — because each has a different answer. So every way out of `connected` carries a
 //     `LostCause`, and `describeConnection` turns it into the sentence the owner reads.
-//  2. **Revocation is the one close the phone acts on.** Close 4403, or `bye{reason:'revoked'}`, wipes the secure store and the
-//     cache and sends the phone back to pairing (§4.3). Everything else is a connection to retry.
+//  2. **Revocation is the one close the phone acts on.** `bye{reason:'revoked'}`, or a 4403 that ended a handshake, wipes the secure
+//     store and the cache and sends the phone back to pairing (§4.3). Everything else is a connection to retry — including a bare
+//     4403 on a socket that was already live, which only a peer in the middle can produce (`causeFromClose`).
 
 import { REMOTE_CLOSE, type ByeReason } from '@protocol/frames';
 
@@ -51,7 +52,7 @@ export type LostCause =
   | 'quit'
   | 'policy'
   | 'version'
-  /** Close 4403 or `bye{reason:'revoked'}`: the only cause that destroys anything. */
+  /** `bye{reason:'revoked'}`, or close 4403 on a handshake: the only cause that destroys anything. */
   | 'revoked'
   /** Close 4408: the Mac closed a socket that had gone quiet. */
   | 'idle'
@@ -92,6 +93,11 @@ export type MachineEvent =
   | { type: 'paired' }
   /** Try now: a launch, the retry timer, coming back on screen, or the owner pressing Try again. */
   | { type: 'connect' }
+  /**
+   * This phone's own network changed (joined another Wi-Fi, lost one and got it back). From `reconnecting` or `offline` it is a
+   * fresh chance, like coming back on screen: try now, and start the backoff over rather than waiting out its next rung.
+   */
+  | { type: 'network' }
   | { type: 'welcome' }
   | { type: 'lost'; cause: LostCause }
   | { type: 'active'; active: boolean }
@@ -157,6 +163,14 @@ export function step(state: MachineState, event: MachineEvent, o: StepOptions = 
       if (!LIVE.has(state.phase) || state.phase === 'connecting' || state.phase === 'connected') return { state, effects: [] };
       if (!state.active) return { state, effects: [] };
       return { state: { ...state, phase: 'connecting' }, effects: [{ type: 'cancel-retry' }, { type: 'open' }] };
+
+    case 'network':
+      // Only the two phases that are waiting on a retry. `connecting` already has an attempt in flight, `connected` is the store's to
+      // probe (it holds the socket), and a version mismatch is not a thing a different network fixes. Off screen there is nothing to
+      // open: iOS would close it within seconds (§9), and coming back on screen is its own fresh chance.
+      if (!state.active || (state.phase !== 'reconnecting' && state.phase !== 'offline')) return { state, effects: [] };
+      if (state.cause === 'version' || state.cause === 'backgrounded') return { state, effects: [] };
+      return { state: { ...state, phase: 'connecting', attempt: 0 }, effects: [{ type: 'cancel-retry' }, { type: 'open' }] };
 
     case 'welcome':
       if (!LIVE.has(state.phase)) return { state, effects: [] };
@@ -250,9 +264,19 @@ const BY_BYE: Readonly<Record<ByeReason, LostCause>> = Object.freeze({
 /**
  * Why the connection ended. The `bye` wins when there is one: the Mac says *sleep* or *quit* in the frame and then closes 4400 for
  * both, so the close code alone cannot tell "the lid shut" from "the app quit" — and those are two different sentences (§9).
+ *
+ * **`sealed` is whether the Noise session was up when the socket closed, and it changes what a 4403 means.** Before it, the Mac
+ * writes 4403 for a static key it does not know, ahead of any sealed frame, so the close code is all there is and it is read as
+ * `revoked` (the store then decides whether to believe it, by where it came from). After it, the only 4403 the Mac ever sends
+ * follows a sealed `bye{reason:'revoked'}` (`RemoteSession.bye`, from `revokeDevice`), and that `bye` is what is believed. A bare
+ * 4403 on a live socket therefore comes from something other than the Mac: a code is not authenticated, and a relay behind a forged
+ * announcement carries the handshake and `welcome` through to the phone and can then close with any code it likes. It is read as a
+ * dropped connection, retried, and wipes nothing. Nothing legitimate is lost: a phone revoked while it was connected got the `bye`,
+ * and a phone revoked while it was away meets 4403 at the handshake of its next connect (§1.1, §4.3).
  */
-export function causeFromClose(code: number, bye?: ByeReason): LostCause {
+export function causeFromClose(code: number, bye?: ByeReason, o: { sealed?: boolean } = {}): LostCause {
   if (bye) return BY_BYE[bye] ?? 'dropped';
+  if (o.sealed && code === REMOTE_CLOSE.UNAUTHORISED) return 'dropped';
   return BY_CLOSE_CODE[code] ?? 'dropped';
 }
 

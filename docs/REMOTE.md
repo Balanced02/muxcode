@@ -70,8 +70,9 @@ stale — and the Mac already refuses a decision whose `requestId` no longer exi
 misapplied**. It can also simply stop remote control working, which is indistinguishable from bad Wi-Fi; the app says that rather
 than spinning (§9).
 
-It can **take the Mac's address**, and this is the interesting one. ARP spoofing, a DNS answer for `mac.local`, or an evil twin
-handing out its own DHCP all let the attacker *be* `192.168.1.24:7845`. None of it helps. The phone pinned the Mac's static X25519
+It can **take the Mac's address**, and this is the interesting one. ARP spoofing, a DNS answer for `mac.local`, an evil twin
+handing out its own DHCP, or a DNS-SD announcement under the Mac's own instance name (§5.1) all let the attacker *be*
+`192.168.1.24:7845`. None of it helps. The phone pinned the Mac's static X25519
 public key when it paired, and `Noise_IK` cannot complete without the matching private key: the phone reports that this is not its
 Mac and sends no payload at all. **An address is not a trust anchor here; the key is.** That is also precisely why there is no TLS
 and no certificate for the owner to install (§5.2), and why a typed address, an mDNS name or a guessed IP are all equally safe to
@@ -214,19 +215,43 @@ nothing else to run, and nothing to deploy.
   and read the connection-id prelude — a fingerprint that would let a drive-by page sweep the LAN for MuxCode. An upgrade carrying
   `Sec-Fetch-*` (forbidden headers, so script can neither forge nor remove them) is dropped. `Origin` is deliberately not the key:
   React Native's WebSocket sets one, and keying on it would refuse the phone.
-- **The port.** Default **7845**, a plain app setting. If it is already taken the app binds an ephemeral port instead and shows the
-  real one; Settings › Remote always displays `host:port` exactly as the phone will use it, and a pairing QR always carries whatever is
-  live. Never a privileged port, never UPnP or NAT-PMP, never a router change — a port opened to the internet by the app would quietly
-  undo the paragraph above.
-- **How the phone finds it.** The QR is the primary path and carries host and port (§4.1). After pairing the phone keeps the address
-  beside the pinned key and reconnects to it; a typed `host:port` is the fallback, offered whenever a connection fails on a network
-  where the Mac should be. A `_muxcode._tcp` mDNS advertisement would remove the typing and is a later convenience, not in the plan
-  (§11.1).
-- **When the Mac's address changes** — a new DHCP lease, a different network, Ethernet instead of Wi-Fi — the phone tries the
-  last-known address, then any other address it has seen for this Mac, then the Mac's mDNS host name if it recorded one
-  (`mac.local`), and only then asks for a fresh QR or a typed address. None of that is a security decision: every attempt fails
-  closed unless the peer holds the pinned static key (§1.1). The Mac watches for interface changes and re-renders the pairing QR while
-  it is on screen. The advice the UI gives the owner is one line: give the Mac a reserved DHCP lease and the address stops moving.
+- **The port.** Default **7845**, a plain app setting. If it is already taken the listener asks for it again for about two seconds —
+  a quit-and-relaunch can find the previous instance still letting go of it — and only then binds an ephemeral port and shows the real
+  one; Settings › Remote always displays `host:port` exactly as the phone will use it, and a pairing QR and the DNS-SD announcement
+  (§5.1) always carry whatever is live. Never a privileged port, never UPnP or NAT-PMP, never a router change — a port opened to the
+  internet by the app would quietly undo the paragraph above.
+- **How the phone finds it.** The QR is the first path and carries host and port (§4.1). After that the Mac **announces itself** for
+  as long as the listener is bound — DNS-SD service `_muxcode._tcp`, instance `MuxCode <id>` (§5.1) — and the phone looks for that id
+  on every reconnect, so an address or a port that moved is the ordinary case rather than a reason to pair again. The id is derived
+  from the Mac's static public key (`@protocol/discovery`), which the phone pinned at pairing, so a phone paired before discovery
+  existed computes it with no new field in the QR and no new pairing. A typed `host:port` is the last resort, offered whenever a
+  connection fails on a network where the Mac should be.
+- **When the Mac's address changes** — a new DHCP lease, a different network, Ethernet instead of Wi-Fi, a port that fell back — every
+  reconnect starts a browse for the Mac's id at the same moment it dials, and walks the candidates in order: the address that last
+  worked in this run, the address the Mac was last seen at (the marker's hint, §4.4 — an address the owner types becomes the hint at
+  once, so it is tried first), the paired address, then **every address the browse found** (a private or link-local IPv4 address only — the ranges the listener itself accepts; anything
+  else a browse returns is never dialled), then the other addresses the record
+  remembers. The browse ends 0.6 s after its first match, so a stale or forged announcement cannot hide the real one behind it, with at
+  most four addresses, or after 4 s with nothing; a browse that has already answered when a known address fails goes ahead of the known
+  addresses not yet tried, since a sighting from this second beats a guess from the last launch. None of that is a security decision:
+  a browse result is exactly as untrusted as a typed address, every attempt fails closed unless the peer holds the pinned static key
+  (§1.1), and a peer that answers a stale address with another key is one more failed candidate, not the end of the walk.
+
+  Two closes do end the walk, and the second one only sometimes. A version mismatch always does. A **4403** — the close that makes the
+  phone wipe its key (§4.3) — is unauthenticated, because the Mac sends it before any sealed frame exists, so it is believed only from
+  the phone's **own** addresses: the one it was paired at and any the owner typed. From anything else — a browse result, or a hint that
+  only ever came from one — it reads as "could not be verified" and the walk goes on, because anything on the network can announce any
+  name and discovery must not widen who can un-pair a phone. The address that last answered stays a hint to dial first and never
+  becomes one of the phone's own: otherwise a relay that once answered there would be believed the next time. On a connection that is
+  **already live**, revocation arrives as a sealed `bye{reason:'revoked'}`, which the Mac always sends before it closes (§4.3), so a
+  bare 4403 on a live socket, with no `bye`, is read as a dropped connection and retried. The cost of all of this is one sentence: a
+  phone revoked at a Mac that has also moved reads "could not be verified — pair again", which is the right next step anyway.
+
+  An address that worked becomes the marker's hint, with no biometric prompt. The phone also tries again **the moment its own network
+  changes** — a fresh chance, not the next rung of the backoff — and probes a live socket at once rather than waiting out the
+  heartbeat, because a socket on a network the phone has just left can look open for tens of seconds. The Mac watches for interface
+  changes and re-renders the pairing QR while it is on screen. The advice the UI gives the owner is still one line: give the Mac a
+  reserved DHCP lease and the address stops moving.
 - **Heartbeat and idle.** A WebSocket ping every 20 s, plus an **application-level `ping`/`pong` every 25 s inside the encrypted
   channel**. The app-level one is not redundant: it is what detects a peer that holds the socket open while frames stop arriving — a
   proxy on a hostile AP, or a wedged radio. The Mac closes an idle socket after 60 s of silence with 4408, so the close code is ours
@@ -626,7 +651,9 @@ single use and is already spent.
 Settings › Remote › device › **Revoke** deletes the static key from the registry, closes the live socket with `bye{reason:'revoked'}`
 (4403), and writes an `ActivityEntry`. There is no token to tell anyone to drop, no server-side list, no certificate revocation list
 and no expiry to wait out: the next IK handshake fails because the key is gone, at the Mac, which is where enforcement was always
-meant to live. The phone wipes its secure store and its cache on that close code. Also provided: "Revoke all", a master **Remote
+meant to live. The phone wipes its secure store and its cache on that close — on a live connection only when the sealed `bye{reason:'revoked'}`
+came first, and before a session exists only from an address the phone was paired at or the owner typed, because a bare close code is
+unauthenticated and anything on the network can send one (§2.2). Also provided: "Revoke all", a master **Remote
 access off** switch — which unbinds the listening socket entirely, so the feature stops existing on the network rather than merely
 refusing — and an automatic revoke after 30 days with no handshake.
 
@@ -637,10 +664,20 @@ refusing — and an automatic revoke after 30 days with no handshake.
   **Deliberately no `security` CLI, no `-w`/`-g`, no keychain read**: `CLAUDE.md` keeps keychain access attribute-only, and macOS
   here protects only *our own* blob, never Claude's items. Losing that blob — a new Mac, a keychain reset, a Migration Assistant
   move — forces every device to re-pair with physical access to the Mac, and the UI has to say so rather than showing a mysterious
-  authentication failure.
-- **Phone.** Static private key, the pinned Mac static key, and the last-known host and port in `expo-secure-store`
+  authentication failure. A blob that is there and will not decrypt is never overwritten, and it is only set aside once its
+  replacement has been **encrypted**: renamed to `<name>.unreadable-<epoch ms>` and the new one written, with the warning raised
+  whether or not the device registry survived, since a registry under the same key usually did not. If nothing can be encrypted right
+  now — a locked keychain, or the Safe Storage prompt refused — the read failure is the keychain's, not the blob's: both files stay
+  exactly where they are, the listener stays down with "Remote control could not unlock its key on this Mac. Paired phones keep their
+  pairing; try again once the Mac is unlocked.", and the next switch-on or wake tries again. Setting a good key aside then would have
+  turned a locked keychain into every phone pairing again.
+- **Phone.** Static private key, the pinned Mac static key, and the paired host and port in `expo-secure-store`
   (`WHEN_UNLOCKED_THIS_DEVICE_ONLY`, `requireAuthentication: true`). Never `AsyncStorage`. The address is not a secret, but it is kept
-  beside the key so the two cannot be edited apart. The offline cache (not built yet) is sealed with XChaCha20-Poly1305 under a key held in the secure
+  beside the key so the two cannot be edited apart. **Where the Mac was last seen** is the one exception, and it lives in the
+  unprotected marker beside the record (`seen`, a `host:port`): writing the protected record is a Face ID or fingerprint prompt on
+  both platforms, a Mac that moves would turn every reconnect into one, and the Mac now announces that same address to the whole
+  network over DNS-SD (§5.1), so it is not worth a prompt to keep. It is a dialling hint and nothing more — the trust stays in the
+  pinned key inside the protected record (§1.1). The offline cache (not built yet) is sealed with XChaCha20-Poly1305 under a key held in the secure
   store, so a device backup or a filesystem extraction yields nothing.
 
 ---
@@ -664,6 +701,34 @@ the upgrade in the clear.
 What that buys, negatively, is most of the old §5: **no server to run, nothing to deploy, no dyno to cycle, no registration
 endpoint, no token to mint or rotate, no per-token rate limiting, no idle router to dodge, no ephemeral filesystem to design around,
 no third party holding anything, and no monthly cost.** What is left is a socket and the crypto above it.
+
+**The announcement.** While the listener is bound, and only then, the Mac announces it over DNS-SD so a paired phone can find it
+again after its address or port moves (§2.2): service `_muxcode._tcp`, instance `MuxCode <id>` in `local.`, the live port, and a TXT
+record of `v` (the protocol version) and `id`. The id is twelve hex characters of a domain-separated SHA-256 of the Mac's static public
+key (`macDiscoveryId`, `packages/protocol/src/discovery.ts`): stable for as long as the key is, different for every Mac, and useless as
+anything but a lookup. It rides the **instance name** because the phone's scanner reports a service's name, host and port and drops
+its TXT record. `apps/desktop/src/main/remote/advertise.ts` registers it through macOS's own `/usr/bin/dns-sd -R`, run as a child of
+main with an environment from `buildChildEnv`: mDNSResponder does the multicast, follows the Mac's interfaces as they come and go,
+renames on a conflict, and answers for a sleeping Mac through a sleep proxy, and Electron main never sends multicast itself. The child
+is withdrawn with the listener — the master switch, `suspend`, quit — and respawned with a back-off if it dies while it is wanted. Its
+pid is kept in `<userData>/remote/advertise.pid` so that a child orphaned by a crash, which would go on announcing a dead port, is
+stopped on the next launch. `MUXCODE_MDNS=off` turns the announcement off, and the E2E harness sets it so a test run never announces
+anything on the network it runs on.
+
+What it costs is the trade that used to be an open question in §11.1 — convenience against quiet — decided in §11.2, and it is worth listing exactly, because "it only says a port is open" would
+be wrong. Anything on the network can now see that a MuxCode with remote control on is listening, at which address and port — more
+than a port scan showed before. The instance name carries no computer name, device or account, but the record's SRV target is the
+Mac's own `.local` host name, which `dns-sd -R` registers against and which is usually derived from the computer's name; macOS already
+answers for that name on every network it joins, so the announcement points at it rather than revealing it. The id is **stable across
+networks**, so someone watching two networks can tell that the same MuxCode Mac visited both — which the host name already lets them do,
+and which a per-network id could not avoid without a secret the phone and the Mac share before the phone knows where the Mac is. And
+on iOS the phone's scanner resolves each `_muxcode._tcp` service it sees by opening a connection to it, so the Mac's listener sees one
+short socket per browse that never upgrades: the resolver hangs up as soon as it is connected, so the socket spends none of a source
+address's 20 connections a minute (those are spent at the upgrade) and holds one of the 32 socket slots for a moment, with the
+5-second upgrade deadline as the backstop (§2.2). The phone pays a share too: it multicasts a `_muxcode._tcp` query on every
+reconnect and every change of network, on whatever network it has joined, which tells that network that this phone has a MuxCode
+paired. None of it is trusted: §1.1 already assumes the attacker can *be* the Mac's address, and a
+forged announcement is one more way to try, which fails the same way.
 
 ### 5.2 Why plain `ws://` is the right answer
 
@@ -694,7 +759,9 @@ for Metro.
 
 - **Local Network permission.** iOS requires the user's permission for any connection to a LAN address.
   `NSLocalNetworkUsageDescription` carries the string the system shows ("MuxCode connects to your Mac on this Wi-Fi network"), and
-  `NSBonjourServices` would list `_muxcode._tcp` if mDNS is ever added. The prompt appears on the first connection attempt, and a
+  `NSBonjourServices` lists the service types the phone browses (`app.config.ts` carries the list and why each is there): an app may
+  browse only the types it declares there, so without `_muxcode._tcp` the phone could never find a Mac that moved (§2.2). The prompt
+  appears on the first connection attempt or the first browse, whichever comes first, and a
   **denied** permission surfaces as an ordinary connection failure with no distinguishing error — so the app must treat "cannot reach
   the Mac on a network where it should be reachable" as possibly a denial, say so, and deep-link into Settings. That belongs in
   Phase 4 and on a real device; the simulator does not model it faithfully.
@@ -726,9 +793,11 @@ for Metro.
   whatever the owner's DHCP handed it — so "private address ranges only", which is precisely what `NSAllowsLocalNetworking` means,
   **cannot be expressed**. The result is a **blanket cleartext permission for the app, broader than the iOS declaration beside it**.
 - **Why that is acceptable here.** Not because cleartext is harmless, but because of what this app is. It opens one kind of
-  connection, to an address the owner supplied, and everything on it is sealed by Noise against a static key pinned at pairing
-  (§1.1, §5.2) — the same reason TLS would add nothing. There is no WebView, no analytics and no other HTTP anywhere in the app, so
-  the wider permission cannot be spent on anything else; what an on-path attacker gains from it is the metadata §1.1 already accepts.
+  connection, to an address the owner supplied or the Mac announced on the LAN (a private IPv4 address only, §2.2), and everything on
+  it is sealed by Noise against a static key pinned at pairing (§1.1, §5.2) — the same reason TLS would add nothing. A forged
+  announcement can steer that connection to another device, and what it gets there is a handshake it cannot finish and no payload.
+  There is no WebView, no analytics and no other HTTP anywhere in the app, so the wider permission cannot be spent on anything else;
+  what an on-path attacker gains from it is the metadata §1.1 already accepts.
   If the phone ever fetches anything else over the network, this paragraph stops being true and the scope has to be revisited.
 - **Android has no Local Network permission**, so there is nothing to prompt for, nothing to deny and nothing to deep-link into: the
   declaration is the whole of it. Because the failure is invisible until an APK is on a phone, the plugin's transform and the
@@ -749,6 +818,11 @@ State these in the UI, not only here — most of them look like a bug in MuxCode
 - **A full-tunnel VPN on either side.** The phone routes the Mac's private address into the tunnel and it never arrives. Split
   tunnelling, an exclusion, or turning the VPN off is the answer — and a VPN *mesh* is the interesting case, because Tailscale turns
   this limitation into the feature in §5.6.
+
+- **Networks that filter multicast.** Some access points and mesh systems drop mDNS between clients, or between their 2.4 and 5 GHz
+  radios, while still passing ordinary traffic. Remote control still works there; what is lost is finding a Mac that **moved** (§2.2):
+  the phone dials the addresses it already has, and a Mac at a new one needs a typed address or a fresh QR, exactly as before the
+  announcement existed.
 
 These are the cost of the LAN decision. §5.6 is what to do if the owner tires of paying it.
 
@@ -831,6 +905,7 @@ packages/protocol/        @muxcode/protocol — pure TS, no node/electron/react-
   src/crypto.ts           the record layer and SAS derivation; injected randomBytes
   src/client.ts           createRemoteMux: a MuxHandlers Proxy over IPC_CHANNELS, correlation, the in-flight cap, timeouts, cancel
   src/session.ts          the per-connection state machine: the prelude and mode byte, close codes, heartbeat, acks, the window
+  src/discovery.ts        the DNS-SD service type and the Mac's discovery id, derived from its static public key (§2.2, §5.1)
 packages/shared/          extractions from the renderer, so the clients cannot diverge. Each one is pure TS, and the renderer
                           re-exports every name, so its own call sites are unchanged:
   src/transcript/items.ts upsertItems, removeItems, applyItemsEvent — keeping the earlier/firstTs filter
@@ -876,14 +951,17 @@ apps/desktop/src/main/remote/
   identity.ts devices.ts  the Mac's static key pair and the pinned devices, through ElectronBindings.encryptSecret
   pairing.ts addresses.ts the 90 s window and the typed SAS; the private-address allowlist and the address the QR carries
   blobs.ts secretFile.ts  muxblob:// refs per connection; 0600-in-0700 encrypted files
+  advertise.ts            the DNS-SD announcement through /usr/bin/dns-sd, withdrawn with the listener (§5.1)
   log.ts                  the structured log of §5.5, and terminalBridge.ts when Phase 7 lands
 apps/desktop/src/main/ipc/dispatch.ts    dispatchChannel, extracted from registerIpc, called by both clients
 apps/desktop/tools/remote-probe.ts       the headless "fake phone": pairs, reconnects, streams, measures. Phase 2 onwards
 apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-secure-store, expo-camera,
-                          expo-local-authentication, expo-notifications (local only), fflate, @noble/*
+                          expo-local-authentication, expo-notifications (local only), expo-network,
+                          @dawidzawada/bonjour-zeroconf (DNS-SD browsing, §2.2), fflate, @noble/*
   src/theme/              the DESIGN token system in React Native units: colour arithmetic for color-mix, points for line
                           heights and tracking, a family per weight because Geist ships as static ttf
-  src/remote/ src/state/  the connection: the invite, the backoff, the state machine, the vault, the socket, the store
+  src/remote/ src/state/  the connection: the invite, the backoff, the state machine, the vault, the socket, the store, and
+                          finding a Mac that moved (`discovery.ts`, and `bonjourDiscovery.ts` over the native scanner)
   src/session/            the half above it. `dataStore.ts` folds the cold sync, the events and the load buffer with
                           `@shared/transcript/items`; `rows.ts` flattens `buildTranscript`'s blocks into FlashList rows and
                           keeps a row's identity when its items are unchanged; `status.ts` and `groups.ts` are the Sessions
@@ -1203,7 +1281,7 @@ the README's note on Anthropic's terms carries the sentence about remote control
 | 1 | **An Apple Developer Program enrolment** (the paid one, about $99/year) — the owner has one | TestFlight, and a build that does not re-sign itself every seven days, which is what makes a free account unusable in practice. No APNs key and no notification service extension are needed now (§6); they come back only with a relay (§5.6). |
 | 2 | **A phone to pair, and physical access to the Mac** | Pairing needs six digits typed at the Mac, and so does arming any capability. |
 | 3 | **A Wi-Fi network where the Mac and the phone can see each other** | Same LAN, peer traffic allowed, no full-tunnel VPN in the way (§5.4). In practice, the owner's home network. |
-| 4 | **Ideally, a reserved DHCP lease for the Mac** | Not required — the phone copes with a moving address (§2.2) — it just stops the address moving in the first place. |
+| 4 | **Ideally, a reserved DHCP lease for the Mac** | Not required — the phone finds a Mac that moved through its DNS-SD announcement (§2.2, §5.1) — it just stops the address moving in the first place, and it is what keeps a network that filters multicast working (§5.4). |
 
 **No hosted service, no relay app, no region to choose, no domain and no monthly cost.** The running cost of remote control is the
 Apple enrolment and nothing else.
@@ -1216,8 +1294,6 @@ Apple enrolment and nothing else.
 - **A fixed port, or a random one shown in the UI?** The plan is fixed 7845 with an ephemeral fallback when it is taken, because a
   predictable address is easier to type and to support. An owner who would rather not advertise a known port can invert that default;
   it buys obscurity and nothing more, since §1.1 does not rely on the port being secret.
-- **Advertise over mDNS?** A `_muxcode._tcp` record would remove the typed address and survive a DHCP change, at the cost of
-  announcing the Mac's name and the port to everything on the network. Convenience against quiet; it is a later phase either way.
 - **Eight paired devices, or fewer?** Multiple devices (a phone plus a tablet, or a spare) is the thing that most resembles account
   sharing if a device ever leaves the owner's hands. Being LAN-only makes a stray device less *reachable*, not less trusted.
 - **Tailscale mode, or an optional relay, later?** §5.6 costs one address range behind a setting for the first and a phase for the
@@ -1230,6 +1306,13 @@ Apple enrolment and nothing else.
 
 - **iOS and Android both.** Android is built: a universal release APK from `npm run apk -w apps/mobile`, signed with the debug keystore, for
   the owner's own devices (§7). Android costs no FCM service account because there is no push at all.
+- **Advertise over DNS-SD: yes.** Decided on 2026-10-22, after paired phones kept losing a Mac whose address had moved — a new lease,
+  another network, a port that fell back — with no way back but a typed address the owner had to find, or pairing again. The Mac
+  announces `_muxcode._tcp` while the listener is bound and the phone finds it by an id derived from the pinned key (§2.2, §5.1). The
+  cost is the one §11.1 used to weigh, convenience against quiet: the network can see that a MuxCode is listening, on which port, at
+  which `.local` host name, under an id that is the same on every network, and that a phone browsing for it has MuxCode paired (§5.1).
+  It is kept as small as it goes: no computer name in the instance name, nothing announced while remote control is off — a crash's
+  orphaned announcement is swept at the next launch — and nothing in it trusted.
 - **Expo prebuild artefacts are not committed.** `ios/` and `android/` are gitignored and regenerated by `expo prebuild --clean` from
   `app.config.ts`, which keeps the Apple team id, bundle identifiers and provisioning references out of the public tree. A native edit
   therefore has to become a config plugin, as `plugins/withAndroidLanCleartext.ts` does.

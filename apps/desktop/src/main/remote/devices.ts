@@ -17,7 +17,7 @@ import { CAP_TTL_MS, REMOTE_CAPS, noCaps, normaliseCaps } from '@protocol/policy
 import { DEVICE_IDLE_REVOKE_MS, MAX_PAIRED_DEVICES } from '@protocol/session';
 import { DH_BYTES } from '@protocol/noise/handshake';
 import { equalBytes, fromBase64Url, toBase64Url } from '@protocol/noise/bytes';
-import { readSecretFile, writeSecretFile, type SecretCrypto } from './secretFile';
+import { SecretsUnavailableError, readSecret, sealSecret, setAsideUnreadable, writeSecretFile, type SecretCrypto } from './secretFile';
 
 export const DEVICES_FILE = 'devices.enc';
 
@@ -71,6 +71,8 @@ export class DeviceRegistryError extends Error {}
  */
 export class DeviceRegistry {
   private records: RemoteDeviceRecord[] = [];
+  private unreadable = false;
+  private kept = false;
   private readonly file: string;
   private readonly crypto: SecretCrypto;
   private readonly now: () => number;
@@ -81,10 +83,50 @@ export class DeviceRegistry {
     this.now = o.now ?? Date.now;
   }
 
-  /** Reads the blob. An unreadable or undecryptable one reads as "no devices": every phone then fails its IK handshake and re-pairs. */
+  /**
+   * Reads the blob. One that is absent is "no devices". One that is there and unreadable — it will not decrypt, or it is not a
+   * registry — is "no devices" as well, so remote access keeps working and every phone re-pairs, but it is first renamed to
+   * `devices.enc.unreadable-<epochMs>` and `replacedUnreadable` says so: the next save would otherwise replace it, and the owner would
+   * never learn that eight paired phones had just stopped working (the same rule as the identity's, identity.ts).
+   *
+   * **Only once a registry can be encrypted to take its place.** A locked keychain makes a good blob fail to decrypt, and fails the
+   * same encryption (secretFile.ts), so the blob is then `held`: left where it is, nothing loaded, and every save refused until a later
+   * `load` — `RemoteService` runs one whenever it binds — finds the Mac unlocked and either reads it or replaces it properly. Never
+   * throws: this runs at every launch, remote access on or off.
+   */
   async load(): Promise<void> {
-    const plain = await readSecretFile(this.file, this.crypto);
-    this.records = plain === undefined ? [] : parseFile(plain);
+    const read = await readSecret(this.file, this.crypto);
+    const records = read.state === 'ok' ? parseFile(read.plain) : undefined;
+    this.kept = false;
+    if (records) {
+      this.records = records;
+      return;
+    }
+    this.records = [];
+    if (read.state === 'missing') return;
+    try {
+      // The proof that the blob has something to be replaced BY. An empty registry is what the next save would write.
+      sealSecret(JSON.stringify(emptyFile()), this.crypto);
+    } catch {
+      this.kept = true;
+      return;
+    }
+    await setAsideUnreadable(this.file, this.now());
+    this.unreadable = true;
+  }
+
+  /** True when `load` found a registry it could not read and set it aside, so the devices it held have to be paired again. */
+  get replacedUnreadable(): boolean {
+    return this.unreadable;
+  }
+
+  /**
+   * True when `load` found a blob it could not read and could not replace either (the Mac is locked), so it left it alone. The
+   * registry is empty and read-only until a `load` that gets further; the listener must not come up on it, because every phone
+   * would be turned away and the first pairing could not be saved.
+   */
+  get held(): boolean {
+    return this.kept;
   }
 
   list(): RemoteDeviceRecord[] {
@@ -136,6 +178,8 @@ export class DeviceRegistry {
    * that is already enrolled replaces the record rather than adding a second one, and still drops every capability.
    */
   async add(device: NewRemoteDevice): Promise<RemoteDeviceRecord> {
+    // Before the memory changes, not only before the write: the one mutator that can add to a registry that is `held`.
+    this.assertWritable();
     if (device.staticKey.length !== DH_BYTES) throw new DeviceRegistryError('That device sent a key of the wrong size.');
     const staticKey = toBase64Url(device.staticKey);
     const existing = this.records.findIndex((d) => d.staticKey === staticKey || d.id === device.id);
@@ -246,10 +290,20 @@ export class DeviceRegistry {
     return d;
   }
 
+  /** Whatever is in memory is not the registry while it is `held`: writing it over a blob that is only unreadable for now would lose every device in it. */
+  private assertWritable(): void {
+    if (this.kept) throw new SecretsUnavailableError();
+  }
+
   private async save(): Promise<void> {
+    this.assertWritable();
     const body: DevicesFile = { version: 1, devices: this.records.map(copy) };
     await writeSecretFile(this.file, JSON.stringify(body), this.crypto);
   }
+}
+
+function emptyFile(): DevicesFile {
+  return { version: 1, devices: [] };
 }
 
 function copy(d: RemoteDeviceRecord): RemoteDeviceRecord {
@@ -264,16 +318,19 @@ function copy(d: RemoteDeviceRecord): RemoteDeviceRecord {
   return out;
 }
 
-/** A stored blob, leniently: a record this build cannot make sense of is dropped rather than failing the whole registry. */
-function parseFile(plain: string): RemoteDeviceRecord[] {
+/**
+ * A stored blob, leniently: a record this build cannot make sense of is dropped rather than failing the whole registry. Undefined
+ * when the blob is not a registry at all (not JSON, or no `devices` list), which `load` treats as unreadable.
+ */
+function parseFile(plain: string): RemoteDeviceRecord[] | undefined {
   let raw: unknown;
   try {
     raw = JSON.parse(plain);
   } catch {
-    return [];
+    return undefined;
   }
-  const list = (raw as { devices?: unknown })?.devices;
-  if (!Array.isArray(list)) return [];
+  const list = (raw as { devices?: unknown } | null)?.devices;
+  if (!Array.isArray(list)) return undefined;
   const out: RemoteDeviceRecord[] = [];
   for (const entry of list) {
     const d = parseRecord(entry);

@@ -14,7 +14,9 @@ import {
   createVault,
   decodeMarker,
   decodeVault,
+  encodeMarker,
   encodeVault,
+  parseAddress,
   rememberAddress,
   type Protection,
   type VaultBackend,
@@ -121,6 +123,37 @@ describe('the record', () => {
   });
 });
 
+describe('the marker', () => {
+  it('round-trips the last-seen address', () => {
+    const marker = { paired: true as const, protection: 'unprotected' as const, lastSyncedAt: 1_700_000_000_000, seen: '192.168.1.60:7845' };
+    expect(decodeMarker(encodeMarker(marker))).toEqual(marker);
+  });
+
+  it('reads a marker from before the field existed', () => {
+    expect(decodeMarker(JSON.stringify({ paired: true, protection: 'biometric', lastSyncedAt: 5 }))).toEqual({
+      paired: true,
+      protection: 'biometric',
+      lastSyncedAt: 5,
+    });
+  });
+
+  it('drops a `seen` that is not an address rather than failing the marker, and ignores fields it does not know', () => {
+    for (const seen of [42, '', 'nowhere', '192.168.1.60:0', '192.168.1.60:99999', '192.168.1.60:x', ':7845', null, ['a:1']]) {
+      expect(decodeMarker(JSON.stringify({ paired: true, protection: 'biometric', seen, somethingNew: true })), String(seen)).toEqual({
+        paired: true,
+        protection: 'biometric',
+      });
+    }
+  });
+
+  it('reads an address back into its parts, and nothing else', () => {
+    expect(parseAddress('192.168.1.24:7845')).toEqual({ host: '192.168.1.24', port: 7845 });
+    expect(parseAddress('[fe80::1]:7845')).toEqual({ host: '[fe80::1]', port: 7845 });
+    expect(parseAddress('192.168.1.24')).toBeUndefined();
+    expect(parseAddress('192.168.1.24:0')).toBeUndefined();
+  });
+});
+
 describe('the vault', () => {
   it('writes the key and the marker, and reads them back with the protection it chose', async () => {
     const fake = fakeBackend();
@@ -154,6 +187,77 @@ describe('the vault', () => {
     await vault.markSynced(1_700_000_123_000);
     expect(fake.items.get(VAULT_KEY)?.value).toBe(before);
     expect(await vault.marker()).toMatchObject({ lastSyncedAt: 1_700_000_123_000 });
+  });
+
+  it('remembers where the Mac was seen in the marker alone, with no prompt and no write to the key', async () => {
+    const fake = fakeBackend();
+    const vault = createVault(fake.backend);
+    await vault.save(record, 'biometric');
+    const protectedBefore = fake.items.get(VAULT_KEY);
+
+    await vault.rememberSeen({ host: '192.168.1.60', port: 52_731 });
+
+    // The protected record is byte for byte what it was: writing it is the Face ID or fingerprint prompt, on both platforms.
+    expect(fake.items.get(VAULT_KEY)).toEqual(protectedBefore);
+    const marker = decodeMarker(fake.items.get(MARKER_KEY)?.value);
+    expect(marker).toEqual({ paired: true, protection: 'biometric', seen: '192.168.1.60:52731' });
+    expect(fake.items.get(MARKER_KEY)?.protection).toBe('unprotected');
+    // ...and a fresh process reads it before anything is unlocked.
+    expect(await createVault(fake.backend).marker()).toMatchObject({ seen: '192.168.1.60:52731' });
+  });
+
+  it('keeps `seen` when the cold sync is stamped, and `lastSyncedAt` when the sighting is', async () => {
+    const fake = fakeBackend();
+    const vault = createVault(fake.backend);
+    await vault.save(record, 'unprotected');
+    await vault.rememberSeen({ host: '10.0.0.8', port: 7845 });
+    await vault.markSynced(1_700_000_123_000);
+    expect(await vault.marker()).toEqual({ paired: true, protection: 'unprotected', seen: '10.0.0.8:7845', lastSyncedAt: 1_700_000_123_000 });
+
+    await vault.rememberSeen({ host: '10.0.0.9', port: 7845 });
+    expect(await vault.marker()).toEqual({ paired: true, protection: 'unprotected', seen: '10.0.0.9:7845', lastSyncedAt: 1_700_000_123_000 });
+  });
+
+  it('keeps both fields when the two writes land together, as they do on every connect', async () => {
+    const fake = fakeBackend();
+    const vault = createVault(fake.backend);
+    await vault.save(record, 'biometric');
+    await Promise.all([vault.rememberSeen({ host: '10.0.0.8', port: 7845 }), vault.markSynced(1_700_000_123_000)]);
+    expect(await createVault(fake.backend).marker()).toMatchObject({ seen: '10.0.0.8:7845', lastSyncedAt: 1_700_000_123_000 });
+  });
+
+  it('carries `seen` across a restart into the next stamp', async () => {
+    const fake = fakeBackend();
+    await createVault(fake.backend).save(record, 'unprotected');
+    await createVault(fake.backend).rememberSeen({ host: '10.0.0.8', port: 7845 });
+
+    // A new process: the vault has not read the marker yet when the first cold sync lands.
+    const later = createVault(fake.backend);
+    await later.markSynced(1_700_000_999_000);
+    expect(decodeMarker(fake.items.get(MARKER_KEY)?.value)).toMatchObject({ seen: '10.0.0.8:7845', lastSyncedAt: 1_700_000_999_000 });
+  });
+
+  it('forgets the sighting with the pairing, and a late write cannot bring the pairing back', async () => {
+    const fake = fakeBackend();
+    const vault = createVault(fake.backend);
+    await vault.save(record, 'biometric');
+    await vault.rememberSeen({ host: '10.0.0.8', port: 7845 });
+    await vault.wipe();
+
+    // A cold sync or a sighting that finishes after the wipe would otherwise write a marker saying paired over nothing.
+    await vault.rememberSeen({ host: '10.0.0.8', port: 7845 });
+    await vault.markSynced(1_700_000_123_000);
+    expect(fake.items.size).toBe(0);
+
+    await vault.save(record, 'biometric');
+    expect(await vault.marker()).toEqual({ paired: true, protection: 'biometric' });
+  });
+
+  it('does not make an unpaired phone look paired', async () => {
+    const fake = fakeBackend();
+    const vault = createVault(fake.backend);
+    await vault.rememberSeen({ host: '10.0.0.8', port: 7845 });
+    expect(fake.items.size).toBe(0);
   });
 
   it('leaves nothing behind on a wipe', async () => {

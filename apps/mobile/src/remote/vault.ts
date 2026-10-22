@@ -10,13 +10,21 @@
 // never pinned, are both states this app must not be able to reach.
 //
 // **The marker beside it carries no secret.** "Is a Mac paired?" has to be answerable without a Face ID prompt, or a brand-new
-// install would ask for the owner's face before it had anything to unlock. So a second, unprotected entry records only that a
-// record exists, how it is protected, and when the phone last synced — no key, no address, no id. It is a hint: a marker that says
-// paired over a record that will not open is resolved in favour of the record, and the marker is rewritten.
+// install would ask for the owner's face before it had anything to unlock. So a second, unprotected entry records that a record
+// exists, how it is protected, when the phone last synced, and where the Mac was last seen — no key, no id, no secret of any kind.
+// It is a hint: a marker that says paired over a record that will not open is resolved in favour of the record, and the marker is
+// rewritten.
 //
 // `lastSyncedAt` is in the marker rather than in the record for a reason worth stating: on iOS the keychain prompts when an
 // existing protected value is **updated**, so a timestamp written after every cold sync would mean a Face ID prompt after every
 // cold sync. It is also the one field the UI wants to read before unlocking — "Last synced 14:31" is what a locked phone shows.
+//
+// `seen` is there for the same reason, and it is an address on purpose. The Mac announces its address to the whole network over
+// mDNS (§2.2), so where it was last seen is not a secret worth a prompt, and a Mac that moves every few days would otherwise cost
+// a Face ID prompt every few days to remember it. What stays behind the prompt is the secret and the trust: the phone's private
+// key and the Mac's pinned public key. The record's own host and port remain the address the phone was **paired** at (and an
+// address the owner typed, `useAddress`, is still written there). `seen` is only ever tried first; the handshake against the
+// pinned key decides what it reaches (§1.1), so a marker someone edited costs one failed connect and nothing else.
 
 // ---------------------------------------------------------------------------------------------------------------------------------
 // What is stored
@@ -53,12 +61,18 @@ export interface VaultRecord {
  */
 export type Protection = 'biometric' | 'unprotected';
 
-/** The unprotected hint beside the record. Carries nothing an attacker could use, and nothing the record also carries. */
+/** The unprotected hint beside the record. Carries nothing an attacker could use as a key, and nothing that is trust. */
 export interface VaultMarker {
   paired: boolean;
   protection: Protection;
   /** The last completed cold sync. What "Last synced 14:31" is read from when nothing is live (docs/REMOTE.md §2.5). */
   lastSyncedAt?: number;
+  /**
+   * `host:port` where the Mac last answered a handshake, tried before the paired address on the next connect. Written without a
+   * biometric prompt, which is the whole reason it is here and not in the record (see the header). Lenient on the way in: a value
+   * that is not an address is dropped rather than failing the marker.
+   */
+  seen?: string;
 }
 
 export const VAULT_KEY = 'muxcode.remote.v1';
@@ -174,12 +188,23 @@ export function decodeMarker(text: string | null | undefined): VaultMarker | und
   if (v.paired !== true) return undefined;
   const marker: VaultMarker = { paired: true, protection: v.protection === 'unprotected' ? 'unprotected' : 'biometric' };
   if (typeof v.lastSyncedAt === 'number' && Number.isFinite(v.lastSyncedAt)) marker.lastSyncedAt = v.lastSyncedAt;
+  if (typeof v.seen === 'string' && parseAddress(v.seen)) marker.seen = v.seen;
   return marker;
 }
 
 /** `192.168.1.24:7845`, for a settings row and for the "try the other addresses" list. IPv6 keeps its brackets. */
 export function addressOf(o: { host: string; port: number }): string {
   return `${o.host}:${o.port}`;
+}
+
+/** `192.168.1.24:7845` back into its parts, or undefined for anything that is not one. The inverse of `addressOf`. */
+export function parseAddress(text: string): { host: string; port: number } | undefined {
+  const at = text.lastIndexOf(':');
+  if (at <= 0) return undefined;
+  const host = text.slice(0, at);
+  const port = Number(text.slice(at + 1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return undefined;
+  return { host, port };
 }
 
 /**
@@ -189,13 +214,10 @@ export function addressOf(o: { host: string; port: number }): string {
 export function addressesToTry(record: VaultRecord): { host: string; port: number }[] {
   const out = [{ host: record.host, port: record.port }];
   for (const text of record.addresses ?? []) {
-    const at = text.lastIndexOf(':');
-    if (at <= 0) continue;
-    const host = text.slice(0, at);
-    const port = Number(text.slice(at + 1));
-    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
-    if (out.some((a) => a.host === host && a.port === port)) continue;
-    out.push({ host, port });
+    const parsed = parseAddress(text);
+    if (!parsed) continue;
+    if (out.some((a) => a.host === parsed.host && a.port === parsed.port)) continue;
+    out.push(parsed);
   }
   return out;
 }
@@ -278,12 +300,18 @@ export interface Vault {
   /** Writes the record and the marker together. The marker is written second, so a half-written pair reads as unpaired. */
   save(record: VaultRecord, protection: Protection): Promise<void>;
   /**
-   * Rewrites the protected record. The only caller is an address that has moved, and on iOS that costs a second prompt — which is
-   * one more reason the UI's advice is a reserved DHCP lease (docs/REMOTE.md §2.2).
+   * Rewrites the protected record. The only caller is an address the owner typed (`useAddress`), and on iOS and Android alike that
+   * costs a biometric prompt — which is why an address the phone merely *finds* does not come through here (`rememberSeen`), and one
+   * more reason the UI's advice is a reserved DHCP lease (docs/REMOTE.md §2.2).
    */
   update(record: VaultRecord): Promise<void>;
-  /** Stamps the cold sync. Marker only, so it neither prompts nor touches the key. */
+  /** Stamps the cold sync. Marker only, so it neither prompts nor touches the key, and it keeps `seen`. */
   markSynced(at: number): Promise<void>;
+  /**
+   * Remembers where the Mac last answered, in the marker only: no prompt, no key, and `lastSyncedAt` is kept. Does nothing on a
+   * vault that has been wiped, so a late write from a connection that was still closing cannot bring a forgotten pairing back.
+   */
+  rememberSeen(at: { host: string; port: number }): Promise<void>;
   /** Everything, gone (docs/REMOTE.md §4.3). The marker goes first, so an interrupted wipe still reads as unpaired. */
   wipe(): Promise<void>;
 }
@@ -292,8 +320,17 @@ export function createVault(backend: VaultBackend): Vault {
   // The protection the record was written with, remembered so `open` asks for it the same way. Read from the marker, which is why
   // the marker exists at all.
   let protection: Protection = 'biometric';
+  // The marker as this process last read or wrote it, so a write that changes one field keeps the others. `markSynced` used to
+  // build the marker from scratch, which was right while it held two fields and would silently drop `seen` now it holds three.
+  let known: VaultMarker | undefined;
+  // Set by `wipe`, cleared by `save`. A cold sync or a sighting that finishes after the wipe must not write a marker that says
+  // paired over a record that is gone.
+  let wiped = false;
+  // Marker writes run one at a time, in the order they were asked for: a sighting and a cold sync land within a moment of each
+  // other on every connect, and two read-modify-writes in flight could each keep the other's field out.
+  let writes: Promise<void> = Promise.resolve();
 
-  const marker = async (): Promise<VaultMarker | undefined> => {
+  const readMarker = async (): Promise<VaultMarker | undefined> => {
     let text: string | null;
     try {
       text = await backend.read(MARKER_KEY, 'unprotected');
@@ -303,7 +340,10 @@ export function createVault(backend: VaultBackend): Vault {
       return undefined;
     }
     const decoded = decodeMarker(text);
-    if (decoded) protection = decoded.protection;
+    if (decoded) {
+      protection = decoded.protection;
+      known = decoded;
+    }
     return decoded;
   };
 
@@ -320,21 +360,42 @@ export function createVault(backend: VaultBackend): Vault {
     return record ? { ok: true, record } : { ok: false, reason: 'unreadable' };
   };
 
+  const writeMarker = (patch: Pick<VaultMarker, 'lastSyncedAt' | 'seen'>): Promise<void> => {
+    const run = writes.then(async () => {
+      if (wiped) return;
+      const base = known ?? (await readMarker());
+      // No marker at all is an unpaired phone, and a stamp must not make it look paired.
+      if (wiped || !base) return;
+      const next: VaultMarker = { ...base, paired: true, protection, ...patch };
+      known = next;
+      await backend.write(MARKER_KEY, encodeMarker(next), 'unprotected');
+    });
+    writes = run.catch(() => undefined);
+    return run;
+  };
+
   return {
-    marker,
+    marker: readMarker,
     open,
     async save(record, chosen) {
+      wiped = false;
       protection = chosen;
+      known = { paired: true, protection: chosen };
       await backend.write(VAULT_KEY, encodeVault(record), chosen);
-      await backend.write(MARKER_KEY, encodeMarker({ paired: true, protection: chosen }), 'unprotected');
+      await backend.write(MARKER_KEY, encodeMarker(known), 'unprotected');
     },
     async update(record) {
       await backend.write(VAULT_KEY, encodeVault(record), protection);
     },
-    async markSynced(at) {
-      await backend.write(MARKER_KEY, encodeMarker({ paired: true, protection, lastSyncedAt: at }), 'unprotected');
+    markSynced(at) {
+      return writeMarker({ lastSyncedAt: at });
+    },
+    rememberSeen(at) {
+      return writeMarker({ seen: addressOf(at) });
     },
     async wipe() {
+      wiped = true;
+      known = undefined;
       await backend.remove(MARKER_KEY, 'unprotected');
       await backend.remove(VAULT_KEY, protection);
     },

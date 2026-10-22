@@ -365,6 +365,7 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
       MUXCODE_USER_DATA: w.userData,
       MUXCODE_CLAUDE_BIN: w.fakeBin,
       MUXCODE_KEYCHAIN_FILE: w.keychainFile,
+      MUXCODE_MDNS: 'off',   // remote control's DNS-SD announcement: a test run never announces anything on the network it runs on
       MUXCODE_BROWSER_MOCK_KEYCHAIN: '1',   // the world's HOME has no login keychain: the agent browser's Chrome must not ask for one
       FAKE_CLAUDE_LOG: w.logFile,
       GIT_CONFIG_GLOBAL: w.gitconfig,

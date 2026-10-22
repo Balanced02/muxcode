@@ -26,7 +26,10 @@ import type { MuxEvent, MuxHandlers } from '@shared/ipc';
 import type { RemoteCaps } from '@shared/models';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { RemoteService } from '../../../src/main/remote/RemoteService';
+import type { Advertiser } from '../../../src/main/remote/advertise';
 import type { RemoteLogLine } from '../../../src/main/remote/log';
+import type { SecretCrypto } from '../../../src/main/remote/secretFile';
+import type { PortReclaim } from '../../../src/main/remote/server';
 import { createServices, type CreateServicesOptions, type ElectronBindings, type Services } from '../../../src/main/services';
 import { RemoteProbe, type ProbeOptions } from '../../../tools/remote-probe';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
@@ -51,6 +54,11 @@ export interface HarnessOptions {
   snapshotAllowLocal?: boolean;
   /** Computer control (ARCHITECTURE §5.21): the helper to use (the fake, in tests). Default: none included. */
   computer?: CreateServicesOptions['computer'];
+  /**
+   * The graph's own DNS-SD announcement (`createServices`' `remoteMdns`): a recording `spawn`, and optionally the `MUXCODE_MDNS` it
+   * reads. Default: none — the setup's `MUXCODE_MDNS=off` makes the graph's advertiser a no-op, so no test ever starts `dns-sd`.
+   */
+  mdns?: CreateServicesOptions['remoteMdns'];
 }
 
 export interface StartRemoteOptions {
@@ -59,6 +67,26 @@ export interface StartRemoteOptions {
    * the `remote.state` event; `fake` builds an equivalent one with an advanceable clock and spies.
    */
   clock?: 'real' | 'fake';
+  /**
+   * The DNS-SD announcement of a `fake` service (REMOTE.md §5.1): a recording one, to see what the Mac would announce and when. Default:
+   * none, as in the graph under test (the setup sets `MUXCODE_MDNS=off`), so no test ever starts `dns-sd`.
+   */
+  advertiser?: Advertiser;
+  /**
+   * The secret crypto of a `fake` service (`encryptSecret` / `decryptSecret`, REMOTE.md §4.4). Default: the test double the graph was
+   * built with. A locked one (`lockableSecretCrypto`) plays a Mac whose keychain is locked on this launch and not on the next.
+   */
+  crypto?: SecretCrypto;
+  /**
+   * How long a `fake` service's listener holds out for the configured port. Default: not at all, because the harness holds that port
+   * for the whole test to force the ephemeral fallback, and two seconds of retrying would be added to every test that wants it.
+   */
+  portReclaim?: PortReclaim;
+  /**
+   * Whether `startRemote` switches remote access on after `start()`. Default true. False leaves the service as a launch with the
+   * master switch off leaves it: started, not listening.
+   */
+  enabled?: boolean;
 }
 
 export interface PairedProbe {
@@ -89,6 +117,11 @@ export interface RemoteHarness {
 
   remote: RemoteService;
   port: number;
+  /**
+   * The socket that holds the configured port (`remotePort`) until it is released or the harness is cleaned up. Releasing it is how a
+   * test plays "the old instance lets go of the port"; the listener has already fallen back to an ephemeral one before that.
+   */
+  blocker: { port: number; close(): Promise<void> };
   /** Advances the injected clock (the `fake` service only). */
   advance(ms: number): void;
   startRemote(o?: StartRemoteOptions): Promise<RemoteService>;
@@ -181,6 +214,9 @@ export async function startHarness(o: HarnessOptions = {}): Promise<RemoteHarnes
     ...(o.pageCapturer ? { pageCapturer: o.pageCapturer } : {}),
     ...(o.snapshotAllowLocal ? { snapshotAllowLocal: true } : {}),
     ...(o.computer ? { computer: o.computer } : {}),
+    // The harness holds the configured port on purpose; holding out for it would add two seconds to nearly every test here.
+    remotePortReclaim: { retries: 0 },
+    ...(o.mdns ? { remoteMdns: o.mdns } : {}),
   });
   fs.mkdirSync(path.join(userData, 'probe'), { recursive: true });
   services.onEvent((e) => events.push(e));
@@ -194,6 +230,7 @@ export async function startHarness(o: HarnessOptions = {}): Promise<RemoteHarnes
     home, userData, repo, work, services, api, events, notices, released, log, gitFx, pty,
     remote: services.remote,
     port: 0,
+    blocker,
     advance(ms) {
       offset += ms;
     },
@@ -204,7 +241,7 @@ export async function startHarness(o: HarnessOptions = {}): Promise<RemoteHarnes
               userData, appVersion: APP_VERSION,
               settings: () => services.settings(),
               updateSettings: (patch) => services.updateSettings(patch),
-              crypto: fakeSecretCrypto(),
+              crypto: so.crypto ?? fakeSecretCrypto(),
               handlers: (owner) => services.handlersFor(owner),
               releaseOwner: async (owner) => {
                 released.push(owner);
@@ -221,10 +258,13 @@ export async function startHarness(o: HarnessOptions = {}): Promise<RemoteHarnes
               toolImageFile: async () => undefined,
               now: () => Date.now() + offset,
               log: (line) => log.push(line),
+              portReclaim: so.portReclaim ?? { retries: 0 },
+              ...(so.advertiser ? { advertiser: so.advertiser } : {}),
             })
           : services.remote;
       h.remote = remote;
       await remote.start();
+      if (so.enabled === false) return remote;
       await remote.setEnabled(true);
       const state = remote.state();
       if (state.phase !== 'listening') throw new Error(`the listener did not bind: ${state.phase} ${state.lastError ?? ''}`);

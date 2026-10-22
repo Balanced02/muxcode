@@ -16,8 +16,8 @@
 // names and literal addresses, and the address here is whatever the owner's router handed the Mac. There is no way to write
 // "private address ranges only", which is exactly what iOS's `NSAllowsLocalNetworking` means — so this is a **blanket** cleartext
 // permission for the app, and broader than the iOS declaration beside it. That is acceptable, and only because of what the app is:
-// it opens exactly one kind of connection, a WebSocket to an address the owner supplied, and everything on it is sealed by Noise
-// against a static key pinned at pairing (§1.1, §4.1). There is no WebView, no third-party SDK phoning home and no other HTTP in
+// it opens exactly one kind of connection, a WebSocket to an address the owner supplied or the Mac announced on the LAN (a private
+// IPv4 address only, §2.2), and everything on it is sealed by Noise against a static key pinned at pairing (§1.1, §4.1). There is no WebView, no third-party SDK phoning home and no other HTTP in
 // the app, so the permission cannot be spent on anything else. Loosening it further — `NSAllowsArbitraryLoads`' Android twin — is
 // not possible, because this already is the loosest and the narrowest the platform can express at once.
 //

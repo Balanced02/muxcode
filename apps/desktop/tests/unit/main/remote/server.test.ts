@@ -5,15 +5,17 @@
 // stage's to test with a real peer; what is pinned here is that the socket exists, behaves and disappears. Every server started here
 // is stopped in afterEach, and every port is ephemeral.
 import { afterEach, describe, expect, it } from 'vitest';
-import { createConnection, type Socket } from 'node:net';
+import { createServer, type Server } from 'node:http';
+import { createConnection, type AddressInfo, type Socket } from 'node:net';
 import { WebSocket } from 'ws';
 import { REMOTE_CLOSE } from '@protocol/frames';
 import { CONNECTION_ID_BYTES } from '@protocol/noise/prologue';
 import { HANDSHAKE_MODE_CODES, decodeConnectionPrelude } from '@protocol/session';
-import { PRE_HANDSHAKE_LIMITS, RemoteServer, type HandshakeOffer, type RemoteConnection } from '../../../../src/main/remote/server';
+import { PORT_RECLAIM, PRE_HANDSHAKE_LIMITS, RemoteServer, type HandshakeOffer, type PortReclaim, type RemoteConnection } from '../../../../src/main/remote/server';
 
 const started: RemoteServer[] = [];
 const opened: WebSocket[] = [];
+const holders: Server[] = [];
 
 function serve(onHandshake: (conn: RemoteConnection, offer: HandshakeOffer) => void = () => undefined): RemoteServer {
   // Port 0: the ephemeral fallback of §2.2, which is also what keeps this test off whatever is on 7845 on the machine running it.
@@ -44,6 +46,7 @@ function closeCode(ws: WebSocket): Promise<number> {
 afterEach(async () => {
   for (const ws of opened.splice(0)) ws.terminate();
   for (const server of started.splice(0)) await server.stop();
+  for (const server of holders.splice(0)) await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
 describe('binding', () => {
@@ -63,6 +66,70 @@ describe('binding', () => {
     const rebound = await again.start();
     expect(rebound.port).toBe(bound.port);
     expect(rebound.ephemeral).toBe(false);
+  });
+});
+
+/** Something else holding a port, on `::` so the listener's own dual-stack bind really collides with it. */
+async function hold(): Promise<{ port: number; release(): Promise<void> }> {
+  const server: Server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen({ port: 0, host: '::' }, () => resolve());
+  });
+  holders.push(server);
+  return {
+    port: (server.address() as AddressInfo).port,
+    release: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+describe('the configured port', () => {
+  function serveOn(port: number, reclaim: PortReclaim): RemoteServer {
+    const server = new RemoteServer({ port, reclaim, randomBytes: (n) => new Uint8Array(n).fill(4), onHandshake: () => undefined });
+    started.push(server);
+    return server;
+  }
+
+  it('is retried for a couple of seconds by default, which is long enough for a quit and a relaunch', () => {
+    expect(PORT_RECLAIM).toEqual({ retries: 5, delayMs: 400 });
+  });
+
+  it('is taken as soon as the instance that held it lets go, rather than falling back to another port', async () => {
+    const other = await hold();
+    const waits: number[] = [];
+    // The old instance finishes letting go during the second wait.
+    const sleep = async (ms: number) => {
+      waits.push(ms);
+      if (waits.length === 2) await other.release();
+    };
+    const bound = await serveOn(other.port, { retries: 5, delayMs: 400, sleep }).start();
+    expect(bound.port).toBe(other.port);
+    expect(bound.ephemeral).toBe(false);
+    expect(waits).toEqual([400, 400]);
+  });
+
+  it('falls back to an ephemeral port exactly as before once the retries are spent', async () => {
+    const other = await hold();
+    const waits: number[] = [];
+    const bound = await serveOn(other.port, { retries: 3, delayMs: 10, sleep: async (ms) => void waits.push(ms) }).start();
+    expect(bound.port).not.toBe(other.port);
+    expect(bound.port).toBeGreaterThan(0);
+    expect(bound.ephemeral).toBe(true);
+    expect(waits).toEqual([10, 10, 10]);
+  });
+
+  it('does not wait at all when retries are off, and not for a port that is free', async () => {
+    const other = await hold();
+    const waits: number[] = [];
+    const sleep = async (ms: number) => void waits.push(ms);
+    expect((await serveOn(other.port, { retries: 0, sleep }).start()).ephemeral).toBe(true);
+
+    // A free port is bound at the first attempt.
+    const free = await hold();
+    await free.release();
+    const bound = await serveOn(free.port, { retries: 5, sleep }).start();
+    expect(bound).toMatchObject({ port: free.port, ephemeral: false });
+    expect(waits).toEqual([]);
   });
 });
 

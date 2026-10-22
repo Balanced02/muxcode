@@ -24,6 +24,7 @@ import {
 } from '@protocol/session';
 import { PROTOCOL_VERSION } from '@protocol/version';
 import { RecordChannel, REMOTE_DEFAULT_PORT, deriveSas, encodePairingInvite } from '@protocol/crypto';
+import { macDiscoveryId } from '@protocol/discovery';
 import { createPairingHandshake, createReconnectHandshake } from '@protocol/noise';
 import { buildPrologue } from '@protocol/noise/prologue';
 import { DH_BYTES, type RandomBytes } from '@protocol/noise/handshake';
@@ -34,10 +35,11 @@ import { DeviceRegistry, type RemoteDeviceRecord } from './devices';
 import { RemoteIdentity } from './identity';
 import { MsgIdCache, RemoteSession } from './RemoteSession';
 import { PairingManager, type PairingClaim } from './pairing';
-import { RemoteServer, type HandshakeOffer, type RemoteConnection } from './server';
+import { RemoteServer, type HandshakeOffer, type PortReclaim, type RemoteConnection } from './server';
 import { localAddresses, preferredAddress } from './addresses';
+import { noAdvertiser, type Advertiser } from './advertise';
 import { consoleRemoteLogger, deviceRef, errorClass, type RemoteLogger } from './log';
-import { ensureSecretDir, type SecretCrypto } from './secretFile';
+import { SecretsUnavailableError, ensureSecretDir, type SecretCrypto } from './secretFile';
 import type { NewActivityEntry } from '../activity/ActivityLog';
 
 // The grace and the socket limit are `@protocol/session`'s, so the Mac and the phone cannot disagree about how long a lock-screen
@@ -74,6 +76,13 @@ export interface RemoteServiceOptions {
   randomBytes?: RandomBytes;
   now?: () => number;
   log?: RemoteLogger;
+  /**
+   * The DNS-SD announcement, up while the listener is (§2.2, §5.1). Default `noAdvertiser`, so a fixture that builds a service starts
+   * no process; `createServices` passes the real one.
+   */
+  advertiser?: Advertiser;
+  /** How long the listener holds out for the configured port before taking another (`server.ts`). A test shortens it. */
+  portReclaim?: PortReclaim;
 }
 
 interface LiveDevice {
@@ -97,6 +106,7 @@ export class RemoteService {
   private readonly now: () => number;
   private readonly random: RandomBytes;
   private readonly log: RemoteLogger;
+  private readonly advertiser: Advertiser;
   private readonly dir: string;
   private readonly registry: DeviceRegistry;
   private readonly pairing: PairingManager;
@@ -115,6 +125,7 @@ export class RemoteService {
     this.now = o.now ?? Date.now;
     this.random = o.randomBytes ?? ((n: number) => new Uint8Array(nodeRandomBytes(n)));
     this.log = o.log ?? consoleRemoteLogger;
+    this.advertiser = o.advertiser ?? noAdvertiser;
     this.dir = path.join(o.userData, 'remote');
     this.registry = new DeviceRegistry({ dir: this.dir, crypto: o.crypto, now: this.now });
     this.pairing = new PairingManager({ randomBytes: this.random, now: this.now, newId: () => `pair-${randomUUID()}` });
@@ -127,6 +138,10 @@ export class RemoteService {
   /** Loads the registry and binds the listener when the master switch is on. Safe to call once, from `Services.start()`. */
   async start(): Promise<void> {
     if (this.disposed) return;
+    // Before anything else, and whatever the master switch says: a crash of the last run can have left its `dns-sd` announcing a port
+    // that nothing listens on any more, and a launch with remote control off — or one whose bind fails — would otherwise leave it there
+    // until the owner switched remote control on or quit (§5.1). The bind's own announcement waits for this.
+    this.advertiser.sweep();
     await this.registry.load();
     await this.registry.expireCapabilities(this.now()).catch(() => []);
     const stale = await this.registry.pruneStale(this.now()).catch(() => []);
@@ -173,6 +188,8 @@ export class RemoteService {
     this.pairing.cancel();
     for (const session of this.allSessions()) session.bye('quit', 'MuxCode is quitting.');
     await this.unbind();
+    // `unbind` has already withdrawn the announcement; this is the advertiser's own end, after which it cannot be started again.
+    this.advertiser.dispose();
     for (const [id, device] of this.live) {
       if (device.grace) clearTimeout(device.grace);
       await this.o.releaseOwner(remoteOwner(id)).catch(() => undefined);
@@ -190,28 +207,45 @@ export class RemoteService {
       this.emitState();
       try {
         await ensureSecretDir(this.dir);
-        this.identity ??= await RemoteIdentity.load({ dir: this.dir, crypto: this.o.crypto, randomBytes: this.random });
-        if (this.identity.created && this.registry.list().length > 0) {
-          // A new identity with devices still in the registry means the encrypted blob was lost: every pin is stale. Say so, rather
-          // than letting the owner watch an authentication failure they cannot interpret (§9).
-          this.o.notice('warn', 'This Mac has a new remote identity, so every paired device has to be paired again.');
+        // A registry that `start()` could neither read nor replace (the Mac was locked then) was left on disk as it was. Tried again
+        // here, every time the owner switches on or the Mac wakes; if it still cannot be, the listener does not come up on an empty
+        // list that every phone would be turned away by and the first pairing could not save (devices.ts).
+        if (this.registry.held) await this.registry.load();
+        if (this.registry.held) throw new SecretsUnavailableError();
+        let identity = this.identity;
+        if (!identity) {
+          identity = this.identity = await RemoteIdentity.load({ dir: this.dir, crypto: this.o.crypto, randomBytes: this.random, now: this.now });
+          this.warnOrphaned(identity);
         }
         const server = new RemoteServer({
           port: this.o.settings().remotePort ?? REMOTE_DEFAULT_PORT,
           randomBytes: this.random,
           now: this.now,
           log: this.log,
+          ...(this.o.portReclaim ? { reclaim: this.o.portReclaim } : {}),
           onHandshake: (conn, offer) => void this.handshake(conn, offer),
         });
         const bound = await server.start();
-        this.server = server;
-        this.phase = 'listening';
-        if (bound.ephemeral) {
-          this.o.notice('info', `Port ${this.o.settings().remotePort ?? REMOTE_DEFAULT_PORT} was taken, so remote control is on port ${bound.port}.`);
+        if (this.disposed || this.o.settings().remoteEnabled !== true) {
+          // Switched off, or disposed, while the listener was waiting for its port (`server.ts` holds out for it for a couple of
+          // seconds), and `unbind` could not stop a server it did not yet hold. Binding now would leave a port open that the owner
+          // has just closed.
+          await server.stop();
+          this.phase = 'off';
+        } else {
+          this.server = server;
+          this.phase = 'listening';
+          // Only now: the announcement says "this port answers", so it is made after the bind and taken down before the unbind (§5.1).
+          this.advertiser.advertise({ port: bound.port, id: macDiscoveryId(identity.publicKey) });
+          if (bound.ephemeral) {
+            this.o.notice('info', `Port ${this.o.settings().remotePort ?? REMOTE_DEFAULT_PORT} was taken, so remote control is on port ${bound.port}.`);
+          }
         }
       } catch (e) {
         this.phase = 'error';
-        this.lastError = 'The remote listener could not start.';
+        // A key that could not be unlocked says so, and says that nothing was lost: the generic line would leave the owner to guess
+        // that they should pair again, which is the one thing that would then be wrong to do (secretFile.ts).
+        this.lastError = e instanceof SecretsUnavailableError ? e.message : 'The remote listener could not start.';
         this.log({ at: this.now(), event: 'listen-failed', error: errorClass(e) });
       }
       this.emitState();
@@ -230,8 +264,24 @@ export class RemoteService {
     const server = this.server;
     this.server = undefined;
     this.phase = 'off';
+    // The announcement goes first, so that no phone is sent to a port that is closing (§5.1).
+    this.advertiser.withdraw();
     if (server) await server.stop(REMOTE_CLOSE.GOING_AWAY);
     this.emitState();
+  }
+
+  /**
+   * Says so on screen when a new identity has just orphaned the paired devices, rather than leaving the owner to watch an
+   * authentication failure they cannot interpret (§9). That is a new key AND either devices still in the registry (the encrypted
+   * blob was lost, so every pin is stale) or an unreadable identity that was set aside (the registry may be empty only because it
+   * was unreadable too). A registry that alone could not be read has the same effect on the phones, and its own words.
+   */
+  private warnOrphaned(identity: RemoteIdentity): void {
+    if (identity.created && (identity.replacedUnreadable || this.registry.list().length > 0)) {
+      this.o.notice('warn', 'This Mac has a new remote identity, so every paired device has to be paired again.');
+    } else if (this.registry.replacedUnreadable) {
+      this.o.notice('warn', 'The list of paired devices on this Mac could not be read, so every paired device has to be paired again.');
+    }
   }
 
   // -------------------------------------------------------------------------------------------------------------------------

@@ -7,6 +7,10 @@
 // no `resolveGrokBinary` run the binary it names. Without it, the default resolve never searches the PATH (where `npm i -g` puts the real
 // grok, beside node) for a home that is not the OS user's own, and every test passes a temp home (grok/binary.ts `searchPath`). A test
 // that wants a grok sets MUXCODE_GROK_BIN to the fake itself (tests/integration/grok/grokBinaryServices.test.ts).
+//
+// It also switches the remote control DNS-SD announcement off (MUXCODE_MDNS, REMOTE.md §5.1): `createServices` builds the real
+// advertiser, which would otherwise start `/usr/bin/dns-sd` for every test that turns remote access on and announce a throwaway
+// port on whatever network the suite is run on. The advertiser's own tests pass their environment in and never read this one.
 const GIT_REPO_KEYS = new Set([
   'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR',
   'GIT_PREFIX', 'GIT_NAMESPACE', 'GIT_CEILING_DIRECTORIES',
@@ -26,3 +30,4 @@ export function scrubEnv(env: NodeJS.ProcessEnv): void {
 }
 
 scrubEnv(process.env);
+process.env.MUXCODE_MDNS = 'off';

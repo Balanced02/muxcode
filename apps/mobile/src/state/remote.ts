@@ -10,11 +10,14 @@
 
 import Constants from 'expo-constants';
 import { getRandomBytes } from 'expo-crypto';
+import { addNetworkStateListener, getNetworkStateAsync } from 'expo-network';
 import { useEffect } from 'react';
 import { AppState, Platform } from 'react-native';
 import { useStore } from 'zustand';
 
+import { createBonjourDiscovery } from '../remote/bonjourDiscovery';
 import { createExpoVaultBackend, probeDeviceAuth } from '../remote/expoVault';
+import { createNetworkChangeFilter } from '../remote/networkWatch';
 import { webSocketFactory, type WebSocketCtor } from '../remote/socket';
 import { createVault } from '../remote/vault';
 import type { ConnectionSignal } from '../remote/connection';
@@ -37,6 +40,9 @@ export const remoteStore: RemoteStore = createConnectionStore({
   // React Native's own WebSocket. `ws://` with Noise above it is the design, not a shortcut (§5.2), and ATS is opened to private
   // addresses only by `NSAllowsLocalNetworking` in app.config.ts (§5.3).
   socket: webSocketFactory(WebSocket as unknown as WebSocketCtor),
+  // Where the Mac is when its address has moved: one `_muxcode._tcp` browse per connect, shared between callers, and every failure of
+  // it an empty answer (§2.2). Only ever a place to try; the pinned key still decides who is at it (§1.1).
+  discovery: createBonjourDiscovery(),
   deviceFacts: {
     // The name the owner gave their own phone, shown beside the device at their own Mac. Absent on a simulator, where the
     // fallback in identity.ts stands in.
@@ -58,6 +64,14 @@ AppState.addEventListener('change', (next) => {
   // the test did make it one, so opening Control Center or taking a call tore the socket down and cost a reconnect on the way back.
   remoteStore.getState().setActive(next !== 'background');
 });
+
+// The phone's own network changing is the moment a retry is most likely to work, and the moment a socket that looks open is least
+// likely to be: a Wi-Fi switch strands both. The filter drops the platform's repeats (networkWatch.ts), and the store decides what a
+// change means for the phase it is in. The listener lives for the life of the process, like the store it feeds.
+const networkChanged = createNetworkChangeFilter(() => remoteStore.getState().networkChanged());
+addNetworkStateListener(networkChanged);
+// A baseline in case the platform's first event is slow; one that has already arrived wins.
+getNetworkStateAsync().then(networkChanged.seed, () => undefined);
 
 /**
  * The hook screens use. Starting is idempotent and cheap — it reads the unprotected marker — so it is done from the first render

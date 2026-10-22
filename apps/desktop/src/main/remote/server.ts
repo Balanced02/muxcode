@@ -94,9 +94,30 @@ export const PRE_HANDSHAKE_LIMITS = {
   checkIntervalMs: 1_000,
 } as const;
 
+/**
+ * How hard the listener tries to keep the configured port before it gives up and takes an ephemeral one. Quitting MuxCode and opening
+ * it again at once is the ordinary way to find the port still held: the old instance's socket has not finished letting go, and the
+ * new one would otherwise move to a port nobody has stored. Five more tries 400 ms apart is two seconds, which is long enough for
+ * that and short enough that a port some other program really owns costs the owner almost no wait.
+ */
+export const PORT_RECLAIM = { retries: 5, delayMs: 400 } as const;
+
+export interface PortReclaim {
+  /** Further attempts at the configured port after the first is refused with `EADDRINUSE`. Default `PORT_RECLAIM.retries`. */
+  retries?: number;
+  /** The pause before each of them. Default `PORT_RECLAIM.delayMs`. */
+  delayMs?: number;
+  /** Injected so a test does not wait in real time. Default: `setTimeout`. */
+  sleep?(ms: number): Promise<void>;
+}
+
 export interface RemoteServerOptions {
-  /** The configured port. When it is taken the listener binds an ephemeral one instead and reports it (REMOTE.md §2.2). */
+  /**
+   * The configured port. When it is taken the listener retries it a few times (`reclaim`), and only then binds an ephemeral one
+   * instead and reports it (REMOTE.md §2.2).
+   */
   port: number;
+  reclaim?: PortReclaim;
   address?: AddressPolicy;
   /**
    * The allowlist itself, `isPrivateAddress` with `address` above unless it is given. Injectable for one reason: loopback is always
@@ -148,7 +169,7 @@ export class RemoteServer {
   /**
    * Binds one dual-stack listener on all interfaces: `::` so it answers on loopback (which the tests and the headless probe use) and
    * on every LAN interface, falling back to `0.0.0.0` where `::` is refused, and to an ephemeral port where the configured one is
-   * taken. Never a privileged port, never UPnP, never a router change.
+   * still taken after `reclaim`'s retries. Never a privileged port, never UPnP, never a router change.
    */
   async start(): Promise<ListenResult> {
     if (this.bound) return this.bound;
@@ -190,12 +211,12 @@ export class RemoteServer {
 
     let result: ListenResult;
     try {
-      result = await listen(http, this.o.port, '::', false);
+      result = await this.listenConfigured(http, '::');
     } catch (e) {
       if (isAddrInUse(e)) result = await listen(http, 0, '::', true);
       else if (isAddressUnavailable(e)) {
         try {
-          result = await listen(http, this.o.port, '0.0.0.0', false);
+          result = await this.listenConfigured(http, '0.0.0.0');
         } catch (e2) {
           if (!isAddrInUse(e2)) throw await this.failed(e2);
           result = await listen(http, 0, '0.0.0.0', true);
@@ -212,6 +233,25 @@ export class RemoteServer {
 
     this.log({ at: this.now(), event: 'listen', port: result.port });
     return result;
+  }
+
+  /**
+   * The configured port on `host`, retried while something holds it (`PORT_RECLAIM`). Only `EADDRINUSE` is waited out: any other
+   * refusal means a retry cannot help, and `start()` sorts it into IPv4-only or a failure. Port 0 is "any port", which cannot be
+   * taken, so it never waits.
+   */
+  private async listenConfigured(http: Server, host: string): Promise<ListenResult> {
+    const retries = this.o.reclaim?.retries ?? PORT_RECLAIM.retries;
+    const delayMs = this.o.reclaim?.delayMs ?? PORT_RECLAIM.delayMs;
+    const sleep = this.o.reclaim?.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await listen(http, this.o.port, host, false);
+      } catch (e) {
+        if (!isAddrInUse(e) || this.o.port === 0 || attempt >= retries) throw e;
+        await sleep(delayMs);
+      }
+    }
   }
 
   /** Unbinds the socket entirely, so the feature stops existing on the network rather than merely refusing (REMOTE.md §4.3). */
