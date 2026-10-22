@@ -2,7 +2,7 @@
 
 import type { Account, AccountUsageState, LimitBlock, RankedCandidate, UsageWindow, WindowKey } from '../models';
 import { signInLossLine } from '../accounts';
-import { grokSessionsUnavailable } from '../providers';
+import { handoffUnavailable, providerOf, summaryOnlyHandoff } from '../providers';
 import { effectiveUsedPct, windowLabel } from './classify';
 import { formatResetTime, type UsageFormatOptions } from './format';
 
@@ -106,6 +106,8 @@ interface Row {
   c: RankedCandidate;
   category: Category;
   index: number;
+  /** Another provider than the session's (Claude ↔ Grok): ranked after every eligible same-provider account, never ahead of one. */
+  crossProvider: boolean;
   bindingKey?: WindowKey;          // the unique window with the least headroom
   weeklyResetAt: number;           // seven_day reset still ahead, else +Infinity
   observedAt: number;              // -Infinity without data
@@ -136,7 +138,7 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
   const observedAt = finiteOrNull(snapshot?.observedAt);
   const row: Row = {
     c: { accountId: a.id, eligible: false, headroomPct: headroom, score: headroom === null ? 0 : Math.round(headroom * weight * 1e4) / 1e4, reason: '' },
-    category: Category.Eligible, index,
+    category: Category.Eligible, index, crossProvider: providerOf(a) !== providerOf(current),
     bindingKey: bindingKeys.length === 1 ? bindingKeys[0] : undefined,
     weeklyResetAt: weeklyReset !== null && weeklyReset > now ? weeklyReset : Infinity,
     observedAt: observedAt ?? -Infinity,
@@ -147,9 +149,11 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
   const reject = (category: Category, reason: string) => { row.category = category; row.c.reason = reason; return row; };
 
   if (a.id === i.currentAccountId) return reject(Category.Current, 'current account');
-  // Same provider only, and no Grok on either side until Grok handoffs land (§2e): a move to or from a Grok account is refused.
-  const provider = grokSessionsUnavailable(a, current);
+  // No Grok on either side while the Mac runs no Grok sessions (§2e handoffUnavailable). With them, a move that can't carry the whole
+  // conversation (any pair involving Grok) is marked: the owner picks it, with a summary or a clean start, never MuxCode (§0 rule 7).
+  const provider = handoffUnavailable(current, a, i.grokSessions === true);
   if (provider) return reject(Category.Provider, provider);
+  if (summaryOnlyHandoff(providerOf(current), providerOf(a))) row.c.summaryOnly = true;
   if (i.allowedAccountIds && !i.allowedAccountIds.includes(a.id)) return reject(Category.NotAllowed, 'not allowed for this workspace');
   // A lost sign-in (§5.6 signInLost) says which: "sign-in was revoked", "sign-in expired", "sign-in failed".
   if (a.status !== 'ready') return reject(Category.Status, signInLossLine(a)?.toLowerCase() ?? STATUS_REASONS[a.status] ?? a.status);
@@ -179,7 +183,11 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
   return row;
 }
 
-type RankInput = { accounts: Account[]; states: AccountUsageState[]; currentAccountId: string; sessionModel?: string; now: number; allowedAccountIds?: string[] };
+type RankInput = {
+  accounts: Account[]; states: AccountUsageState[]; currentAccountId: string; sessionModel?: string; now: number; allowedAccountIds?: string[];
+  /** The Mac runs Grok sessions (AppInfo.grokBinary present): a Grok account, or any account for a session on one, may be a target. */
+  grokSessions?: boolean;
+};
 
 const asc = (x: number, y: number) => (x === y ? 0 : x < y ? -1 : 1);
 
@@ -195,20 +203,25 @@ export function rankAccountsWith(i: RankInput, o: UsageFormatOptions): RankedCan
   const current = i.accounts.find((a) => a.id === i.currentAccountId);
   const rows = i.accounts.map((a, index) => evaluate(a, index, states.get(a.id), i, o, current));
 
-  // Eligible: score desc; each run of scores within TIE_POINTS of its leader is re-ordered by the tie-breaks.
-  const eligible = rows.filter((r) => r.category === Category.Eligible).sort((a, b) => asc(b.c.score, a.c.score) || a.index - b.index);
+  // Eligible: the session's own provider first, then another provider's (never preferred over a same-provider account, however much
+  // headroom it has); within each, score desc, and each run of scores within TIE_POINTS of its leader re-ordered by the tie-breaks.
   const ordered: Row[] = [];
-  for (let k = 0; k < eligible.length;) {
-    let end = k + 1;
-    while (end < eligible.length && eligible[k]!.c.score - eligible[end]!.c.score < TIE_POINTS) end++;
-    ordered.push(...eligible.slice(k, end).sort(tieBreak));
-    k = end;
+  for (const cross of [false, true]) {
+    const eligible = rows.filter((r) => r.category === Category.Eligible && r.crossProvider === cross)
+      .sort((a, b) => asc(b.c.score, a.c.score) || a.index - b.index);
+    for (let k = 0; k < eligible.length;) {
+      let end = k + 1;
+      while (end < eligible.length && eligible[k]!.c.score - eligible[end]!.c.score < TIE_POINTS) end++;
+      ordered.push(...eligible.slice(k, end).sort(tieBreak));
+      k = end;
+    }
   }
   ordered.forEach((r, n) => {
     const label = r.bindingKey ? `${reasonLabel(r.bindingKey)} headroom` : 'headroom';
     if (n > 0) { r.c.reason = `${Math.round(r.c.headroomPct!)}% ${label}`; return; }
     const next = ordered[1];
-    const wonTie = next !== undefined && next.c.score >= r.c.score;   // only a tie-break can put a lower or equal score first
+    // Only a tie-break can put a lower or equal score first (a same-provider account ahead of another provider's is no tie).
+    const wonTie = next !== undefined && next.crossProvider === r.crossProvider && next.c.score >= r.c.score;
     if (wonTie && r.weeklyResetAt !== next.weeklyResetAt) r.c.reason = 'weekly limit resets sooner';
     else if (wonTie && r.observedAt !== next.observedAt) r.c.reason = 'fresher usage data';
     else if (wonTie && r.extraUsageEnabled !== next.extraUsageEnabled) r.c.reason = 'extra usage off';
@@ -228,16 +241,17 @@ export function rankAccountsWith(i: RankInput, o: UsageFormatOptions): RankedCan
  * TF 4.6. One candidate per account, eligible ones first (best first), then the ineligible ones with a reason.
  * - relevant windows: five_hour, seven_day, plus the model windows of the session's model family (windowAppliesToModel); a window
  *   whose reset has passed counts as 0 %, unknown usage is skipped; headroomPct = min(100 − used), clamped to 0–100, null with no data
- * - eligible: not the current account, neither it nor the current one a Grok account, allowed by `allowedAccountIds`, status `ready`, no
- *   unexpired applicable block, headroom ≥ 5 on every relevant window, data age ≤ 15 min
- * - score = headroomPct × tierWeight; scores within 3 points tie and are ordered by sooner seven_day reset, then fresher data, then
+ * - eligible: not the current account, no Grok account on either side unless `grokSessions`, allowed by `allowedAccountIds`, status
+ *   `ready`, no unexpired applicable block, headroom ≥ 5 on every relevant window, data age ≤ 15 min
+ * - `summaryOnly` on every candidate the session can reach only with a summary or a clean start (a pair involving Grok, §2e)
+ * - order: the eligible accounts of the session's own provider, then another provider's (never ahead of a same-provider one); within
+ *   each, score = headroomPct × tierWeight, scores within 3 points tie and are ordered by sooner seven_day reset, then fresher data, then
  *   extra usage disabled
  * - reasons: "most weekly headroom" (best), "54% weekly headroom"; ineligible "limited until 3:45 PM" / "Opus limited until Thu 9:00 PM"
  *   / "billing limit" (with `availableAt`, null when unknown), "no usage data — refresh", "usage data stale — refresh",
- *   "needs sign-in", "not allowed for this workspace", GROK_SESSIONS_UNAVAILABLE (a Grok account, or any account for a session on a Grok
- *   one: §2e), "current account" (sorted last)
+ *   "needs sign-in", "not allowed for this workspace", GROK_SESSIONS_UNAVAILABLE (without `grokSessions`: a Grok account, or any account
+ *   for a session on a Grok one, §2e), "current account" (sorted last)
  */
-export function rankAccounts(i: { accounts: Account[]; states: AccountUsageState[]; currentAccountId: string;
-  sessionModel?: string; now: number; allowedAccountIds?: string[] }): RankedCandidate[] {
+export function rankAccounts(i: RankInput): RankedCandidate[] {
   return rankAccountsWith(i, {});
 }

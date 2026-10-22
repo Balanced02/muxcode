@@ -197,6 +197,8 @@ export interface RankedCandidate {
   accountId: AccountId; eligible: boolean; headroomPct: number | null; score: number;
   reason: string;                  // "most weekly headroom", "limited until 3:45 PM", "needs sign-in"
   availableAt?: number | null; dataAgeMs?: number;
+  /** The session can move here only with a summary or a clean start (handoffModes has no full_history: a pair involving Grok, §2e). */
+  summaryOnly?: true;
 }
 
 // ---- projects / conversations ----
@@ -598,6 +600,11 @@ export interface SwitchPreview {
   unavailableModes?: Partial<Record<HandoffMode, string>>;
   /** Set when the target cannot host the handoff summary's regenerate turn (a Grok target, §2e): why. */
   regenerateUnavailable?: string;
+  /**
+   * Set when the target runs another provider than the session (Claude ↔ Grok, §2e): what the handoff hands over goes to another company,
+   * so the acknowledgement (`acknowledgeCrossOrg`) is required whatever `confirmCrossOrgSwitch` says (grok design R6).
+   */
+  crossesProvider?: true;
 }
 
 // ---- handoff (continue with another account; DESIGN §6.3) ----

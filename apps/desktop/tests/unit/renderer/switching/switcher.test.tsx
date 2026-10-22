@@ -53,7 +53,39 @@ describe('switcherRows (pure)', () => {
     expect(rows.find((r) => r.account.id === 'a-claude')?.selectable).toBe(true);
   });
 
-  it('a Grok account is selectable in no scope until Grok sessions land (ARCHITECTURE §2e); bestSwitchTarget never suggests one', () => {
+  it('with Grok sessions on, This session may move to or from Grok, marked summary only; a default is still never a Grok account', () => {
+    const grok = account('a-grok', 'grok-team', { provider: 'grok' });
+    const all = [...accounts, grok];
+    const row = (rows: ReturnType<typeof switcherRows>, id: string) => rows.find((r) => r.account.id === id)!;
+    const session = switcherRows({ accounts: all, usage: {}, scope: 'session', currentAccountId: 'a-work', grokSessions: true, now: NOW });
+    expect(row(session, 'a-grok')).toMatchObject({ selectable: true, summaryOnly: true });
+    expect(row(session, 'a-client')).not.toHaveProperty('summaryOnly');   // Claude → Claude keeps every mode
+    expect(accountInfo(row(session, 'a-grok'), { scope: 'session' })).toMatchObject({
+      title: 'Continue this session on grok-team with a summary', tone: 'neutral',
+    });
+    expect(accountInfo(row(session, 'a-grok'), { scope: 'session' }).detail).toContain('grok-team runs Grok and can\'t take the whole conversation');
+    // A session on the Grok account: every Claude row is summary only, the current one is not.
+    const fromGrok = switcherRows({ accounts: all, usage: {}, scope: 'session', currentAccountId: 'a-grok', grokSessions: true, now: NOW });
+    expect(fromGrok.filter((r) => r.summaryOnly).map((r) => r.account.id)).toEqual(['a-claude', 'a-work', 'a-client', 'a-ops']);
+    expect(row(fromGrok, 'a-grok')).toMatchObject({ isCurrent: true, selectable: false });
+    for (const scope of ['project', 'global'] as const) {
+      const r = row(switcherRows({ accounts: all, usage: {}, scope, currentAccountId: 'a-work', grokSessions: true, now: NOW }), 'a-grok');
+      expect(r, scope).toMatchObject({ selectable: false, disabledReason: GROK_SESSIONS_UNAVAILABLE });
+    }
+  });
+
+  it('bestSwitchTarget never prefers another provider over a same-provider account that can take the session; it may suggest one when none can', () => {
+    const grok = account('a-grok', 'grok-team', { provider: 'grok' });
+    const usage = {
+      'a-client': { accountId: 'a-client', probing: false, snapshot: { accountId: 'a-client', observedAt: NOW, source: 'live' as const, windows: [{ key: 'seven_day' as const, label: 'Weekly', usedPct: 80, resetsAt: NOW + 3_600_000 }] } },
+      'a-grok': { accountId: 'a-grok', probing: false, snapshot: { accountId: 'a-grok', observedAt: NOW, source: 'live' as const, provider: 'grok' as const, windows: [{ key: 'seven_day' as const, label: 'Weekly credits', usedPct: 1, resetsAt: NOW + 3_600_000 }] } },
+    };
+    expect(bestSwitchTarget({ accounts: [grok, accounts[2]!], usage, currentAccountId: 'a-work', grokSessions: true, now: NOW })?.id).toBe('a-client');
+    expect(bestSwitchTarget({ accounts: [grok, accounts[2]!, accounts[1]!], usage: { ...usage, 'a-client': limitedUsage('a-client', NOW) }, currentAccountId: 'a-work', grokSessions: true, now: NOW })?.id).toBe('a-grok');
+    expect(bestSwitchTarget({ accounts: [grok, accounts[1]!], usage, currentAccountId: 'a-work', now: NOW })).toBeUndefined();   // no Grok sessions
+  });
+
+  it('a Grok account is selectable in no scope while the Mac runs no Grok sessions (ARCHITECTURE §2e); bestSwitchTarget never suggests one', () => {
     const grok = account('a-grok', 'grok-team', { provider: 'grok' });
     const all = [...accounts, grok];
     for (const scope of ['session', 'project', 'global'] as const) {
@@ -155,6 +187,31 @@ describe('AccountSwitcher (mock backend)', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
     await flush();
     expect(window.location.hash).toBe('#/s/conv-carer-home/handoff/acc-claude-client');
+  });
+
+  it('with Grok sessions on, a Grok row is a choice carrying the Summary only tag and its tooltip; without them neither (DESIGN §6.2)', async () => {
+    const accounts = useAccountsStore.getState().accounts;
+    const info = useAppStore.getState().appInfo!;
+    useAccountsStore.setState({ accounts: [...accounts, account('acc-grok', 'grok-team', { provider: 'grok' })] });
+    try {
+      useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '/Users/alex/.local/bin/grok', version: '1.0.62', source: 'system' } } });
+      renderOpen('conv-carer-home');
+      await flush();
+      expect(option('grok-team').getAttribute('aria-disabled')).toBeNull();
+      const tag = within(option('grok-team')).getByTestId('switcher-summary-only');
+      expect(tag.textContent).toBe('Summary only');
+      expect(tag.getAttribute('title')).toBe("This session continues here from a summary or a clean start: the whole conversation can't move to this account");
+      expect(screen.getAllByTestId('switcher-summary-only')).toHaveLength(1);   // Claude → Claude keeps every mode
+      cleanup();
+      useAppStore.setState({ appInfo: info });
+      renderOpen('conv-carer-home');
+      await flush();
+      expect(option('grok-team').getAttribute('aria-disabled')).toBe('true');
+      expect(screen.queryAllByTestId('switcher-summary-only')).toEqual([]);
+    } finally {
+      useAccountsStore.setState({ accounts });
+      useAppStore.setState({ appInfo: info });
+    }
   });
 
   it('This session, for a session out in its own window (a popped row\'s Switch account…): the handoff opens in that window', async () => {

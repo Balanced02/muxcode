@@ -60,6 +60,7 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
   const accountsStatus = useAccountsStore((s) => s.status);
   const usage = useUsageStore((s) => s.states);
   const settings = useAppStore((s) => s.settings);
+  const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
   const pushNotice = useAppStore((s) => s.pushNotice);
   const openSignIn = useUiStore((s) => s.openSignIn);
   const navigate = useUiStore((s) => s.navigate);
@@ -99,8 +100,8 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
   }, [open]);   // only on open: the scope and session are read once
 
   const rows = useMemo(
-    () => switcherRows({ accounts, usage, scope, currentAccountId, query, allowedAccountIds: project?.allowedAccountIds }),
-    [accounts, usage, scope, currentAccountId, query, project?.allowedAccountIds],
+    () => switcherRows({ accounts, usage, scope, currentAccountId, query, allowedAccountIds: project?.allowedAccountIds, grokSessions }),
+    [accounts, usage, scope, currentAccountId, query, project?.allowedAccountIds, grokSessions],
   );
 
   const renameTarget: Account | undefined = accounts.find((a) => a.id === (renamingAccountId ?? sessionAccountId ?? currentAccountId)) ?? accounts[0];
@@ -120,8 +121,8 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
 
   // "This session": the account the palette suggests too (bestSwitchTarget), so ⌘K, ⌘⇧A and the banner's Switch account agree.
   const recommendedId = useMemo(
-    () => (scope === 'session' && hasSession ? bestSwitchTarget({ accounts, usage, currentAccountId, allowedAccountIds: project?.allowedAccountIds })?.id : undefined),
-    [scope, hasSession, accounts, usage, currentAccountId, project?.allowedAccountIds],
+    () => (scope === 'session' && hasSession ? bestSwitchTarget({ accounts, usage, currentAccountId, allowedAccountIds: project?.allowedAccountIds, grokSessions })?.id : undefined),
+    [scope, hasSession, accounts, usage, currentAccountId, project?.allowedAccountIds, grokSessions],
   );
 
   // Highlight the recommended account (with no query), else the first selectable row, whenever the list itself changes.
@@ -431,6 +432,16 @@ function AccountRow({ id, index, row, scope, usage, missingModel, recommended, a
                 data-testid="switcher-recommended"
               >
                 Recommended
+              </span>
+            )}
+            {row.summaryOnly && (
+              // DESIGN §6.2: a move to or from Grok carries a summary or nothing, never the whole conversation (ARCHITECTURE §2e).
+              <span
+                className="inline-flex shrink-0 items-center rounded-[5px] bg-surface-3 px-[6px] py-px text-[10px] leading-[13px] font-medium text-text-3"
+                title="This session continues here from a summary or a clean start: the whole conversation can't move to this account"
+                data-testid="switcher-summary-only"
+              >
+                Summary only
               </span>
             )}
           </span>

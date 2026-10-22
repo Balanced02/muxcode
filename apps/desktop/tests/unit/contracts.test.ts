@@ -348,6 +348,7 @@ describe('ARCHITECTURE §2e providers', () => {
     expectTypeOf<UsageSnapshot['provider']>().toEqualTypeOf<'grok' | undefined>();
     expectTypeOf<SwitchPreview['unavailableModes']>().toEqualTypeOf<Partial<Record<HandoffMode, string>> | undefined>();
     expectTypeOf<SwitchPreview['regenerateUnavailable']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<SwitchPreview['crossesProvider']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<AccountModel['isDefault']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<ScanCandidate['provider']>().toEqualTypeOf<'grok' | undefined>();
     expectTypeOf<ScanResult['grokBinary']>().toEqualTypeOf<BinaryInfo | undefined>();
@@ -388,6 +389,17 @@ describe('ARCHITECTURE §2e providers', () => {
     expectTypeOf<typeof Providers.grokSlashRefusal>().toEqualTypeOf<(text: string) => string | undefined>();
     expectTypeOf<typeof Providers.grokMessageRefusal>().toEqualTypeOf<(text: string) => string | undefined>();
     expectTypeOf<typeof Providers.newSessionUnavailable>().toEqualTypeOf<(account: ProviderTagged | null | undefined, grokSessions: boolean) => string | undefined>();
+    // Handoffs across providers (§2e, §5.16): the same gate, the mode and regenerate rules, the acknowledgement, and the copy both clients show.
+    expectTypeOf<typeof Providers.handoffUnavailable>().toEqualTypeOf<
+      (from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean) => string | undefined>();
+    expectTypeOf<typeof Providers.crossesProvider>().toEqualTypeOf<(from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined) => boolean>();
+    expectTypeOf<typeof Providers.PROVIDER_COMPANY>().toEqualTypeOf<Readonly<Record<AgentProvider, 'Anthropic' | 'xAI'>>>();
+    expectTypeOf<typeof Providers.summaryOnlyHandoff>().toEqualTypeOf<(from: AgentProvider | undefined, to: AgentProvider) => boolean>();
+    expectTypeOf<typeof Providers.availableHandoffMode>().toEqualTypeOf<
+      (mode: HandoffMode, unavailable: Partial<Record<HandoffMode, string>> | null | undefined) => HandoffMode>();
+    expectTypeOf<typeof Providers.regenerateUnavailableReason>().toEqualTypeOf<(to: AgentProvider, toAlias: string) => string | undefined>();
+    expectTypeOf<typeof Providers.crossProviderModelLine>().toEqualTypeOf<(to: AgentProvider, toAlias: string, model?: string) => string>();
+    expectTypeOf<typeof Providers.crossProviderAckDetail>().toEqualTypeOf<(fromAlias: string, from: AgentProvider, toAlias: string, to: AgentProvider) => string>();
     expectTypeOf<typeof Mentions.imageMentions>().toEqualTypeOf<(text: string) => string[]>();
     expectTypeOf<typeof Mentions.IMAGE_MENTION_EXTENSIONS>().toEqualTypeOf<ReadonlySet<string>>();
     expectTypeOf<ReturnType<typeof Providers.sessionModelSettings>>().toEqualTypeOf<{ model?: string; effort?: EffortLevel | null; ultracode: boolean }>();
@@ -1082,7 +1094,8 @@ describe('ARCHITECTURE §5.7 usage', () => {
     expectTypeOf<typeof Classify.parseIsoToMs>().toEqualTypeOf<(s: string | null | undefined) => number | null>();
 
     expectTypeOf<typeof Rank.rankAccounts>().toEqualTypeOf<(i: { accounts: Account[]; states: AccountUsageState[]; currentAccountId: string;
-      sessionModel?: string; now: number; allowedAccountIds?: string[] }) => RankedCandidate[]>();
+      sessionModel?: string; now: number; allowedAccountIds?: string[]; grokSessions?: boolean }) => RankedCandidate[]>();
+    expectTypeOf<RankedCandidate['summaryOnly']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<typeof Rank.blockAppliesToModel>().toEqualTypeOf<(block: LimitBlock, sessionModel?: string) => boolean>();
     expectTypeOf<typeof Rank.activeBlockFor>().toEqualTypeOf<
       (states: readonly AccountUsageState[], accountId: string, sessionModel: string | undefined, now: number) => LimitBlock | undefined>();
@@ -1214,6 +1227,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['assertWorktreeRemovable']>().toEqualTypeOf<(conversationId: string, opts?: RemoveWorktreeOptions) => Promise<void>>();
     expectTypeOf<M['assertCanContinueOn']>().toEqualTypeOf<(conversationId: string, toAccountId: string, o: ContinueOnOptions) =>
       { mode: HandoffMode; to: Account; fromId: string | undefined }>();
+    expectTypeOf<M['assertTargetSignedIn']>().toEqualTypeOf<(toAccountId: string) => Promise<void>>();
     expectTypeOf<M['send']>().toEqualTypeOf<(conversationId: string, text: string, opts?: SendOptions, internal?: { generated?: boolean }) => Promise<void>>();
     expectTypeOf<M['dequeue']>().toEqualTypeOf<(conversationId: string, messageId?: string) => Promise<string[]>>();
     expectTypeOf<M['interrupt']>().toEqualTypeOf<(conversationId: string, o?: InterruptOptions) => Promise<void>>();

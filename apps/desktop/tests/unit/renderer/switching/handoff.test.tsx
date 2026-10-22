@@ -4,13 +4,16 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HandoffPreview } from '@shared/models';
-import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
+import {
+  crossProviderModelLine, GROK_SESSIONS_UNAVAILABLE, handoffModeUnavailableReason, regenerateUnavailableReason,
+} from '@shared/providers';
 import { HandoffView, handoffWarnings } from '../../../../src/renderer/src/components/handoff/HandoffView';
 import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { api } from '../../../../src/renderer/src/lib/api';
 import {
   continueBlocker, continueOptions, countWords, draftPackage, regenerateBlocker, requiresCrossOrgAck, useHandoffStore, type HandoffDraft,
 } from '../../../../src/renderer/src/state/handoffStore';
+import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { useUsageStore } from '../../../../src/renderer/src/state/usageStore';
 import { account, flush, installDomPolyfills, limitedUsage, loadMockStores } from './helpers';
 
@@ -81,7 +84,7 @@ describe('handoff draft helpers (pure)', () => {
     expect(continueBlocker(base(), { target, settings: { confirmCrossOrgSwitch: false } })).toBeNull();
   });
 
-  it('a Grok target or source blocks Continue and Regenerate until Grok sessions land (ARCHITECTURE §2e), before the acknowledgement', () => {
+  it('a Grok target or source blocks Continue and Regenerate while the Mac runs no Grok sessions (ARCHITECTURE §2e), before the acknowledgement', () => {
     const settings = { confirmCrossOrgSwitch: true };
     const grok = account('acc-claude', 'grok-team', { provider: 'grok' });
     const claude = account('acc-claude', 'claude');
@@ -105,6 +108,49 @@ const MAIN_WARNINGS: Pick<HandoffPreview, 'warnings' | 'warningKinds'> = {
   ],
   warningKinds: ['disconnected', 'limited', 'cross_org', 'large_context'],
 };
+
+describe('a handoff across providers (pure; ARCHITECTURE §2e, §5.16)', () => {
+  const settings = { confirmCrossOrgSwitch: true };
+  const grok = account('acc-grok', 'grok-team', { provider: 'grok' });
+  const claude = account('acc-claude', 'claude');
+  const fullHistory = handoffModeUnavailableReason('full_history', 'claude', 'grok', 'grok-team')!;
+  const toGrok = preview({
+    toAccountId: 'acc-grok', crossesProvider: true, modelAvailable: false, recommendedMode: 'summary', mcpBefore: [], mcpAfter: [],
+    unavailableModes: { full_history: fullHistory }, regenerateUnavailable: regenerateUnavailableReason('grok', 'grok-team'),
+  });
+  const draft = (o: Partial<HandoffDraft> = {}): HandoffDraft => ({
+    conversationId: CONV, toAccountId: 'acc-grok', status: 'ready', preview: toGrok, mode: 'summary', modeTouched: false,
+    included: { objective: true, conversation: true, files: true, working_tree: true, decisions: true, tasks: true },
+    sections: toGrok.package.sections, sectionsEdited: false, generatedBy: 'local', generatedAt: 1, regenerating: false,
+    acknowledgeCrossOrg: false, contextOpen: true, submit: 'idle', ...o,
+  });
+
+  it('full history is a blocker with its reason (the preview\'s, else the shared rule); a summary needs only the provider notice', () => {
+    const o = { target: grok, source: claude, grokSessions: true, settings };
+    expect(continueBlocker(draft({ mode: 'full_history', acknowledgeCrossOrg: true }), o)).toBe(fullHistory);
+    // A preview without unavailableModes (an older Mac never offers Grok; a stale one) falls back to handoffModes.
+    expect(continueBlocker(draft({ mode: 'full_history', acknowledgeCrossOrg: true, preview: preview({ toAccountId: 'acc-grok' }) }), o)).toBe(fullHistory);
+    expect(continueBlocker(draft(), o)).toBe('Confirm the provider notice to continue');
+    expect(continueBlocker(draft({ acknowledgeCrossOrg: true }), o)).toBeNull();
+    expect(continueBlocker(draft({ mode: 'clean', acknowledgeCrossOrg: true }), o)).toBeNull();
+  });
+
+  it('the provider acknowledgement is required even with the organisation confirmation off', () => {
+    expect(requiresCrossOrgAck(toGrok, { confirmCrossOrgSwitch: false })).toBe(true);
+    expect(requiresCrossOrgAck({ ...toGrok, crossesOrgBoundary: false }, { confirmCrossOrgSwitch: false })).toBe(true);
+    expect(continueBlocker(draft(), { target: grok, source: claude, grokSessions: true, settings: { confirmCrossOrgSwitch: false } }))
+      .toBe('Confirm the provider notice to continue');
+  });
+
+  it('Regenerate: never on a Grok target (with why); a Grok session\'s summary may be rewritten by a Claude target, after the notice', () => {
+    expect(regenerateBlocker(grok, undefined, undefined, { source: claude, grokSessions: true })).toBe(regenerateUnavailableReason('grok', 'grok-team'));
+    expect(regenerateBlocker(grok, undefined, undefined, { source: claude, grokSessions: true, unavailable: 'from the preview' })).toBe('from the preview');
+    const grokSource = account('acc-grok', 'grok-team', { provider: 'grok' });
+    expect(regenerateBlocker(claude, undefined, undefined, { source: grokSource, grokSessions: true })).toBeNull();
+    expect(regenerateBlocker(claude, undefined, undefined, { source: grokSource, grokSessions: true, crossOrg: true }))
+      .toBe('Confirm the provider notice below first: regenerating sends this conversation to claude');
+  });
+});
 
 describe('handoffWarnings (pure)', () => {
   const target = account('acc-claude', 'claude');
@@ -358,6 +404,81 @@ describe('handoff store + HandoffView (mock backend)', () => {
     } finally {
       useAccountsStore.setState({ accounts });
     }
+  });
+
+  describe('a Grok target (ARCHITECTURE §2e, DESIGN §6.3)', () => {
+    const grok = account('acc-grok', 'grok-team', { provider: 'grok', identity: { email: 'alex@example.com' } });
+    const fullHistory = handoffModeUnavailableReason('full_history', 'claude', 'grok', 'grok-team')!;
+    const toGrok = preview({
+      toAccountId: 'acc-grok', crossesProvider: true, modelAvailable: false, recommendedMode: 'summary', mcpBefore: [], mcpAfter: [],
+      unavailableModes: { full_history: fullHistory }, regenerateUnavailable: regenerateUnavailableReason('grok', 'grok-team'),
+      warnings: ["This conversation's history is sent to xAI", crossProviderModelLine('grok', 'grok-team')], warningKinds: ['cross_org', 'model'],
+    });
+    let restore: () => void;
+    beforeEach(() => {
+      const accounts = useAccountsStore.getState().accounts;
+      const info = useAppStore.getState().appInfo!;
+      useAccountsStore.setState({ accounts: [...accounts, grok] });
+      useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '/Users/alex/.local/bin/grok', version: '1.0.62', source: 'system' } } });
+      window.location.hash = `#/s/${CONV}/handoff/acc-grok`;
+      restore = () => {
+        useAccountsStore.setState({ accounts });
+        useAppStore.setState({ appInfo: info });
+      };
+    });
+    afterEach(() => restore());
+
+    it('Full history is disabled with its reason, summary is the default, Regenerate says why not, and the notice names xAI', async () => {
+      vi.spyOn(api.conversations, 'handoffPreview').mockResolvedValue(toGrok);
+      const continueOn = vi.spyOn(api.conversations, 'continueOn').mockResolvedValue(undefined);
+      useHandoffStore.getState().requestMode(CONV, 'full_history');   // a stale request is clamped like the default
+      render(<HandoffView conversationId={CONV} toAccountId="acc-grok" />);
+      await act(async () => {
+        await flush(4);
+      });
+      const full = screen.getByRole('radio', { name: /Continue with full history/ }) as HTMLButtonElement;
+      expect(full.disabled).toBe(true);
+      expect(full.textContent).toContain(fullHistory);
+      expect(full.getAttribute('title')).toBe(fullHistory);
+      const summary = screen.getByRole('radio', { name: /Continue with summary/ });
+      expect(summary.getAttribute('aria-checked')).toBe('true');
+      expect(summary.textContent).toContain('Start a fresh Grok session');
+      act(() => useHandoffStore.getState().setMode('full_history'));
+      expect(useHandoffStore.getState().draft?.mode).toBe('summary');
+
+      const regen = screen.getByRole('button', { name: 'Regenerate' }) as HTMLButtonElement;
+      expect(regen.disabled).toBe(true);
+      expect(screen.getByTestId('handoff-regen-note').textContent).toContain(`Regenerate is unavailable. ${regenerateUnavailableReason('grok', 'grok-team')}.`);
+      expect(screen.getByText(`${crossProviderModelLine('grok', 'grok-team')}.`)).toBeTruthy();   // the model row, said once
+      expect(screen.queryByTestId('handoff-mcp')).toBeNull();   // a Grok home is no Claude profile: no MCP line
+
+      const notice = screen.getByTestId('handoff-cross-org');
+      expect(notice.textContent).toContain('I understand the handoff summary is sent to xAI');
+      expect(notice.textContent).toContain('claude-work runs Claude and grok-team runs Grok, at xAI. Required before continuing.');
+      expect(screen.getByTestId('handoff-blocker').textContent).toBe('Confirm the provider notice to continue');
+      fireEvent.click(within(notice).getByRole('checkbox'));
+      await flush();
+      const cont = screen.getByTestId('handoff-continue') as HTMLButtonElement;
+      expect(cont.disabled).toBe(false);
+      await act(async () => {
+        fireEvent.click(cont);
+        await flush(4);
+      });
+      expect(continueOn).toHaveBeenCalledOnce();
+      expect(continueOn.mock.calls[0]![2]).toMatchObject({ mode: 'summary', acknowledgeCrossOrg: true });
+    });
+
+    it('start clean says Grok starts without the conversation, and the notice says the session continues under xAI', async () => {
+      vi.spyOn(api.conversations, 'handoffPreview').mockResolvedValue(toGrok);
+      render(<HandoffView conversationId={CONV} toAccountId="acc-grok" />);
+      await act(async () => {
+        await flush(4);
+      });
+      fireEvent.click(screen.getByRole('radio', { name: /Start clean/ }));
+      await flush();
+      expect(screen.getByTestId('handoff-compact-context').textContent).toContain('Grok starts without the previous conversation.');
+      expect(screen.getByTestId('handoff-cross-org').textContent).toContain('I understand this session continues under xAI');
+    });
   });
 
   it('project policy blocks the target', async () => {

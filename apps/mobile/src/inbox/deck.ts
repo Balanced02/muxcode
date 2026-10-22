@@ -34,6 +34,7 @@ import { requestTarget, requestVerb } from '@shared/permissionRequest';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { EDIT_TOOLS, toolMeta, toolTarget, toolVerb, type ToolItem } from '@shared/transcript/tools';
 import { isTaskLive } from '@shared/agents/tasks';
+import { latestSegmentOf, sessionProvider } from '@shared/providers';
 import { formatDuration, formatResetTime, limitName } from '@shared/usage/format';
 import { rankAccounts } from '@shared/usage/rank';
 
@@ -329,16 +330,21 @@ export function cardContext(items: readonly ChatItem[], o: { cwd?: string; exclu
 
 /**
  * The account to continue on: the first eligible candidate of `rankAccounts`, run on the same inputs the Mac's `usage.rankFor` gives
- * it (the session's account and model, the project's allowed accounts), so the button names the account the switch sheet will lead
- * with. Undefined when no account is eligible.
+ * it (the session's account and model, the project's allowed accounts, whether the Mac runs Grok sessions), so the button names the
+ * account the switch sheet will lead with — the session's own provider first, another only when none of its own can take it (§5.7).
+ * Undefined when no account is eligible.
  */
-export function bestAccount(item: InboxItem, accounts: readonly Account[], usage: readonly AccountUsageState[], projects: readonly Project[], now: number): Account | undefined {
+export function bestAccount(
+  item: InboxItem, accounts: readonly Account[], usage: readonly AccountUsageState[], projects: readonly Project[], now: number, grokSessions = false,
+): Account | undefined {
   const c = item.summary.conversation;
   const allowed = projects.find((p) => p.id === c.projectId)?.allowedAccountIds;
-  const model = item.live?.model ?? c.model;
+  // As the Mac's: on a Grok session the conversation's own Claude model (what a Claude target runs, D20), never the Grok engine's.
+  const onGrok = sessionProvider(item.live, latestSegmentOf(c.segments), accounts.find((a) => a.id === item.accountId)) === 'grok';
+  const model = onGrok ? c.model : item.live?.model ?? c.model;
   const ranked = rankAccounts({
     accounts: [...accounts], states: [...usage], currentAccountId: item.accountId ?? '', now,
-    ...(model ? { sessionModel: model } : {}), ...(allowed ? { allowedAccountIds: allowed } : {}),
+    ...(model ? { sessionModel: model } : {}), ...(allowed ? { allowedAccountIds: allowed } : {}), ...(grokSessions ? { grokSessions } : {}),
   });
   const best = ranked.find((r) => r.eligible);
   return best ? accounts.find((a) => a.id === best.accountId) : undefined;
@@ -549,11 +555,11 @@ export interface QueueModel {
 }
 
 export function queueModel(deck: Deck, currentId: string | undefined, o: {
-  projects: readonly Project[]; accounts: readonly Account[]; usage: readonly AccountUsageState[]; now: number;
+  projects: readonly Project[]; accounts: readonly Account[]; usage: readonly AccountUsageState[]; now: number; grokSessions?: boolean;
 }): QueueModel {
   const row = (item: InboxItem): QueueRow => {
     const current = item.conversationId === currentId;
-    const best = item.kind === 'limit' ? bestAccount(item, o.accounts, o.usage, o.projects, o.now) : undefined;
+    const best = item.kind === 'limit' ? bestAccount(item, o.accounts, o.usage, o.projects, o.now, o.grokSessions === true) : undefined;
     const alias = o.accounts.find((a) => a.id === item.accountId)?.alias;
     const project = o.projects.find((p) => p.id === item.summary.conversation.projectId)?.name;
     return {

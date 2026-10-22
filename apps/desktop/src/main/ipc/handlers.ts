@@ -12,6 +12,7 @@ import path from 'node:path';
 import { MENU_ACTIONS, type MenuAction, type MuxHandlers } from '@shared/ipc';
 import { parseProjectCarries, parseSessionCarry, ROUTE_HASH_MAX_CHARS, sessionRouteHash, type WindowsList } from '@shared/sessionWindows';
 import type { AppSettings, BinaryInfo, DiscoveredSession, RemoteCaps } from '@shared/models';
+import { sessionProvider } from '@shared/providers';
 import { rankAccounts } from '@shared/usage/rank';
 import type { AccountService } from '../accounts/AccountService';
 import type { ActivityLog } from '../activity/ActivityLog';
@@ -305,10 +306,18 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       async rankFor(conversationId) {
         const conversation = conversationOrThrow(conversationId);
         const project = store.getProject(conversation.projectId);
+        const currentAccountId = store.currentAccountId(conversationId) ?? '';
+        const live = sessions.liveState(conversationId);
+        // The model a target would run: on a Grok session the conversation's own Claude model (D20, kept through the Grok hop), which a
+        // Claude target runs and continueOn checks its blocks against — never the Grok engine's, which no Claude window or block names.
+        // Grok's credit windows are not model-scoped, so a Grok candidate ranks the same either way.
+        const onGrok = sessionProvider(live, store.latestSegment(conversationId), accounts.get(currentAccountId)) === 'grok';
+        // A Grok account is a candidate only while the Mac runs Grok sessions, marked summaryOnly and after every same-provider one (§5.7).
         return rankAccounts({
-          accounts: accounts.list(), states: usage.getAll(), currentAccountId: store.currentAccountId(conversationId) ?? '',
-          sessionModel: sessions.liveState(conversationId)?.model ?? conversation.model, now: Date.now(),
+          accounts: accounts.list(), states: usage.getAll(), currentAccountId,
+          sessionModel: onGrok ? conversation.model : live?.model ?? conversation.model, now: Date.now(),
           ...(project?.allowedAccountIds ? { allowedAccountIds: project.allowedAccountIds } : {}),
+          ...(d.grokBinary?.() !== undefined ? { grokSessions: true } : {}),
         });
       },
     },
@@ -438,8 +447,9 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       regenerateHandoffSummary: (id, toAccountId, opts) => sessions.regenerateHandoffSummary(id, toAccountId, opts),
       async continueOn(id, toAccountId, opts) {
         // Every check the chat path makes, first and for every mode, before a terminal is switched or closed: a refused handoff (a Grok
-        // side, a limited target, a missing org acknowledgement, …) never touches running work (grok design D17).
+        // side, a limited target, a missing org acknowledgement, a signed-out Grok home, …) never touches running work (grok design D17).
         sessions.assertCanContinueOn(id, toAccountId, opts);
+        await sessions.assertTargetSignedIn(toAccountId);
         const terminalId = terminals.claudeTerminalFor(id);
         if (!terminalId) return sessions.continueOn(id, toAccountId, opts);
         if (opts?.mode === 'full_history') {

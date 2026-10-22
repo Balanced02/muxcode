@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Account, AccountUsageState, LimitBlock, UsageWindow } from '@shared/models';
 import {
-  ACCOUNT_COLORS, ALIAS_RE, NEAR_LIMIT_PCT, accountAvailability, accountMonogram, crossesOrgBoundary, notConnectedText, signInLossFromText,
+  ACCOUNT_COLORS, ALIAS_RE, NEAR_LIMIT_PCT, accountAvailability, accountMonogram, crossesOrgBoundary, notConnectedText, orgLabel, signInLossFromText,
   signInLossLine, withSignInLoss,
 } from '@shared/accounts';
 import { ACCOUNT_PALETTE } from '../../../src/main/accounts/naming';
@@ -187,6 +187,29 @@ describe('accountAvailability', () => {
     expect(crossesOrgBoundary(org, { ...org, kind: 'unknown' })).toBe(true);
     expect(crossesOrgBoundary(org, { ...org, identity: {} })).toBe(true);
     expect(crossesOrgBoundary(org, { ...org, identity: { organizationUuid: '00000000-0000-4000-8000-00000000b003' } })).toBe(true);
+  });
+
+  it('crossesOrgBoundary: a change of provider always crosses (Claude ↔ Grok, ARCHITECTURE §2e), the same organisation id or not', () => {
+    const org = account({ kind: 'organization', identity: { organizationUuid: '00000000-0000-4000-8000-00000000b002' } });
+    const grokOrg = { ...org, id: 'acc-grok', provider: 'grok' as const };
+    expect(crossesOrgBoundary(org, grokOrg)).toBe(true);
+    expect(crossesOrgBoundary(grokOrg, org)).toBe(true);
+    expect(crossesOrgBoundary(grokOrg, { ...grokOrg, id: 'acc-grok-b' })).toBe(false);   // two Grok accounts of one team stay inside it
+  });
+
+  it('orgLabel: a Grok account is xAI (its team); a Claude account a Grok session moves to names Anthropic first', () => {
+    const grok = account({ provider: 'grok', kind: 'personal', alias: 'grok', identity: { email: 'alex@example.com' } });
+    expect(orgLabel(grok)).toBe('xAI');
+    expect(orgLabel({ ...grok, kind: 'organization', identity: { organizationName: 'Harbor' } })).toBe('xAI (Harbor)');
+    const personal = account({ kind: 'personal', alias: 'claude' });
+    const team = account({ kind: 'organization', alias: 'claude-work', identity: { organizationName: 'Acme Ltd' } });
+    // From Claude (or an unknown source) the label is what it always was.
+    expect(orgLabel(personal)).toBe('claude (personal account)');
+    expect(orgLabel(team, personal)).toBe('Acme Ltd');
+    expect(orgLabel(personal, grok)).toBe('Anthropic (claude, personal account)');
+    expect(orgLabel(team, grok)).toBe('Anthropic (Acme Ltd)');
+    expect(orgLabel({ ...team, identity: {} }, { provider: 'grok' })).toBe("Anthropic (claude-work's organisation)");
+    expect(orgLabel({ ...personal, kind: 'unknown' }, grok)).toBe('Anthropic (claude, organisation unknown)');
   });
 
   it('marks the current account before overridden / near-limit / available', () => {

@@ -503,6 +503,7 @@ export interface RankedCandidate {
   accountId: AccountId; eligible: boolean; headroomPct: number | null; score: number;
   reason: string;                  // "most weekly headroom", "limited until 3:45 PM", "needs sign-in", "sign-in was revoked"
   availableAt?: number | null; dataAgeMs?: number;
+  summaryOnly?: true;              // the session can move here only with a summary or a clean start (a pair involving Grok, §2e, §5.7)
 }
 
 // ---- projects / conversations ----
@@ -707,6 +708,7 @@ export interface SwitchPreview {
   warningKinds?: SwitchWarningKind[];   // warningKinds[i] is the kind of warnings[i] (same length and order)
   unavailableModes?: Partial<Record<HandoffMode, string>>;   // modes the target cannot take, with the reason a disabled card shows (handoffModeUnavailableReason, §2e); recommendedMode is never one of them
   regenerateUnavailable?: string;  // set when the target cannot host the summary's regenerate turn (a Grok target, §2e): why
+  crossesProvider?: true;          // the target runs another provider (Claude ↔ Grok, §2e): the acknowledgement is required whatever confirmCrossOrgSwitch says (§5.16)
 }
 
 // ---- handoff (continue with another account; DESIGN §6.3) ----
@@ -921,9 +923,15 @@ export type { AccountAvailability, AccountAvailabilityInfo };   // re-exported f
   its own wording), and "Sign-in failed" for a reason this build does not know.
   `notConnectedText` is main's refusal for every start on a disconnected account (SessionManager's send, continueOn, regenerate and
   previewSwitch's `disconnected` warning, RoutineService's skip reason, and the renderer mock).
-- **Org boundary** (`crossesOrgBoundary`): crossing unless both accounts are known, have the same known `kind` (not `unknown`) and the
-  same non-empty `organizationUuid`. SessionManager (`previewSwitch`, `continueOn`, `regenerateHandoffSummary`), TerminalManager
-  (`switchAccount`, re-exported there and from `sessions/history.ts`) and the renderer mock all use this one function.
+- **Org boundary** (`crossesOrgBoundary`): crossing unless both accounts are known, have the same known `kind` (not `unknown`), the same
+  provider (§2e: Claude ↔ Grok always crosses, the accounts are at different companies) and the same non-empty `organizationUuid`.
+  SessionManager (`previewSwitch`, `continueOn`, `regenerateHandoffSummary`), TerminalManager (`switchAccount`, re-exported there and from
+  `sessions/history.ts`) and the renderer mock all use this one function.
+- **Org label** (`orgLabel(a, from?)`): the organisation name (else "<alias>'s organisation"), "<alias> (personal account)" or "<alias>
+  (organisation unknown)" — what the cross-org warning and both clients' acknowledgement name. The company comes first where it changes
+  (grok design §8, R6): a Grok account is "xAI (<team>)", else "xAI"; a Claude account a session on `from`, a Grok account or segment,
+  moves to is "Anthropic (<organisation>)", "Anthropic (<alias>, personal account)" or "Anthropic (<alias>, organisation unknown)". A
+  Claude source (or none) keeps the label as it always was.
 
 ---
 
@@ -1086,22 +1094,27 @@ import, `grok login --device-auth`, the probe (status, identity, plan, models, w
 on the Accounts page and the sign-in dialog's Grok variant (§5.5b, §5.6, §5.7; DESIGN §6.5, §6.7), behind the flag; and native Grok
 chat (§5.8 Grok sessions): a session created on a Grok account runs `grok agent --no-leader stdio` through `GrokDriver` (§5.4c) — send,
 stream, the queue, the cards, Stop, the modes, model and effort, resume after a restart, the limits and a lost sign-in — also behind the
-flag (`AppInfo.grokBinary`, which only it sets). Handoffs to and from Grok and `/clear` on Grok are not built yet; until they are, and
-without the flag for every session path, a Grok account or a Grok segment that exists (hand-made, or written by a later build) never
-reaches a Claude path:
+flag (`AppInfo.grokBinary`, which only it sets); and handoffs across providers and `/clear` on Grok (§5.8d, §5.16 Across providers):
+Claude ↔ Grok and Grok → Grok continue with a summary or a clean start, never the whole history, always with the provider
+acknowledgement, also behind the flag. Without the flag for every session path, and for good where no Grok path exists, a Grok account or
+a Grok segment that exists (hand-made, or written by a later build) never reaches a Claude path:
 - every AccountService path that would run `claude` against a Grok account or read a Claude profile for it either runs Grok's own branch
   (refresh, re-login, removal: §5.6) or refuses it (shell aliases; `mcpServers` lists nothing), and without the flag
   `beginLogin({ provider: 'grok' })` says `GROK_SIGN_IN_UNAVAILABLE`; `setDefault` refuses a Grok account (it is no default in v1);
-- the session paths not built yet refuse one with `GROK_SESSIONS_UNAVAILABLE` — `/clear`, a handoff to or from one in any mode (and the
-  IPC glue checks that before it touches a terminal), the handoff regenerate, a routine — and so do `create`, `send` and the spawn behind
-  it without the flag; the terminal paths refuse one with `GROK_NO_TERMINAL` (the Claude TUI, the copyable resume command, a terminal
-  release, a TUI fork onto one) (§5.8 Grok fences, §5.9, §5.10, §5.17);
+- without the flag the session paths refuse one with `GROK_SESSIONS_UNAVAILABLE` — `create`, `send` and the spawn behind it, `/clear`, a
+  handoff to or from one in any mode (and the IPC glue checks that before it touches a terminal), the handoff regenerate — and a routine
+  refuses one whatever the flag says (routines stay Claude-only in v1); with the flag a handoff takes only the modes the pair can
+  (`handoffModes`) and the regenerate turn never runs on a Grok target (`regenerateUnavailableReason`: it is a `claude` turn); the terminal
+  paths refuse one with `GROK_NO_TERMINAL` (the Claude TUI, the copyable resume command, a terminal release, a TUI fork onto one) (§5.8
+  Grok fences, §5.9, §5.10, §5.17);
 - what reads Claude profiles goes by Claude accounts only: TranscriptIndex, StaleSessions, the removal plan (a Grok session dir is kept),
   the import match, the project commands probe, the switch preview's config diff; UsageMonitor never cache-reads or boosts a Grok account,
   and probes one only through the Grok probe with the flag on (§5.5, §5.7, §5.8, §5.8c);
-- ranking and the handoff pickers leave a Grok account out with the same reason: `rankAccounts`, the switcher, the handoff screen, the
-  default-account selects, and the phone's switch sheet (§5.7, §6); the new session popover and the phone's new-session sheet offer it
-  only while the Mac runs Grok sessions (`newSessionUnavailable`, below), and say why otherwise.
+- ranking and the handoff pickers leave a Grok account out with the same reason while the Mac runs no Grok sessions: `rankAccounts`,
+  the switcher, the handoff screen and the phone's switch sheet (§5.7, §6); with them they offer it summary only (`handoffUnavailable`,
+  `summaryOnlyHandoff`, below), after every account of the session's own provider. The default-account selects never offer one (no Grok
+  default in v1). The new session popover and the phone's new-session sheet offer it only while the Mac runs Grok sessions
+  (`newSessionUnavailable`, below), and say why otherwise.
 ```ts
 export type AgentProvider = 'claude' | 'grok';
 export interface ProviderTagged { provider?: 'grok' }   // Account, ScanCandidate, UsageSnapshot, Segment, LiveSessionState
@@ -1141,6 +1154,20 @@ export const GROK_SESSIONS_UNAVAILABLE: string;         // 'Grok sessions arrive
 export function grokSessionsUnavailable(...tagged: (ProviderTagged | null | undefined)[]): string | undefined;   // it, when any is Grok
 export function newSessionUnavailable(account: ProviderTagged | null | undefined, grokSessions: boolean): string | undefined;
 //   a new-session picker's reason: GROK_SESSIONS_UNAVAILABLE for a Grok account unless `grokSessions` (AppInfo.grokBinary present)
+// Handoffs across providers (§5.16 Across providers), read by main, the Mac and the phone alike:
+export function handoffUnavailable(from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean): string | undefined;
+//   GROK_SESSIONS_UNAVAILABLE when either side is Grok and the Mac runs no Grok sessions; with them undefined (the modes are handoffModes')
+export const PROVIDER_COMPANY: Readonly<Record<AgentProvider, 'Anthropic' | 'xAI'>>;   // who a handoff to each provider sends the conversation to (orgLabel, R6)
+export function crossesProvider(from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined): boolean;   // the providers differ (unknown = Claude)
+export function summaryOnlyHandoff(from: AgentProvider | undefined, to: AgentProvider): boolean;   // handoffModes has no full_history: the "summary only" marker
+export function availableHandoffMode(mode: HandoffMode, unavailable: Partial<Record<HandoffMode, string>> | null | undefined): HandoffMode;
+//   `mode` unless unavailable, else the first of summary, clean, full_history that is not: a default or a stale pick never lands on a disabled card
+export function regenerateUnavailableReason(to: AgentProvider, toAlias: string): string | undefined;
+//   "grok-team is a Grok account, and only a Claude account can rewrite the summary" (no `regenerateOnTarget`); undefined for a Claude target
+export function crossProviderModelLine(to: AgentProvider, toAlias: string, model?: string): string;
+//   "grok-team is a Grok account: the session runs Grok's default model there" (SwitchPreview's `model` warning across providers, the handoff screen's model row)
+export function crossProviderAckDetail(fromAlias: string, from: AgentProvider, toAlias: string, to: AgentProvider): string;
+//   "claude runs Claude and grok-team runs Grok, at xAI. Required before continuing." (the acknowledgement's second line, both clients)
 export function grokMessageRefusal(text: string): string | undefined;   // grokSlashRefusal(text), else "Grok can't read images yet. Remove the
 //   image to send this message." when `imageMentions(text)` names one (shared/mentions.ts); main checks every Grok send and deny note
 export const GROK_NO_TERMINAL: string;                  // why a Grok session has no Claude TUI, resume command or terminal handoff (D18)
@@ -1185,7 +1212,10 @@ export function isGrokTranscriptPath(p: unknown): p is string;
 - **Handoffs.** Claude → Claude takes `full_history`, `summary` and `clean`; any pair involving Grok takes `summary` and `clean` only:
   Claude ↔ Grok full history is impossible on Grok 1.0.62 (TF 10.4), and Grok → Grok's fork is deferred. `from` undefined (no segment
   yet) is read as Claude. The refusal names the target: "grok-work is a Grok account and can't read a Claude conversation. Continue with
-  a summary or start clean."
+  a summary or start clean." A change of provider always crosses the organisation boundary and always needs the acknowledgement, named
+  for the other company ("xAI (<team>)", "Anthropic (…)"), whatever `confirmCrossOrgSwitch` says: the summary, or the owner's first
+  message, goes to another company (grok design R6). No model crosses (D20). The regenerate turn runs on a Claude target only. All of it
+  is in §5.16 Across providers.
 - **Refused slash commands.** `/always-approve` (alias `/yolo`) would turn on always-approve while MuxCode shows Ask (TF 10.7); `/login`
   and `/logout` start or end a sign-in outside the visible dialog (TF 10.3); `/import-claude` copies a Claude profile's permissions, hooks
   and MCP servers into the home; `/settings` edits them. Any other command whose name matches `GROK_REFUSED_SLASH_RE` is refused too, so a
@@ -3098,9 +3128,14 @@ export function limitKindFromText(text: string): WindowKey | 'unknown';
 
 // shared/usage/rank.ts (pure; TF 4.6)
 export function rankAccounts(i: { accounts: Account[]; states: AccountUsageState[]; currentAccountId: string;
-  sessionModel?: string; now: number; allowedAccountIds?: string[] }): RankedCandidate[];
-// A Grok account is never eligible, nor any account when the current one is Grok (no handoff to or from Grok yet, §2e): reason
-// GROK_SESSIONS_UNAVAILABLE, checked right after "current account", sorted after "not allowed for this workspace" and before the current one.
+  sessionModel?: string; now: number; allowedAccountIds?: string[]; grokSessions?: boolean }): RankedCandidate[];
+// Without `grokSessions` (the Mac runs no Grok sessions) a Grok account is never eligible, nor any account when the current one is Grok
+// (§2e handoffUnavailable): reason GROK_SESSIONS_UNAVAILABLE, checked right after "current account", sorted after "not allowed for this
+// workspace" and before the current one. With it, such a candidate is ranked like any other and marked `summaryOnly` when the pair can't
+// carry the whole conversation (§2e summaryOnlyHandoff: any pair involving Grok). The eligible candidates of the session's own provider
+// come first, then another provider's, whatever their headroom (a Claude session is never pointed at Grok while a Claude account can take
+// it); within each the TF 4.6 order holds. A ranking is a suggestion: the owner picks the account and the mode (§0 rule 7), and
+// `boostCandidates` polls the session's own provider only. `usage.rankFor` passes `grokSessions` from `grokBinary` (§5.10).
 // helpers (additive): rankAccountsWith(i, o: UsageFormatOptions) (fixed zone/locale for the reason text),
 // modelFamily(model): 'opus'|'sonnet'|'haiku'|'fable'|undefined, windowAppliesToModel(key, sessionModel): boolean,
 // MIN_HEADROOM_PCT = 5, STALE_USAGE_MS = 15 min, TIE_POINTS = 3
@@ -3424,6 +3459,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   noteGitStatus(cwd: string, status: GitStatus): void;                // git.status answers: summaries use them; summaries.changed when the counts change
   assertWorktreeRemovable(conversationId: string, opts?: RemoveWorktreeOptions): Promise<void>;   // no force: rejects changed or ignored files; force: rejects any not in opts.expected
   assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): { mode: HandoffMode; to: Account; fromId: string | undefined };   // continueOn's checks, no side effects
+  assertTargetSignedIn(toAccountId: string): Promise<void>;          // a Grok target's home holds auth.json (stat only, TF 10.3), else "<alias> needs to sign in again"; a Claude target passes; read-only
   activeTimerCount(): number;                                          // test seam
   // events besides 'event': 'auth-failed' ({ accountId, conversationId, reason: SignInLoss }), 'auth-ok' ({ accountId, conversationId })
 }
@@ -3511,9 +3547,11 @@ segment and the account the session runs on (the latest segment's, else `account
   after its awaits; with them, both run Grok's own path (Grok sessions, below). Either way `startForSend` takes the Claude path only for a
   Claude segment on a Claude account (`assertNoGrok` again after its awaits), so `claude` never spawns with a Grok home as
   `CLAUDE_CONFIG_DIR` or `--resume`s a Grok session id.
-- **Refused with `GROK_SESSIONS_UNAVAILABLE`:** `clearContext` (`assertCanClearContext`); `assertCanContinueOn` — so
-  `continueOn`, the IPC glue (§5.10) and the phone — for a Grok source (the latest segment or the account it runs on) or target, in every
-  mode, before anything stops; `regenerateHandoffSummary` likewise (it runs `claude` on the target).
+- **Refused with `GROK_SESSIONS_UNAVAILABLE` without Grok sessions:** `clearContext` on a Grok session (`assertCanClearContext`);
+  `assertCanContinueOn` — so `continueOn`, the IPC glue (§5.10) and the phone — for a Grok source (the latest segment or the account it
+  runs on) or target, in every mode, before anything stops; `regenerateHandoffSummary` likewise. With them these run (Grok sessions,
+  below; §5.8d; §5.16 Across providers), and what stays refused is refused there: `full_history` on any pair involving Grok, the
+  regenerate turn on a Grok target.
 - **Refused with `GROK_NO_TERMINAL`:** `terminalCommand` (no `claude --resume <grok id>` to copy) and `releaseForTerminal` (checked before
   anything stops, so a Grok chat keeps running; TerminalManager refuses the Claude TUI first anyway, §5.9).
 - **Claude accounts only:** `accountIdFor`'s last fallback is the first ready **Claude** account; `importDiscovered` matches a Claude
@@ -3673,6 +3711,15 @@ sentOn?: Set<string>;   // the Grok segments known to have sent a prompt (this r
   do (a driver whose session is not open yet takes none), and then goes to the open session. `listModels` is the driver's catalog
   (`models()`), else the account's; `slashCommands` is the driver's list, else the account's, through `grokSlashMenu` either way.
   `contextTokens` never asks a driver (it reports its context as it goes): the last `context` event, else the reader's tail.
+- **Handoffs and `/clear`** (§5.16 Across providers, §5.8d): `continueOn` stops a Grok source with the driver's stop sequence and starts
+  a Grok target through `spawnGrok`'s `fresh` plan — `{ sessionId: newGrokSessionId(), handoffMode, cleared? }`, appended once the session
+  is open as `{ provider: 'grok', accountId, configDir, claudeSessionId, grokCwd: conv.cwd, transcriptPath, startedAt, handoffMode }`. Until
+  then no segment is the engine's (`live.segment` undefined), so a sign-in lost on the way never ends or blames the segment before it, and
+  a failed start puts that one back — and with it what the state said of the engine before (`provider`, `accountId`, `model`, `effort`,
+  `contextWindow`), after `authFailed` has blamed the Grok account: a Claude session a handoff onto Grok failed for is never shown on the
+  Grok account, nor resumed with a Grok model. A Claude model in the state is dropped as the Grok engine starts (it says its own), and a
+  handoff's target starts with no `contextWindow`: the driver reports its window as it opens (once per start), which `continueOn` keeps.
+  A Grok id is checked in the app lock only (`assertNoHolders(…, { lockOnly: true })`).
 - **Claude-only controls** refuse a Grok session with `featureUnavailableReason`: `setUltracode(true)` (off changes nothing),
   `setChrome(true)`, `setComputer(true)`, `setBrowserProfile(<a profile>)` and `stopBackgroundTask`; turning one off stores the Claude
   choice as before. `rename`, `refreshContextWindow`, `stopBackgroundAgents`, `checkChrome` and the background lists skip a Grok engine
@@ -3706,13 +3753,17 @@ inserting an `account_switch` item (with the segment's `handoffMode`) at each bo
 add a `limit` item, end the segment with `endReason`, log `limit_hit`, and raise an `alert` notification (§5.8b).
 Live `system/init.mcp_servers` are merged into `LiveSessionState.mcpServers` with `mergeLiveMcpStatus` (§5.14).
 
-**handoffPreview** = `previewSwitch` + `mcpBefore`/`mcpAfter` (server names for cwd on each account) + `recommendMode(contextTokens)` +
-`buildHandoffPackage(conversation, items, git status of cwd, tasks, now)`. No model call. **regenerateHandoffSummary** runs
-`regenerateWithClaude` on the target account and logs `handoff_summarised`.
+**handoffPreview** = `previewSwitch` + `mcpBefore`/`mcpAfter` (server names for cwd on each account; `[]` on a Grok side) +
+`recommendMode(contextTokens)` clamped to the modes the target can take (`availableHandoffMode`) + `buildHandoffPackage(conversation,
+items, git status of cwd, tasks, now)`, over every segment's items (a Grok segment's from its reader). No model call.
+**regenerateHandoffSummary** runs `regenerateWithClaude` on the target account and logs `handoff_summarised`; a Grok target refuses it
+(`regenerateUnavailableReason`), a Grok session's summary may be rewritten by a Claude target (§5.16 Across providers).
 
 **continueOn.** Rejects when the target is blocked by project policy, needs sign-in (a lost sign-in says which, §5.6), or crosses an org
-boundary without `acknowledgeCrossOrg` (when `settings.confirmCrossOrgSwitch`). Every mode: stop the source → check live holders (§0 rule 6)
-→ new Segment with `handoffMode` → `account_switch` item → log `account_switched` ("Switched Harbor to claude-work").
+boundary without `acknowledgeCrossOrg` (when `settings.confirmCrossOrgSwitch`; a change of provider always, §5.16 Across providers), or
+the mode is one the pair can't take (`handoffModes`: any pair involving Grok has no `full_history`). Every mode: stop the source → check
+live holders (§0 rule 6) → new Segment with `handoffMode` → `account_switch` item → log `account_switched` ("Switched Harbor to
+claude-work"). A Grok target or source is §5.16 Across providers.
 - `full_history` (TF 3.5): spawn the target with `--resume <abs transcript> --fork-session --session-id <uuid> --model <m>`; send
   `message ?? "Continue from where you left off."`; record `cache_creation_input_tokens` of the first result as `firstTurnCacheCreationTokens`;
   re-apply the title with `rename_session`.
@@ -4368,7 +4419,8 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   before the text is cut (§0 rule 1).
 - **continueOn** also rejects the current account, an unknown mode, and a target whose usage state holds an unexpired block that applies
   to the session's model. Its checks are `assertCanContinueOn` (public, no side effects: no live entry is created and nothing loads), run
-  once up front and again after the history loaded and a start in flight finished. Once the checks pass it cancels a scheduled resume, sets `switching`, waits for a start already in flight, and
+  once up front and again after the history loaded and a start in flight finished, and `assertTargetSignedIn` (a Grok target's home, once,
+  up front). Once the checks pass it cancels a scheduled resume, sets `switching`, waits for a start already in flight, and
   prepares everything that can fail on input (source transcript, model, rendered summary, argv) before it stops the source. Stopping
   interrupts a turn that is still running (tracked independently of the phase) and waits for its result or idle (TF 3.5 step 3.1). The
   source segment is ended `manual` (an earlier limit/auth end stays) only after the target initialized; a model the target's CLI model
@@ -4742,6 +4794,16 @@ follow: precisely the drift this section exists to prevent.
 
 **Nothing is deleted.** The previous segment, its transcript on disk and every item above the seam stay; `loadConversationItems` already
 concatenates them, because it emits a divider for any segment carrying a `handoffMode` and already exempts `'clean'` from fork dedupe.
+
+**On a Grok session** (§5.8 Grok sessions; grok design §7.5) the same seam, in Grok's terms (`clearGrokContext`), behind the same refusals
+and only while the Mac runs Grok sessions (`GROK_SESSIONS_UNAVAILABLE` otherwise). The rest of the line is checked like a send first
+(`grokMessageRefusal`: a refused command or an image is refused before the engine stops). Then the engine stops with its own sequence
+(`session/cancel`, `session/close`, EOF; D21), the old id must be free in the app lock (Grok keeps no process registry, §0 rule 6), and a
+NEW Grok session starts on the same account with `newGrokSessionId()` (UUIDv7) in `conv.cwd` as stored — `session/new`, never a resume,
+so Grok's context really is empty — with the conversation's `agentSettings.grok` model and effort and the stored mode. Its segment is
+`{ provider: 'grok', handoffMode: 'clean', cleared: true }`, appended once the session is open; the old one ends `manual` only after
+that. The old session's folder in the home is never touched (it is the earlier segment's history). No `rename_session` (a Grok title is
+MuxCode's alone, §2e `renameInCli`) and no first message of MuxCode's own; the owner's rest of the line goes in as their first message.
 
 **`cleared` is a flag, not a `HandoffMode` value.** A new mode would be a value `continueOn` can never be passed, would fall out of the
 no-dedupe set `'clean'` already sits in, and would touch every exhaustive switch over the union. It is written by **two** builders that
@@ -5435,7 +5497,7 @@ walks `IPC_CHANNELS`):
 | `setup.scan/importCandidates`, `accounts.*` (13) | AccountService (scan gets `gitInfo` = GitService.info, `discoverRepos` = RecentRepos.discover); `mcpServers` cwd-guarded |
 | `setup.completeOnboarding` | `updateSettings({ onboardingComplete: true })` |
 | `usage.getAll/refresh` | UsageMonitor |
-| `usage.rankFor(id)` | `rankAccounts({ accounts, states: usage.getAll(), currentAccountId: store.currentAccountId(id) ?? '', sessionModel: sessions.liveState(id)?.model ?? conversation.model, now, allowedAccountIds: project.allowedAccountIds })` |
+| `usage.rankFor(id)` | `rankAccounts({ accounts, states: usage.getAll(), currentAccountId: store.currentAccountId(id) ?? '', sessionModel, now, allowedAccountIds: project.allowedAccountIds, grokSessions: true when grokBinary() is defined (the Mac runs Grok sessions, §2e) })`; `sessionModel` is `sessions.liveState(id)?.model ?? conversation.model`, except on a session that runs on Grok (`sessionProvider(live, store.latestSegment(id), its account)`): there `conversation.model`, the Claude model a Claude target runs (D20) and `assertCanContinueOn` checks its blocks against, never the Grok engine's (Grok's credit windows are not model-scoped, so a Grok candidate ranks the same) |
 | `projects.list/update` | ConversationStore |
 | `projects.add` | `store.addProject`; when the project count grew, activity `workspace_created` "Added project <name>" |
 | `projects.remove` | close the terminals, `sessions.stop`, `sessions.releaseBrowser` and `windows.closeFor` (§5.10: a session window of it closes, giving nothing back) of each of its conversations (archived included), then `store.removeProject` |
@@ -5452,7 +5514,7 @@ walks `IPC_CHANNELS`):
 | `conversations.remove` | close its terminals, `await sessions.remove(id, opts)` (its `RemoveConversationResult` is what the channel returns), `sessions.releaseBrowser(id)`, `electron.windows?.closeFor(id)` (as archive); with `opts.transcripts` also `prompts.forgetConversation(projectId, id)` — the messages sent from its composer are the session's content — `activity.forgetConversation(id)`, the entries that name it, and `attachments.removeConversation(id)`, the files dropped or pasted into it (§5.12b; a failure is logged, never thrown: the removal already happened). Its screenshots went inside `sessions.remove` (§5.8 "Removing a session"). Nothing else the app holds is the session's alone: an agent browser profile is the owner's and shared between sessions (§5.19), and a routine's runs are the routine's record |
 | `conversations.setBrowserProfile` | `sessions.setBrowserProfile(id, a string profile id or null)` |
 | `conversations.saveAttachment` | `conversationOrThrow(id)` (unknown → "Unknown session: <id>"), then `attachments.save(conversation.id, file)` (§5.12b) |
-| `conversations.continueOn` | `sessions.assertCanContinueOn` **first, for every mode** (a refused handoff — a Grok source or target, a limited target, a missing org acknowledgement, … — switches and closes nothing; grok design D17: `full_history` used to reach `switchAccount` unchecked by the chat rules), then `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` (which refuses a non-Claude target itself, §5.9) + activity `account_switched`; other modes → close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
+| `conversations.continueOn` | `sessions.assertCanContinueOn` and `await sessions.assertTargetSignedIn(to)` **first, for every mode** (a refused handoff — a Grok side without Grok sessions, a mode the pair can't take such as `full_history` to or from Grok, a Grok target with no grok to start or a signed-out Grok home, a limited target, a missing org or provider acknowledgement, … — switches and closes nothing; grok design D17: `full_history` used to reach `switchAccount` unchecked by the chat rules), then `terminals.claudeTerminalFor(id)`: none → `sessions.continueOn`; mode `full_history` → `terminals.switchAccount(tid, to, { acknowledgeCrossOrg })` (which refuses a non-Claude target itself, §5.9) + activity `account_switched`; other modes → close only the Claude terminal (dock shells keep running in the same cwd), then `sessions.continueOn` |
 | every other `conversations.*` | SessionManager method of the same name (sync `scheduleResumeAtReset`, `cancelScheduledResume`, `terminalCommand` wrapped) |
 | `git.status/diff/branches/watch/unwatch` | GitService (cwd guard; per-window watch refs); `git.status` also passes its answer to `sessions.noteGitStatus(cwd, status)` |
 | `git.commit` | `git.status` first (branch, file count), `git.commit(cwd, message, paths, { staged })`; on `ok` activity `committed` "Committed N files on <branch>" (N = the staged files in that status for `opts.staged`, else `paths.length` or the files in that status) |
@@ -6406,6 +6468,54 @@ Implemented behaviour (additive exports: `HANDOFF_PREAMBLE`, `regeneratePrompt(p
 - **regenerateWithClaude** pipelines `initialize` and the prompt (TF 5.4); an invalid config dir throws before spawning; error results name
   a limit ("The target account is limited: …"); an early exit names the last stderr line; the timeout sends SIGTERM. Only top-level
   assistant text counts; the `result` text is preferred.
+
+**Across providers** (§2e; grok design §8, D17, D20, R6; TF 10.4). A handoff to or from Grok runs only while the Mac runs Grok sessions
+(`handoffUnavailable`: `GROK_SESSIONS_UNAVAILABLE` otherwise, before anything stops), and takes the modes the pair can:
+
+| From → to | Modes |
+|---|---|
+| Claude → Claude | `full_history`, `summary`, `clean` |
+| Claude → Grok, Grok → Claude | `summary`, `clean` (a Claude transcript can't be resumed by Grok, nor a Grok one by Claude, on 1.0.62) |
+| Grok → Grok | `summary`, `clean` (Grok's `-r <dir> --fork-session` across homes is deferred; owner question Q12) |
+
+- **Refusals, before anything stops** (`assertCanContinueOn`, which the IPC glue calls first for every mode, so the chat process or the
+  Claude TUI keeps running): a mode the pair can't take, with `handoffModeUnavailableReason` ("grok is a Grok account and can't read a
+  Claude conversation. Continue with a summary or start clean.") — a stale client, the phone included, that still sends `full_history` is
+  refused here; a first message a Grok target would refuse (`grokMessageRefusal`); a Grok target with no grok to start (Grok sessions on
+  but none found: the resolve's warning, else `GROK_BINARY_MISSING`); a signed-out Grok home (`assertTargetSignedIn`, awaited by
+  `continueOn` and the IPC glue: no `auth.json`, a stat only, TF 10.3 — "<alias> needs to sign in again"); and a missing acknowledgement. **A change of provider
+  always needs `acknowledgeCrossOrg`**, whatever `confirmCrossOrgSwitch` says (R6: the summary, or the owner's first message, goes to
+  another company): "Continuing on grok sends this conversation to xAI. Confirm the provider change first." The flag is the same one the
+  organisation notice sets (no new option): the notice becomes the provider notice. `regenerateHandoffSummary` makes the same checks and
+  never runs on a Grok target (`regenerateUnavailableReason`); a Claude target rewrites a Grok session's summary as any other.
+- **The preview** (`switchPreview`, `handoffPreview`): `crossesProvider: true`, `crossesOrgBoundary: true`; `unavailableModes` with each
+  reason and `regenerateUnavailable` for a Grok target (only set when there are any, so a Claude → Claude preview is unchanged);
+  `modelAvailable: false` and one `model` warning that says what runs instead (`crossProviderModelLine`: "grok is a Grok account: the
+  session runs Grok's default model there"; for a Claude target the conversation's Claude model, or "Claude's default model" when the
+  target's model list lacks it, as `continueOn` then starts it); for a Grok target no `effort` (no Claude level is clamped onto Grok), for
+  a Claude target `effort` and its warning as `continueOn` clamps the conversation's level to that model; `configDiffs`, `mcpBefore` and `mcpAfter`
+  empty (a Grok home is no Claude profile); `recommendedMode` never an unavailable mode (`availableHandoffMode`: a summary across
+  providers, whatever the context size); the `cross_org` warning names the company (`orgLabel(to, from)`).
+- **No model crosses** (D20). A Grok target opens on `agentSettings.grok`'s model and effort, else its home's default; a Claude target runs
+  the conversation's own `model`/`effort` — kept through the Grok hop, since nothing on a Grok segment writes them — and the Claude rule
+  for a model the target lacks still applies. The source engine's model is never passed on.
+- **Claude → Grok.** The Claude source stops (TF 3.5 step 3) and its id is checked against every holder; the target is a new Grok
+  session through `spawnGrok`'s `fresh` plan (§5.8 Grok sessions): MuxCode's UUIDv7, `grokCwd: conv.cwd` as stored, the
+  `grokUpdatesPath` transcript, the handoff mode on the segment, `live.segment` and its index set when it opens. The first prompt is
+  `renderHandoffSummary(package, message)` (flagged `handoffSummary`), or for `clean` the owner's message — and without one nothing.
+  No `rename_session` and no `pendingCost` (a Grok turn reports no cache creation); the divider, the activity and the state resets as for
+  any handoff — except `contextWindow`, which the Grok target reported as it opened and would not say again — the state tagged
+  `provider: 'grok'`.
+- **Grok → Claude.** The Grok source stops with its own sequence (cancel, `session/close`, EOF; D21) and its id is checked in the app
+  lock only. The package is built from the conversation's items, the Grok segment's included: its reader maps Grok's tools onto the
+  canonical cards (`Write`, `Edit`, …), so the files Grok wrote or edited, its decisions and its last proposal are in the summary. Then the
+  Claude path as for any target (`--session-id <uuid>`, no resume), the state's `provider` tag and `inheritedPermissionMode` (Grok only)
+  dropped by the Claude spawn.
+- **Suggestions, never a switch** (§0 rule 7). Ranking, the switcher, the palette and the phone list a target on another provider only
+  with the Grok sessions on, marked summary only (`RankedCandidate.summaryOnly`, `SwitcherRow.summaryOnly`), and never ahead of an
+  account of the session's own provider that can take it (§5.7). Nothing picks one by itself; `boostCandidates` polls the session's own
+  provider only. A Claude TUI never forks onto Grok (`TerminalManager.switchAccount` refuses a non-Claude target, §5.9); routines stay
+  Claude-only.
 
 ### 5.17 Routines (`routines/RoutineService.ts`)
 ```ts
@@ -9782,16 +9892,27 @@ empty), `beginLogin` rejects an unusable email hint, and `installShellAlias` rej
 Like AccountService, a mock sign-in creates its account with `needsNaming`, which `accounts.update` (alias), `accounts.confirmNaming` and a
 re-import clear.
 The renderer's handoff store blocks Regenerate until the org notice is acknowledged (`regenerateBlocker(target, usage, now?, { crossOrg,
-acknowledged, source? })`) and passes `{ acknowledgeCrossOrg: true }`.
-Grok accounts in the pickers (§2e, until Grok handoffs land): every client choice main would refuse is shown disabled with
-`GROK_SESSIONS_UNAVAILABLE` as its reason, never hidden — the switcher's rows in every scope (`switcherRows`; `bestSwitchTarget` never
+acknowledged, source?, grokSessions?, unavailable?, crossesProvider? })`) and passes `{ acknowledgeCrossOrg: true }`.
+Grok accounts in the pickers (§2e): while the Mac runs no Grok sessions every client choice main would refuse is shown disabled with
+`GROK_SESSIONS_UNAVAILABLE` as its reason, never hidden — the switcher's "This session" rows (`switcherRows`; `bestSwitchTarget` never
 suggests one, nor anything for a session on one), the handoff screen's Continue and Regenerate (`continueBlocker` and `regenerateBlocker`
-take the session's `source` account beside the target; `handoffContext` reads it from the preview's `fromAccountId`), and the Settings and
-project default-account selects. The new session popover offers a Grok account while the Mac runs Grok sessions (`appInfo.grokBinary`
+take the session's `source` account beside the target and `grokSessions`; `handoffContext` reads them from the preview's `fromAccountId`
+and `appInfo.grokBinary`) — and the default scopes and the Settings and project default-account selects whatever the flag says (no Grok
+default in v1). With Grok sessions (§5.16 Across providers) a move to or from Grok is a choice, summary only: the switcher row carries
+`summaryOnly` ("Summary only" tag, its info line says why), `bestSwitchTarget({ …, grokSessions })` puts the session's own provider first
+(another one only when none of its own can take the session), the palette's "Continue session with another account" says "<alias> ·
+summary only" for such a suggestion, and the handoff screen disables every mode in `preview.unavailableModes` with its reason
+(`RadioCard disabledReason`; `modeUnavailable(mode, preview, ctx)` falls back to `handoffModes`), clamps the default and any request or
+pick onto an available mode (`availableHandoffMode`; `setMode` ignores an unavailable one), disables Regenerate with
+`preview.regenerateUnavailable`, shows the model row as `crossProviderModelLine`, and always asks for the acknowledgement
+(`requiresCrossOrgAck` is true for `crossesProvider` whatever `confirmCrossOrgSwitch` says), which names the company (`orgLabel(to,
+from)`) and who runs what (`crossProviderAckDetail`); the blocker reads "Confirm the provider notice to continue". The new session popover offers a Grok account while the Mac runs Grok sessions (`appInfo.grokBinary`
 present: `accountSelectable(a, usage, project, grokSessions)` and `defaultAccountFor(…, now, grokSessions)`, through
 `newSessionUnavailable`), and disables it with that reason otherwise; with one picked, its Permission mode select disables the four
 modes Grok lacks with `permissionModeUnavailableReason` and starts the session in the mode it runs (`effectiveModeFor`). The phone does
-the same in its switch sheet (the row is not pressable and says why) and its new session sheet (a Grok row is `unavailable` and never
+the same in its switch sheet (the row is not pressable and says why without Grok sessions, and says "Summary only" with them; the
+handoff screen lists Full history `unavailable` with its reason and starts on an available mode: `modeOptions`, `defaultMode`,
+`modeUnavailable`, `continueBlocker(preview, ctx, mode)` in `session/switching.ts`) and its new session sheet (a Grok row is `unavailable` and never
 preselected unless `RemoteCatalogue.grokSessions`, which the cold sync reads from `app.getInfo().grokBinary`). The sidebar's row menu ends in "Delete session and transcripts…", which opens
 `sidebar/RemoveSessionDialog`: it loads `conversations.previewRemove` first and the confirm button stays disabled until that preview is on
 screen, names every transcript with its account and size, `file-history/<sid>/` as copies of the owner's own files, the app-created worktree

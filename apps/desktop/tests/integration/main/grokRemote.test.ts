@@ -6,10 +6,10 @@
 // userData only; placeholder data.
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { splitChannel, type IpcChannel, type MuxEvent, type MuxHandlers } from '@shared/ipc';
-import type { LiveSessionState, PermissionRequest } from '@shared/models';
-import { featureUnavailableReason, GROK_NO_TERMINAL, grokSlashRefusal } from '@shared/providers';
+import type { AccountUsageState, LiveSessionState, PermissionRequest } from '@shared/models';
+import { featureUnavailableReason, GROK_NO_TERMINAL, grokSlashRefusal, handoffModeUnavailableReason } from '@shared/providers';
 import { isRemoteError, type RemoteError } from '@protocol/frames';
 import { CAP_TTL_MS, capMessage, noCaps } from '@protocol/policy';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
@@ -18,8 +18,8 @@ import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import { createRemoteDispatch, type RemoteDispatchDevice } from '../../../src/main/remote/dispatch';
 import {
-  addGrokHome, FAKE_CLAUDE_BIN, FAKE_GROK_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, readGrokOutcomes, readGrokStarts, readGrokWire,
-  setGrokScenario, type TempHome,
+  addGrokHome, FAKE_CLAUDE_BIN, FAKE_GROK_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, readGrokOutcomes, readGrokStarts, readGrokWire,
+  setGrokScenario, writeDefaultProfile, type TempHome,
 } from '../../fixtures/home.mjs';
 import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
 import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/childPty';
@@ -96,6 +96,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await s?.dispose();
   await pty?.killAll();
   gitFx?.cleanup();
@@ -243,5 +244,83 @@ describe('a running Grok engine holds its home (grok design D14)', () => {
     await api.accounts.refresh('acc-grok');
     expect(agents()).toHaveLength(2);
     expect(readGrokStarts(grokHome).overlaps).toEqual([]);
+  });
+});
+
+describe('a phone and a handoff across providers (grok design D17, R6)', () => {
+  it('a stale full_history from the phone to a Grok account is refused before the Claude session stops; with the tick a summary goes', async () => {
+    // The default Claude profile, imported as an account (§5.6): the phone's session runs on it.
+    writeDefaultProfile(h.home, { account: { email: 'alex@example.com', orgType: 'claude_max' }, usage: makeUsage({ fiveHour: 12, sevenDay: 40, now: Date.now() }) });
+    const scan = await api.setup.scan();
+    const def = scan.candidates.find((c) => c.configDir === null && c.provider !== 'grok')!;
+    const [claude] = await api.setup.importCandidates([{ key: def.key, alias: def.proposedAlias }]);
+    const project = await api.projects.add(repo);
+    const conv = await viaPhone<{ id: string }>('conversations:create', [project.id, { accountId: claude!.id }]);
+    await viaPhone('conversations:send', [conv.id, 'Remember the lighthouse']);
+    await waitFor(() => idle(conv.id) && lastState(conv.id)!.pid !== undefined, 'the Claude turn');
+    const pid = lastState(conv.id)!.pid!;
+
+    // A phone that still offers Full history (an older build, a stale sheet): the Mac refuses it first, and nothing stops.
+    const stale = await refused('conversations:continueOn', [conv.id, 'acc-grok', { mode: 'full_history', acknowledgeCrossOrg: true }]);
+    expect([stale.code, stale.message]).toEqual(['HANDLER_ERROR', handoffModeUnavailableReason('full_history', 'claude', 'grok', 'grok')]);
+    // Without the tick a summary is refused too: the conversation would go to another company.
+    const unticked = await refused('conversations:continueOn', [conv.id, 'acc-grok', { mode: 'summary' }]);
+    expect(unticked.message).toBe('Continuing on grok sends this conversation to xAI. Confirm the provider change first.');
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    expect(lastState(conv.id)).toMatchObject({ phase: 'idle', accountId: claude!.id, pid });
+    expect(readGrokStarts(grokHome).starts.filter((x) => x.cmd === 'agent')).toEqual([]);
+
+    await viaPhone('conversations:continueOn', [conv.id, 'acc-grok', { mode: 'summary', acknowledgeCrossOrg: true }]);
+    await waitFor(() => prompts().length === 1 && idle(conv.id), 'the summary turn on Grok');
+    expect(prompts()[0]![0]!.startsWith('Continuing a session from another account. Handoff summary:')).toBe(true);
+    expect(() => process.kill(pid, 0)).toThrow();
+    expect(s.store.getConversation(conv.id)!.segments.map((x) => [x.provider ?? 'claude', x.handoffMode ?? null])).toEqual([['claude', null], ['grok', 'summary']]);
+  });
+});
+
+describe('usage.rankFor with Grok sessions on (§5.7, §5.10)', () => {
+  it('a Claude session: the Grok account is a candidate, marked summary only; a Grok session ranks a Claude account against its Claude model', async () => {
+    writeDefaultProfile(h.home, { account: { email: 'alex@example.com', orgType: 'claude_max' }, usage: makeUsage({ fiveHour: 12, sevenDay: 40, now: Date.now() }) });
+    const scan = await api.setup.scan();
+    const def = scan.candidates.find((c) => c.configDir === null && c.provider !== 'grok')!;
+    const [claude] = await api.setup.importCandidates([{ key: def.key, alias: def.proposedAlias }]);
+    const project = await api.projects.add(repo);
+    const now = Date.now();
+    const week = (accountId: string, usedPct: number, extra: object = {}): AccountUsageState => ({
+      accountId, probing: false,
+      snapshot: { accountId, source: 'probe', observedAt: now, windows: [{ key: 'seven_day', label: 'Weekly', usedPct, resetsAt: now + 3_600_000 }] },
+      ...extra,
+    });
+    const states = vi.spyOn(s.usage, 'getAll').mockReturnValue([week('acc-grok', 5), week(claude!.id, 10)]);
+
+    // A Claude session on claude: the Grok account is eligible, marked summary only (never "Grok sessions arrive in a later build").
+    const fromClaude = await api.conversations.create(project.id, { accountId: claude!.id });
+    expect(await api.usage.rankFor(fromClaude.id)).toEqual([
+      expect.objectContaining({ accountId: 'acc-grok', eligible: true, summaryOnly: true }),
+      expect.objectContaining({ accountId: claude!.id, eligible: false, reason: 'current account' }),
+    ]);
+
+    // A Grok session whose conversation kept Opus as its Claude model (D20); its engine runs a Grok model.
+    const id = await phoneSession();
+    s.store.updateConversation(id, { model: 'opus' });
+    expect(lastState(id)!.model).toMatch(/^grok-/);
+    // claude's Opus week is spent: the Claude account is no candidate — the Grok model would have hidden that — and continueOn agrees.
+    const resetsAt = now + 3_600_000;
+    states.mockReturnValue([
+      week('acc-grok', 5),
+      {
+        ...week(claude!.id, 10),
+        snapshot: { accountId: claude!.id, source: 'probe', observedAt: now, windows: [
+          { key: 'seven_day', label: 'Weekly', usedPct: 10, resetsAt }, { key: 'seven_day_opus', label: 'Opus', usedPct: 100, resetsAt },
+        ] },
+        block: { accountId: claude!.id, kind: 'seven_day_opus', scope: 'model', resetsAt, observedAt: now },
+      },
+    ]);
+    const ranked = await api.usage.rankFor(id);
+    expect(ranked.find((r) => r.accountId === claude!.id)).toMatchObject({ eligible: false, summaryOnly: true, reason: expect.stringMatching(/^Opus limited until /) });
+    await expect(api.conversations.continueOn(id, claude!.id, { mode: 'summary', acknowledgeCrossOrg: true })).rejects.toThrow(/is limited/);
+    // A Claude model with room there: the same account is the one to go on.
+    s.store.updateConversation(id, { model: 'sonnet' });
+    expect((await api.usage.rankFor(id))[0]).toMatchObject({ accountId: claude!.id, eligible: true, summaryOnly: true });
   });
 });

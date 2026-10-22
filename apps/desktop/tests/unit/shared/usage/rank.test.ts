@@ -315,7 +315,34 @@ describe('rankAccounts (TF 4.6)', () => {
       },
     );
 
-    it('a Grok account is never a target, and a session on one has none, until Grok sessions land (§2e); it sorts before current', () => {
+    it('with Grok sessions on, a Grok account is a summary-only candidate after every eligible Claude one, however much headroom it has', () => {
+      const GROK = account('acc-grok', 'grok', { configDir: null, provider: 'grok' });
+      const GROK_STATE = state(GROK.id, [w('seven_day', 0, at(19, 1))]);   // 100 % headroom: still behind claude (30) and claude-work (54)
+      const r = rank({ accounts: [CLAUDE, WORK, GROK, CLIENT], states: [CLAUDE_STATE, WORK_STATE, GROK_STATE], grokSessions: true });
+      expect(r.map((c) => [c.accountId, c.eligible, c.reason, c.summaryOnly])).toEqual([
+        [WORK.id, true, 'most weekly headroom', undefined], [CLAUDE.id, true, '30% weekly headroom', undefined],
+        [GROK.id, true, '100% weekly headroom', true], [CLIENT.id, false, 'current account', undefined],
+      ]);
+      // With no Claude account able to take it, the Grok one leads — a suggestion the owner picks, with a summary (§0 rule 7).
+      const alone = rank({ accounts: [GROK, CLIENT], states: [GROK_STATE], grokSessions: true });
+      expect(alone[0]).toMatchObject({ accountId: GROK.id, eligible: true, summaryOnly: true, reason: 'most weekly headroom' });
+      // Ineligible ones carry the marker too, and the provider check never hides a status or a limit.
+      const limited = rank({ accounts: [CLAUDE, GROK], states: [CLAUDE_STATE, state(GROK.id, [w('seven_day', 100, at(19, 1))])], grokSessions: true });
+      expect(byId(limited, GROK.id)).toMatchObject({ eligible: false, summaryOnly: true, reason: 'limited until Sat 1:00 AM' });
+    });
+
+    it('with Grok sessions on, a session on Grok ranks another Grok account first; every Claude one is summary only', () => {
+      const GROK = account('acc-grok', 'grok', { configDir: null, provider: 'grok' });
+      const GROK_B = account('acc-grok-b', 'grok-b', { provider: 'grok' });
+      const states = [CLAUDE_STATE, WORK_STATE, state(GROK_B.id, [w('seven_day', 90, at(19, 1))])];
+      const r = rank({ accounts: [CLAUDE, WORK, GROK, GROK_B], states, currentAccountId: GROK.id, grokSessions: true });
+      expect(r.map((c) => [c.accountId, c.eligible, c.summaryOnly])).toEqual([
+        [GROK_B.id, true, true], [WORK.id, true, true], [CLAUDE.id, true, true], [GROK.id, false, undefined],
+      ]);
+      expect(byId(r, GROK_B.id).reason).toBe('most weekly headroom');   // 10 % beats nothing of its own provider: no tie with claude-work
+    });
+
+    it('a Grok account is never a target, and a session on one has none, without Grok sessions (§2e); it sorts before current', () => {
       const GROK = account('acc-grok', 'grok', { configDir: null, provider: 'grok' });
       const GROK_STATE = state(GROK.id, [w('seven_day', 0, at(19, 1))]);   // all the headroom there is: still not offered
       const r = rank({ accounts: [CLAUDE, WORK, GROK, CLIENT], states: [CLAUDE_STATE, WORK_STATE, GROK_STATE] });

@@ -33,7 +33,8 @@ export const GROK_NO_CODE_TO_PASTE = 'Grok sign-in has no code to paste';
 /**
  * What a build without Grok sessions says wherever a session would start, run or move on a Grok account or segment: a new session, a
  * send, a handoff to or from one, the default account, a routine, a terminal. Main refuses with it; clients show it on the choice they
- * disable. Each refusal goes as the Grok phase that builds its path lands.
+ * disable. The session paths built since refuse with it only while the Mac runs no Grok sessions (no MUXCODE_EXPERIMENTAL_GROK=1:
+ * `newSessionUnavailable`, `handoffUnavailable`); the default account and a routine refuse a Grok account in v1 whatever the flag says.
  */
 export const GROK_SESSIONS_UNAVAILABLE = 'Grok sessions arrive in a later build';
 
@@ -64,10 +65,33 @@ export function grokSessionsUnavailable(...tagged: readonly (ProviderTagged | nu
 /**
  * Why a client's new-session picker can't start a session on `account`, else undefined: a Grok account only while the Mac runs Grok
  * sessions — `MUXCODE_EXPERIMENTAL_GROK=1`, which `AppInfo.grokBinary` reports (`grokSessions`). Main refuses `conversations.create`
- * the same way. A handoff to or from Grok is another gate (grokSessionsUnavailable) until its phase lands.
+ * the same way. A handoff to or from Grok has the same gate (handoffUnavailable).
  */
 export function newSessionUnavailable(account: ProviderTagged | null | undefined, grokSessions: boolean): string | undefined {
   return providerOf(account) === 'grok' && !grokSessions ? GROK_SESSIONS_UNAVAILABLE : undefined;
+}
+
+/**
+ * Why a handoff (or its summary's regenerate) from a session on `from` to `to` can't run at all, else undefined: GROK_SESSIONS_UNAVAILABLE
+ * when either side is Grok and the Mac runs no Grok sessions (`grokSessions`, as newSessionUnavailable's). Main refuses it the same way
+ * (SessionManager.assertCanContinueOn), before anything stops; with Grok sessions on, the modes are handoffModes'.
+ */
+export function handoffUnavailable(
+  from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean,
+): string | undefined {
+  return grokSessions ? undefined : grokSessionsUnavailable(from, to);
+}
+
+/** The company each provider's account belongs to: who a handoff to it sends the conversation to (orgLabel, grok design R6). */
+export const PROVIDER_COMPANY: Readonly<Record<AgentProvider, 'Anthropic' | 'xAI'>> = { claude: 'Anthropic', grok: 'xAI' };
+
+/**
+ * Whether a move from a session on `from` to `to` changes provider (Claude ↔ Grok). What the handoff carries — the summary, or the
+ * owner's first message — then goes to another company, so the acknowledgement is required whatever `confirmCrossOrgSwitch` says
+ * (grok design R6; SwitchPreview.crossesProvider). An unknown source is a Claude one, as handoffModes reads it.
+ */
+export function crossesProvider(from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined): boolean {
+  return providerOf(from) !== providerOf(to);
 }
 
 /** How a provider takes a permission mode: switched in the running process, by a restart at the next idle boundary, or not at all. */
@@ -196,6 +220,47 @@ const SUMMARY_OR_CLEAN: readonly HandoffMode[] = ['summary', 'clean'];
  */
 export function handoffModes(from: AgentProvider | undefined, to: AgentProvider): readonly HandoffMode[] {
   return (from ?? 'claude') === 'claude' && to === 'claude' ? ALL_HANDOFF_MODES : SUMMARY_OR_CLEAN;
+}
+
+/**
+ * Whether a move can't carry the whole conversation (handoffModes has no full_history: any pair involving Grok): the "summary only"
+ * marker of a switcher row and a ranked candidate (§5.7).
+ */
+export function summaryOnlyHandoff(from: AgentProvider | undefined, to: AgentProvider): boolean {
+  return !handoffModes(from, to).includes('full_history');
+}
+
+/**
+ * `mode` unless it is one of `unavailable` (SwitchPreview.unavailableModes), else the first of summary, clean, full_history that is not:
+ * a recommendation, a default or a stale pick never lands on a card the target can't take.
+ */
+export function availableHandoffMode(mode: HandoffMode, unavailable: Partial<Record<HandoffMode, string>> | null | undefined): HandoffMode {
+  if (!unavailable?.[mode]) return mode;
+  return (['summary', 'clean', 'full_history'] as const).find((m) => !unavailable[m]) ?? mode;
+}
+
+/**
+ * Why the handoff summary's regenerate turn can't run on a `to` account, else undefined (SwitchPreview.regenerateUnavailable): it is a
+ * short `claude` turn on the TARGET (§5.16), which only a provider with `regenerateOnTarget` hosts. Grok → Claude may regenerate.
+ */
+export function regenerateUnavailableReason(to: AgentProvider, toAlias: string): string | undefined {
+  if (PROVIDER_CAPS[to].regenerateOnTarget) return undefined;
+  return `${toAlias} is a ${PROVIDER_CAPS[to].name} account, and only a Claude account can rewrite the summary`;
+}
+
+/**
+ * What runs on the target of a handoff to another provider, worded for SwitchPreview's `model` warning and the handoff screen's model
+ * row: no model crosses (D20). A Grok target runs `agentSettings.grok`'s model, else its home's default; a Claude one the conversation's
+ * own Claude model, kept through the Grok hop, else the account's default.
+ */
+export function crossProviderModelLine(to: AgentProvider, toAlias: string, model?: string): string {
+  const name = PROVIDER_CAPS[to].name;
+  return `${toAlias} is a ${name} account: the session runs ${model || `${name}'s default model`} there`;
+}
+
+/** The acknowledgement's second line for a move to another provider: who runs what, and that it is required (R6). */
+export function crossProviderAckDetail(fromAlias: string, from: AgentProvider, toAlias: string, to: AgentProvider): string {
+  return `${fromAlias} runs ${PROVIDER_CAPS[from].name} and ${toAlias} runs ${PROVIDER_CAPS[to].name}, at ${PROVIDER_COMPANY[to]}. Required before continuing.`;
 }
 
 /** Why `mode` is not available for this move, worded for the disabled handoff card and main's refusal; undefined when it is. */

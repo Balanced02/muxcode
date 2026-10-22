@@ -472,6 +472,7 @@ function SessionView() {
         usage={catalogue.usage}
         {...(accountId ? { fromAccountId: accountId } : {})}
         {...(catalogue.settings?.confirmCrossOrgSwitch !== undefined ? { confirmCrossOrgSwitch: catalogue.settings.confirmCrossOrgSwitch } : {})}
+        grokSessions={catalogue.grokSessions === true}
         control={controls.switchAccount}
         onDone={inform}
         onNotice={warn}

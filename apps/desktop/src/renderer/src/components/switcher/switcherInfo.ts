@@ -1,6 +1,7 @@
 // Text for the account switcher's info footer and scope hint (DESIGN §6.2): what stays, what changes, and why a row can't be picked.
 // Pure so the copy can be tested without rendering.
 
+import { PROVIDER_CAPS, providerOf } from '@shared/providers';
 import type { SwitchScope, SwitcherRow } from '../../state/switcherStore';
 
 export type SwitcherActionId = 'connect' | 'rename' | 'projectDefault';
@@ -39,6 +40,15 @@ export function accountInfo(row: SwitcherRow, c: SwitcherInfoContext): SwitcherI
     }
     if (!row.selectable) {
       return { title: row.disabledReason ?? `${alias} can't run this session`, detail: `Change the allowed accounts in the settings of ${project}.`, tone: 'warning' };
+    }
+    if (row.summaryOnly) {
+      // A pair involving Grok (ARCHITECTURE §2e): no full history, so the handoff screen opens on the summary.
+      const engine = PROVIDER_CAPS[providerOf(row.account)].name;
+      return {
+        title: `Continue this session on ${alias} with a summary`,
+        detail: `${alias} runs ${engine} and can't take the whole conversation: it continues from a summary or a clean start. Repository, branch, files and local transcript stay here.`,
+        tone: 'neutral',
+      };
     }
     return {
       title: `Use ${alias} for this session only`,

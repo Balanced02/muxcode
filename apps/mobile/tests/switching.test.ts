@@ -8,9 +8,11 @@ import { describe, expect, it } from 'vitest';
 
 import type { Account, AccountUsageState, HandoffPackage, HandoffPreview, SwitchPreview } from '@shared/models';
 
+import { GROK_SESSIONS_UNAVAILABLE, handoffModeUnavailableReason } from '@shared/providers';
+
 import {
-  ackLabel, continueBlocker, handoffIntro, handoffTitle, modeOptions, requiresCrossOrgAck, summaryMeta, summaryPreview,
-  switchView, visibleWarnings,
+  ackLabel, continueBlocker, defaultMode, handoffIntro, handoffTitle, modeOptions, requiresCrossOrgAck, summaryMeta, summaryPreview,
+  SUMMARY_ONLY_ROW, SWITCH_FLOW_START, switchFlow, switchRowReason, switchView, visibleWarnings, type SwitchFlow, type SwitchFlowEvent,
 } from '@mobile/session/switching';
 
 import { CLAUDE, CLAUDE_WORK } from './fixtures';
@@ -198,5 +200,92 @@ describe('the handoff screen', () => {
   it('counts the summary and says who wrote it, rather than inventing a ceiling to count against', () => {
     expect(summaryMeta(pkg())).toBe('140 words · built on your Mac');
     expect(summaryMeta(pkg({ generatedBy: 'claude' }))).toBe('140 words · written by Claude');
+  });
+});
+
+describe('a handoff to or from Grok (ARCHITECTURE §2e, DESIGN §6.17)', () => {
+  const GROK: Account = { ...CLAUDE_WORK, id: 'acc-grok', alias: 'grok-team', provider: 'grok', configDir: '/Users/alex/.grok-team' };
+  const fullHistory = handoffModeUnavailableReason('full_history', 'claude', 'grok', 'grok-team')!;
+  const toGrok = (o: Partial<HandoffPreview> = {}) => handoff({
+    toAccountId: GROK.id, crossesOrgBoundary: true, crossesProvider: true, modelAvailable: false, recommendedMode: 'summary',
+    unavailableModes: { full_history: fullHistory }, regenerateUnavailable: 'grok-team is a Grok account, and only a Claude account can rewrite the summary',
+    ...o,
+  });
+  const ctx = { target: GROK, from: CLAUDE, grokSessions: true, now: NOW };
+
+  it('lists full history with why it can\'t be taken, and never starts on it', () => {
+    const modes = modeOptions(toGrok(), ctx);
+    expect(modes.map((m) => [m.value, m.unavailable ?? null, m.recommended])).toEqual([
+      ['full_history', fullHistory, false], ['summary', null, true], ['clean', null, false],
+    ]);
+    expect(modes.find((m) => m.value === 'clean')!.description).toBe('Keep the project open; Grok starts without this conversation.');
+    // A Mac whose preview carries no unavailableModes, or a plain preview (no package): the shared rule still holds, and a plain preview
+    // without a summary to send starts clean.
+    expect(defaultMode(toGrok({ unavailableModes: undefined, recommendedMode: 'full_history' }), ctx)).toBe('summary');
+    expect(defaultMode(preview({ toAccountId: GROK.id, crossesProvider: true }), ctx)).toBe('clean');
+    expect(modeOptions(preview({ toAccountId: GROK.id }), ctx)[0]!.unavailable).toBe(fullHistory);
+  });
+
+  it('a stale full_history pick is a blocker before anything is sent; the Mac refuses it too', () => {
+    expect(continueBlocker(toGrok(), { ...ctx, acknowledged: true }, 'full_history')).toBe(fullHistory);
+    expect(continueBlocker(toGrok(), { ...ctx, acknowledged: true }, 'summary')).toBeNull();
+  });
+
+  it('always needs the tick, which names the other company, even with the organisation confirmation off', () => {
+    const off = { ...ctx, confirmCrossOrgSwitch: false };
+    expect(requiresCrossOrgAck(toGrok({ crossesOrgBoundary: false }), off)).toBe(true);
+    expect(continueBlocker(toGrok(), off, 'summary')).toBe('Confirm the provider notice to continue.');
+    const view = switchView(toGrok(), off, 'summary');
+    expect(view.needsAck).toBe(true);
+    expect(view.ackLabel).toBe('I understand the handoff summary is sent to xAI');
+    expect(view.ackDetail).toBe('claude runs Claude and grok-team runs Grok, at xAI. Required before continuing.');
+    expect(view.recommended).toBe('summary');
+    // Grok → Claude names Anthropic first.
+    expect(ackLabel('clean', CLAUDE, GROK)).toBe('I understand this session continues under Anthropic (claude, personal account)');
+  });
+
+  it('without Grok sessions on the Mac a Grok side is no choice', () => {
+    expect(continueBlocker(toGrok(), { ...ctx, grokSessions: false, acknowledged: true }, 'summary')).toBe(GROK_SESSIONS_UNAVAILABLE);
+    expect(continueBlocker(toGrok(), { ...ctx, target: CLAUDE_WORK, from: GROK, grokSessions: false, acknowledged: true }, 'summary')).toBe(GROK_SESSIONS_UNAVAILABLE);
+  });
+
+  it('a tick given for one target never reaches the next: Back, then a Grok target, opens unticked and Continue waits for the provider notice', () => {
+    const from = (start: SwitchFlow, ...events: SwitchFlowEvent[]): SwitchFlow => events.reduce(switchFlow, start);
+    const run = (...events: SwitchFlowEvent[]): SwitchFlow => from(SWITCH_FLOW_START, ...events);
+    const toWork = handoff({ crossesOrgBoundary: true });   // claude → claude-work: the organisation notice, ticked
+    const ticked = run({ type: 'open' }, { type: 'choose', toAccountId: CLAUDE_WORK.id },
+      { type: 'previewed', toAccountId: CLAUDE_WORK.id, preview: toWork }, { type: 'acknowledge', on: true });
+    expect(ticked.acknowledged).toBe(true);
+    const flow = from(ticked, { type: 'back' }, { type: 'choose', toAccountId: GROK.id }, { type: 'previewed', toAccountId: GROK.id, preview: toGrok() });
+    expect(flow).toEqual({ stage: { kind: 'ready', toAccountId: GROK.id, preview: toGrok() }, acknowledged: false });
+    expect(switchView(toGrok(), { ...ctx, acknowledged: flow.acknowledged }, 'summary').blocker).toBe('Confirm the provider notice to continue.');
+    // Another pick without Back (Retry, a second tap) starts unticked too; a tick needs a preview on screen.
+    expect(switchFlow(ticked, { type: 'choose', toAccountId: CLAUDE_WORK.id }).acknowledged).toBe(false);
+    expect(switchFlow(run({ type: 'choose', toAccountId: GROK.id }), { type: 'acknowledge', on: true }).acknowledged).toBe(false);
+    // A preview that arrives for a target the owner has left changes nothing.
+    const left = switchFlow(run({ type: 'choose', toAccountId: CLAUDE_WORK.id }), { type: 'back' });
+    expect(switchFlow(left, { type: 'previewed', toAccountId: CLAUDE_WORK.id, preview: toWork })).toBe(left);
+    expect(switchFlow(run({ type: 'choose', toAccountId: GROK.id }), { type: 'previewed', toAccountId: CLAUDE_WORK.id, preview: toWork }).stage)
+      .toEqual({ kind: 'loading', toAccountId: GROK.id });
+    // A Continue the Mac refused comes back to the same screen with the tick the owner gave on it; one that went ends unticked.
+    const going = run({ type: 'choose', toAccountId: GROK.id }, { type: 'previewed', toAccountId: GROK.id, preview: toGrok() },
+      { type: 'acknowledge', on: true }, { type: 'continuing' });
+    expect(going).toEqual({ stage: { kind: 'continuing', toAccountId: GROK.id }, acknowledged: true });
+    expect(switchFlow(going, { type: 'refused', toAccountId: GROK.id, preview: toGrok() })).toEqual({ stage: { kind: 'ready', toAccountId: GROK.id, preview: toGrok() }, acknowledged: true });
+    expect(switchFlow(going, { type: 'done', toAccountId: GROK.id })).toEqual({ stage: { kind: 'done', toAccountId: GROK.id }, acknowledged: false });
+  });
+
+  it('the sheet\'s rows: a Grok side is no choice without Grok sessions; with them a ranked refusal is said, else that it carries a summary', () => {
+    expect(SUMMARY_ONLY_ROW).toBe("Summary only: the whole conversation can't move to this account");
+    expect(switchRowReason(GROK, { from: CLAUDE, current: false, grokSessions: false })).toEqual({ reason: GROK_SESSIONS_UNAVAILABLE, unavailable: true });
+    expect(switchRowReason(GROK, { from: CLAUDE, current: false, grokSessions: true })).toEqual({ reason: SUMMARY_ONLY_ROW });
+    expect(switchRowReason(CLAUDE, { from: GROK, current: false, grokSessions: true })).toEqual({ reason: SUMMARY_ONLY_ROW });
+    const refused = { accountId: GROK.id, eligible: false, headroomPct: null, score: 0, reason: 'no usage data — refresh', summaryOnly: true as const };
+    expect(switchRowReason(GROK, { from: CLAUDE, current: false, grokSessions: true, rank: refused })).toEqual({ reason: 'no usage data — refresh' });
+    // A good candidate's reason is the row's hint, not a line; Claude → Claude keeps every mode; the current account says nothing.
+    expect(switchRowReason(GROK, { from: CLAUDE, current: false, grokSessions: true, rank: { ...refused, eligible: true, reason: 'most weekly headroom' } }))
+      .toEqual({ reason: SUMMARY_ONLY_ROW });
+    expect(switchRowReason(CLAUDE_WORK, { from: CLAUDE, current: false, grokSessions: true })).toEqual({});
+    expect(switchRowReason(GROK, { from: GROK, current: true, grokSessions: false })).toEqual({});
   });
 });

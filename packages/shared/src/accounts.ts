@@ -3,6 +3,7 @@
 import type {
   Account, AccountAvailability, AccountAvailabilityInfo, AccountUsageState, LimitBlock, SignInLoss, UsageWindow, WindowKey,
 } from './models';
+import { PROVIDER_COMPANY, providerOf, type ProviderTagged } from './providers';
 import { formatResetTime } from './usage/format';
 
 export type { AccountAvailability, AccountAvailabilityInfo };
@@ -76,11 +77,13 @@ function blocksWholeAccount(block: LimitBlock): boolean {
 
 /**
  * Personal <-> organization, or a different organizationUuid (§0 rule 7). What cannot be shown to be the same organization counts
- * as crossing: an unknown source account, kind 'unknown' on either side, or a missing organizationUuid on either side.
+ * as crossing: an unknown source account, kind 'unknown' on either side, or a missing organizationUuid on either side. A change of
+ * provider (Claude ↔ Grok, §2e) always crosses: the two accounts are at different companies (grok design §8).
  * One rule for SessionManager (previewSwitch / continueOn), TerminalManager.switchAccount and the renderer.
  */
 export function crossesOrgBoundary(from: Account | undefined, to: Account): boolean {
   if (!from || from.kind === 'unknown' || to.kind === 'unknown') return true;
+  if (providerOf(from) !== providerOf(to)) return true;
   const a = from.identity?.organizationUuid;
   const b = to.identity?.organizationUuid;
   return from.kind !== to.kind || !a || !b || a !== b;
@@ -89,8 +92,19 @@ export function crossesOrgBoundary(from: Account | undefined, to: Account): bool
 /**
  * The one label for the organisation side of an account, used by SessionManager's cross-org warning and the handoff screen's
  * organisation notice: the organisation name (else "<alias>'s organisation"), "<alias> (personal account)", or "<alias> (organisation unknown)".
+ * The company comes first wherever it changes (grok design §8, R6): a Grok account is "xAI (<team>)", else "xAI"; a Claude account a
+ * session on `from`, a Grok account, moves to is "Anthropic (<organisation>)", "Anthropic (<alias>, personal account)".
  */
-export function orgLabel(a: Pick<Account, 'kind' | 'alias' | 'identity'>): string {
+export function orgLabel(a: Pick<Account, 'kind' | 'alias' | 'identity' | 'provider'>, from?: ProviderTagged | null): string {
+  if (providerOf(a) === 'grok') {
+    const team = a.identity?.organizationName;
+    return team ? `${PROVIDER_COMPANY.grok} (${team})` : PROVIDER_COMPANY.grok;
+  }
+  if (from && providerOf(from) !== 'claude') {
+    const org = a.kind === 'organization' ? a.identity?.organizationName ?? `${a.alias}'s organisation`
+      : `${a.alias}, ${a.kind === 'personal' ? 'personal account' : 'organisation unknown'}`;
+    return `${PROVIDER_COMPANY.claude} (${org})`;
+  }
   if (a.kind === 'organization') return a.identity?.organizationName ?? `${a.alias}'s organisation`;
   if (a.kind === 'personal') return `${a.alias} (personal account)`;
   return `${a.alias} (organisation unknown)`;

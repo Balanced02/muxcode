@@ -1,6 +1,7 @@
 // Handoff draft (DESIGN §6.3, ARCHITECTURE §6 renderer data rules): conversations.handoffPreview -> the user's choices (mode,
 // included context items, edited summary sections, cross-org acknowledgement) -> optional regenerateHandoffSummary on the
 // TARGET account -> conversations.continueOn({ mode, package, acknowledgeCrossOrg }). One draft at a time (the handoff route).
+// A move to or from Grok (ARCHITECTURE §2e, §5.16) takes the modes the preview leaves available, and always the acknowledgement.
 
 import { create } from 'zustand';
 import type {
@@ -9,7 +10,9 @@ import type {
 import type { ContinueOnOptions } from '@shared/ipc';
 import type { HandoffDraftCarry } from '@shared/sessionWindows';
 import { accountAvailability } from '@shared/accounts';
-import { grokSessionsUnavailable } from '@shared/providers';
+import {
+  availableHandoffMode, crossesProvider, handoffModeUnavailableReason, handoffUnavailable, providerOf, regenerateUnavailableReason,
+} from '@shared/providers';
 import { api, errorMessage } from '../lib/api';
 import { useAccountsStore } from './accountsStore';
 import { useAppStore, type LoadStatus } from './appStore';
@@ -85,9 +88,26 @@ export function draftPackage(d: Pick<HandoffDraft, 'preview' | 'included' | 'sec
   };
 }
 
-/** Cross-organisation continuation needs the checkbox (ARCHITECTURE §0 rule 7) unless the user turned the confirmation off. */
-export function requiresCrossOrgAck(preview: HandoffPreview | undefined, settings: Pick<AppSettings, 'confirmCrossOrgSwitch'> | undefined): boolean {
-  return !!preview?.crossesOrgBoundary && settings?.confirmCrossOrgSwitch !== false;
+/**
+ * Cross-organisation continuation needs the checkbox (ARCHITECTURE §0 rule 7) unless the user turned the confirmation off. A change of
+ * provider (`crossesProvider`: Claude ↔ Grok) always does: what the handoff carries goes to another company (grok design R6).
+ */
+export function requiresCrossOrgAck(
+  preview: Pick<HandoffPreview, 'crossesOrgBoundary' | 'crossesProvider'> | undefined, settings: Pick<AppSettings, 'confirmCrossOrgSwitch'> | undefined,
+): boolean {
+  return !!preview?.crossesProvider || (!!preview?.crossesOrgBoundary && settings?.confirmCrossOrgSwitch !== false);
+}
+
+/**
+ * Why `mode` is not available for this move (the reason its disabled card shows), or undefined: the preview's own
+ * `unavailableModes`, else the shared rule for the two accounts' providers (§2e handoffModes) — main refuses it either way.
+ */
+export function modeUnavailable(
+  mode: HandoffMode, preview: Pick<HandoffPreview, 'unavailableModes'> | undefined, o: Pick<BlockerContext, 'target' | 'source'>,
+): string | undefined {
+  const own = preview?.unavailableModes?.[mode];
+  if (own) return own;
+  return o.target ? handoffModeUnavailableReason(mode, o.source ? providerOf(o.source) : undefined, providerOf(o.target), o.target.alias) : undefined;
 }
 
 export function continueOptions(d: Pick<HandoffDraft, 'mode' | 'acknowledgeCrossOrg' | 'preview' | 'included' | 'sections' | 'generatedBy' | 'generatedAt'>): ContinueOnOptions {
@@ -99,8 +119,10 @@ export function continueOptions(d: Pick<HandoffDraft, 'mode' | 'acknowledgeCross
 
 export interface BlockerContext {
   target?: Account;
-  /** The account the session runs on now (the preview's `fromAccountId`), when known: a Grok one blocks, like a Grok target. */
+  /** The account the session runs on now (the preview's `fromAccountId`), when known: its provider decides the modes, as the target's. */
   source?: Account;
+  /** The Mac runs Grok sessions (AppInfo.grokBinary present): without them a Grok side blocks, as main refuses it (§2e handoffUnavailable). */
+  grokSessions?: boolean;
   targetUsage?: AccountUsageState;
   settings?: Pick<AppSettings, 'confirmCrossOrgSwitch'>;
   /** The session's project: its current `allowedAccountIds` are checked too (the preview can predate a policy change). */
@@ -109,25 +131,33 @@ export interface BlockerContext {
 }
 
 /**
- * Why Continue is disabled, or null. Order: loading, target gone, already continued, same account, a Grok side (no handoff to or from
- * Grok until Grok handoffs land, ARCHITECTURE §2e — main refuses it too), policy, target state, acknowledgement.
+ * Why Continue is disabled, or null. Order: loading, target gone, already continued, same account, a Grok side while the Mac runs no
+ * Grok sessions (ARCHITECTURE §2e — main refuses it too), a mode the target can't take (a stale pick: full history across providers),
+ * policy, target state, acknowledgement.
  */
-export function continueBlocker(d: Pick<HandoffDraft, 'status' | 'preview' | 'acknowledgeCrossOrg' | 'submit'>, o: BlockerContext): string | null {
+export function continueBlocker(d: Pick<HandoffDraft, 'status' | 'preview' | 'acknowledgeCrossOrg' | 'submit' | 'mode'>, o: BlockerContext): string | null {
   const p = d.preview;
   if (d.status !== 'ready' || !p) return 'Loading the handoff preview…';
   const alias = o.target?.alias ?? 'this account';
   if (!o.target) return 'This account is no longer connected to MuxCode';
   if (d.submit === 'done') return `This session already continues on ${alias}`;
   if (p.fromAccountId === p.toAccountId) return `This session already runs on ${alias}`;
-  const grok = grokSessionsUnavailable(o.target, o.source);
+  const grok = handoffUnavailable(o.source, o.target, o.grokSessions === true);
   if (grok) return grok;
+  const mode = modeUnavailable(d.mode, p, o);
+  if (mode) return mode;
   const allowed = o.project?.allowedAccountIds;
   if (p.blockedByProjectPolicy || (allowed && !allowed.includes(p.toAccountId))) return `${alias} isn't allowed in this project`;
   const availability = accountAvailability(o.target, o.targetUsage, undefined, o.now);
   if (availability.kind === 'disconnected') return `${alias} needs to be connected again`;
   if (availability.kind === 'limited') return `${alias} is ${availability.label.charAt(0).toLowerCase()}${availability.label.slice(1)}`;
-  if (requiresCrossOrgAck(p, o.settings) && !d.acknowledgeCrossOrg) return 'Confirm the organisation notice to continue';
+  if (requiresCrossOrgAck(p, o.settings) && !d.acknowledgeCrossOrg) return `Confirm the ${noticeName(p)} to continue`;
   return null;
+}
+
+/** What the acknowledgement is called where a blocker points at it: the provider notice for a change of provider, else the organisation's. */
+export function noticeName(preview: Pick<HandoffPreview, 'crossesProvider'> | undefined): string {
+  return preview?.crossesProvider ? 'provider notice' : 'organisation notice';
 }
 
 export interface HandoffState {
@@ -166,6 +196,7 @@ export function handoffContext(d: Pick<HandoffDraft, 'conversationId' | 'toAccou
   return {
     target: accounts.find((a) => a.id === d.toAccountId),
     source: d.preview ? accounts.find((a) => a.id === d.preview!.fromAccountId) : undefined,
+    grokSessions: useAppStore.getState().appInfo?.grokBinary !== undefined,
     targetUsage: useUsageStore.getState().states[d.toAccountId],
     settings: useAppStore.getState().settings,
     project: projectId ? projects.projects.find((p) => p.id === projectId) : undefined,
@@ -174,18 +205,25 @@ export function handoffContext(d: Pick<HandoffDraft, 'conversationId' | 'toAccou
 
 /**
  * Why Regenerate can't run on the target now (it is one request on the TARGET account, ARCHITECTURE §5.16), or null. The request
- * carries a conversation excerpt, so an organisation crossing needs the acknowledgement first (`crossOrg` = requiresCrossOrgAck).
+ * carries a conversation excerpt, so an organisation crossing needs the acknowledgement first (`crossOrg` = requiresCrossOrgAck). It is
+ * a `claude` turn: a Grok target can't host it (`unavailable`, the preview's `regenerateUnavailable`; §2e regenerateUnavailableReason).
  */
 export function regenerateBlocker(
-  target: Account | undefined, usage: AccountUsageState | undefined, now?: number, o?: { crossOrg?: boolean; acknowledged?: boolean; source?: Account },
+  target: Account | undefined, usage: AccountUsageState | undefined, now?: number,
+  o?: { crossOrg?: boolean; acknowledged?: boolean; source?: Account; grokSessions?: boolean; unavailable?: string; crossesProvider?: boolean },
 ): string | null {
   if (!target) return 'This account is no longer connected to MuxCode';
-  const grok = grokSessionsUnavailable(target, o?.source);   // the regenerate turn runs `claude` on the target (ARCHITECTURE §5.16)
+  const grok = handoffUnavailable(o?.source, target, o?.grokSessions === true);
   if (grok) return grok;
+  const refused = o?.unavailable ?? regenerateUnavailableReason(providerOf(target), target.alias);
+  if (refused) return refused;
   const a = accountAvailability(target, usage, undefined, now);
   if (a.kind === 'disconnected') return `${target.alias} needs to be connected again before it can regenerate the summary`;
   if (a.kind === 'limited') return `${target.alias} is limited; regenerating needs a request on it`;
-  if (o?.crossOrg && !o.acknowledged) return `Confirm the organisation notice below first: regenerating sends this conversation to ${target.alias}`;
+  if (o?.crossOrg && !o.acknowledged) {
+    const notice = o.crossesProvider || (o.source && crossesProvider(o.source, target)) ? 'provider notice' : 'organisation notice';
+    return `Confirm the ${notice} below first: regenerating sends this conversation to ${target.alias}`;
+  }
   return null;
 }
 
@@ -208,7 +246,8 @@ export const useHandoffStore = create<HandoffState>()((set, get) => {
           ...d!,
           status: 'ready',
           preview,
-          mode: d!.modeTouched ? d!.mode : preview.recommendedMode,
+          // Never a card the target can't take (main's recommendation is clamped already; a touched or carried pick may not be).
+          mode: availableHandoffMode(d!.modeTouched ? d!.mode : preview.recommendedMode, preview.unavailableModes),
           included: d!.sectionsEdited ? d!.included : Object.fromEntries(pkg.items.map((i) => [i.key, i.included])) as Record<ContextItemKey, boolean>,
           sections: d!.sectionsEdited ? d!.sections : { ...pkg.sections },
           generatedBy: d!.sectionsEdited ? d!.generatedBy : pkg.generatedBy,
@@ -280,6 +319,8 @@ export const useHandoffStore = create<HandoffState>()((set, get) => {
 
     setMode(mode) {
       const d = get().draft;
+      // A mode the target can't take is never chosen (its card is disabled; a palette request is clamped like the default).
+      if (d?.preview?.unavailableModes?.[mode]) return;
       if (d && d.submit !== 'submitting') set({ draft: { ...d, mode, modeTouched: true, submitError: undefined, submit: d.submit === 'error' ? 'idle' : d.submit } });
     },
 
@@ -309,7 +350,10 @@ export const useHandoffStore = create<HandoffState>()((set, get) => {
       const { conversationId, toAccountId } = d;
       const ctx = handoffContext(d);
       const crossOrg = requiresCrossOrgAck(d.preview, ctx.settings);
-      const blocked = regenerateBlocker(ctx.target, ctx.targetUsage, undefined, { crossOrg, acknowledged: d.acknowledgeCrossOrg, source: ctx.source });
+      const blocked = regenerateBlocker(ctx.target, ctx.targetUsage, undefined, {
+        crossOrg, acknowledged: d.acknowledgeCrossOrg, source: ctx.source, grokSessions: ctx.grokSessions,
+        unavailable: d.preview?.regenerateUnavailable, crossesProvider: d.preview?.crossesProvider === true,
+      });
       if (blocked) {
         set({ draft: { ...d, regenerateError: blocked } });
         return;

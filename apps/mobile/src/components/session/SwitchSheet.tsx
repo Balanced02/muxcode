@@ -13,12 +13,11 @@
 // the organisation crossing and the recommended mode; `continueOn` refuses what should be refused. `src/session/switching.ts`
 // turns that into the sheet's states, and this file renders them.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useReducer, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import type { MuxHandlers } from '@protocol/channels';
 import { accountAvailability } from '@shared/accounts';
-import { grokSessionsUnavailable } from '@shared/providers';
 import type {
   Account, AccountUsageState, HandoffMode, HandoffPreview, RankedCandidate, SwitchPreview,
 } from '@shared/models';
@@ -30,7 +29,10 @@ import { HandoffScreen } from '../account/HandoffScreen';
 import { CapabilityNote } from '../sheets/OptionRow';
 import { Sheet } from '../sheets/Sheet';
 import type { ControlState } from '../../session/controls';
-import { continuedLine, isHandoffPreview, switchView, SWITCH_FOOTNOTE, type SwitchStage } from '../../session/switching';
+import {
+  continuedLine, defaultMode, isHandoffPreview, modeUnavailable, switchFlow, switchRowReason, switchView, SWITCH_FLOW_START, SWITCH_FOOTNOTE,
+  type SwitchStage,
+} from '../../session/switching';
 
 export interface SwitchSheetProps {
   open: boolean;
@@ -41,8 +43,10 @@ export interface SwitchSheetProps {
   usage: readonly AccountUsageState[];
   /** The account the session runs on now. */
   fromAccountId?: string;
-  /** `settings.confirmCrossOrgSwitch`. Only `false` turns the acknowledgement off. */
+  /** `settings.confirmCrossOrgSwitch`. Only `false` turns the acknowledgement off (never for a change of provider). */
   confirmCrossOrgSwitch?: boolean;
+  /** The Mac runs Grok sessions (RemoteCatalogue.grokSessions): a move to or from Grok is a choice then, summary only. */
+  grokSessions?: boolean;
   control: ControlState;
   onDone(message: string): void;
   onNotice(message: string): void;
@@ -50,23 +54,22 @@ export interface SwitchSheetProps {
 }
 
 export function SwitchSheet({
-  open, onClose, conversationId, api, accounts, usage, fromAccountId, confirmCrossOrgSwitch, control, onDone, onNotice, now,
+  open, onClose, conversationId, api, accounts, usage, fromAccountId, confirmCrossOrgSwitch, grokSessions = false, control, onDone, onNotice, now,
 }: SwitchSheetProps) {
   const theme = useTheme();
-  const [stage, setStage] = useState<SwitchStage>({ kind: 'idle' });
+  // The stage and the notice's tick move together (switchFlow): picking a target and going Back start unticked, so an
+  // acknowledgement left ticked for a previous target — the one thing in this flow that must never be sticky — never reaches the next.
+  const [{ stage, acknowledged }, dispatch] = useReducer(switchFlow, SWITCH_FLOW_START);
   const [mode, setMode] = useState<HandoffMode>('full_history');
   const [modeTouched, setModeTouched] = useState(false);
-  const [acknowledged, setAcknowledged] = useState(false);
   const [ranked, setRanked] = useState<readonly RankedCandidate[]>([]);
 
-  // Fresh state every time the sheet opens: an acknowledgement left ticked from a previous target would be the one thing in
-  // this flow that must never be sticky.
+  // Fresh state every time the sheet opens.
   useEffect(() => {
     if (!open) return;
-    setStage({ kind: 'idle' });
+    dispatch({ type: 'open' });
     setMode('full_history');
     setModeTouched(false);
-    setAcknowledged(false);
     if (!api) return;
     let live = true;
     api.usage.rankFor(conversationId).then(
@@ -85,7 +88,7 @@ export function SwitchSheet({
   const choose = useCallback(
     async (toAccountId: string) => {
       if (!api) return;
-      setStage({ kind: 'loading', toAccountId });
+      dispatch({ type: 'choose', toAccountId });
       try {
         // The richer call first: it is the one that carries the summary option and the recommendation. A plain `previewSwitch`
         // is the fallback, and the sheet degrades to two modes rather than to nothing.
@@ -95,13 +98,15 @@ export function SwitchSheet({
         } catch {
           preview = await api.conversations.previewSwitch(conversationId, toAccountId);
         }
-        setStage({ kind: 'ready', toAccountId, preview });
-        if (!modeTouched) setMode(isHandoffPreview(preview) ? preview.recommendedMode : 'full_history');
+        dispatch({ type: 'previewed', toAccountId, preview });
+        // The Mac's recommendation, never a way this target can't take; a pick made for another target is kept only if this one can.
+        const ctx = { target: accounts.find((a) => a.id === toAccountId), from: accounts.find((a) => a.id === fromAccountId) };
+        if (!modeTouched || modeUnavailable(mode, preview, ctx)) setMode(defaultMode(preview, ctx));
       } catch (e) {
-        setStage({ kind: 'failed', toAccountId, message: messageOf(e) });
+        dispatch({ type: 'failed', toAccountId, message: messageOf(e) });
       }
     },
-    [api, conversationId, modeTouched],
+    [api, conversationId, modeTouched, mode, accounts, fromAccountId],
   );
 
   const toAccountId = stage.kind === 'idle' ? undefined : stage.toAccountId;
@@ -118,6 +123,7 @@ export function SwitchSheet({
           ...(from ? { from } : {}),
           ...(confirmCrossOrgSwitch !== undefined ? { confirmCrossOrgSwitch } : {}),
           acknowledged,
+          grokSessions,
           now,
         },
         mode,
@@ -125,9 +131,10 @@ export function SwitchSheet({
     : undefined;
 
   const cont = useCallback(async () => {
-    if (!api || !preview || stage.kind !== 'ready') return;
+    // The Mac refuses what the view blocks (a mode the target can't take, a missing tick): the phone never sends it.
+    if (!api || !preview || stage.kind !== 'ready' || view?.blocker) return;
     const to = stage.toAccountId;
-    setStage({ kind: 'continuing', toAccountId: to });
+    dispatch({ type: 'continuing' });
     try {
       await api.conversations.continueOn(conversationId, to, {
         mode,
@@ -135,14 +142,14 @@ export function SwitchSheet({
         // The package the owner just read, rather than one the Mac rebuilds after they close the sheet.
         ...(mode === 'summary' && isHandoffPreview(preview) ? { package: preview.package } : {}),
       });
-      setStage({ kind: 'done', toAccountId: to });
+      dispatch({ type: 'done', toAccountId: to });
       onClose();
       onDone(continuedLine(mode, target?.alias ?? 'the other account'));
     } catch (e) {
-      setStage({ kind: 'ready', toAccountId: to, preview });
+      dispatch({ type: 'refused', toAccountId: to, preview });
       onNotice(messageOf(e));
     }
-  }, [api, preview, stage, conversationId, mode, acknowledged, target, onClose, onDone, onNotice]);
+  }, [api, preview, view?.blocker, stage, conversationId, mode, acknowledged, target, onClose, onDone, onNotice]);
 
   const candidates = accounts.filter((a) => a.id !== fromAccountId);
 
@@ -158,16 +165,14 @@ export function SwitchSheet({
             const availability = accountAvailability(a, usage.find((u) => u.accountId === a.id), fromAccountId, now);
             const rank = ranked.find((r) => r.accountId === a.id);
             const current = a.id === fromAccountId;
-            // No handoff to or from a Grok account until Grok handoffs land (ARCHITECTURE §2e): the Mac refuses it, so it is no choice.
-            const grok = current ? undefined : grokSessionsUnavailable(a, from);
             return (
               <AccountRow
                 key={a.id}
                 account={a}
                 status={availability.label}
                 current={current}
-                // Only a refusal is worth a line of its own; a good candidate's reason is the row's accessibility hint.
-                {...(grok ? { reason: grok, unavailable: true } : !current && rank?.eligible === false && rank.reason ? { reason: rank.reason } : {})}
+                // A Grok side without Grok sessions is no choice; a refusal, or a move that carries only a summary, gets a line.
+                {...switchRowReason(a, { ...(from ? { from } : {}), current, ...(rank ? { rank } : {}), grokSessions })}
                 onPress={() => void choose(a.id)}
               />
             );
@@ -187,7 +192,7 @@ export function SwitchSheet({
       {/* s09. The preview, the ways to continue and the organisation notice, on a screen of its own. */}
       <HandoffScreen
         open={open && stage.kind !== 'idle'}
-        onBack={() => setStage({ kind: 'idle' })}
+        onBack={() => dispatch({ type: 'back' })}
         {...(from ? { from } : {})}
         {...(target ? { target } : {})}
         state={stageState(stage)}
@@ -203,7 +208,7 @@ export function SwitchSheet({
           setModeTouched(true);
         }}
         acknowledged={acknowledged}
-        onAcknowledge={setAcknowledged}
+        onAcknowledge={(on) => dispatch({ type: 'acknowledge', on })}
         control={control}
         onContinue={() => void cont()}
       />

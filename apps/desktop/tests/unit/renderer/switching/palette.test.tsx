@@ -17,7 +17,7 @@ import { useProjectsStore } from '../../../../src/renderer/src/state/projectsSto
 import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { useUsageStore } from '../../../../src/renderer/src/state/usageStore';
-import { account, flush, installDomPolyfills, limitedUsage, loadMockStores } from './helpers';
+import { account, flush, installDomPolyfills, limitedUsage, loadMockStores, summary as sessionSummary } from './helpers';
 
 const cmd = (id: string, section: RankableCommand['section'], label: string, meta?: string): RankableCommand => ({ id, section, label, meta });
 const COMMANDS: RankableCommand[] = [
@@ -77,6 +77,24 @@ describe('fuzzy ranking (pure)', () => {
     expect(suggestAccount({ accounts, usage, now }, 'a2')?.alias).toBe('claude-client');
     expect(suggestAccount({ accounts, usage, now }, 'a3')?.alias).toBe('claude-work');
     expect(suggestAccount({ accounts, usage, project: { id: 'p', name: 'Harbor', path: '/Users/alex/Projects/harbor', addedAt: 0, allowedAccountIds: ['a1', 'a2'] }, now }, 'a2')).toBeUndefined();
+  });
+
+  it('"Continue session with another account" says summary only when the suggestion runs another provider (DESIGN §6.6, §2e)', () => {
+    const now = 1_800_000_000_000;
+    const accounts = [account('a1', 'claude'), account('a2', 'claude-work'), account('a-grok', 'grok-team', { provider: 'grok' })];
+    const week = (id: string, pct: number) => ({
+      accountId: id, probing: false,
+      snapshot: { accountId: id, source: 'probe' as const, observedAt: now, windows: [{ key: 'seven_day' as const, label: 'Weekly', usedPct: pct, resetsAt: now + 1e9 }] },
+    });
+    const meta = (usage: Parameters<typeof buildCommands>[0]['usage'], grokSessions?: boolean) => buildCommands({
+      route: { name: 'session', conversationId: 'conv-1', tab: 'chat' }, summary: sessionSummary('conv-1', 'p-harbor', 'idle', { accountId: 'a2' }),
+      projects: [], accounts, usage, theme: 'dark', now, ...(grokSessions ? { grokSessions } : {}),
+    }).find((c) => c.id === 'continue-other-account')!.meta;
+    // A Claude account with room leads (never another provider ahead of it), and carries the whole conversation.
+    expect(meta({ a1: week('a1', 20), 'a-grok': week('a-grok', 5) }, true)).toBe('carries local context');
+    // None can: the Grok account is the suggestion, and it takes a summary or a clean start.
+    expect(meta({ a1: limitedUsage('a1', now), 'a-grok': week('a-grok', 5) }, true)).toBe('grok-team · summary only');
+    expect(meta({ a1: limitedUsage('a1', now), 'a-grok': week('a-grok', 5) })).toBe('carries local context');   // no Grok sessions: never suggested
   });
 });
 

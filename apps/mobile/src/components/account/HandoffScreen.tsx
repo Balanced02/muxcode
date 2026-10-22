@@ -109,6 +109,7 @@ export function HandoffScreen({
           ) : preview && view ? (
             <>
               <View style={styles.options}>
+                {/* A way the target can't take (Full history to or from Grok) stays listed with why, and does nothing when pressed. */}
                 {view.modes.map((o) => (
                   <OptionRow
                     key={o.value}
@@ -116,6 +117,7 @@ export function HandoffScreen({
                     description={o.description}
                     selected={mode === o.value}
                     {...(o.recommended ? { badge: 'Recommended' } : {})}
+                    {...(o.unavailable ? { unavailable: o.unavailable } : {})}
                     onPress={() => onModeChange(o.value)}
                   />
                 ))}
@@ -157,7 +159,7 @@ export function HandoffScreen({
               ) : null}
 
               {/* The organisation notice. `continueOn` refuses without it, and it names the organisation rather than merely
-                  admitting one exists (ARCHITECTURE §0 rule 7). */}
+                  admitting one exists (ARCHITECTURE §0 rule 7). A change of provider always asks, and names the other company. */}
               {view.needsAck ? (
                 <Pressable
                   accessibilityRole="checkbox"

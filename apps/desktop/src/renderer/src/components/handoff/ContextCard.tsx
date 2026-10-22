@@ -5,6 +5,7 @@
 import { ChevronDown, ChevronUp, Eraser, History, Info, Package, RefreshCw, Square, SquareCheck, Undo2 } from 'lucide-react';
 import { useId } from 'react';
 import type { HandoffPreview } from '@shared/models';
+import { PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { formatTokens, plural } from '../../lib/format';
 import { SECTION_KEYS, countWords, sectionInclusion, useHandoffStore, type HandoffDraft, type SectionKey } from '../../state/handoffStore';
@@ -22,7 +23,7 @@ export interface ContextCardProps {
   draft: HandoffDraft;
   preview: HandoffPreview;
   targetAlias: string;
-  /** Regenerate is unavailable (target limited or disconnected): the reason. */
+  /** Regenerate is unavailable (target limited or disconnected, a Grok target that can't host the turn): the reason. */
   regenerateBlocked?: string | null;
 }
 
@@ -172,7 +173,9 @@ export function ContextCard({ draft, preview, targetAlias, regenerateBlocked }: 
 }
 
 /** Full history / clean: a one-line summary of what the new account receives instead of the context card. */
-export function CompactContextLine({ mode, preview, targetAlias }: { mode: 'full_history' | 'clean'; preview: HandoffPreview; targetAlias: string }) {
+export function CompactContextLine({ mode, preview, targetAlias, targetProvider = 'claude' }: {
+  mode: 'full_history' | 'clean'; preview: HandoffPreview; targetAlias: string; targetProvider?: AgentProvider;
+}) {
   const full = mode === 'full_history';
   const Icon = full ? History : Eraser;
   return (
@@ -185,7 +188,7 @@ export function CompactContextLine({ mode, preview, targetAlias }: { mode: 'full
         <span className="text-[11.5px] text-text-3">
           {full
             ? `${plural(preview.package.messageCount, 'message')}${preview.contextTokens ? ` · ~${formatTokens(preview.contextTokens)} tokens` : ''} · the transcript is forked onto ${targetAlias}, the original stays on disk`
-            : 'Repository, branch and working tree stay as they are. Claude starts without the previous conversation.'}
+            : `Repository, branch and working tree stay as they are. ${PROVIDER_CAPS[targetProvider].name} starts without the previous conversation.`}
         </span>
       </div>
     </div>

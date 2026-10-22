@@ -5,7 +5,7 @@
 import { create } from 'zustand';
 import type { Account, AccountAvailabilityInfo, AccountUsageState } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
-import { grokSessionsUnavailable } from '@shared/providers';
+import { grokSessionsUnavailable, handoffUnavailable, providerOf, summaryOnlyHandoff } from '@shared/providers';
 import { fuzzyScoreFields } from '../components/palette/fuzzy';
 
 /** "This session" (-> handoff route) · "Project default" (projects.update) · "All new sessions" (accounts.setDefault). */
@@ -20,6 +20,11 @@ export interface SwitcherRow {
   selectable: boolean;
   /** Why not (screen readers, info footer). */
   disabledReason?: string;
+  /**
+   * "This session" can move here only with a summary or a clean start (a pair involving Grok, ARCHITECTURE §2e handoffModes): the row's
+   * "Summary only" tag. The handoff screen offers the modes it can take, Full history disabled with why.
+   */
+  summaryOnly?: true;
 }
 
 export interface SwitcherRowsInput {
@@ -31,6 +36,8 @@ export interface SwitcherRowsInput {
   query?: string;
   /** Allowed accounts of the session's project (undefined = any). */
   allowedAccountIds?: readonly string[];
+  /** The Mac runs Grok sessions (AppInfo.grokBinary present): "This session" may move to or from a Grok account (§2e handoffUnavailable). */
+  grokSessions?: boolean;
   now?: number;
 }
 
@@ -38,17 +45,20 @@ export interface SwitcherRowsInput {
  * Rows in display order, filtered by the query (alias, email, organisation, MCP server names).
  * Selectable: for "This session", limited, disconnected, disallowed-by-project and the current account are not (DESIGN §6.2);
  * for the defaults every account is (a limited account can still be the default for later), except the one already set and, for
- * "Project default", accounts the project's policy doesn't allow (ARCHITECTURE §0 rule 7). A Grok account is not, in any scope, until
- * Grok handoffs land (ARCHITECTURE §2e): main refuses a handoff to or from one, and a default on one.
+ * "Project default", accounts the project's policy doesn't allow (ARCHITECTURE §0 rule 7). For "This session" a move to or from a Grok
+ * account is one only while the Mac runs Grok sessions (`grokSessions`), and then it is marked `summaryOnly` (§2e); a default is never a
+ * Grok account in v1 (main refuses one), so neither default scope offers it.
  */
 export function switcherRows(i: SwitcherRowsInput): SwitcherRow[] {
   const q = (i.query ?? '').trim();
+  const sessionAccount = i.scope === 'session' ? i.accounts.find((a) => a.id === i.currentAccountId) : undefined;
   const rows = i.accounts.map((account): SwitcherRow & { score: number } => {
     const isCurrent = !!i.currentAccountId && account.id === i.currentAccountId;
     const availability = accountAvailability(account, i.usage[account.id], i.scope === 'session' ? i.currentAccountId ?? '' : undefined, i.now);
     const disallowed = !!i.allowedAccountIds && !i.allowedAccountIds.includes(account.id);
     let disabledReason: string | undefined;
-    const grok = grokSessionsUnavailable(account);
+    const grok = i.scope === 'session' ? handoffUnavailable(sessionAccount, account, i.grokSessions === true) : grokSessionsUnavailable(account);
+    const summaryOnly = i.scope === 'session' && !isCurrent && !grok && summaryOnlyHandoff(providerOf(sessionAccount), providerOf(account));
     if (isCurrent) disabledReason = i.scope === 'session' ? `${account.alias} already runs this session` : `${account.alias} is already the default`;
     else if (grok) disabledReason = grok;
     else if (i.scope === 'session') {
@@ -57,7 +67,7 @@ export function switcherRows(i: SwitcherRowsInput): SwitcherRow[] {
       else if (disallowed) disabledReason = `${account.alias} isn't allowed in this project`;
     } else if (i.scope === 'project' && disallowed) disabledReason = `${account.alias} isn't allowed in this project`;
     const score = q ? accountMatchScore(q, account) : 1;
-    return { account, availability, isCurrent, selectable: !disabledReason, disabledReason, score };
+    return { account, availability, isCurrent, selectable: !disabledReason, disabledReason, ...(summaryOnly ? { summaryOnly: true as const } : {}), score };
   });
   const matched = rows.filter((r) => r.score > 0);
   if (q) matched.sort((a, b) => b.score - a.score);
@@ -80,24 +90,26 @@ export function accountMatchScore(query: string, a: Account): number {
 /**
  * The account to suggest for continuing a session (palette meta, the switcher's initial highlight, the local fallback of "Continue
  * session with another account"): one the "This session" scope can pick (not the current one, not limited or disconnected, allowed by
- * the project, and — until Grok handoffs land — no Grok account on either side), available before near-limit, then the lowest weekly
- * usage (unknown counts as 50 %). undefined when none is.
+ * the project, and no Grok account on either side unless `grokSessions`), the session's own provider before another's (a Claude session
+ * is never pointed at Grok while a Claude account can take it, §5.7), available before near-limit, then the lowest weekly usage (unknown
+ * counts as 50 %). undefined when none is. A suggestion only: the owner still picks it and the mode (§0 rule 7).
  */
 export function bestSwitchTarget(i: {
   accounts: readonly Account[];
   usage: Readonly<Record<string, AccountUsageState | undefined>>;
   currentAccountId?: string;
   allowedAccountIds?: readonly string[];
+  grokSessions?: boolean;
   now?: number;
 }): Account | undefined {
   const allowed = i.allowedAccountIds;
   const current = i.accounts.find((a) => a.id === i.currentAccountId);
   const candidates = i.accounts
-    .filter((a) => a.id !== i.currentAccountId && (!allowed || allowed.includes(a.id)) && !grokSessionsUnavailable(a, current))
-    .map((a) => ({ a, av: accountAvailability(a, i.usage[a.id], i.currentAccountId ?? '', i.now) }))
+    .filter((a) => a.id !== i.currentAccountId && (!allowed || allowed.includes(a.id)) && !handoffUnavailable(current, a, i.grokSessions === true))
+    .map((a) => ({ a, av: accountAvailability(a, i.usage[a.id], i.currentAccountId ?? '', i.now), cross: Number(providerOf(a) !== providerOf(current)) }))
     .filter((x) => x.av.kind === 'available' || x.av.kind === 'near_limit');
   const week = (a: Account) => i.usage[a.id]?.snapshot?.windows.find((w) => w.key === 'seven_day')?.usedPct ?? 50;
-  candidates.sort((x, y) => (x.av.kind === y.av.kind ? 0 : x.av.kind === 'available' ? -1 : 1) || week(x.a) - week(y.a));
+  candidates.sort((x, y) => x.cross - y.cross || (x.av.kind === y.av.kind ? 0 : x.av.kind === 'available' ? -1 : 1) || week(x.a) - week(y.a));
   return candidates[0]?.a;
 }
 

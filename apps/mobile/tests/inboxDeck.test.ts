@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { ChatItem } from '@shared/chat';
 import { buildInbox, cardIdentity } from '@shared/inbox/model';
-import type { PermissionRequest, SessionSummary } from '@shared/models';
+import type { AccountUsageState, PermissionRequest, SessionSummary } from '@shared/models';
 import { formatResetTime } from '@shared/usage/format';
 
 import { DENY_MESSAGE } from '@mobile/approvals/decisions';
@@ -184,6 +184,26 @@ describe('the limit, error and review cards', () => {
     });
     // Nobody eligible: the project allows only the limited account.
     expect(bestAccount(invoice, ACCOUNTS, USAGE, PROJECTS.map((p) => ({ ...p, allowedAccountIds: [CL.id] })), NOW)).toBeUndefined();
+  });
+
+  it('a Grok session ranks a Claude account against the conversation\'s Claude model, the one it would run there, never the Grok engine\'s', () => {
+    const invoice = card(STORY, 'conv-invoice');
+    const GR = { ...CO, id: 'acc-gr', alias: 'grok', provider: 'grok' as const };
+    // claude-work's Opus week is spent: an Opus session can't run there (the Mac's continueOn refuses it as limited).
+    const opusSpent: AccountUsageState = {
+      ...USAGE[1]!,
+      snapshot: { ...USAGE[1]!.snapshot!, windows: [...USAGE[1]!.snapshot!.windows, { key: 'seven_day_opus', label: 'Opus', usedPct: 100, resetsAt: NOW + 90 * MIN }] },
+      block: { accountId: CW.id, kind: 'seven_day_opus', scope: 'model', resetsAt: NOW + 90 * MIN, observedAt: NOW },
+    };
+    const onGrok = {
+      ...invoice, accountId: GR.id,
+      summary: { ...invoice.summary, accountId: GR.id, conversation: { ...invoice.summary.conversation, model: 'opus' } },
+      live: live('conv-invoice', GR.id, { provider: 'grok', model: 'grok-4.7', phase: 'limited' }),
+    };
+    expect(bestAccount(onGrok, [GR, CW], [opusSpent], PROJECTS, NOW, true)).toBeUndefined();
+    // The same account takes a session whose Claude model is not Opus.
+    const sonnet = { ...onGrok, summary: { ...onGrok.summary, conversation: { ...onGrok.summary.conversation, model: 'sonnet' } } };
+    expect(bestAccount(sonnet, [GR, CW], [opusSpent], PROJECTS, NOW, true)?.alias).toBe('claude-work');
   });
 
   it('an error offers the way on that will work: a reply, another account at a limit, or the Mac for a signed-out account', () => {

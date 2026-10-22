@@ -16,7 +16,9 @@ import type { Account, AccountUsageState, PermissionMode, Project, SessionSummar
 import { accountAvailability } from '@shared/accounts';
 import { EFFORT_LEVELS, ULTRACODE_CHOICE, effortChoiceDescription, effortChoiceLabel, isUltracodeChoice, type EffortChoice } from '@shared/effort';
 import { ALL_MODES, MODE_META, modeDescriptionFor, modeLabel, nextMode } from '@shared/permissionModes';
-import { PROVIDER_CAPS, effectiveModeFor, permissionModeUnavailableReason, sessionModelSettings, type AgentProvider } from '@shared/providers';
+import {
+  PROVIDER_CAPS, effectiveModeFor, permissionModeUnavailableReason, providerOf, sessionModelSettings, summaryOnlyHandoff, type AgentProvider,
+} from '@shared/providers';
 import { homeDefaultModel } from '@shared/modelNames';
 import { providerOfSession } from '../../lib/provider';
 import { DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, nearestZoomStep, zoomPercent } from '@shared/zoom';
@@ -79,6 +81,8 @@ export interface PaletteContext {
   projectOut?: boolean;
   /** Why the palette's project cannot move to a window of its own right now (lib/projectWindows projectPopOutBlocker). */
   projectPopOutBlocked?: string;
+  /** The Mac runs Grok sessions (AppInfo.grokBinary present): a Grok account may be suggested, summary only (ARCHITECTURE §2e). */
+  grokSessions?: boolean;
 }
 
 /** A turn runs (§5.8 phases): what Stop / Interrupt can stop. */
@@ -91,11 +95,15 @@ export function sessionAccountId(summary: SessionSummary | undefined): string | 
 
 /**
  * A good account to continue a session on, without a round trip: selectable for "This session" (not current, limited, disconnected,
- * or outside the project policy), available before near-limit, then the lowest weekly usage. usage.rankFor refines it when run.
+ * or outside the project policy), the session's own provider first, available before near-limit, then the lowest weekly usage.
+ * usage.rankFor refines it when run.
  */
-export function suggestAccount(c: Pick<PaletteContext, 'accounts' | 'usage' | 'project' | 'now'>, currentId: string | undefined): Account | undefined {
+export function suggestAccount(c: Pick<PaletteContext, 'accounts' | 'usage' | 'project' | 'now' | 'grokSessions'>, currentId: string | undefined): Account | undefined {
   // The same rule as the switcher's initial highlight, so the palette meta, ⌘⇧A and the banner's Switch account agree.
-  return bestSwitchTarget({ accounts: c.accounts, usage: c.usage, currentAccountId: currentId, allowedAccountIds: c.project?.allowedAccountIds, now: c.now });
+  return bestSwitchTarget({
+    accounts: c.accounts, usage: c.usage, currentAccountId: currentId, allowedAccountIds: c.project?.allowedAccountIds, now: c.now,
+    ...(c.grokSessions ? { grokSessions: true } : {}),
+  });
 }
 
 const notifyError = (message: string) => (err: unknown): void => {
@@ -259,7 +267,8 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
       section: 'accounts',
       label: 'Continue session with another account',
       keywords: ['handoff', 'resume', 'limit'],
-      meta: 'carries local context',
+      // A suggestion on another provider (a pair involving Grok, ARCHITECTURE §2e) carries a summary, never the whole history.
+      meta: suggested && summaryOnlyHandoff(providerOf(current), providerOf(suggested)) ? `${suggested.alias} · summary only` : 'carries local context',
       icon: GitCompareArrows,
       run: () => continueOnBestAccount(c, conversationId),
       runInNewSession: newSessionIn(summary?.conversation.projectId),

@@ -1,11 +1,16 @@
 // Mock: account switching + handoff (conversations.previewSwitch/handoffPreview/regenerateHandoffSummary/continueOn, usage.rankFor).
-// Owner after renderer-foundation: renderer-switching. Rejections mirror SessionManager.continueOn (ARCHITECTURE §5.8).
+// Owner after renderer-foundation: renderer-switching. Rejections mirror SessionManager.continueOn (ARCHITECTURE §5.8), across
+// providers too (§2e, §5.16): the modes a pair can take, no regenerate on Grok, the mandatory provider acknowledgement.
 
 import type {
-  Account, AccountId, Conversation, HandoffPackage, HandoffPreview, RankedCandidate, Segment, SwitchPreview, SwitchWarningKind,
+  Account, AccountId, Conversation, HandoffMode, HandoffPackage, HandoffPreview, RankedCandidate, Segment, SwitchPreview, SwitchWarningKind,
 } from '@shared/models';
 import { accountAvailability, crossesOrgBoundary, notConnectedText, orgLabel } from '@shared/accounts';
 import { switchEffort } from '@shared/effort';
+import {
+  availableHandoffMode, crossProviderModelLine, handoffModeUnavailableReason, handoffUnavailable, providerOf, regenerateUnavailableReason,
+  sessionModelSettings,
+} from '@shared/providers';
 import { formatResetsIn } from '@shared/usage/format';
 import { rankAccounts } from '@shared/usage/rank';
 import type { MuxApi } from '@shared/ipc';
@@ -68,7 +73,14 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
     const now = ctx.now();
     const crosses = crossesOrgBoundary(from, to);
     const blockedByProjectPolicy = !!project?.allowedAccountIds && !project.allowedAccountIds.includes(to.id);
-    const modelAvailable = modelAvailableOn(to, c.model);
+    // Across providers no model crosses (§2e): the target runs its own provider's choice.
+    const fromProvider = providerOf(c.segments.at(-1) ?? from);
+    const toProvider = providerOf(to);
+    const crossProvider = fromProvider !== toProvider;
+    const modelAvailable = crossProvider ? false : modelAvailableOn(to, c.model);
+    // A Claude target across providers runs the conversation's Claude model unless it lacks it: then its default (continueOn's dropModel).
+    const own = sessionModelSettings(c, toProvider);
+    const claudeModel = crossProvider && toProvider === 'claude' && modelAvailableOn(to, own.model) !== false ? own.model : undefined;
     const contextTokens = data.live.get(c.id)?.contextTokens ?? 38_400;
     const targetState = data.usage.find((u) => u.accountId === to.id);
     // The same warnings, kinds and order as SessionManager.switchPreview.
@@ -85,23 +97,48 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
       warn('limited', `${to.alias} reached its usage limit${block.resetsAt !== null ? ` · ${formatResetsIn(block.resetsAt, now)}` : ''}`);
     }
     if (blockedByProjectPolicy) warn('project_policy', `${to.alias} is not allowed in ${project!.name}`);
-    if (crosses) warn('cross_org', `This conversation's history is sent to ${orgLabel(to)}`);
-    if (modelAvailable === false) warn('model', `${c.model} may not be available on ${to.alias}`);
+    if (crosses) warn('cross_org', `This conversation's history is sent to ${orgLabel(to, crossProvider ? from : undefined)}`);
+    if (crossProvider) warn('model', crossProviderModelLine(toProvider, to.alias, toProvider === 'claude' ? claudeModel : own.model));
+    else if (modelAvailable === false) warn('model', `${c.model} may not be available on ${to.alias}`);
     if (contextTokens >= 100_000) warn('large_context', `Large context (about ${Math.round(contextTokens / 1000)}k tokens): the first reply on ${to.alias} rebuilds it`);
-    const { effort, warning: effortWarning } = switchEffort(c.effort, to, modelAvailable === false ? undefined : c.model);
-    if (effortWarning) warn('effort', effortWarning);
+    const switched = crossProvider ? (toProvider === 'claude' ? switchEffort(c.effort, to, claudeModel) : undefined)
+      : switchEffort(c.effort, to, modelAvailable === false ? undefined : c.model);
+    if (switched?.warning) warn('effort', switched.warning);
+    const unavailableModes: Partial<Record<HandoffMode, string>> = {};
+    for (const mode of ['full_history', 'summary', 'clean'] as const) {
+      const reason = handoffModeUnavailableReason(mode, fromProvider, toProvider, to.alias);
+      if (reason) unavailableModes[mode] = reason;
+    }
+    const regenerateUnavailable = regenerateUnavailableReason(toProvider, to.alias);
+    const grokSide = fromProvider === 'grok' || toProvider === 'grok';
     return {
       fromAccountId: from.id, toAccountId: to.id,
       crossesOrgBoundary: crosses,
       blockedByProjectPolicy,
       modelAvailable,
       contextTokens,
-      configDiffs: configDiffs(from, to),
+      configDiffs: grokSide ? [] : configDiffs(from, to),
       targetUsage: targetState?.snapshot,
       warnings,
       warningKinds,
-      effort,
+      ...(switched ? { effort: switched.effort } : {}),
+      ...(Object.keys(unavailableModes).length ? { unavailableModes } : {}),
+      ...(regenerateUnavailable ? { regenerateUnavailable } : {}),
+      ...(crossProvider ? { crossesProvider: true as const } : {}),
     };
+  };
+
+  const grokSide = (c: Conversation, p: SwitchPreview) =>
+    providerOf(c.segments.at(-1) ?? ctx.accountById(p.fromAccountId)) === 'grok' || providerOf(ctx.accountById(p.toAccountId)) === 'grok';
+
+  /** What main refuses before anything stops (SessionManager.assertCanContinueOn): Grok without Grok sessions, a mode the pair can't take, the acknowledgement. */
+  const refusal = (c: Conversation, to: Account, check: SwitchPreview, doing: string, mode: HandoffMode | undefined, acknowledged: boolean): string | undefined => {
+    const from = ctx.accountById(check.fromAccountId);
+    const off = handoffUnavailable(c.segments.at(-1) ?? from, to, !!data.grokBinary);
+    if (off) return off;
+    if (mode && check.unavailableModes?.[mode]) return check.unavailableModes[mode];
+    if (check.crossesProvider && !acknowledged) return `${doing} sends this conversation to ${orgLabel(to, from)}. Confirm the provider change first.`;
+    return undefined;
   };
 
   const conversations: HandoffMock['conversations'] = {
@@ -112,9 +149,10 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
       const names = (accountId: AccountId) => (ctx.accountById(accountId)?.mcpServers ?? []).map((s) => s.name);
       const preview: HandoffPreview = {
         ...base,
-        mcpBefore: names(base.fromAccountId),
-        mcpAfter: names(base.toAccountId),
-        recommendedMode: (base.contextTokens ?? 0) >= 100_000 ? 'summary' : 'full_history',
+        // A Grok side lists no MCP servers (its home is no Claude profile), as main.
+        mcpBefore: grokSide(c, base) ? [] : names(base.fromAccountId),
+        mcpAfter: grokSide(c, base) ? [] : names(base.toAccountId),
+        recommendedMode: availableHandoffMode((base.contextTokens ?? 0) >= 100_000 ? 'summary' : 'full_history', base.unavailableModes),
         package: handoffPackage(c),
       };
       return ctx.reply(preview);
@@ -126,6 +164,8 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
       if (availability.kind === 'disconnected') return ctx.fail(`${to.alias} needs to be connected again`);
       if (availability.kind === 'limited') return ctx.fail(`${to.alias} is limited; the summary request was not sent`);
       const check = previewSwitch(c, to.id);
+      const refused = refusal(c, to, check, `Regenerating on ${to.alias}`, undefined, !!opts?.acknowledgeCrossOrg) ?? check.regenerateUnavailable;
+      if (refused) return ctx.fail(refused);
       if (check.blockedByProjectPolicy) return ctx.fail(`${to.alias} is not allowed in ${ctx.projectOf(c.projectId)?.name ?? 'this project'}`);
       if (check.fromAccountId !== to.id && check.crossesOrgBoundary && data.settings.confirmCrossOrgSwitch && !opts?.acknowledgeCrossOrg) {
         return ctx.fail(`Regenerating on ${to.alias} sends this conversation to another organisation; acknowledgeCrossOrg is required`);
@@ -141,8 +181,10 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
       const c = ctx.findConversation(id);
       const from = ctx.currentAccountId(c);
       const to = ctx.findAccount(toAccountId);
-      if (to.status === 'needs_signin' || to.status === 'error') return ctx.fail(notConnectedText(to));
       const check = previewSwitch(c, to.id);
+      const refused = refusal(c, to, check, `Continuing on ${to.alias}`, opts.mode, !!opts.acknowledgeCrossOrg);
+      if (refused) return ctx.fail(refused);
+      if (to.status === 'needs_signin' || to.status === 'error') return ctx.fail(notConnectedText(to));
       if (check.blockedByProjectPolicy) return ctx.fail(`${to.alias} is not allowed in ${ctx.projectOf(c.projectId)?.name ?? 'this project'}`);
       if (check.crossesOrgBoundary && data.settings.confirmCrossOrgSwitch && !opts.acknowledgeCrossOrg) {
         return ctx.fail(`Continuing on ${to.alias} crosses an organisation boundary; acknowledgeCrossOrg is required`);
@@ -153,10 +195,14 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
         last.endReason = 'manual';
       }
       const sid = ctx.uuid();
+      const toGrok = providerOf(to) === 'grok';
       const seg: Segment = {
         id: `seg-${sid.slice(0, 8)}`, index: c.segments.length, accountId: to.id, configDir: to.configDir, claudeSessionId: sid,
-        transcriptPath: `${to.configDir ?? `${ctx.home}/.claude`}/projects/${slugOfPath(c.cwd)}/${sid}.jsonl`, startedAt: ctx.now(),
-        forkedFromSegmentId: opts.mode === 'full_history' ? last?.id : undefined, handoffMode: opts.mode,
+        transcriptPath: toGrok
+          ? `${to.configDir ?? `${ctx.home}/.grok`}/sessions/${encodeURIComponent(c.cwd)}/${sid}/updates.jsonl`
+          : `${to.configDir ?? `${ctx.home}/.claude`}/projects/${slugOfPath(c.cwd)}/${sid}.jsonl`,
+        startedAt: ctx.now(), forkedFromSegmentId: opts.mode === 'full_history' ? last?.id : undefined, handoffMode: opts.mode,
+        ...(toGrok ? { provider: 'grok' as const, grokCwd: c.cwd } : {}),
       };
       c.segments.push(seg);
       ctx.touch(c);
@@ -188,7 +234,7 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
       const c = ctx.findConversation(conversationId);
       const ranked: RankedCandidate[] = rankAccounts({
         accounts: data.accounts, states: data.usage, currentAccountId: ctx.currentAccountId(c), sessionModel: c.model ?? data.live.get(c.id)?.model,
-        now: ctx.now(), allowedAccountIds: ctx.projectOf(c.projectId)?.allowedAccountIds,
+        now: ctx.now(), allowedAccountIds: ctx.projectOf(c.projectId)?.allowedAccountIds, ...(data.grokBinary ? { grokSessions: true } : {}),
       });
       return ctx.reply(ranked);
     },

@@ -207,15 +207,19 @@ export interface RadioCardProps {
   /** Soft primary background (DESIGN §6.3: the recommended option). */
   recommended?: boolean;
   disabled?: boolean;
+  /** Why the option can't be picked (DESIGN §6.3: Full history on a Grok side): shown on the card in place of its detail, and as its title. */
+  disabledReason?: string;
   className?: string;
 }
 
 /** A LRtDc handoff option: radius 11, padding 13×15, 16 px radio; selected = primary radio + primary-tinted stroke. */
-export function RadioCard({ value, title, description, detail, badge, recommended, disabled, className }: RadioCardProps) {
+export function RadioCard({ value, title, description, detail, badge, recommended, disabled, disabledReason, className }: RadioCardProps) {
   return (
     <RadixRadio.Item
       value={value}
       disabled={disabled}
+      title={disabledReason}
+      data-unavailable={disabledReason ? '' : undefined}
       className={cn(
         'group flex w-full items-start gap-3 rounded-[11px] border px-[15px] py-[13px] text-left transition-colors duration-150',
         'border-border bg-surface hover:border-border-strong disabled:opacity-50',
@@ -240,6 +244,7 @@ export function RadioCard({ value, title, description, detail, badge, recommende
         </span>
         {description && <span className="text-[12.5px] leading-snug text-text-2">{description}</span>}
         {detail && <span className="font-mono text-[11px] text-text-3">{detail}</span>}
+        {disabledReason && <span className="text-[11.5px] leading-snug text-text-3">{disabledReason}</span>}
       </span>
     </RadixRadio.Item>
   );

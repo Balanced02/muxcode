@@ -1,5 +1,6 @@
 // Continue with another account (DESIGN §6.3; A LRtDc): handoffPreview → options (full history · summary · clean) → optional
-// regenerateHandoffSummary → continueOn({ mode, package, acknowledgeCrossOrg }) → back to the session.
+// regenerateHandoffSummary → continueOn({ mode, package, acknowledgeCrossOrg }) → back to the session. A move to or from Grok
+// (ARCHITECTURE §2e, §5.16) shows the modes it can't take disabled with their reason, and always asks for the provider acknowledgement.
 
 import {
   ArrowLeftRight, CircleAlert, MoveRight, Plug, RotateCw, ShieldCheck, TriangleAlert, type LucideProps,
@@ -7,13 +8,16 @@ import {
 import { useEffect, useRef, type ComponentType, type ReactNode } from 'react';
 import type { Account, AccountUsageState, HandoffMode, HandoffPreview, Project, SwitchWarningKind } from '@shared/models';
 import { accountAvailability, orgLabel } from '@shared/accounts';
+import { crossProviderAckDetail, crossProviderModelLine, PROVIDER_CAPS, providerOf } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { findModelOption, modelOptionName } from '../../lib/models';
 import { formatTokens, plural } from '../../lib/format';
 import { readLocation } from '../../lib/router';
 import { useAccount, useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
-import { continueBlocker, regenerateBlocker, requiresCrossOrgAck, useHandoffStore, type HandoffDraft } from '../../state/handoffStore';
+import {
+  continueBlocker, modeUnavailable, regenerateBlocker, requiresCrossOrgAck, useHandoffStore, type BlockerContext, type HandoffDraft,
+} from '../../state/handoffStore';
 import { useProject, useSummary } from '../../state/projectsStore';
 import { selectAnyOverlayOpen, useUiStore } from '../../state/uiStore';
 import { useUsage } from '../../state/usageStore';
@@ -40,8 +44,10 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
   const fromAccountId = draft?.preview?.fromAccountId ?? summary?.live?.accountId ?? summary?.accountId;
   const from = useAccount(fromAccountId);
   const settings = useAppStore((s) => s.settings);
+  const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
   const navigate = useUiStore((s) => s.navigate);
   const rootRef = useRef<HTMLDivElement>(null);
+  const blockerContext: BlockerContext = { target, source: from, grokSessions, targetUsage, settings, project };
 
   useEffect(() => {
     void useHandoffStore.getState().open(conversationId, toAccountId);
@@ -52,13 +58,13 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
   }, [conversationId, toAccountId]);
 
   const backToSession = () => navigate({ name: 'session', conversationId, tab: 'chat' });
-  const blocker = draft ? continueBlocker(draft, { target, source: from, targetUsage, settings, project }) : 'Loading the handoff preview…';
+  const blocker = draft ? continueBlocker(draft, blockerContext) : 'Loading the handoff preview…';
   const submitting = draft?.submit === 'submitting';
   const alias = target?.alias ?? 'another account';
   const showBlocker = !!blocker && !submitting && draft?.status === 'ready';
   // Only the acknowledgement is missing: the blocker points at the organisation notice.
   const ackBlocker = !!draft && showBlocker && !draft.acknowledgeCrossOrg && requiresCrossOrgAck(draft.preview, settings)
-    && continueBlocker({ ...draft, acknowledgeCrossOrg: true }, { target, source: from, targetUsage, settings, project }) === null;
+    && continueBlocker({ ...draft, acknowledgeCrossOrg: true }, blockerContext) === null;
 
   function revealCrossOrgNotice() {
     const notice = rootRef.current?.querySelector<HTMLElement>('[data-testid="handoff-cross-org"]');
@@ -70,7 +76,7 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
     const s = useHandoffStore.getState();
     const d = s.draft;
     if (!d || d.conversationId !== conversationId || d.toAccountId !== toAccountId) return;
-    if (continueBlocker(d, { target, source: from, targetUsage, settings, project }) || d.submit === 'submitting') return;
+    if (continueBlocker(d, blockerContext) || d.submit === 'submitting') return;
     const ok = await s.submit();
     if (ok) {
       useAppStore.getState().pushNotice({
@@ -157,12 +163,13 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
                 This session's project, repository and local context stay here. New requests in this session will run as {target.alias}.
                 {project ? ` Other sessions in ${project.name} keep the account they already use.` : ' Other sessions keep the account they already use.'}
               </p>
-              <McpLine preview={preview} />
+              {/* A Grok side has no MCP servers MuxCode reads (its home is no Claude profile): no line saying they "stay the same". */}
+              {providerOf(from) !== 'grok' && providerOf(target) !== 'grok' && <McpLine preview={preview} />}
             </div>
 
             <Availability draft={draft} target={target} project={project} conversationId={conversationId} />
 
-            <ModeOptions draft={draft} preview={preview} targetAlias={target.alias} />
+            <ModeOptions draft={draft} preview={preview} target={target} from={from} />
 
             {draft.mode === 'summary' ? (
               <ContextCard
@@ -171,10 +178,12 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
                 targetAlias={target.alias}
                 regenerateBlocked={regenerateBlocker(target, targetUsage, undefined, {
                   crossOrg: requiresCrossOrgAck(preview, settings), acknowledged: draft.acknowledgeCrossOrg, ...(from ? { source: from } : {}),
+                  grokSessions, ...(preview.regenerateUnavailable ? { unavailable: preview.regenerateUnavailable } : {}),
+                  crossesProvider: preview.crossesProvider === true,
                 })}
               />
             ) : (
-              <CompactContextLine mode={draft.mode} preview={preview} targetAlias={target.alias} />
+              <CompactContextLine mode={draft.mode} preview={preview} targetAlias={target.alias} targetProvider={providerOf(target)} />
             )}
 
             <Changes
@@ -280,7 +289,7 @@ function Transition({ from, to }: { from?: Account; to: Account }) {
         <AccountMonogram account={to} size={26} decorative />
         <span className="flex flex-col gap-px">
           <span className="font-mono text-[12.5px] leading-tight font-medium text-text">{to.alias}</span>
-          <span className="text-[10.5px] leading-tight text-text-3">{to.identity.email ?? to.planLabel ?? 'Claude account'}</span>
+          <span className="text-[10.5px] leading-tight text-text-3">{to.identity.email ?? to.planLabel ?? `${PROVIDER_CAPS[providerOf(to)].name} account`}</span>
         </span>
       </div>
     </div>
@@ -319,16 +328,22 @@ export function availabilityBanner(
   return kind === 'disconnected' || kind === 'limited' ? kind : null;
 }
 
-/** What crosses the organisation boundary in each mode, naming the target with the one shared orgLabel. */
-export function crossOrgText(mode: HandoffMode, to: Account): string {
-  if (mode === 'clean') return `This session continues under ${orgLabel(to)}; no conversation history is sent`;
-  if (mode === 'summary') return `The handoff summary is sent to ${orgLabel(to)}`;
-  return `This conversation's history is sent to ${orgLabel(to)}`;
+/**
+ * What crosses the organisation boundary in each mode, naming the target with the one shared orgLabel — with the company first when the
+ * provider changes (`from`: the session's account; "xAI (Acme Ltd)", "Anthropic (claude, personal account)").
+ */
+export function crossOrgText(mode: HandoffMode, to: Account, from?: Account): string {
+  const org = orgLabel(to, from);
+  if (mode === 'clean') return `This session continues under ${org}; no conversation history is sent`;
+  if (mode === 'summary') return `The handoff summary is sent to ${org}`;
+  return `This conversation's history is sent to ${org}`;
 }
 
 export interface HandoffWarningContext {
   mode: HandoffMode;
   target: Account;
+  /** The session's account: a change of provider puts the company in the crossing's words. */
+  from?: Account;
   /** availabilityBanner(): that fact is already a banner. */
   banner: ReturnType<typeof availabilityBanner>;
   /** The organisation notice (checkbox) is shown: it says what crosses. */
@@ -360,7 +375,7 @@ export function handoffWarnings(preview: Pick<HandoffPreview, 'warnings' | 'warn
         if (c.banner !== kind) out.push(w);
         return;
       case 'cross_org':
-        if (!c.crossOrgNotice) out.push(crossOrgText(c.mode, c.target));
+        if (!c.crossOrgNotice) out.push(crossOrgText(c.mode, c.target, c.from));
         return;
       case 'model':
         if (!c.modelRow) out.push(w);
@@ -439,8 +454,10 @@ function Availability({ draft, target, project, conversationId }: { draft: Hando
   return null;
 }
 
-function ModeOptions({ draft, preview, targetAlias }: { draft: HandoffDraft; preview: HandoffPreview; targetAlias: string }) {
+function ModeOptions({ draft, preview, target, from }: { draft: HandoffDraft; preview: HandoffPreview; target: Account; from?: Account }) {
   const setMode = useHandoffStore((s) => s.setMode);
+  const targetAlias = target.alias;
+  const engine = PROVIDER_CAPS[providerOf(target)].name;
   const recommended = preview.recommendedMode;
   const tokens = preview.contextTokens;
   const badge = (mode: HandoffMode) =>
@@ -461,7 +478,7 @@ function ModeOptions({ draft, preview, targetAlias }: { draft: HandoffDraft; pre
     {
       value: 'summary',
       title: 'Continue with summary',
-      description: 'Start a fresh Claude session using a compact summary of the current work.',
+      description: `Start a fresh ${engine} session using a compact summary of the current work.`,
       detail: `${plural(preview.package.messageCount, 'message')} → ${plural(preview.package.wordCount, 'word')}, editable before you continue.`,
     },
     {
@@ -472,18 +489,23 @@ function ModeOptions({ draft, preview, targetAlias }: { draft: HandoffDraft; pre
   ];
   return (
     <RadioCardGroup value={draft.mode} onValueChange={(v) => setMode(v as HandoffMode)} aria-label="How to continue">
-      {options.map((o) => (
-        <RadioCard
-          key={o.value}
-          value={o.value}
-          title={o.title}
-          description={o.description}
-          detail={o.detail}
-          badge={badge(o.value)}
-          recommended={o.value === recommended}
-          disabled={draft.submit === 'submitting'}
-        />
-      ))}
+      {options.map((o) => {
+        // A mode the target can't take stays listed, disabled, with why (a Grok side has no full history, §2e handoffModes).
+        const unavailable = modeUnavailable(o.value, preview, { target, ...(from ? { source: from } : {}) });
+        return (
+          <RadioCard
+            key={o.value}
+            value={o.value}
+            title={o.title}
+            description={o.description}
+            detail={unavailable ? undefined : o.detail}
+            badge={badge(o.value)}
+            recommended={o.value === recommended}
+            disabled={draft.submit === 'submitting' || !!unavailable}
+            disabledReason={unavailable}
+          />
+        );
+      })}
     </RadioCardGroup>
   );
 }
@@ -501,9 +523,14 @@ interface ChangesProps {
 function Changes({ preview, target, model, from, mode, banner, crossOrgNotice }: ChangesProps) {
   // The model's display name from the source account's CLI model list (e.g. "Fable"), else the raw model string.
   const modelName = model ? modelOptionName(findModelOption(from?.models, model) ?? { value: model }) : undefined;
-  const modelRow = preview.modelAvailable === false && !!modelName;
-  const warnings = handoffWarnings(preview, { mode, target, banner, crossOrgNotice, modelRow, model });
-  if (modelRow) warnings.unshift(`${modelName} isn't available on ${target.alias}; the session uses its default model.`);
+  // Across providers no model crosses (D20): the row says what runs on the target instead, from main's own line.
+  const providerLine = preview.crossesProvider
+    ? preview.warnings.find((w, i) => preview.warningKinds?.[i] === 'model') ?? crossProviderModelLine(providerOf(target), target.alias)
+    : undefined;
+  const modelRow = !!providerLine || (preview.modelAvailable === false && !!modelName);
+  const warnings = handoffWarnings(preview, { mode, target, ...(from ? { from } : {}), banner, crossOrgNotice, modelRow, model });
+  if (providerLine) warnings.unshift(`${providerLine}.`);
+  else if (modelRow) warnings.unshift(`${modelName} isn't available on ${target.alias}; the session uses its default model.`);
   if (preview.configDiffs.length === 0 && warnings.length === 0) return null;
   return (
     <section className="flex flex-col gap-2" aria-label={`What changes on ${target.alias}`}>
@@ -554,13 +581,19 @@ function Row({ icon: Icon, className, children }: { icon: ComponentType<LucidePr
 
 function CrossOrgNotice({ draft, from, to }: { draft: HandoffDraft; from?: Account; to: Account }) {
   const setAcknowledge = useHandoffStore((s) => s.setAcknowledge);
-  // The one place this screen names the target's organisation (the warning rows skip the crossing while this shows).
+  // The one place this screen names the target's organisation (the warning rows skip the crossing while this shows). A change of provider
+  // names the company first ("xAI (Acme Ltd)") and says which runs what: the conversation goes to another company (grok design R6).
+  const org = orgLabel(to, from);
   const label =
     draft.mode === 'clean'
-      ? `I understand this session continues under ${orgLabel(to)}`
+      ? `I understand this session continues under ${org}`
       : draft.mode === 'summary'
-      ? `I understand the handoff summary is sent to ${orgLabel(to)}`
-      : `I understand this conversation's history is sent to ${orgLabel(to)}`;
+      ? `I understand the handoff summary is sent to ${org}`
+      : `I understand this conversation's history is sent to ${org}`;
+  const fromProvider = providerOf(from);
+  const description = draft.preview?.crossesProvider
+    ? crossProviderAckDetail(from?.alias ?? 'The current account', fromProvider, to.alias, providerOf(to))
+    : `${from?.alias ?? 'The current account'} and ${to.alias} belong to different organisations. Required before continuing.`;
   return (
     <div className="rounded-card border border-warning-border bg-warning-soft px-3.5 py-3" data-testid="handoff-cross-org">
       <Checkbox
@@ -568,7 +601,7 @@ function CrossOrgNotice({ draft, from, to }: { draft: HandoffDraft; from?: Accou
         onCheckedChange={setAcknowledge}
         disabled={draft.submit === 'submitting'}
         label={label}
-        description={`${from?.alias ?? 'The current account'} and ${to.alias} belong to different organisations. Required before continuing.`}
+        description={description}
       />
     </div>
   );

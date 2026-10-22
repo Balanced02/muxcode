@@ -3,8 +3,9 @@
 import { describe, expect, it } from 'vitest';
 import type { HandoffMode, PermissionMode } from '@shared/models';
 import {
-  GROK_BYPASS_VERIFIED, GROK_REFUSED_SLASH, PROVIDER_CAPS, effectiveModeFor, handoffModeUnavailableReason, handoffModes,
-  permissionModeUnavailableReason, providerOf, refusedGrokSlash,
+  GROK_BYPASS_VERIFIED, GROK_REFUSED_SLASH, GROK_SESSIONS_UNAVAILABLE, PROVIDER_CAPS, PROVIDER_COMPANY, availableHandoffMode, crossProviderAckDetail,
+  crossProviderModelLine, crossesProvider, effectiveModeFor, handoffModeUnavailableReason, handoffModes, handoffUnavailable,
+  permissionModeUnavailableReason, providerOf, refusedGrokSlash, regenerateUnavailableReason, summaryOnlyHandoff,
 } from '@shared/providers';
 import { isGrokTranscriptPath } from '@shared/grok/paths';
 import { ALL_MODES, availableCycleModes, nextMode } from '@shared/permissionModes';
@@ -111,6 +112,38 @@ describe('handoffs between providers', () => {
       .toBe("claude-work is a Claude account and can't read a Grok conversation. Continue with a summary or start clean.");
     expect(handoffModeUnavailableReason('full_history', 'grok', 'grok', 'grok-team'))
       .toBe("Grok can't carry a whole conversation to another Grok account yet. Continue with a summary or start clean.");
+  });
+
+  it('handoffUnavailable: a Grok side only while the Mac runs Grok sessions; Claude ↔ Claude always', () => {
+    const grok = { provider: 'grok' as const };
+    expect(handoffUnavailable({}, grok, false)).toBe(GROK_SESSIONS_UNAVAILABLE);
+    expect(handoffUnavailable(grok, {}, false)).toBe(GROK_SESSIONS_UNAVAILABLE);
+    expect(handoffUnavailable(grok, grok, true)).toBeUndefined();
+    expect(handoffUnavailable({}, undefined, false)).toBeUndefined();
+  });
+
+  it('crossesProvider, summaryOnlyHandoff and availableHandoffMode', () => {
+    expect(crossesProvider(undefined, {})).toBe(false);
+    expect(crossesProvider({}, { provider: 'grok' })).toBe(true);
+    expect(crossesProvider({ provider: 'grok' }, { provider: 'grok' })).toBe(false);
+    expect([summaryOnlyHandoff('claude', 'claude'), summaryOnlyHandoff('claude', 'grok'), summaryOnlyHandoff('grok', 'claude'), summaryOnlyHandoff('grok', 'grok')])
+      .toEqual([false, true, true, true]);
+    const noFull = { full_history: 'why' };
+    expect(availableHandoffMode('full_history', noFull)).toBe('summary');
+    expect(availableHandoffMode('clean', noFull)).toBe('clean');
+    expect(availableHandoffMode('summary', { summary: 'why', full_history: 'why' })).toBe('clean');
+    expect(availableHandoffMode('full_history', undefined)).toBe('full_history');
+  });
+
+  it('the regenerate turn, the model line and the acknowledgement across providers', () => {
+    expect(regenerateUnavailableReason('claude', 'claude-work')).toBeUndefined();
+    expect(regenerateUnavailableReason('grok', 'grok-team')).toBe('grok-team is a Grok account, and only a Claude account can rewrite the summary');
+    expect(crossProviderModelLine('grok', 'grok-team')).toBe("grok-team is a Grok account: the session runs Grok's default model there");
+    expect(crossProviderModelLine('grok', 'grok-team', 'grok-4.5')).toBe('grok-team is a Grok account: the session runs grok-4.5 there');
+    expect(crossProviderModelLine('claude', 'claude', 'opus')).toBe('claude is a Claude account: the session runs opus there');
+    expect(PROVIDER_COMPANY).toEqual({ claude: 'Anthropic', grok: 'xAI' });
+    expect(crossProviderAckDetail('claude', 'claude', 'grok-team', 'grok')).toBe('claude runs Claude and grok-team runs Grok, at xAI. Required before continuing.');
+    expect(crossProviderAckDetail('grok-team', 'grok', 'claude', 'claude')).toBe('grok-team runs Grok and claude runs Claude, at Anthropic. Required before continuing.');
   });
 });
 
