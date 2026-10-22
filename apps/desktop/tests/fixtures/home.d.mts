@@ -140,7 +140,8 @@ export declare function grokHomeOf(home: string, configDir: string | null): stri
 
 export type FakeGrokScenario = 'ok' | 'long' | 'think' | 'write' | 'edit' | 'bash' | 'cancelled_outcome' | 'slow' | 'limit' | 'overload'
   | 'retried' | 'retry_exhausted' | 'limit_kind' | 'parrot' | 'auth_lost' | 'crash' | 'title' | 'fs_request' | 'subagent_ask' | 'resolved_elsewhere'
-  | 'yolo_flip' | 'resume_unsupported' | 'background' | 'no_access' | 'unprompted' | 'plan_mode' | 'model_switch' | 'login_refused';
+  | 'yolo_flip' | 'resume_unsupported' | 'background' | 'no_access' | 'unprompted' | 'plan_mode' | 'model_switch' | 'login_refused'
+  | 'turn_error';
 export interface FakeGrokIdentity {
   email?: string;
   firstName?: string;

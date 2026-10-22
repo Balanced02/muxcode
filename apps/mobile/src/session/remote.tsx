@@ -57,6 +57,11 @@ export interface RemoteCatalogue {
    * crossing still needs acknowledging — so they are part of the cold sync rather than fetched per sheet.
    */
   settings?: AppSettings;
+  /**
+   * The Mac runs Grok sessions (`app.getInfo().grokBinary` is there only with MUXCODE_EXPERIMENTAL_GROK=1, ARCHITECTURE §2e): the
+   * new-session sheet offers a Grok account then. Read with the settings, for the same reason: it gates a control.
+   */
+  grokSessions?: boolean;
   /** When the cold sync last completed. Undefined before the first one: the phone has never seen this Mac's sessions. */
   syncedAt?: number;
 }

@@ -109,7 +109,8 @@
 //   auth_lost (-32000 on the prompt) · crash (exit 1 mid-turn) · title (session_info_update + session_summary_generated) ·
 //   fs_request (asks fs/read_text_file, expects -32601) · subagent_ask (a write whose requestingSessionId is another session) ·
 //   resolved_elsewhere (a write asking, then interaction_resolved for it 30 ms later, as when another client answered) ·
-//   yolo_flip (sessions/changed reports the other yolo) · resume_unsupported · background (a non-empty background_tasks) ·
+//   yolo_flip (sessions/changed reports the other yolo) · resume_unsupported · background (a non-empty background_tasks; with
+//   FAKE_GROK_BACKGROUND_MS an empty one that long after the answer) · turn_error (a reply, then a JSON-RPC -32603 with no limit signal) ·
 //   no_access (settings/update allow_access:false) · unprompted (ok, then 40 ms after the answer a turn grok starts by itself: a
 //   message and its turn_completed, no prompt) · plan_mode (current_mode_update plan, then ok) · model_switch (config_option_update to
 //   grok-4.6 and low, then ok) · login_refused (login_refused with a remedy, then -32000 on the prompt)
@@ -1343,6 +1344,11 @@ const SCENARIOS = {
     emitUpdate('_x.ai/session_notification', turn.s.sid, { sessionUpdate: 'retry_state', state: 'Exhausted' });
     throw new RpcError(-32603, 'Internal error', 'upstream request failed after 8 attempts');
   },
+  async turn_error(turn) {
+    // A turn that fails for no limit's or sign-in's reason: no retry_state, no limit text, no errorKind.
+    if (!(await say(turn, 'Running the tool.'))) return { stopReason: 'cancelled', category: 'MidTurnAbort' };
+    throw new RpcError(-32603, 'Internal error', 'tool executor panicked');
+  },
   async limit_kind(turn) {
     await say(turn, 'The request did not complete.');
     return { stopReason: 'end_turn', errorKind: 'rate_limited' };
@@ -1406,7 +1412,18 @@ const SCENARIOS = {
     const bg = { sessionUpdate: 'background_tasks', tasks: [{ taskId: 'task-1', kind: 'shell', status: 'running', description: 'npm run dev' }] };
     emitUpdate('_x.ai/session_notification', turn.s.sid, bg, frameMeta(turn));
     persist(turn.s, '_x.ai/session/update', bg, frameMeta(turn));
-    return SCENARIOS.ok(turn, texts);
+    const outcome = await SCENARIOS.ok(turn, texts);
+    // FAKE_GROK_BACKGROUND_MS: the shell ends that long after the answer, outside any turn (an empty background_tasks).
+    const endsIn = intEnv('FAKE_GROK_BACKGROUND_MS', 0);
+    if (endsIn > 0) {
+      setTimeout(() => {
+        if (sessions.get(turn.s.sid) !== turn.s) return;
+        const done = { sessionUpdate: 'background_tasks', tasks: [] };
+        emitUpdate('_x.ai/session_notification', turn.s.sid, done, frameMeta());
+        persist(turn.s, '_x.ai/session/update', done, frameMeta());
+      }, endsIn);
+    }
+    return outcome;
   },
 };
 

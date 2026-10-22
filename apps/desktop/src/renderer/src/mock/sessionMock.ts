@@ -24,8 +24,8 @@ import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions, refuseS
 import { denyEndsTurnNote, denyNoteRefusal } from '@shared/permissionRequest';
 import { CLEAR_BACKGROUND_MESSAGE, CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE } from '@shared/slashCommands';
 import {
-  featureUnavailableReason, GROK_NO_TERMINAL, grokSlashMenu, grokSlashRefusal, latestSegmentOf, permissionModeUnavailableReason, sessionProvider,
-  type ProviderFeature,
+  featureUnavailableReason, GROK_NO_TERMINAL, grokSlashMenu, grokSlashRefusal, latestSegmentOf, newSessionUnavailable,
+  permissionModeUnavailableReason, providerOf, sessionProvider, type ProviderFeature,
 } from '@shared/providers';
 import { effortForModel, findModelInfo, isEffortLevel, supportsUltracode } from '@shared/effort';
 import { historyWindow } from '@shared/transcript/window';
@@ -407,6 +407,10 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
     ...backgroundMock.conversations,
     create: (projectId, opts) => {
       const p = ctx.findProject(projectId);
+      const account = ctx.accountById(opts.accountId);
+      // Like SessionManager.create: a Grok account only while the Mac runs Grok sessions (AppInfo.grokBinary, the `grok` scenario).
+      const refused = newSessionUnavailable(account, !!data.grokBinary);
+      if (refused) return ctx.fail(refused);
       const worktree = opts.worktree
         ? {
           path: `${data.settings.worktreesRoot}/${p.path.split('/').at(-1)}/${opts.worktree.branch.replace(/\//g, '-')}`, branch: opts.worktree.branch,
@@ -418,9 +422,17 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
         createdAt: ctx.now(), updatedAt: ctx.now(), model: opts.model, permissionMode: opts.permissionMode ?? data.settings.defaultPermissionMode,
         segments: [], origin: 'app', initialAccountId: opts.accountId, worktree,
       };
-      // Like SessionManager.create: the pick (null = model default), else settings.defaultEffort, clamped to the account's model.
-      const effort = effortForModel(opts.effort === undefined ? data.settings.defaultEffort : opts.effort, ctx.accountById(opts.accountId)?.models, opts.model);
-      if (effort) c.effort = effort;
+      // Like SessionManager.create: the pick (null = model default), else settings.defaultEffort, clamped to the account's model. A Grok
+      // session's model and effort are agentSettings.grok's (§2e), its levels Grok's (no max).
+      const requested = opts.effort === undefined ? data.settings.defaultEffort : opts.effort;
+      if (providerOf(account) === 'grok') {
+        delete c.model;
+        const effort = effortForModel(requested, account?.models, opts.model ?? account?.models?.find((m) => m.isDefault)?.value);
+        c.agentSettings = { grok: { ...(opts.model ? { model: opts.model } : {}), ...(effort && effort !== 'max' ? { effort } : {}) } };
+      } else {
+        const effort = effortForModel(requested, account?.models, opts.model);
+        if (effort) c.effort = effort;
+      }
       data.conversations.push(c);
       if (worktree) data.branchByCwd.set(worktree.path, worktree.branch);
       data.items.set(c.id, []);

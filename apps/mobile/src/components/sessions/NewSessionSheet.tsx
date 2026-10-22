@@ -14,7 +14,7 @@ import { StyleSheet } from 'react-native';
 
 import { accountAvailability, withSignInLoss } from '@shared/accounts';
 import type { Account, AccountUsageState, Project } from '@shared/models';
-import { grokSessionsUnavailable } from '@shared/providers';
+import { newSessionUnavailable } from '@shared/providers';
 
 import { useTheme } from '../../theme';
 import { Text } from '../Text';
@@ -32,6 +32,8 @@ export interface NewSessionSheetProps {
   usage: readonly AccountUsageState[];
   /** `settings.defaultAccountId`, so the sheet opens on the account the owner already picked for new sessions. */
   defaultAccountId?: string;
+  /** The Mac runs Grok sessions (RemoteCatalogue.grokSessions): a Grok account is a choice then; otherwise listed with why. */
+  grokSessions?: boolean;
   control: ControlState;
   onCreate(projectId: string, accountId: string): Promise<void>;
   onNotice(message: string): void;
@@ -39,7 +41,7 @@ export interface NewSessionSheetProps {
 }
 
 export function NewSessionSheet({
-  open, onClose, projects, accounts, usage, defaultAccountId, control, onCreate, onNotice, now,
+  open, onClose, projects, accounts, usage, defaultAccountId, grokSessions = false, control, onCreate, onNotice, now,
 }: NewSessionSheetProps) {
   const theme = useTheme();
   const [projectId, setProjectId] = useState<string | undefined>(undefined);
@@ -53,9 +55,9 @@ export function NewSessionSheet({
     const recent = [...projects].sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt))[0];
     setProjectId(recent?.id);
     const project = recent;
-    setAccountId(startable(accounts, project?.defaultAccountId) ?? startable(accounts, defaultAccountId)
-      ?? accounts.find((a) => a.status === 'ready' && !grokSessionsUnavailable(a))?.id);
-  }, [open, projects, accounts, defaultAccountId]);
+    setAccountId(startable(accounts, project?.defaultAccountId, grokSessions) ?? startable(accounts, defaultAccountId, grokSessions)
+      ?? accounts.find((a) => a.status === 'ready' && !newSessionUnavailable(a, grokSessions))?.id);
+  }, [open, projects, accounts, defaultAccountId, grokSessions]);
 
   const project = projects.find((p) => p.id === projectId);
   const allowed = project?.allowedAccountIds;
@@ -109,7 +111,7 @@ export function NewSessionSheet({
             onPress={() => {
               setProjectId(p.id);
               // A project may restrict its accounts; the current pick can become invalid the moment the project changes.
-              setAccountId(startable(accounts, p.defaultAccountId ?? accountId) ?? startable(accounts, defaultAccountId));
+              setAccountId(startable(accounts, p.defaultAccountId ?? accountId, grokSessions) ?? startable(accounts, defaultAccountId, grokSessions));
             }}
           />
         ))
@@ -119,8 +121,8 @@ export function NewSessionSheet({
         Account
       </Text>
       {candidates.map((a) => {
-        // Listed, with why, but no choice: the Mac starts no session on a Grok account until Grok sessions land (ARCHITECTURE §2e).
-        const grok = grokSessionsUnavailable(a);
+        // Listed, with why, but no choice while the Mac does not run Grok sessions (ARCHITECTURE §2e).
+        const grok = newSessionUnavailable(a, grokSessions);
         return (
           <OptionRow
             key={a.id}
@@ -141,10 +143,10 @@ export function NewSessionSheet({
   );
 }
 
-/** `id` when it names an account a session can start on from here (not a Grok one, ARCHITECTURE §2e), else undefined. */
-function startable(accounts: readonly Account[], id: string | undefined): string | undefined {
+/** `id` when it names an account a session can start on from here (a Grok one only with `grokSessions`, ARCHITECTURE §2e), else undefined. */
+function startable(accounts: readonly Account[], id: string | undefined, grokSessions: boolean): string | undefined {
   const a = id ? accounts.find((x) => x.id === id) : undefined;
-  return a && !grokSessionsUnavailable(a) ? a.id : undefined;
+  return a && !newSessionUnavailable(a, grokSessions) ? a.id : undefined;
 }
 
 const styles = StyleSheet.create({

@@ -67,6 +67,11 @@ export interface Harness {
   computer?: SessionManagerOptions['computer'];
   /** The manager's crash registry (§5.4); default: none, so no spawn is recorded and no refusal reaps. Read at each use. */
   cliRegistry?: SessionManagerOptions['cliRegistry'];
+  /**
+   * The grok the manager's Grok sessions run (§5.8 Grok sessions); default: none, as without MUXCODE_EXPERIMENTAL_GROK=1, so every Grok
+   * path refuses with GROK_SESSIONS_UNAVAILABLE. Grok tests set it to fake-grok. Read at each start.
+   */
+  grokBinary?: BinaryInfo;
   store: ConversationStore;
   activity: ActivityLog;
   usage: UsageMonitor;
@@ -193,6 +198,7 @@ export async function makeHarness(): Promise<Harness> {
         permissionModeChanged: (c, mode) => harness.computer?.permissionModeChanged?.(c, mode),
       },
       get cliRegistry() { return harness.cliRegistry; },
+      grokBinary: () => harness.grokBinary,
     });
     sm.on('event', (e: MuxEvent) => events.push(e));
     sm.notifications = notifier;

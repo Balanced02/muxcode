@@ -39,7 +39,7 @@ export interface SwitcherRowsInput {
  * Selectable: for "This session", limited, disconnected, disallowed-by-project and the current account are not (DESIGN §6.2);
  * for the defaults every account is (a limited account can still be the default for later), except the one already set and, for
  * "Project default", accounts the project's policy doesn't allow (ARCHITECTURE §0 rule 7). A Grok account is not, in any scope, until
- * Grok sessions land (ARCHITECTURE §2e): main refuses a session, a handoff and a default on one.
+ * Grok handoffs land (ARCHITECTURE §2e): main refuses a handoff to or from one, and a default on one.
  */
 export function switcherRows(i: SwitcherRowsInput): SwitcherRow[] {
   const q = (i.query ?? '').trim();
@@ -80,7 +80,7 @@ export function accountMatchScore(query: string, a: Account): number {
 /**
  * The account to suggest for continuing a session (palette meta, the switcher's initial highlight, the local fallback of "Continue
  * session with another account"): one the "This session" scope can pick (not the current one, not limited or disconnected, allowed by
- * the project, and — until Grok sessions land — no Grok account on either side), available before near-limit, then the lowest weekly
+ * the project, and — until Grok handoffs land — no Grok account on either side), available before near-limit, then the lowest weekly
  * usage (unknown counts as 50 %). undefined when none is.
  */
 export function bestSwitchTarget(i: {

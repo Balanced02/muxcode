@@ -9,7 +9,7 @@ import { BYPASS_OFF_MESSAGE } from '@protocol/guards';
 import { capMessage, noCaps } from '@protocol/policy';
 import type { AccountModel, PermissionRequest } from '@shared/models';
 import { ALL_MODES } from '@shared/permissionModes';
-import { grokSlashMenu, grokSlashRefusal } from '@shared/providers';
+import { GROK_SESSIONS_UNAVAILABLE, grokSlashMenu, grokSlashRefusal, newSessionUnavailable } from '@shared/providers';
 
 import { PLAIN_DENY_MESSAGE } from '@shared/permissionRequest';
 
@@ -125,5 +125,14 @@ describe('a Grok permission card', () => {
     expect(refusedNoteProblem(write, denyDecision())).toBeUndefined();
     expect(refusedNoteProblem({}, denyDecision('/login'))).toBeUndefined();   // a Claude deny's message is Claude's, never a message sent
     expect(refusedNoteProblem(write, { behavior: 'allow' })).toBeUndefined();
+  });
+});
+
+describe('the new-session sheet and a Grok account', () => {
+  it('offers it only while the Mac runs Grok sessions (RemoteCatalogue.grokSessions); a Claude account always', () => {
+    const grok = { provider: 'grok' as const };
+    expect(newSessionUnavailable(grok, false)).toBe(GROK_SESSIONS_UNAVAILABLE);
+    expect(newSessionUnavailable(grok, true)).toBeUndefined();
+    expect(newSessionUnavailable({}, false)).toBeUndefined();
   });
 });

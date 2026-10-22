@@ -110,7 +110,7 @@ export interface BlockerContext {
 
 /**
  * Why Continue is disabled, or null. Order: loading, target gone, already continued, same account, a Grok side (no handoff to or from
- * Grok until Grok sessions land, ARCHITECTURE §2e — main refuses it too), policy, target state, acknowledgement.
+ * Grok until Grok handoffs land, ARCHITECTURE §2e — main refuses it too), policy, target state, acknowledgement.
  */
 export function continueBlocker(d: Pick<HandoffDraft, 'status' | 'preview' | 'acknowledgeCrossOrg' | 'submit'>, o: BlockerContext): string | null {
   const p = d.preview;

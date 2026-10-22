@@ -15,7 +15,7 @@ import { ARCHIVED_MESSAGE } from '@shared/models';
 import { CLEAR_BACKGROUND_MESSAGE, CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE } from '@shared/slashCommands';
 import type {
   Account, AccountModel, AccountUsageState, AppSettings, ArchivedSession, BinaryInfo, ChromeSessionState, Conversation, DiscoveredSession, GitStatus, HandoffMode, HandoffPackage, HandoffPreview, LimitBlock,
-  LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, QueuedMessage, RemovalObstacle, RemoveConversationOptions,
+  LiveSessionState, McpServerInfo, PermissionMode, PermissionRequest, Project, QueuedMessage, RemovalObstacle, RemoveConversationOptions,
   RemoveConversationPreview, RemoveConversationResult, Segment,
   SessionActivity, SessionBackgroundLimit, SessionSummary, SlashCommandInfo, SwitchPreview, SwitchWarningKind, TaskItem, WorktreeRemovalPreview,
 } from '@shared/models';
@@ -29,6 +29,7 @@ import { COMPUTER_DISCONNECTED_MESSAGE, COMPUTER_UNKNOWN_TOOL_MESSAGE } from '..
 import type { EffortLevel } from '@shared/models';
 import type { GetSettingsResponse, InitializeResponse } from '@shared/protocol';
 import { effortForModel, isEffortLevel, switchEffort } from '@shared/effort';
+import { homeDefaultModel } from '@shared/modelNames';
 import type { ContinueOnOptions, CreateConversationOptions, EarlierHistory, InterruptOptions, MuxApi, MuxEvent, OpenConversationResult, RemoveWorktreeOptions, SendOptions } from '@shared/ipc';
 import {
   applyFrame, CONTINUE_PROMPT, createTranscriptState, itemsFromRecords, takeRemovedIds, type ToolImageSink,
@@ -38,7 +39,9 @@ import {
   type BackgroundTask,
 } from '@shared/transcript/background';
 import { notConnectedText, orgLabel, signInLossFromText } from '@shared/accounts';
-import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions, refuseSuppressedUpdates } from '@shared/permissions';
+import {
+  ACP_OPTION_SUGGESTION, matchingExitPlanModeSuggestions, matchingPermissionSuggestions, PERMISSION_UPDATE_MISMATCH, refuseSuppressedUpdates,
+} from '@shared/permissions';
 import { ASK_USER_QUESTION, sanitizeAnswers } from '@shared/askUserQuestion';
 import { CHROME_LIST_BROWSERS_TOOL, CHROME_MCP_SERVER, CHROME_SELECT_BROWSER_TOOL, mcpResultText, parseConnectedBrowsers } from '@shared/chrome';
 import {
@@ -48,7 +51,11 @@ import {
 import { McpServerSession, type McpTool, type McpToolResult } from '../browser/mcpServer';
 import { deleteFootprintEntries } from './footprintDelete';
 import { isPermissionMode, modeLabel } from '@shared/permissionModes';
-import { GROK_NO_TERMINAL, grokSessionsUnavailable, PROVIDER_CAPS, providerOf, type ProviderTagged } from '@shared/providers';
+import {
+  featureUnavailableReason, GROK_NO_TERMINAL, GROK_SESSIONS_UNAVAILABLE, grokMessageRefusal, grokSessionsUnavailable, grokSlashMenu,
+  permissionModeUnavailableReason, PROVIDER_CAPS, providerOf, sessionModelSettings, type AgentProvider, type ProviderFeature, type ProviderTagged,
+} from '@shared/providers';
+import { denyEndsTurnNote } from '@shared/permissionRequest';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { activityFromItems, lastTurnMadeEdits, missionActivity, missionStatus } from '@shared/transcript/mission';
 import { HISTORY_PAGE_ITEMS, historyWindow } from '@shared/transcript/window';
@@ -56,7 +63,10 @@ import { classifyRateLimitEvent, classifyResultFrame } from '@shared/usage/class
 import { formatResetsIn } from '@shared/usage/format';
 import { activeBlockFor, blockAppliesToModel as blockApplies, modelOffered, rankAccounts } from '@shared/usage/rank';
 import { DEFAULT_CONVERSATION_TITLE, type ConversationStore, type NewSegmentInput } from './ConversationStore';
-import type { AgentDriver, AgentEvent } from '../agent/types';
+import type { AgentDriver, AgentEvent, PromptPart } from '../agent/types';
+import { GrokDriver, GrokStartError, GROK_EFFORT_LEVELS, grokYoloFor } from '../grok/GrokDriver';
+import { newGrokSessionId } from '../grok/ids';
+import { grokHomeDir, grokSessionsDir, grokUpdatesPath, GROK_UPDATES_FILE } from '../grok/paths';
 import type { Live, QueuedEntry } from './live';
 import { readerFor } from './segmentReaders';
 import type { TranscriptIndex } from './TranscriptIndex';
@@ -126,6 +136,12 @@ export interface SessionManagerOptions {
    * session is reaped before the "open in another Claude Code process" refusal. Without it, neither.
    */
   cliRegistry?: Pick<CliRegistry, 'record' | 'forget' | 'reapLeftover'>;
+  /**
+   * The grok CLI Grok sessions run on (§5.8 Grok sessions; services.ts `grokBinary`, AppInfo.grokBinary): undefined while Grok sessions
+   * are off (no MUXCODE_EXPERIMENTAL_GROK=1, grok design D28), when every Grok session path refuses with GROK_SESSIONS_UNAVAILABLE as
+   * before; `path: ''` when none was found (its `warning` says why). Read at each start.
+   */
+  grokBinary?: () => BinaryInfo | undefined;
 }
 
 /** What SessionManager needs of the agent browser (§5.19). */
@@ -206,6 +222,17 @@ const LIMIT_EDGE_SLACK_MS = 50;
 export const SWITCH_CANCELLED_MESSAGE = 'The account switch was cancelled because the session was stopped';
 /** Why removing a conversation keeps a Grok segment's session dir (§5.8 Grok fences): MuxCode deletes nothing in a Grok home yet. */
 export const GROK_SESSION_FILES_KEPT = 'Grok session files stay in their Grok home; MuxCode does not delete them yet.';
+/** What a Grok start says when no grok binary was found (and its resolve left no warning). */
+export const GROK_BINARY_MISSING = 'The grok CLI was not found on this Mac';
+/** The alert a Grok session that ends by itself mid-turn rings (§5.8b), as Claude's "Claude Code stopped unexpectedly". */
+export const GROK_CRASH_ALERT = 'Grok stopped unexpectedly';
+/**
+ * The note when a Grok session restarts to leave Bypass (grok design §7.3): Grok's always-approve is a launch flag (`_meta.yoloMode`,
+ * TF 10.7), so unlike Claude it cannot leave it live. Entering it is BYPASS_RESTART_NOTE, as for Claude.
+ */
+export const GROK_BYPASS_LEAVE_NOTE = 'Restarting session to turn off bypass permissions';
+/** The note a driver's turn that failed with no limit and no overload leaves: what the agent said (grok design §4.5). */
+export const agentTurnFailedText = (agent: string, why: string): string => `${agent}'s turn failed: ${why}`;
 /**
  * Whether a session launches with Claude in Chrome (`--chrome`, TF 5.13). An agent browser profile supersedes it (§5.19). Both hand the
  * model a browser, and with both it picks whichever it likes — but Claude in Chrome's is the owner's OWN Chrome, driven through its
@@ -519,7 +546,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const project = this.o.store.getProject(projectId);
     if (!project) throw new Error(`Unknown project: ${projectId}`);
     const account = this.requireAccount(opts?.accountId);
-    this.assertNoGrok(account);   // its first send would run `claude` in the Grok home (§5.8 Grok fences)
+    const grok = providerOf(account) === 'grok';
+    if (grok) this.assertGrokSessions();   // its first send could not run without them (§5.8 Grok sessions)
     if (project.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) {
       throw new Error(`${account.alias} is not allowed in ${project.name}`);
     }
@@ -535,6 +563,17 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const model = typeof opts.model === 'string' && opts.model.trim() ? opts.model.trim() : undefined;
     // Effort: the explicit pick (null = the model's default), else settings.defaultEffort; clamped to what the model accepts on this account.
     const requestedEffort = opts.effort === null || isEffortLevel(opts.effort) ? opts.effort : settings.defaultEffort;
+    if (grok) {
+      // A Grok session's model and effort are agentSettings.grok's (§2e, grok design D20): Conversation.model, effort and ultracode stay
+      // Claude's, and Claude in Chrome, the agent browser and computer control are Claude's own. Nothing chosen = the home's default.
+      const grokEffort = effortForModel(requestedEffort, account.models, model ?? homeDefaultModel(account.models));
+      const effort = grokEffort && GROK_EFFORT_LEVELS.includes(grokEffort) ? grokEffort : undefined;   // Grok's end at xhigh (TF 10.5)
+      const conversation = this.o.store.createConversation({
+        projectId, title: opts.title, permissionMode, origin: 'app', initialAccountId: account.id, worktree, routineId: internal?.routineId,
+        agentSettings: { grok: { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } },
+      });
+      return this.created(conversation, opts, project, account);
+    }
     const effort = effortForModel(requestedEffort, account.models, model);
     let conversation = this.o.store.createConversation({
       projectId, title: opts.title, model, permissionMode, origin: 'app', initialAccountId: account.id, worktree, effort,
@@ -546,9 +585,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       computer: !!this.o.computer && settings.computerControl === true && settings.computerNewSessions === true && !internal?.routineId,
       routineId: internal?.routineId,
     });
+    return this.created(conversation, opts, project, account);
+  }
+
+  /** create's tail, for either provider: the owner's title (§9.4), the activity entry, the summaries. */
+  private created(conversation: Conversation, opts: CreateConversationOptions, project: Project, account: Account): Conversation {
     if (typeof opts.title === 'string' && opts.title.trim()) conversation = this.o.store.renameConversation(conversation.id, opts.title);
     this.o.activity.add({
-      kind: 'session_created', text: `Started ${conversation.title} in ${project.name}`, projectId, conversationId: conversation.id, accountId: account.id,
+      kind: 'session_created', text: `Started ${conversation.title} in ${project.name}`, projectId: project.id, conversationId: conversation.id, accountId: account.id,
     });
     this.scheduleSummaries();
     return conversation;
@@ -680,7 +724,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   async send(conversationId: string, text: string, opts: SendOptions = {}, internal: { generated?: boolean } = {}): Promise<void> {   // lazily spawns: new session => --session-id <uuid>; existing => --resume <sid> (same profile)
     if (typeof text !== 'string' || !text.trim()) throw new Error('A message is required');
     this.assertNotDisposed();
-    this.assertClaudeSession(this.assertNotArchived(conversationId));
+    const conv = this.assertNotArchived(conversationId);
+    // A Grok session only while Grok sessions are on, and never with a command MuxCode refuses there or an image (grok design D12, D25):
+    // refused before anything loads or queues. Claude's checks are startForSend's, after the awaits.
+    if (this.providerOfSession(conv) === 'grok') this.assertGrokMessage(text);
     const live = this.getLive(conversationId);
     await this.ensureLoaded(live);
     await this.waitStarting(live);
@@ -702,7 +749,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       // An older CLI: queued ahead of the rest, then the turn is interrupted (with perTaskStopAffordance that stops the turn only, TF 5.8)
       // and the interrupted turn's end sends it.
       this.enqueue(live, text, now, !human);
-      if (now) {
+      if (now && live.agent) {
+        // Grok has no send now (PROVIDER_CAPS.sendNow false): the message leads the queue and the turn is cancelled (session/cancel), so
+        // the cancelled turn's end sends it (grok design §7.1).
+        live.agent.interrupt();
+      } else if (now) {
         await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS).catch((e) => {
           this.notice('warn', `Couldn't interrupt the running turn (${errorMessage(e)}); the message is sent when it ends`, live.id);
         });
@@ -760,11 +811,16 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const held = live.queueHeld;
     // Before the request: the interrupted turn's result may come before the request's own answer.
     if (o.holdQueue === true && live.queue.length) live.queueHeld = true;
-    try {
-      await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS);
-    } catch (e) {
-      live.queueHeld = held;   // nothing was stopped: the queue goes when the turn ends, as it would have
-      throw e;
+    if (live.agent) {
+      // A driver cancels the turn itself (session/cancel) and answers its cards `cancelled`, withdrawing each (agent/types.ts interrupt).
+      live.agent.interrupt();
+    } else {
+      try {
+        await live.proc!.request('interrupt', {}, CONTROL_TIMEOUT_MS);
+      } catch (e) {
+        live.queueHeld = held;   // nothing was stopped: the queue goes when the turn ends, as it would have
+        throw e;
+      }
     }
     // The CLI withdraws the turn's pending asks (control_cancel_request); drop them here as well. A background agent's ask stays.
     const kept = live.state.pendingPermissions.filter((p) => live.keptAsks?.has(p.requestId));
@@ -815,8 +871,26 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   async setModel(conversationId: string, model: string): Promise<void> {
     if (typeof model !== 'string' || !model.trim()) throw new Error('A model is required');
     const value = model.trim();
-    this.conv(conversationId);
+    const conv = this.conv(conversationId);
     const live = this.lives.get(conversationId);
+    if (this.providerOfSession(conv) === 'grok') {
+      // Grok (§2e, grok design D20): agentSettings.grok's model, the Claude model kept for a later Claude segment. A running session gets
+      // session/set_config_option, which persists in the home (TF 10.5): only this pick of the owner's, and only when it differs
+      // (GrokDriver.setModel). A model the session (or else the account) does not offer is refused. A pick while the engine starts waits
+      // for the start, as the other setters do: until its session is open the driver takes no set_config_option, and the pick it was
+      // built with is the one stored before.
+      if (live) await this.waitStarting(live);
+      const driver = live?.agent && !live.agent.exited ? live.agent : undefined;
+      const offered = driver && driver.models().length > 0 ? driver.models() : this.accountOf(conv)?.models ?? [];
+      if (offered.length > 0 && !offered.some((m) => m.value === value)) throw new Error(`Grok doesn't offer ${value} on this account`);
+      if (driver) await driver.setModel(value);
+      this.setGrokSettings(conversationId, { model: value });
+      if (live) {
+        live.state.model = value;
+        this.emitState(live, { summaries: false });
+      }
+      return;
+    }
     if (live && this.agentAlive(live)) await live.proc!.request('set_model', { model: value }, CONTROL_TIMEOUT_MS);
     this.o.store.updateConversation(conversationId, { model: value });
     if (live) {
@@ -849,6 +923,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const conv = this.conv(conversationId);
     const cached = this.o.accounts().find((a) => a.id === this.accountIdFor(conv))?.models ?? [];
     const live = this.lives.get(conversationId);
+    if (live?.agent && !live.agent.exited) {
+      // A driver lists its session's own catalog (Grok: initialize's modelState, TF 10.5), with no request.
+      const models = live.agent.models();
+      return models.length ? models : cached;
+    }
     if (!live || !this.agentAlive(live)) return cached;
     try {
       const r = await live.proc!.request<{ models?: unknown }>('list_models', {}, CONTROL_TIMEOUT_MS);
@@ -872,7 +951,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (live?.commands && this.agentAlive(live)) return copy(live.commands);
     const account = this.o.accounts().find((a) => a.id === (live?.segment?.accountId ?? this.accountIdFor(conv)));
     const listed = account && this.o.projectCommands ? await this.o.projectCommands(account, conv.cwd).catch(() => undefined) : undefined;
-    return copy(listed ?? live?.commands ?? account?.slashCommands ?? []);
+    const list = listed ?? live?.commands ?? account?.slashCommands ?? [];
+    // A Grok session's menu never offers a command MuxCode refuses there (grok design D12), whichever list it came from.
+    return copy(this.providerOfSession(conv) === 'grok' ? grokSlashMenu(list) : list);
   }
 
   /**
@@ -887,11 +968,34 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   async setEffort(conversationId: string, effort: EffortLevel | null): Promise<void> {
     if (effort !== null && !isEffortLevel(effort)) throw new Error(`Unknown effort level: ${String(effort)}`);
-    this.conv(conversationId);
+    const conv = this.conv(conversationId);
     const live = this.lives.get(conversationId);
+    if (this.providerOfSession(conv) === 'grok') {
+      await this.setGrokEffort(conv, live, effort);
+      return;
+    }
     if (live) await this.syncEffort(live, effort, { force: true });
     this.o.store.updateConversation(conversationId, { effort });
     if (live) this.emitState(live, { summaries: false });
+  }
+
+  /**
+   * setEffort on a Grok session (§2e, grok design D20): agentSettings.grok's effort, Conversation.effort kept for a later Claude segment.
+   * A running session gets session/set_config_option `reasoning_effort`, which persists in the home (TF 10.5), only when the level differs,
+   * and reads back the level it applies; a level its model does not take is refused there (GrokDriver.setEffort) and nothing is stored.
+   * Grok's levels end at xhigh (TF 10.5). null (the model's default) sends nothing: Grok has no "unset". A level picked while the engine
+   * starts waits for the start (setModel's rule).
+   */
+  private async setGrokEffort(conv: Conversation, live: Live | undefined, effort: EffortLevel | null): Promise<void> {
+    if (effort !== null && !GROK_EFFORT_LEVELS.includes(effort)) throw new Error(`Grok's models have no ${effort} effort`);
+    if (live) await this.waitStarting(live);
+    const driver = live?.agent && !live.agent.exited ? live.agent : undefined;
+    const applied = driver ? await driver.setEffort(effort) : undefined;
+    this.setGrokSettings(conv.id, { effort });
+    if (!live) return;
+    const kept = applied !== undefined ? applied : live.state.effort?.applied;
+    live.state.effort = { requested: effort, ...(kept !== undefined ? { applied: kept } : {}) };
+    this.emitState(live, { summaries: false });
   }
 
   /**
@@ -903,7 +1007,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * session.state is emitted.
    */
   async setUltracode(conversationId: string, on: boolean): Promise<void> {
-    const prev = this.conv(conversationId).ultracode === true;
+    const conv = this.conv(conversationId);
+    // Claude Code's own (§2e): a Grok session refuses it, and turning it off there changes nothing (the stored choice is Claude's).
+    if (this.providerOfSession(conv) === 'grok') {
+      if (on === true) throw new Error(featureUnavailableReason('ultracode', 'grok'));
+      return;
+    }
+    const prev = conv.ultracode === true;
     const next = on === true;
     this.o.store.updateConversation(conversationId, { ultracode: next });
     const live = this.lives.get(conversationId);
@@ -1145,8 +1255,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * server is declared at start, so a running process restarts to match — at once when idle, else when the running task finishes.
    */
   async setComputer(conversationId: string, on: boolean): Promise<void> {
-    this.conv(conversationId);
+    const stored = this.conv(conversationId);
     const next = on === true;
+    if (next) this.refuseOnGrok(stored, 'computer');   // its server is declared in Claude's initialize (§2e); off is the stored choice only
     this.o.store.updateConversation(conversationId, { computer: next || undefined });
     if (!next) await this.o.computer?.release(conversationId, 'off').catch(() => undefined);
     const live = this.lives.get(conversationId);
@@ -1244,6 +1355,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   async setBrowserProfile(conversationId: string, profileId: string | null): Promise<void> {
     const conv = this.conv(conversationId);
     const host = this.o.browser;
+    if (profileId !== null) this.refuseOnGrok(conv, 'agentBrowser');   // declared in Claude's initialize (§2e); clearing it closes the tabs only
     if (profileId !== null && (!host || !host.hasProfile(profileId))) throw new Error('Unknown browser profile');
     const next = profileId ?? undefined;
     const same = conv.browserProfileId === next;
@@ -1307,6 +1419,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private respawnNeeded(live: Live, mode?: PermissionMode): string | undefined {
     const conv = this.o.store.getConversation(live.id);
     if (!conv || !this.agentAlive(live)) return undefined;
+    if (live.agent) {
+      // A driver restarts for its launch mode only (grok design §7.3): Grok's always-approve (`_meta.yoloMode`, TF 10.7). The agent browser,
+      // computer control and Chrome are Claude's: compared here they would restart it forever.
+      const allowBypass = this.o.settings().allowBypassPermissions === true;
+      const yolo = grokYoloFor(mode ?? conv.permissionMode, allowBypass);
+      if (yolo === live.agent.launched.yolo) return undefined;
+      return yolo ? BYPASS_RESTART_NOTE : allowBypass ? GROK_BYPASS_LEAVE_NOTE : BYPASS_OFF_NOTE;
+    }
     const host = this.o.browser;
     const browser = !!host && !!conv.browserProfileId && host.hasProfile(conv.browserProfileId);
     if (!!live.browserMcp !== browser) return browser ? BROWSER_ON_NOTE : BROWSER_OFF_NOTE;
@@ -1348,7 +1468,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * cancels a restart queued only for Chrome.
    */
   async setChrome(conversationId: string, on: boolean): Promise<void> {
-    this.conv(conversationId);
+    const conv = this.conv(conversationId);
+    if (on === true) this.refuseOnGrok(conv, 'chrome');   // a `claude` launch flag (TF 5.13, §2e); off is the stored choice only
     this.o.store.updateConversation(conversationId, { chrome: on === true });
     // What the process should launch with, which is not always what was just stored: an agent browser profile supersedes it.
     const next = claudeInChromeFor(this.o.store.getConversation(conversationId));
@@ -1451,6 +1572,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (mode === 'bypassPermissions' && this.o.settings().allowBypassPermissions !== true) {
       throw new Error("Enable ‘Allow bypass permissions’ in Settings › Permissions first");
     }
+    // A Grok session takes Ask and Bypass only (§2e, TF 10.7): the other four are refused with the reason the mode menu shows.
+    const grok = this.providerOfSession(conv) === 'grok';
+    const unavailable = grok ? permissionModeUnavailableReason(mode, 'grok') : undefined;
+    if (unavailable) throw new Error(unavailable);
 
     // Coalesce behind an in-flight spawn (like stop/continueOn): a mode change during the first send's init window must not tear down
     // the half-initialised process and drop the user's first message.
@@ -1462,6 +1587,38 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.o.store.updateConversation(conversationId, { permissionMode: mode });
       live.state.permissionMode = mode;
       this.emitState(live, { summaries: false });
+      return;
+    }
+
+    if (grok) {
+      // Grok's always-approve is a launch flag (`_meta.yoloMode`, TF 10.7; grok design §7.3): Ask ↔ Bypass restarts the engine with the
+      // other one at the next idle boundary (respawnNeeded), never mid-turn, never over background work. Stored either way.
+      this.o.store.updateConversation(conversationId, { permissionMode: mode });
+      if (!live) return;
+      live.state.permissionMode = mode;
+      this.emitState(live, { summaries: false });
+      if (!live.agent) return;   // no engine: the next start launches with the stored mode
+      const note = this.respawnNeeded(live, mode);
+      if (note !== BYPASS_RESTART_NOTE && note !== GROK_BYPASS_LEAVE_NOTE) {
+        // Changed back before a queued restart ran: it stays only if something else still differs.
+        if (live.pendingRespawn?.note === BYPASS_RESTART_NOTE || live.pendingRespawn?.note === GROK_BYPASS_LEAVE_NOTE) {
+          this.requeueRespawn(live, mode);
+          this.clearPermissionModePending(live);
+        }
+        return;
+      }
+      const entering = note === BYPASS_RESTART_NOTE;
+      const pending = entering
+        ? this.pendingNote(live, BYPASS_PENDING_NOTE, BYPASS_PENDING_BACKGROUND_NOTE)
+        : this.pendingNote(live, BYPASS_OFF_PENDING_NOTE, BYPASS_OFF_PENDING_BACKGROUND_NOTE);
+      if (pending) {
+        live.pendingRespawn = { note };
+        live.state.permissionModePending = true;
+        this.emitState(live, { summaries: false });
+        this.pushSystemNote(live, 'info', pending);
+        return;
+      }
+      await this.runRespawn(live, note);
       return;
     }
 
@@ -1544,7 +1701,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * is no turn — ↵ sends and Stop stops nothing of it — but the process ending ends all of it, so a respawn waits for it and /clear refuses.
    */
   private hasRunningBackground(live: Live): boolean {
-    return this.agentAlive(live) && backgroundCounts(materialiseBackground(live.bg, { parentAlive: true })).running > 0;
+    // A driver's work is its own count (Grok's background_tasks, TF 10.9; grok design R8): Claude's reducer never sees it.
+    return this.agentAlive(live) && (live.agent ? (live.state.backgroundTasks?.running ?? 0) > 0
+      : backgroundCounts(materialiseBackground(live.bg, { parentAlive: true })).running > 0);
   }
 
   /** A queued respawn has to wait: a turn runs, the session is limited or in error, or background work runs that the restart would end. */
@@ -1571,7 +1730,18 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       this.o.store.updateConversation(live.id, { permissionMode: 'default' });
       live.state.permissionMode = 'default';
       this.emitState(live, { summaries: false });
-      this.leaveBypassLive(live);
+      if (live.agent) {
+        // A driver leaves always-approve by the restart alone (a launch flag, TF 10.7): while it waits for the turn or the background
+        // work, the pending chip and a note say so.
+        const pending = this.pendingNote(live, BYPASS_OFF_PENDING_NOTE, BYPASS_OFF_PENDING_BACKGROUND_NOTE);
+        if (pending) {
+          live.state.permissionModePending = true;
+          this.emitState(live, { summaries: false });
+          this.pushSystemNote(live, 'info', pending);
+        }
+      } else {
+        this.leaveBypassLive(live);
+      }
       this.requestRespawn(live, BYPASS_OFF_NOTE);
     }
   }
@@ -1715,6 +1885,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       return;
     }
     if (!this.agentAlive(live)) throw new Error('The session is not running');
+    if (live.agent) {
+      this.answerAgent(live, live.agent, request, decision);
+      return;
+    }
     let response: Record<string, unknown>;
     let mode: PermissionMode | undefined;
     if (decision?.behavior === 'allow') {
@@ -1778,6 +1952,44 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (this.o.store.getConversation(conversationId)?.permissionMode !== mode) this.o.store.updateConversation(conversationId, { permissionMode: mode });
     }
     live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== requestId);
+    this.asksSettled(live);
+    this.emitState(live);
+  }
+
+  /**
+   * An answer to a driver's card (grok design §7.2, D26, D27): Allow is `allow_once`; Allow for this session the request's one
+   * session-scoped option (an `acpOption` suggestion echoed back exactly, matchingPermissionSuggestions); Deny is `reject_once`, which ends
+   * Grok's whole turn (TF 10.5), and a note typed with it (denyEndsTurnNote) is queued as the next message — checked as a send first, so a
+   * refused command or an image is refused before anything is answered, and the card stays. MuxCode never picks an option itself. A
+   * question's answers or a plan's mode are not Grok's (no such cards): ignored. A request the driver no longer holds throws, its card
+   * withdrawn.
+   */
+  private answerAgent(live: Live, driver: AgentDriver, request: PermissionRequest, decision: PermissionDecision): void {
+    if (decision?.behavior === 'allow') {
+      const updates = Array.isArray(decision.updatedPermissions) ? decision.updatedPermissions : [];
+      if (updates.length > 0) {
+        const picked = matchingPermissionSuggestions(updates, request.suggestions);
+        const only = picked.length === 1 ? picked[0] : undefined;
+        if (!isObject(only) || only.type !== ACP_OPTION_SUGGESTION || typeof only.optionId !== 'string') throw new Error(PERMISSION_UPDATE_MISMATCH);
+        driver.answer(request.requestId, { optionId: only.optionId });
+      } else {
+        driver.answer(request.requestId, { kind: 'allow_once' });
+      }
+    } else if (decision?.behavior === 'deny') {
+      const note = request.denyEndsTurn ? denyEndsTurnNote(decision.message) : undefined;
+      const refused = note !== undefined ? grokMessageRefusal(note) : undefined;
+      if (refused !== undefined) throw new Error(refused);
+      driver.answer(request.requestId, { kind: 'reject_once' });
+      // The note is the owner's next message (ACP's answer has no room for one, TF 10.5): queued, shown in the composer's queue, and
+      // sent once the turn the deny ended is over (flushQueue at its end; at once when none runs).
+      if (note !== undefined) {
+        this.enqueue(live, note, false);
+        this.flushQueue(live);
+      }
+    } else {
+      throw new Error('A permission decision needs behavior allow or deny');
+    }
+    live.state.pendingPermissions = live.state.pendingPermissions.filter((p) => p.requestId !== request.requestId);
     this.asksSettled(live);
     this.emitState(live);
   }
@@ -2275,7 +2487,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * turn alone (perTaskStopAffordance, TF 5.8).
    */
   async stopBackgroundTask(conversationId: string, taskId: string): Promise<void> {
-    this.conv(conversationId);
+    this.refuseOnGrok(this.conv(conversationId), 'backgroundAgents');   // Grok's background work is not shown (TF 10.9)
     if (typeof taskId !== 'string' || !taskId) throw new Error('A task id is required');
     const live = this.lives.get(conversationId);
     if (!live || !this.claudeAlive(live)) throw new Error('Only a running chat session can stop a background task');
@@ -2524,6 +2736,21 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   liveState(conversationId: string): LiveSessionState | undefined {
     const live = this.lives.get(conversationId);
     return live ? structuredClone(live.state) : undefined;
+  }
+
+  /**
+   * Additive (§5.7 UsageMonitor and §5.6 AccountService `homeBusy`, grok design D14): a Grok engine of this app runs or starts in this
+   * Grok account's home. Every grok start rewrites the home's sign-in file (TF 10.3), so a probe — idle or a refresh — waits or is skipped
+   * rather than run beside one; the engine reports the credits itself (ingestLiveWindows). False for a Claude account. Cheap: no I/O.
+   */
+  grokHomeBusy(account: ProviderTagged & Pick<Account, 'configDir'>): boolean {
+    if (providerOf(account) !== 'grok') return false;
+    for (const live of this.lives.values()) {
+      if (!live.agent || live.agent.exited || !live.accountActive) continue;
+      const running = this.o.accounts().find((a) => a.id === live.accountActive);
+      if (running && providerOf(running) === 'grok' && running.configDir === account.configDir) return true;
+    }
+    return false;
   }
 
   /**
@@ -2990,6 +3217,47 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (refusal) throw new Error(refusal);
   }
 
+  /**
+   * The provider a session runs on (§2e, LiveSessionState.provider's rule): its latest segment's, else the account it would start on
+   * (accountIdFor's).
+   */
+  private providerOfSession(conv: Conversation): AgentProvider {
+    const latest = this.o.store.latestSegment(conv.id);
+    return providerOf(latest ?? this.accountOf(conv));
+  }
+
+  /** The account a session runs on: its latest segment's, else accountIdFor's; undefined when it is not (or no longer) connected. */
+  private accountOf(conv: Conversation): Account | undefined {
+    const id = this.accountIdFor(conv);
+    return id ? this.o.accounts().find((a) => a.id === id) : undefined;
+  }
+
+  /**
+   * Grok sessions are on (§5.8 Grok sessions): `grokBinary` says so (MUXCODE_EXPERIMENTAL_GROK=1, grok design D28). Without them every
+   * path that would start or run one refuses with GROK_SESSIONS_UNAVAILABLE, as before they were built.
+   */
+  private assertGrokSessions(): void {
+    if (this.o.grokBinary?.() === undefined) throw new Error(GROK_SESSIONS_UNAVAILABLE);
+  }
+
+  /** A message for a Grok session: Grok sessions on, and not a refused command or an image (grokMessageRefusal, grok design D12, D25). */
+  private assertGrokMessage(text: string): void {
+    this.assertGrokSessions();
+    const refused = grokMessageRefusal(text);
+    if (refused !== undefined) throw new Error(refused);
+  }
+
+  /** Stores a Grok pick in agentSettings.grok, keeping what else is set there (§2e: a patch replaces the whole value). */
+  private setGrokSettings(conversationId: string, patch: { model?: string; effort?: EffortLevel | null }): void {
+    const conv = this.conv(conversationId);
+    this.o.store.updateConversation(conversationId, { agentSettings: { ...conv.agentSettings, grok: { ...conv.agentSettings?.grok, ...patch } } });
+  }
+
+  /** A Claude-only control on a Grok session (§2e PROVIDER_CAPS): refused with the reason its disabled control shows. */
+  private refuseOnGrok(conv: Conversation, feature: ProviderFeature): void {
+    if (this.providerOfSession(conv) === 'grok') throw new Error(featureUnavailableReason(feature, 'grok'));
+  }
+
   /** assertNoGrok for a session: its latest segment, and the account it runs on (the latest segment's, else accountIdFor's). */
   private assertClaudeSession(conv: Conversation, message?: string): void {
     const latest = this.o.store.latestSegment(conv.id);
@@ -3032,7 +3300,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       conversationId: id, phase: 'closed', mode: 'chat', accountId: this.accountIdFor(conv) ?? '', permissionMode: conv.permissionMode,
       pendingPermissions: [],
     };
-    if (conv.model) state.model = conv.model;
+    // §2e: a Grok session says so, and shows its own model (agentSettings.grok); a Claude state carries no tag, as before.
+    if (this.providerOfSession(conv) === 'grok') {
+      state.provider = 'grok';
+      const model = sessionModelSettings(conv, 'grok').model;
+      if (model) state.model = model;
+    } else if (conv.model) state.model = conv.model;
     const limit = this.restingLimit(conv);
     if (limit) {
       state.phase = 'limited';
@@ -3075,7 +3348,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     live.state.accountId = accountId;
     live.state.permissionMode = conv.permissionMode;
-    if (conv.model) live.state.model = conv.model;
+    if (this.providerOfSession(conv) === 'grok') {
+      live.state.provider = 'grok';
+      const model = sessionModelSettings(conv, 'grok').model;
+      if (model) live.state.model = model;
+    } else {
+      delete live.state.provider;
+      if (conv.model) live.state.model = conv.model;
+    }
     const current = this.o.store.currentAccountId(conv.id);
     if (live.state.limit && current && live.state.limit.accountId !== current) {
       delete live.state.limit;
@@ -3160,6 +3440,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       return;
     }
     this.flushItems(live);
+    // Grok: the segments whose history holds a prompt are written (spawnGrok's transcriptWritten); a later read that finds less keeps them.
+    for (const seg of conv.segments) {
+      if (providerOf(seg) === 'grok' && items.some((i) => i.kind === 'user' && i.segmentIndex === seg.index)) (live.sentOn ??= new Set()).add(seg.id);
+    }
     // no `internal`: the reducer rebuilds its tool map
     live.tx = { items, index: new Map(items.map((it, i) => [it.id, i])), ...(this.o.toolImages ? { images: this.o.toolImages } : {}) };
     live.denied.clear();
@@ -3387,7 +3671,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private sessionDirs(conv: Conversation): string[] {
     const set = new Set<string>();
     for (const seg of conv.segments) {
-      if (!seg.transcriptPath) continue;
+      // A Grok segment's background work is not read (its format is unknown, TF 10.9; grok design §5).
+      if (!seg.transcriptPath || providerOf(seg) === 'grok') continue;
       set.add(path.join(path.dirname(seg.transcriptPath), path.basename(seg.transcriptPath, '.jsonl')));
     }
     return [...set];
@@ -3588,13 +3873,18 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
   }
 
-  private async assertNoHolders(live: Live, ids: string[]): Promise<void> {
+  /**
+   * §0 rule 6 before a spawn: no other owner holds an id in the app lock, nor any CLI in a managed profile's live registry. `lockOnly`: a
+   * Grok id, which no Claude registry can hold and Grok keeps no registry for (TF 10.11 q9): the lock is the whole check (§0 rule 6).
+   */
+  private async assertNoHolders(live: Live, ids: string[], o: { lockOnly?: boolean } = {}): Promise<void> {
     const owner = ownerOf(live.id);
     for (const sid of new Set(ids)) {
       const holder = this.lock.holder(sid);
       if (holder !== undefined && holder !== owner) {
         throw new Error(holder.startsWith('terminal:') ? 'This session is open in a terminal. Close it first.' : 'This session is already open in MuxCode.');
       }
+      if (o.lockOnly) continue;
       let holders = await this.o.index.findLiveHolders(sid);
       // MuxCode's own CLI from before a crash, still holding the session for a background shell (TF 5.4 Exit): reaped, then asked once more.
       const registry = this.o.cliRegistry;
@@ -3634,13 +3924,24 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const real = await realCwd(conv.cwd);
     const latest = this.o.store.latestSegment(live.id);
     const account = this.requireAccount(latest?.accountId ?? this.accountIdFor(conv));
-    this.assertNoGrok(latest, account);   // checked again here, after the awaits: `claude` never spawns for a Grok session (§5.8 Grok fences)
+    const grok = providerOf(latest ?? account) === 'grok';
+    if (grok) {
+      // A Grok segment runs on its own Grok account, and only while Grok sessions are on (§5.8 Grok sessions).
+      this.assertGrokSessions();
+      if (providerOf(account) !== 'grok') throw new Error(`${account.alias} is not a Grok account`);
+    } else {
+      this.assertNoGrok(latest, account);   // checked again here, after the awaits: `claude` never spawns for a Grok session (§5.8 Grok fences)
+    }
     this.assertConnected(account);
     if (project?.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) {
       throw new Error(`${account.alias} is not allowed in ${project.name}`);
     }
     // The stored mode + bypass gate flag (dropped to Ask if the Settings gate is off); computed once for whichever branch spawns.
     const { permissionMode, allowBypass } = this.spawnPermissionMode(live);
+    if (grok) {
+      await this.spawnGrok(live, conv, latest, account, { permissionMode, allowBypass });
+      return;
+    }
     if (!latest) {
       const sid = this.newId();
       const effort = effortForModel(conv.effort, account.models, conv.model);   // clamped to the model on this account (shared/effort.ts)
@@ -3818,6 +4119,148 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (!this.disposed && live.proc === proc) this.emitState(live, { summaries: false });
     }, (e) => { if (!this.disposed) console.warn('[SessionManager] ultracode on spawn failed', errorMessage(e)); });
     return proc;
+  }
+
+  /**
+   * The Grok engine for the next send (§5.8 Grok sessions; grok design §7.1, D13, D19, D21): a new session — MuxCode's UUIDv7 and the
+   * conversation's cwd exactly as stored — or the latest Grok segment resumed with its grokCwd byte for byte, never a realpath (TF 10.4).
+   * The app lock holds the id before anything starts (§0 rule 6: Grok keeps no process registry, so the lock is the whole check). The
+   * driver is `live.agent` BEFORE its start runs, so what it reports on the way (a lost sign-in, the commands, the model, notices) reaches
+   * onAgentEvent; its exit is processGone. The segment is appended — or reopened — once the session is open, as spawnProcess does. A
+   * failed start lands in `error` with what failed; a signed-out home was said already, by the auth_failed the driver reported first.
+   */
+  private async spawnGrok(live: Live, conv: Conversation, segment: Segment | undefined, account: Account,
+    mode: { permissionMode: PermissionMode; allowBypass: boolean }): Promise<void> {
+    this.assertNotDisposed();
+    // Never replace a running engine: it would keep writing its session with nobody stopping it (§0 rule 6).
+    if (this.agentAlive(live)) throw new Error('A Grok process is already running for this session');
+    const binary = this.o.grokBinary?.();
+    if (!binary) throw new Error(GROK_SESSIONS_UNAVAILABLE);
+    if (!binary.path) throw new Error(binary.warning ?? GROK_BINARY_MISSING);
+    const sid = segment?.claudeSessionId ?? newGrokSessionId(this.now());
+    const grokCwd = segment?.grokCwd ?? conv.cwd;
+    const configDir = segment ? segment.configDir : account.configDir;
+    await this.assertNoHolders(live, [sid], { lockOnly: true });
+    this.assertNotDisposed();
+    if (live.switching) this.assertSwitchGoesOn(live);
+    if (this.agentAlive(live)) throw new Error('A Grok process is already running for this session');
+    const owner = ownerOf(live.id);
+    if (!this.lock.acquire(sid, owner)) throw new Error('This session is already open in MuxCode.');
+    this.resetProcessState(live, sid);
+    // Claude's launch facts do not apply to a driver; its own come from the start (launched.yolo, the model it opens on).
+    live.spawnedWithBypassFlag = false;
+    live.launchedPermissionMode = undefined;
+    live.state.chrome = undefined;
+    delete live.state.ultracode;
+    // The last engine's background work ended with it (TF 10.9): this one reports its own (`background`), which holds a restart.
+    if (live.state.backgroundTasks?.running) live.state.backgroundTasks = { ...live.state.backgroundTasks, running: 0 };
+    const choice = sessionModelSettings(conv, 'grok');
+    live.state.provider = 'grok';
+    live.state.accountId = account.id;
+    live.state.effort = { requested: choice.effort ?? null };
+    if (choice.model) live.state.model = choice.model;
+    // The segment this engine writes, before its start: a sign-in lost on the way ends it (authFailed). A new one is recorded once open.
+    if (segment) live.segment = segment;
+    let segmentIndex = segment?.index ?? conv.segments.reduce((max, x) => Math.max(max, x.index), -1) + 1;
+    if (!live.switching) live.state.phase = 'starting';
+    live.state.lastError = undefined;
+    this.emitState(live);
+
+    const driver: GrokDriver = new GrokDriver({
+      binary: binary.path, configDir, home: this.o.home, baseEnv: this.o.baseEnv(), accountId: account.id,
+      mode: segment ? 'resume' : 'new', sessionId: sid, grokCwd,
+      // A folder gone from the home is a lost session unless nothing was ever sent on it (then a new session takes the id, as Claude's
+      // never-written transcript does, §5.8): D13's fail-closed default otherwise.
+      ...(segment ? { transcriptWritten: this.segmentWritten(live, segment) } : {}),
+      permissionMode: mode.permissionMode, allowBypass: mode.allowBypass,
+      ...(choice.model ? { model: choice.model } : {}), ...(choice.effort !== undefined ? { effort: choice.effort } : {}),
+      transcript: () => live.tx, segmentIndex: () => segmentIndex,
+      onEvent: (e) => this.onAgentEvent(live, driver, e),
+      onExit: (e) => {
+        if (live.agent !== driver) return;
+        this.processGone(live, { exitedCleanly: e.exitedCleanly, crashText: () => e.crashText, crashAlert: GROK_CRASH_ALERT });
+      },
+      ...(this.o.cliRegistry ? { registry: this.o.cliRegistry } : {}),
+      now: this.now,
+    });
+    live.agent = driver;
+    this.markActive(live, account.id);
+    try {
+      await driver.start();
+      // Gone as soon as it opened (processGone has run and said why): a failed start, never an engine that is not there.
+      if (live.agent !== driver || driver.exited) throw new GrokStartError('failed', live.state.lastError ?? 'Grok exited as the session opened');
+      // Nothing awaits from here until the segment is recorded (spawnProcess's rule).
+      if (live.switching) this.assertSwitchGoesOn(live);
+      const home = grokHomeDir(configDir, this.o.home);
+      const transcriptPath = driver.transcriptPath ?? grokUpdatesPath(home, grokCwd, driver.sessionId)
+        ?? path.join(grokSessionsDir(home), '-', driver.sessionId, GROK_UPDATES_FILE);
+      let seg: Segment;
+      if (!segment) {
+        seg = this.o.store.appendSegment(live.id, {
+          provider: 'grok', accountId: account.id, configDir: account.configDir, claudeSessionId: driver.sessionId, grokCwd, transcriptPath,
+          startedAt: this.now(),
+        });
+        live.newSegment = true;
+      } else {
+        // The same session goes on (a limit reset, a new sign-in): open again, at the path the driver found it (TF 10.4's long names).
+        const patch: Partial<NewSegmentInput> = {};
+        if (segment.endedAt !== undefined) Object.assign(patch, { endedAt: undefined, endReason: undefined });
+        if (transcriptPath !== segment.transcriptPath) patch.transcriptPath = transcriptPath;
+        seg = Object.keys(patch).length > 0 ? this.o.store.updateSegment(live.id, segment.id, patch) : segment;
+      }
+      segmentIndex = seg.index;
+      live.segment = seg;
+      if (driver.pid !== undefined) live.state.pid = driver.pid;
+      const inherited = driver.inheritedPermissionMode;
+      if (inherited) live.state.inheritedPermissionMode = inherited;
+      else delete live.state.inheritedPermissionMode;
+      // A mode changed while it started, after its launch flag was set: the restart that applies it runs at the next idle boundary.
+      const needed = this.respawnNeeded(live);
+      if (needed && !live.pendingRespawn) {
+        live.pendingRespawn = { note: needed };
+        live.state.permissionModePending = true;
+      }
+      if (!live.switching) live.state.phase = 'idle';
+      this.emitState(live);
+    } catch (e) {
+      const signedOut = e instanceof GrokStartError && e.kind === 'signed_out';
+      const message = signedOut ? live.state.lastError ?? e.message
+        : e instanceof GrokStartError && e.kind === 'session_missing' ? `This Grok session is no longer in ${account.alias}'s Grok home.`
+          : errorMessage(e);
+      if (!driver.exited) {
+        // Opened, then refused (a switch cancelled meanwhile, a segment that could not be recorded): never left running unwatched (§0
+        // rule 6). Its exit is processGone's, as a stop's.
+        live.stopping = true;
+        await driver.stop({ cancelWaitMs: 0, graceMs: DISPOSE_WAIT_MS }).catch(() => undefined);
+        live.stopping = false;
+      }
+      if (live.agent === driver) {
+        // A start that fails reports no exit (agent/types.ts AgentExit): its lock and its account are let go here, not by processGone.
+        live.agent = undefined;
+        if (live.lockSid) {
+          this.lock.release(live.lockSid, owner);
+          live.lockSid = undefined;
+        }
+        this.unmarkActive(live);
+        delete live.state.pid;
+      }
+      // A signed-out home: authFailed has said so and ended the segment (the driver's auth_failed came first): nothing is said twice.
+      if (!signedOut) {
+        if (!live.switching) live.state.phase = 'error';
+        live.state.lastError = message;
+      }
+      this.emitState(live);
+      throw new Error(message);
+    }
+  }
+
+  /**
+   * Whether anything is known to have been sent on a Grok segment (`live.sentOn`: a prompt this run, or its history as read); true until
+   * the history is read (fail closed). A folder already gone when the history is first read leaves nothing to lose: as Claude's transcript
+   * that is not on disk (startForSend), the session then opens new with its id.
+   */
+  private segmentWritten(live: Live, seg: Segment): boolean {
+    return !live.loaded || live.sentOn?.has(seg.id) === true;
   }
 
   /**
@@ -4185,6 +4628,20 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!this.agentAlive(live) || this.isTurnActive(live) || live.state.phase === 'starting') return;
     if (!o.force && (live.state.phase === 'limited' || live.state.phase === 'error' || live.authFailed || live.queueHeld)) return;
     const batch = live.queue[0]!.interrupt ? live.queue.slice(0, 1) : live.queue.slice();
+    if (live.agent) {
+      // A driver takes the batch as ONE prompt, a part per message (Grok: a text block each, TF 10.12), each keeping its queue id.
+      for (const m of batch) live.queue.splice(live.queue.indexOf(m), 1);
+      this.syncQueueState(live);
+      try {
+        this.promptAgent(live, live.agent, batch.map((m) => ({ uuid: m.id, text: m.text, human: m.generated !== true })), {});
+      } catch (e) {
+        live.queue.unshift(...batch);
+        this.syncQueueState(live);
+        this.emitState(live, { summaries: false });
+        this.notice('error', `Couldn't send a queued message: ${errorMessage(e)}`, live.id);
+      }
+      return;
+    }
     for (const m of batch) {
       live.queue.splice(live.queue.indexOf(m), 1);
       this.syncQueueState(live);
@@ -4207,8 +4664,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * scheduled resume) never is. `priority: 'now'` is send now (§5.8): a person's message the CLI delivers into the running turn.
    */
   private writeUser(live: Live, text: string, o: { handoffSummary?: boolean; autoTitle?: boolean; uuid?: string; human?: boolean; priority?: 'now' | 'later' } = {}): void {
-    const proc = live.proc;
     const uuid = o.uuid ?? randomUUID();
+    if (live.agent) {
+      // A driver's prompt of one part (no priority: a driver is never sent a prompt while its turn runs).
+      this.promptAgent(live, live.agent, [{ uuid, text, human: o.human === true }], o);
+      return;
+    }
+    const proc = live.proc;
     // A uuid makes the frame idempotent in the reducer (§3), and the result that ran it names it (user_message_uuids, TF 5.4). Priority
     // "later" (TF 5.4): the CLI never folds it into a turn already running (the default "next" does, at the next tool result); with no turn
     // running it starts one at once. So a race with MuxCode's own turn tracking can't turn a message into a mid-turn interruption either
@@ -4222,12 +4684,23 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * One prompt to a driver (grok design §7.1): its parts go as one request, and each part's echoed user item reaches promptWritten. Throws,
+   * nothing sent, when the driver no longer takes input, while its turn runs, or for a refused command (the driver checks again).
+   */
+  private promptAgent(live: Live, driver: AgentDriver, parts: PromptPart[], o: { handoffSummary?: boolean; autoTitle?: boolean }): void {
+    const echoed = driver.prompt(live.tx, parts, { segmentIndex: live.segment?.index ?? 0, now: this.now() });
+    if (!echoed) throw new Error(`${PROVIDER_CAPS[driver.provider].name} is not accepting input (the session has ended)`);
+    for (const p of parts) this.promptWritten(live, p.uuid, p.text, echoed.filter((i) => i.id === p.uuid), o);
+  }
+
+  /**
    * A prompt went to the engine (grok design D3): writeUser's frame, or one part of a driver's prompt batch. `echoed` is its user item as
    * the reducer made it. The turn binding waits for `uuid` (§5.8), the turn runs and owes the owner one "finished" (§5.8b), an ended
    * segment is open again, and the first prompt names an unnamed session (§9.4 (b)).
    */
   private promptWritten(live: Live, uuid: string, text: string, echoed: ChatItem[], o: { handoffSummary?: boolean; autoTitle?: boolean }): void {
     live.outstanding.add(uuid);
+    if (live.segment && providerOf(live.segment) === 'grok') (live.sentOn ??= new Set()).add(live.segment.id);   // spawnGrok's transcriptWritten
     let changed = echoed;
     if (o.handoffSummary) {
       changed = changed.map((it) => {
@@ -4261,6 +4734,19 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   private async stopProcess(live: Live, interrupt: boolean, waitMs: number): Promise<void> {
+    const driver = live.agent;
+    if (driver) {
+      // A driver's own stop sequence (grok design D21): session/cancel and up to `cancelWaitMs` for the turn's end, session/close, EOF,
+      // its grace (Grok's 4 s, TF 10.5), SIGTERM, SIGKILL. The cancel waits no longer than this stop's own budget: on quit (DISPOSE_WAIT_MS)
+      // the whole sequence stays within 8.5 s, under the 10 s quit timeout.
+      live.stopping = true;
+      try {
+        await driver.stop({ cancelWaitMs: interrupt ? Math.min(INTERRUPT_WAIT_MS, waitMs) : 0, graceMs: waitMs });
+      } finally {
+        live.stopping = false;
+      }
+      return;
+    }
     const proc = live.proc;
     if (!proc) return;
     live.stopping = true;
@@ -4321,6 +4807,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * short (§5.8b).
    */
   private processGone(live: Live, o: { exitedCleanly: boolean; crashText: () => string; crashAlert: string }): void {
+    live.agent = undefined;   // a driver's exit (spawnGrok's onExit); Claude's onExit has cleared `proc`, and `agent` is never set beside it
     if (live.lockSid) {
       this.lock.release(live.lockSid, ownerOf(live.id));
       live.lockSid = undefined;
@@ -4489,8 +4976,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /**
    * A driver's event (grok design D3, agent/types.ts), routed to the tails Claude's frames reach: onFrame's item queue, beginCliTurn,
    * endTurn, raiseAsk, withdrawAsk, followSessionId and authFailed, so the two engines share every rule about turns, cards, the lock and
-   * the phase. An event of a driver the session no longer runs is dropped, as onFrame drops a replaced process's frames. Nothing produces
-   * one yet: `live.agent` is set by the Grok spawn, which comes with Grok sessions.
+   * the phase. An event of a driver the session no longer runs is dropped, as onFrame drops a replaced process's frames. spawnGrok sets
+   * `live.agent` before the driver's start, so what the start reports arrives here too.
    */
   private onAgentEvent(live: Live, driver: AgentDriver, ev: AgentEvent): void {
     if (live.agent !== driver) return;
@@ -4502,16 +4989,26 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       case 'turn_started':
         this.beginCliTurn(live);
         return;
+      case 'answered':
+        // The API accepted the turn's request (§5.6): Claude's message_start. Once per turn, so a reply still streaming when another
+        // session on the account loses the sign-in (authFailed resets the flag) does not set it again.
+        live.apiAnswered = true;
+        return;
       case 'turn_ended': {
         const end = ev.end;
         // As onResult: the limit first (it ends the segment and owns the phase), else a turn that went well clears the last error.
         if (end.limit) this.onLimit(live, end.limit, undefined);
         else if (!live.authFailed && live.state.phase !== 'limited' && !end.isError) live.state.lastError = undefined;
         if (end.transient && end.errorText) this.pushSystemNote(live, 'warn', end.errorText);
+        // A turn that failed for another reason (a JSON-RPC error, retries exhausted) leaves what Grok said; a lost sign-in said its own.
+        else if (end.isError && !end.limit && end.errorText && !live.authFailed) this.pushSystemNote(live, 'error', agentTurnFailedText(PROVIDER_CAPS[driver.provider].name, end.errorText));
         for (const id of end.promptIds) live.outstanding.delete(id);
         const ends = live.outstanding.size === 0;
         if (ends) live.awaitingStart = false;
-        this.endTurn(live, { ends, answered: end.answered && !live.authFailed });
+        // As onResult (§5.6): the turn's `answered` counts only while no lost sign-in on the account has reset it since; the flag resets.
+        const answered = end.answered && live.apiAnswered === true && !live.authFailed;
+        live.apiAnswered = false;
+        this.endTurn(live, { ends, answered });
         return;
       }
       case 'ask':
@@ -4522,15 +5019,27 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         return;
       case 'session_id': {
         const seg = live.segment;
-        if (seg && ev.sessionId !== seg.claudeSessionId) this.followSessionId(live, seg, ev.sessionId, ev.transcriptPath, PROVIDER_CAPS[driver.provider].name);
+        const name = PROVIDER_CAPS[driver.provider].name;
+        if (seg && seg.claudeSessionId === live.lockSid) {
+          if (ev.sessionId !== seg.claudeSessionId) this.followSessionId(live, seg, ev.sessionId, ev.transcriptPath, name);
+        } else if (live.lockSid !== ev.sessionId) {
+          // A new session's start (spawnGrok records its segment once it is open, under the id the driver took): the lock follows now.
+          const owner = ownerOf(live.id);
+          const asked = live.lockSid;
+          if (asked) this.lock.release(asked, owner);
+          live.lockSid = this.lock.acquire(ev.sessionId, owner) ? ev.sessionId : undefined;
+          this.notice('warn', `${name} started session ${ev.sessionId} instead of ${asked ?? 'the one MuxCode asked for'}`, live.id);
+        }
         return;
       }
       case 'auth_failed':
         this.authFailed(live, ev.text);
         return;
       case 'fatal':
-        // The engine is stopped first: its exit lands the phase, which the error then replaces.
-        void this.stopProcess(live, true, STOP_WAIT_MS).catch(() => undefined).then(() => {
+        // The engine is stopped first: its exit lands the phase, which the error then replaces. Fail closed (D12): the driver has sent
+        // session/cancel already, so the stop waits for no turn's end before session/close and EOF, and its grace is the driver's own
+        // (max(DISPOSE_WAIT_MS, exitGraceMs)): this stop runs first, and the driver's own stop() then joins it.
+        void this.stopProcess(live, false, DISPOSE_WAIT_MS).catch(() => undefined).then(() => {
           if (live.switching) return;
           live.state.phase = 'error';
           live.state.lastError = ev.text;
@@ -4547,9 +5056,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       case 'commands':
         live.commands = ev.commands;
         return;
-      case 'usage':
-        // The account's live windows (weekly credits, grok design D9) go to the usage monitor once a driver reports them.
+      case 'usage': {
+        // The account's live windows (weekly credits as seven_day, grok design D9): an active account is not polled (TF 4.7, D14).
+        const accountId = live.segment?.accountId ?? live.state.accountId;
+        if (accountId) this.o.usage.ingestLiveWindows(accountId, ev.windows, ev.subscriptionType ? { subscriptionType: ev.subscriptionType } : undefined);
         return;
+      }
       case 'model':
         live.state.model = ev.model;
         break;
@@ -4565,6 +5077,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         break;
       case 'background':
         live.state.backgroundTasks = { running: ev.running, total: Math.max(ev.running, live.state.backgroundTasks?.total ?? 0) };
+        // The driver's count holds a restart (hasRunningBackground; grok design R8): once none runs, a waiting one gets its chance.
+        this.respawnAfterBackground(live);
         break;
       case 'mcp_servers':
         live.state.mcpServers = ev.servers;
@@ -5077,7 +5591,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       let transcriptPath = seg.transcriptPath;
       if (!existsSync(transcriptPath)) {
         const hinted = live.newSegment && live.memoryProjectDir ? path.join(live.memoryProjectDir, `${seg.claudeSessionId}.jsonl`) : undefined;
-        const found = hinted && existsSync(hinted) ? hinted : await findTranscript(seg.configDir, this.o.home, seg.claudeSessionId);
+        // A Grok segment is found by its id in its home (`sessions/*/<id>/`, the reader's locate), never in a Claude profile.
+        const found = providerOf(seg) === 'grok' ? await readerFor(seg).locate(seg, this.o.home)
+          : hinted && existsSync(hinted) ? hinted : await findTranscript(seg.configDir, this.o.home, seg.claudeSessionId);
         if (found && live.segment?.id === seg.id && !this.disposed) {
           live.segment = this.o.store.updateSegment(live.id, seg.id, { transcriptPath: found });
           transcriptPath = found;
@@ -5223,9 +5739,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     return { preview, from, to, conv, live };
   }
 
-  /** get_context_usage when a process is live (TF 3.5 step 2), else the last result's usage, else the transcript tail. */
+  /**
+   * get_context_usage when a Claude process is live (TF 3.5 step 2), else the last turn's usage, else the transcript tail. A driver reports
+   * its context as it goes (Grok: each response_completed's usage, TF 10.5), so there is nothing to ask it.
+   */
   private async contextTokens(live: Live, conv: Conversation): Promise<number | undefined> {
-    if (this.agentAlive(live) && live.state.phase !== 'starting') {
+    if (this.agentAlive(live) && live.state.phase !== 'starting' && !live.agent) {
       try {
         const r = await live.proc!.request('get_context_usage', {}, CONTEXT_USAGE_TIMEOUT_MS);
         this.captureContextWindow(live, r);   // SPEC FEATURE 1: the window total + auto-compact threshold ride on the same response

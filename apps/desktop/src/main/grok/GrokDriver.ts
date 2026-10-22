@@ -290,7 +290,7 @@ export function inheritedModeVerdict(found: readonly InheritedSettingsMode[], yo
 interface TurnState {
   promptIds: string[];
   prompted: boolean;
-  /** The model answered (a message, thought or tool frame): the sign-in works (§5.6 auth-ok). */
+  /** The model answered (a message, thought or new call; not an update to a call): the sign-in works (§5.6 auth-ok). */
   answered: boolean;
   signals: GrokTurnSignals;
   /** The opening of the reply, up to its first tool call. */
@@ -1049,7 +1049,8 @@ export class GrokDriver implements GrokDriverApi {
 
   /**
    * The model answered: the turn's sign-in proof, the reply's opening, and a turn Grok started by itself (text, a thought or a new call
-   * with no turn running; a late update to an earlier call starts none).
+   * with no turn running; a late update to an earlier call starts none). The proof is the turn's first text, thought or new call, said
+   * once (`answered`, §5.6): an update to a call is the tool's, not the API's.
    */
   private agentSpoke(kind: string, update: Record<string, unknown>): void {
     if (!this.turn) {
@@ -1058,7 +1059,10 @@ export class GrokDriver implements GrokDriverApi {
       this.emit({ type: 'turn_started' });
     }
     const t = this.turn;
-    t.answered = true;
+    if (!t.answered && kind !== 'tool_call_update') {
+      t.answered = true;
+      this.emit({ type: 'answered' });
+    }
     if (kind === 'tool_call' || kind === 'tool_call_update') t.replyOpen = false;
     else if (kind === 'agent_message_chunk' && t.replyOpen && t.reply.length < REPLY_OPENING_CHARS) {
       t.reply = (t.reply + acpContentText(update.content)).slice(0, REPLY_OPENING_CHARS);

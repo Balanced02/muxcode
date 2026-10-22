@@ -319,6 +319,9 @@ describe('turns', () => {
     expect(streamed.length).toBeGreaterThanOrEqual(8);
     expect(streamed.every((e) => !e.urgent)).toBe(true);
     expect(r.tx.items.filter((i) => i.kind === 'assistant_text')).toHaveLength(1);
+    // The sign-in proof is the turn's first answer, said once however many chunks follow (§5.6): before the turn's end.
+    expect(of(r.events, 'answered')).toHaveLength(1);
+    expect(r.events.findIndex((e) => e.type === 'answered')).toBeLessThan(r.events.findIndex((e) => e.type === 'turn_ended'));
   });
 
   it('the credits are read at most once a minute after turns', async () => {

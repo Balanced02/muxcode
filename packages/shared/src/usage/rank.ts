@@ -147,7 +147,7 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
   const reject = (category: Category, reason: string) => { row.category = category; row.c.reason = reason; return row; };
 
   if (a.id === i.currentAccountId) return reject(Category.Current, 'current account');
-  // Same provider only, and no Grok on either side until Grok sessions land (§2e): a move to or from a Grok account is refused.
+  // Same provider only, and no Grok on either side until Grok handoffs land (§2e): a move to or from a Grok account is refused.
   const provider = grokSessionsUnavailable(a, current);
   if (provider) return reject(Category.Provider, provider);
   if (i.allowedAccountIds && !i.allowedAccountIds.includes(a.id)) return reject(Category.NotAllowed, 'not allowed for this workspace');

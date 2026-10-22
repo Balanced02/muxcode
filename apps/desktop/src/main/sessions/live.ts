@@ -38,6 +38,12 @@ export interface Live {
   starting?: Promise<void>;
   /** The segment the current (or last) process writes. */
   segment?: Segment;
+  /**
+   * Grok segments this conversation is known to have sent a prompt on: a prompt of this run, or a user item its history held when read
+   * (loadHistory). A reload that finds the session folder gone forgets none of them, so a resume of one fails closed (grok design D13)
+   * instead of opening a new session with its id (spawnGrok `transcriptWritten`).
+   */
+  sentOn?: Set<string>;
   /** The segment was created by the current process (its transcript path is confirmed after a turn). */
   newSegment: boolean;
   /** `<profile>/projects/<slug>` from system/init memory_paths.auto: a hint only (auto memory uses the git-root slug, TF 3.1). */
@@ -75,8 +81,8 @@ export interface Live {
   awaitingStart?: boolean;
   authFailed: boolean;
   /**
-   * The API accepted a request of this turn (a `stream_event` `message_start`) since its last result and since the account's last
-   * authentication_failed: the turn's result clears the account's lost sign-in ('auth-ok', §5.6).
+   * The API accepted a request of this turn (a `stream_event` `message_start`; a driver's `answered` event) since its last result and
+   * since the account's last authentication_failed: the turn's result clears the account's lost sign-in ('auth-ok', §5.6).
    */
   apiAnswered?: boolean;
   /** A rejected rate_limit_event of the current turn (TF 4.5: the turn's result decides). */

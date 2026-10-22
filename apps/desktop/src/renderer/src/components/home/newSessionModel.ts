@@ -3,7 +3,7 @@
 
 import type { Account, AccountUsageState, AppSettings, McpServerInfo, Project } from '@shared/models';
 import { accountAvailability, withSignInLoss } from '@shared/accounts';
-import { grokSessionsUnavailable } from '@shared/providers';
+import { newSessionUnavailable } from '@shared/providers';
 
 export const BRANCH_PREFIX = 'session/';
 const MAX_SLUG = 48;
@@ -55,11 +55,13 @@ export function branchNameError(branch: string, existing: readonly string[] = []
 }
 
 /**
- * Whether a session may start on this account in this project (not disconnected, allowed by the project's policy, and not a Grok account
- * until Grok sessions land: main refuses one, ARCHITECTURE §2e).
+ * Whether a session may start on this account in this project (not disconnected, allowed by the project's policy, and a Grok account only
+ * while the Mac runs Grok sessions — `grokSessions`, AppInfo.grokBinary present: main refuses one otherwise, ARCHITECTURE §2e).
  */
-export function accountSelectable(a: Account, usage: AccountUsageState | undefined, project: Pick<Project, 'id' | 'allowedAccountIds'> | undefined): { ok: boolean; reason?: string } {
-  const grok = grokSessionsUnavailable(a);
+export function accountSelectable(
+  a: Account, usage: AccountUsageState | undefined, project: Pick<Project, 'id' | 'allowedAccountIds'> | undefined, grokSessions = false,
+): { ok: boolean; reason?: string } {
+  const grok = newSessionUnavailable(a, grokSessions);
   if (grok) return { ok: false, reason: grok };
   if (project?.allowedAccountIds && !project.allowedAccountIds.includes(a.id)) return { ok: false, reason: 'Not allowed in this project' };
   // A lost sign-in says which (§5.6): "Disconnected · Sign-in was revoked".
@@ -73,7 +75,7 @@ export function accountSelectable(a: Account, usage: AccountUsageState | undefin
  */
 export function defaultAccountFor(
   accounts: Account[], usage: Record<string, AccountUsageState>, project: Project | undefined, settings: Pick<AppSettings, 'defaultAccountId'> | undefined,
-  now?: number,
+  now?: number, grokSessions = false,
 ): string | undefined {
   const pick = (ok: (a: Account) => boolean) => {
     const usable = (id: string | undefined) => {
@@ -82,7 +84,7 @@ export function defaultAccountFor(
     };
     return usable(project?.defaultAccountId) ?? usable(settings?.defaultAccountId) ?? accounts.find(ok)?.id;
   };
-  const selectable = (a: Account) => accountSelectable(a, usage[a.id], project).ok;
+  const selectable = (a: Account) => accountSelectable(a, usage[a.id], project, grokSessions).ok;
   return pick((a) => selectable(a) && accountAvailability(a, usage[a.id], undefined, now).kind !== 'limited') ?? pick(selectable);
 }
 

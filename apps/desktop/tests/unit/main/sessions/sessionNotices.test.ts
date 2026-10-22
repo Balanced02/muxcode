@@ -27,9 +27,9 @@ function noticeCalls(): NoticeCall[] {
 }
 
 describe('SessionManager notices name their session', () => {
-  it('all twelve pass the id of the session they are about: its Live\'s, or the conversation the method was called for', () => {
+  it('all fourteen pass the id of the session they are about: its Live\'s, or the conversation the method was called for', () => {
     const calls = noticeCalls();
-    expect(calls).toHaveLength(12);
+    expect(calls).toHaveLength(14);   // twelve, and a Grok session's two: a queued batch it refused, the id grok took instead of ours
     for (const c of calls) {
       expect(c.args, `SessionManager.ts:${c.line}`).toHaveLength(3);
       expect(['live.id', 'conversationId'], `SessionManager.ts:${c.line}`).toContain(c.args[2]);

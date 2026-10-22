@@ -13,7 +13,7 @@ import { accountAvailability } from '@shared/accounts';
 import { ULTRACODE_CHOICE, effortChoiceDescription, effortChoiceOf, effortChoiceState, effortLabel, isUltracodeChoice, type EffortChoice } from '@shared/effort';
 import { DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
 import { homeDefaultModel } from '@shared/modelNames';
-import { PROVIDER_CAPS, providerOf } from '@shared/providers';
+import { effectiveModeFor, permissionModeUnavailableReason, PROVIDER_CAPS, providerOf } from '@shared/providers';
 import { effortView } from '../../lib/effort';
 import { EffortControl } from '../session/EffortControl';
 import { api, errorMessage } from '../../lib/api';
@@ -67,6 +67,8 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   const accounts = useAccountsStore((s) => s.accounts);
   const usage = useUsageStore((s) => s.states);
   const home = useAppStore((s) => s.appInfo?.home);
+  /** The Mac runs Grok sessions (MUXCODE_EXPERIMENTAL_GROK=1, which AppInfo.grokBinary reports): a Grok account may start one. */
+  const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
   const navigate = useUiStore((s) => s.navigate);
 
   const [name, setName] = useState('');
@@ -120,7 +122,8 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
     // Read the stores at open time without subscribing: the default is chosen once per open.
     const p = useProjectsStore.getState().projects.find((x) => x.id === projectId);
     const openSettings = useAppStore.getState().settings;
-    setAccountId(defaultAccountFor(useAccountsStore.getState().accounts, useUsageStore.getState().states, p, openSettings));
+    setAccountId(defaultAccountFor(useAccountsStore.getState().accounts, useUsageStore.getState().states, p, openSettings, undefined,
+      useAppStore.getState().appInfo?.grokBinary !== undefined));
     setModePick(openSettings?.defaultPermissionMode ?? 'default');
   }, [open, projectId]);
 
@@ -162,7 +165,10 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   const selected = accounts.find((a) => a.id === accountId);
   const selectedModels = selected?.models;
   // A Grok account's session has no Ultracode (Claude Code's own, ARCHITECTURE §2e): the effort scale ends at its last level.
-  const ultracodeOffered = PROVIDER_CAPS[providerOf(selected)].ultracode;
+  const selectedProvider = providerOf(selected);
+  const ultracodeOffered = PROVIDER_CAPS[selectedProvider].ultracode;
+  // … and Ask and Bypass only (§2e): a default mode Grok lacks starts the session in the Ask it would run as (effectiveModeFor).
+  const mode = effectiveModeFor(selectedProvider, modePick);
 
   // The model list is the chosen account's own: keep the pick when that account offers it, else its plan default (a Grok home's own
   // default model, which its list marks rather than lists as `default`).
@@ -183,15 +189,15 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   const effortValue = effortChoiceOf({ effort: effort.effective, ultracode, supported: effort.supported });
   const effortModelName = chosenModelName ?? modelOptionName(findModelOption(selectedModels, DEFAULT_MODEL_VALUE) ?? { value: 'the default model' });
   const branchError = worktree ? branchNameError(branch.trim(), branches?.local ?? []) : undefined;
-  const selectable = selected ? accountSelectable(selected, usage[selected.id], project).ok : false;
+  const selectable = selected ? accountSelectable(selected, usage[selected.id], project, grokSessions).ok : false;
   const selectedAvailability = selected ? accountAvailability(selected, usage[selected.id]) : undefined;
   const canCreate = !!project && selectable && !branchError && !busy && (!worktree || repo?.ok === true);
-  const noUsableAccount = accounts.length > 0 && !accounts.some((a) => accountSelectable(a, usage[a.id], project).ok);
+  const noUsableAccount = accounts.length > 0 && !accounts.some((a) => accountSelectable(a, usage[a.id], project, grokSessions).ok);
 
   const options: SelectOption[] = useMemo(
     () =>
       accounts.map((a) => {
-        const check = accountSelectable(a, usage[a.id], project);
+        const check = accountSelectable(a, usage[a.id], project, grokSessions);
         const availability = accountAvailability(a, usage[a.id]);
         const servers = mcp[a.id] ?? a.mcpServers;
         const base = !check.ok ? check.reason : availability.kind === 'limited' ? `${availability.label} · ${mcpSummary(servers)}` : mcpSummary(servers);
@@ -205,7 +211,7 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
           leading: <AccountMonogram account={a} size={26} decorative />,
         };
       }),
-    [accounts, usage, project, mcp, chosenModel, chosenModelName],
+    [accounts, usage, project, mcp, chosenModel, chosenModelName, grokSessions],
   );
 
   const create = async () => {
@@ -217,7 +223,7 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
       const conversation = await api.conversations.create(project.id, {
         accountId,
         ...(chosenModel ? { model: chosenModel } : {}),
-        permissionMode: modePick,
+        permissionMode: mode,
         // Untouched: main applies settings.defaultEffort with the same clamp; a pick (Default = null) is sent as picked.
         ...(effortPick !== undefined ? { effort: effort.effective } : {}),
         title: name.trim().replace(/\s+/g, ' ') || undefined,
@@ -421,14 +427,18 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
               <FieldLabel as="div">Permission mode</FieldLabel>
               <Select
                 aria-label="Permission mode"
-                value={modePick}
+                value={mode}
                 onValueChange={(v) => v && setModePick(v as PermissionMode)}
-                options={[...DEFAULT_MODES, ...(settings?.allowBypassPermissions ? (['bypassPermissions'] as const) : [])].map((m) => ({
-                  value: m,
-                  label: MODE_META[m].title,
-                  textValue: MODE_META[m].title,
-                  description: MODE_META[m].description,
-                }))}
+                options={[...DEFAULT_MODES, ...(settings?.allowBypassPermissions ? (['bypassPermissions'] as const) : [])].map((m) => {
+                  const unavailable = permissionModeUnavailableReason(m, selectedProvider);
+                  return {
+                    value: m,
+                    label: MODE_META[m].title,
+                    textValue: MODE_META[m].title,
+                    description: unavailable ?? MODE_META[m].description,
+                    ...(unavailable ? { disabled: true } : {}),
+                  };
+                })}
               />
             </div>
 

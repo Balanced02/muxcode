@@ -67,6 +67,7 @@ import { GROK_BYPASS_VERIFIED, PROVIDER_CAPS, handoffModes } from '@shared/provi
 import type * as GrokPaths from '@shared/grok/paths';
 import type * as PermissionModes from '@shared/permissionModes';
 import type * as Permissions from '@shared/permissions';
+import type * as Mentions from '@shared/mentions';
 
 import type * as Paths from '../../src/main/paths';
 import type * as Settings from '../../src/main/settings';
@@ -385,6 +386,10 @@ describe('ARCHITECTURE §2e providers', () => {
     expectTypeOf<Providers.ProviderFeature>().toEqualTypeOf<'images' | 'ultracode' | 'chrome' | 'agentBrowser' | 'computer' | 'backgroundAgents'>();
     expectTypeOf<typeof Providers.featureUnavailableReason>().toEqualTypeOf<(feature: Providers.ProviderFeature, provider: AgentProvider) => string | undefined>();
     expectTypeOf<typeof Providers.grokSlashRefusal>().toEqualTypeOf<(text: string) => string | undefined>();
+    expectTypeOf<typeof Providers.grokMessageRefusal>().toEqualTypeOf<(text: string) => string | undefined>();
+    expectTypeOf<typeof Providers.newSessionUnavailable>().toEqualTypeOf<(account: ProviderTagged | null | undefined, grokSessions: boolean) => string | undefined>();
+    expectTypeOf<typeof Mentions.imageMentions>().toEqualTypeOf<(text: string) => string[]>();
+    expectTypeOf<typeof Mentions.IMAGE_MENTION_EXTENSIONS>().toEqualTypeOf<ReadonlySet<string>>();
     expectTypeOf<ReturnType<typeof Providers.sessionModelSettings>>().toEqualTypeOf<{ model?: string; effort?: EffortLevel | null; ultracode: boolean }>();
     expectTypeOf<typeof PermissionModes.inheritedModeWarning>().toEqualTypeOf<(inherited: { mode: PermissionMode; source: 'user' | 'project' }) => string>();
     expectTypeOf<typeof PermissionModes.inheritedModeRemedy>().toEqualTypeOf<(inherited: { mode: PermissionMode; source: 'user' | 'project' }) => string>();
@@ -907,6 +912,8 @@ describe('ARCHITECTURE §5.4c GrokDriver', () => {
       registry?: Proc.CliRegistrar; mutex?: GrokMutex.HomeMutex; now?: () => number; billingIntervalMs?: number;
     }>();
     expectTypeOf<AgentExit>().toEqualTypeOf<{ code: number | null; signal: NodeJS.Signals | null; exitedCleanly: boolean; crashText: string }>();
+    // The turn's first answer, once per turn (§5.8 Auth): SessionManager's apiAnswered, which another session's lost sign-in resets.
+    expectTypeOf<Extract<AgentEvent, { type: 'answered' }>>().toEqualTypeOf<{ type: 'answered' }>();
     expectTypeOf<GrokDriverMod.GrokDriver>().toExtend<AgentDriver>();
     type D = GrokDriverMod.GrokDriver;
     expectTypeOf<D['start']>().toEqualTypeOf<() => Promise<void>>();
@@ -1022,7 +1029,8 @@ describe('ARCHITECTURE §5.6 accounts', () => {
       now?: () => number; newId?: () => string;
       // Grok (§5.6): undefined grokBinary = MUXCODE_EXPERIMENTAL_GROK off (D28)
       grokBinary?: () => BinaryInfo | undefined; grokLogin?: GrokLogin.GrokLoginRunner; grokProbe?: typeof GrokProbe.probeGrokAccount;
-      homeMutex?: GrokMutex.HomeMutex; onGrokProbe?: (accountId: AccountId, result: GrokProbe.GrokProbeResult) => void }>();
+      homeMutex?: GrokMutex.HomeMutex; homeBusy?: (a: Account) => boolean;   // a Grok engine runs or starts in the home: no probe (D14)
+      onGrokProbe?: (accountId: AccountId, result: GrokProbe.GrokProbeResult) => void }>();
     type A = Accounts.AccountService;
     expectTypeOf<A>().toExtend<EventEmitter>();
     expectTypeOf<ConstructorParameters<typeof Accounts.AccountService>>().toEqualTypeOf<[o: Accounts.AccountServiceOptions]>();
@@ -1187,7 +1195,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       forgetToolImages?: (paths: readonly string[]) => Promise<unknown>;
       browser?: Sessions.SessionBrowserHost;
       computer?: Sessions.SessionComputerHost;
-      cliRegistry?: Pick<CliReg.CliRegistry, 'record' | 'forget' | 'reapLeftover'> }>();
+      cliRegistry?: Pick<CliReg.CliRegistry, 'record' | 'forget' | 'reapLeftover'>;
+      grokBinary?: () => BinaryInfo | undefined }>();
     expectTypeOf<Sessions.SessionBrowserHost>().toEqualTypeOf<{
       hasProfile(profileId: string): boolean;
       tools(): McpServer.McpTool[];
@@ -1250,6 +1259,12 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<M['liveState']>().toEqualTypeOf<(conversationId: string) => LiveSessionState | undefined>();
     expectTypeOf<M['permissionPending']>().toEqualTypeOf<(conversationId: string, toolUseId: string) => boolean | undefined>();
     expectTypeOf<M['refreshHistory']>().toEqualTypeOf<(conversationId: string) => Promise<void>>();
+    // Grok sessions (additive, §5.8 Grok sessions)
+    expectTypeOf<M['grokHomeBusy']>().toEqualTypeOf<(account: ProviderTagged & Pick<Account, 'configDir'>) => boolean>();
+    expectTypeOf<typeof Sessions.GROK_BINARY_MISSING>().toEqualTypeOf<'The grok CLI was not found on this Mac'>();
+    expectTypeOf<typeof Sessions.GROK_CRASH_ALERT>().toEqualTypeOf<'Grok stopped unexpectedly'>();
+    expectTypeOf<typeof Sessions.GROK_BYPASS_LEAVE_NOTE>().toEqualTypeOf<'Restarting session to turn off bypass permissions'>();
+    expectTypeOf<typeof Sessions.agentTurnFailedText>().toEqualTypeOf<(agent: string, why: string) => string>();
   });
 });
 

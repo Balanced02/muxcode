@@ -98,6 +98,11 @@ export interface AccountServiceOptions {
   /** The per-home mutex the probe, `grok login` and `grok logout` share (D14); default the app's one. */
   homeMutex?: HomeMutex;
   /**
+   * A Grok engine of this app runs or starts in the account's home (services: SessionManager.grokHomeBusy). `refresh` then runs no probe
+   * (D14: every grok start rewrites the home's sign-in file, TF 10.3, and the engine reports the credits after each turn itself).
+   */
+  homeBusy?: (a: Account) => boolean;
+  /**
    * Called with every Grok probe AccountService ran for an account (import, sign-in, refresh), after 'changed': services hands it to
    * UsageMonitor, which takes its weekly credits instead of starting another grok in the home seconds later (every start rotates
    * auth.json, TF 10.3).
@@ -695,6 +700,9 @@ export class AccountService extends EventEmitter {
 
   private async refreshGrok(a: Account): Promise<Account> {
     this.grokBinaryPath(`check ${a.alias}`);
+    // Never a second grok beside a live engine in the home (D14, as UsageMonitor's refresh): the account stays as it is. No await between
+    // this check and the probe, which queues on the home's mutex at once, so an engine start cannot slip in before it.
+    if (this.grokHomeBusy(a)) return view(a);
     const result = await this.runGrokProbe(a.configDir, a.id);
     const current = this.accounts.find((x) => x.id === a.id);
     if (!current) throw new Error(`Account ${a.id} was removed during refresh`);
@@ -711,6 +719,15 @@ export class AccountService extends EventEmitter {
     if (!info) throw new Error(what ? `${GROK_NOT_ENABLED}, so MuxCode can't ${what}` : GROK_NOT_ENABLED);
     if (!info.path) throw new Error(info.warning ?? 'No grok binary was found. Install it with `npm i -g @xai-official/grok`.');
     return info.path;
+  }
+
+  private grokHomeBusy(a: Account): boolean {
+    try {
+      return this.o.homeBusy?.(a) === true;
+    } catch (e) {
+      console.error('AccountService: homeBusy failed', e);
+      return false;
+    }
   }
 
   /** probeGrokAccount for a home (never rejects). */

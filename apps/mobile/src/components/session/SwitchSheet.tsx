@@ -158,7 +158,7 @@ export function SwitchSheet({
             const availability = accountAvailability(a, usage.find((u) => u.accountId === a.id), fromAccountId, now);
             const rank = ranked.find((r) => r.accountId === a.id);
             const current = a.id === fromAccountId;
-            // No handoff to or from a Grok account until Grok sessions land (ARCHITECTURE §2e): the Mac refuses it, so it is no choice.
+            // No handoff to or from a Grok account until Grok handoffs land (ARCHITECTURE §2e): the Mac refuses it, so it is no choice.
             const grok = current ? undefined : grokSessionsUnavailable(a, from);
             return (
               <AccountRow

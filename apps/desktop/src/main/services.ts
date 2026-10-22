@@ -565,6 +565,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     : undefined;
 
   // 8. accounts
+  // Late-bound: SessionManager is built after the accounts and the monitor (its usage), and also serves ComputerService below (Stop
+  // interrupts a turn).
+  let sessionsRef: SessionManager | undefined;
   const accounts = new AccountService({
     store: new JsonStore<AccountsFile>({ path: path.join(userData, 'accounts.json'), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
     // Grok accounts persist apart (§2e, §5.6): an older build rebuilds accounts.json from the fields it knows and never opens this file.
@@ -575,6 +578,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     probe: (p) => probeAccount({ ...p, tracker: probes }),
     // Grok (§5.6): undefined without MUXCODE_EXPERIMENTAL_GROK=1, which keeps the Grok entry points closed (D28).
     grokBinary, grokLogin, homeMutex,
+    // A refresh never starts a probe beside a running Grok session's engine (D14).
+    homeBusy: (a) => sessionsRef?.grokHomeBusy(a) === true,
     grokProbe: (p) => probeGrokAccount({ ...p, tracker: probes }),
     // An import, a sign-in or a refresh already read the home's credits: the monitor takes them instead of starting grok again (D14).
     onGrokProbe: (accountId, result) => usage?.ingestProbeResult(accountId, result),
@@ -587,7 +592,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     accounts: () => accounts.list(),
     settings,
     grokProbes: () => !!grokBinaryInfo?.path,
-    homeBusy: (a) => homeMutex.held(a.configDir),
+    // A sign-in, a probe or an engine starting holds the home's mutex; a running Grok session's engine is busy with it too (D14).
+    homeBusy: (a) => homeMutex.held(a.configDir) || sessionsRef?.grokHomeBusy(a) === true,
     probe: async (a) => {
       const r = providerOf(a) === 'grok'
         ? await probeGrokAccount({ binary: grokBinaryInfo?.path ?? '', configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, home, cwd: probeCwd, accountId: a.id, tracker: probes })
@@ -655,8 +661,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     decryptSecret: (cipher) => o.electron.decryptSecret(cipher),
     log: (line) => console.warn(line),
   });
-  // Late-bound: the service is constructed before SessionManager (it is SessionManager's host) and Stop interrupts a session's turn.
-  let sessionsRef: SessionManager | undefined;
+  // The computer service is constructed before SessionManager (it is SessionManager's host) and Stop interrupts a session's turn (sessionsRef).
   let activityRef: ActivityLog | undefined;
   const helperEnv = () => helperChildEnv(baseEnvFn(), home);
   const computer = new ComputerService({
@@ -703,6 +708,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   await leftoversReaped;   // every CLI an earlier run left is signalled before a session can start
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
+    // Grok sessions (§5.8): only with MUXCODE_EXPERIMENTAL_GROK=1, which is when there is a grok binary to report (D28).
+    grokBinary,
     toolImages: (image) => toolImages.put(image),
     forgetToolImages: (paths) => toolImages.forgetFrom(paths),
     browser: {

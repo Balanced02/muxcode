@@ -1,7 +1,7 @@
 // One Grok home, one grok at a time while it starts (docs/ARCHITECTURE.md §5.3b, grok design D14). Every grok start rewrites the home's `auth.json`
 // (TF 10.3), and whether two processes refreshing one home race is unknown (TF 10.11 q9), so the probe, `grok login` / `logout` and a
 // session's engine start run one after another per home. A session's engine holds the home only while it starts; the probes that would
-// rotate the credential under a live engine are skipped by their owner (UsageMonitor), not here.
+// rotate the credential under a live engine are skipped by their owner (UsageMonitor, AccountService's refresh), not here.
 //
 // Keyed on the account's `configDir` byte for byte, `null` (GROK_HOME unset, `~/.grok`) as GROK_DEFAULT_HOME_KEY. Two spellings of one
 // folder cannot both be Grok homes (assertValidGrokHome requires a realpath), so no canonicalisation is needed.

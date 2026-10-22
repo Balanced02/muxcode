@@ -79,7 +79,7 @@ export interface TurnEnd {
   limit?: LimitBlock;
   /** A limit-shaped failure that is not the account's (an overload, a 503/529 class error, TF 10.8). */
   transient?: boolean;
-  /** The API answered this turn (an agent_message_chunk arrived): the sign-in works (§5.6 auth-ok). */
+  /** The API answered this turn (a message, thought or new call arrived): the sign-in works (§5.6 auth-ok). */
   answered: boolean;
 }
 
@@ -87,6 +87,11 @@ export interface TurnEnd {
 export type AgentEvent =
   | { type: 'items'; changed: ChatItem[]; removed?: string[]; urgent: boolean }
   | { type: 'turn_started' }
+  /**
+   * The turn's first answer (a message, thought or new call): the API accepted its request, once per turn, as Claude's `message_start`
+   * says (§5.6). A lost sign-in on the account after it resets what it proved; the rest of the turn's reply does not prove it again.
+   */
+  | { type: 'answered' }
   | { type: 'turn_ended'; end: TurnEnd }
   | { type: 'ask'; request: PermissionRequest; fromAgent: boolean }
   | { type: 'ask_withdrawn'; requestId: string }

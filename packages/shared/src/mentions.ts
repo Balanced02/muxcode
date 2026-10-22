@@ -69,6 +69,14 @@ export function findMentions(text: string): string[] {
   return out;
 }
 
+/** The extensions of the pictures a mention hands the agent as an image (a composer's image chip, a pasted screenshot). */
+export const IMAGE_MENTION_EXTENSIONS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'avif', 'bmp', 'tif', 'tiff']);
+
+/** The mentions in `text` that name an image by their extension (any case), in order. */
+export function imageMentions(text: string): string[] {
+  return findMentions(text).filter((p) => IMAGE_MENTION_EXTENSIONS.has(/\.([^./]+)$/.exec(p)?.[1]?.toLowerCase() ?? ''));
+}
+
 /** The mentions of a line made only of mentions, else null. */
 function mentionLine(line: string): string[] | null {
   const found = tokens(line);

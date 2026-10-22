@@ -13,8 +13,8 @@
 //      call is held the same way.
 //   4. Every `live.proc!` (a request, a respond, a `const proc = live.proc!`) is held the same way: the assertion is a TypeError the day
 //      it runs for a session whose engine is a driver.
-//   5. `live.proc` is set only in spawnProcess and cleared only in onExit; `live.agent` is set nowhere until the Grok spawn lands (then:
-//      spawnGrok and processGone, and every branch method has to name `live.agent`).
+//   5. `live.proc` is set only in spawnProcess and cleared only in onExit; `live.agent` only in spawnGrok (set, and cleared when its start
+//      fails) and processGone (cleared), and every branch method names `live.agent`.
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
@@ -58,6 +58,7 @@ const AGENT_ALIVE: Readonly<Record<string, number>> = {
   ensureProcess: 1,
   emitBackground: 2,
   spawnProcess: 2,           // never replace any engine (§0 rule 6)
+  spawnGrok: 2,              // the same, for the Grok engine
   flushQueue: 1,
   beginCliTurn: 1,
   checkLimit: 2,
@@ -65,8 +66,8 @@ const AGENT_ALIVE: Readonly<Record<string, number>> = {
 };
 
 /**
- * agentAlive plus a provider branch: the method splits on `live.agent` before it talks to the engine (the Grok branches come with Grok
- * sessions). Rules 3 and 4 put a method here once it reaches Claude's process under an agentAlive guard.
+ * agentAlive plus a provider branch: the method splits on `live.agent` before it talks to the engine (§5.8 Grok sessions). Rules 3 and 4
+ * put a method here once it reaches Claude's process under an agentAlive guard.
  */
 const AGENT_ALIVE_BRANCH: Readonly<Record<string, number>> = {
   send: 1,                   // an older CLI's send now: `interrupt`
@@ -119,7 +120,7 @@ const CALLER_GUARDED: Readonly<Record<string, readonly string[]>> = {
 
 /** Where `live.proc` / `live.agent` may be assigned (or deleted). */
 const PROC_ASSIGNED_IN: Readonly<Record<string, number>> = { spawnProcess: 1, onExit: 1 };
-const AGENT_ASSIGNED_IN: Readonly<Record<string, number>> = {};
+const AGENT_ASSIGNED_IN: Readonly<Record<string, number>> = { spawnGrok: 2, processGone: 1 };
 
 const file = ts.createSourceFile(SOURCE, fs.readFileSync(SOURCE, 'utf8'), ts.ScriptTarget.Latest, true);
 const text = (n: ts.Node) => n.getText(file);
@@ -302,8 +303,8 @@ describe('SessionManager agent seam (grok design §2)', () => {
 
   it('every agentAlive call sits in a method classified agentAlive (with or without a provider branch)', () => {
     expect(thisCalls('agentAlive')).toEqual(merged(AGENT_ALIVE, AGENT_ALIVE_BRANCH));
-    // The 48 sites the grok design classified (§2), less the helper's own call: none added or lost without a row here.
-    expect(sum(CLAUDE_ALIVE) - 1 + sum(AGENT_ALIVE) + sum(AGENT_ALIVE_BRANCH)).toBe(48);
+    // The 48 sites the grok design classified (§2), less the helper's own call, and spawnGrok's two: none added or lost without a row here.
+    expect(sum(CLAUDE_ALIVE) - 1 + sum(AGENT_ALIVE) + sum(AGENT_ALIVE_BRANCH)).toBe(50);
   });
 
   it('every control request is a Claude one: a literal subtype, sent through live.proc or a ClaudeProcess, under its listed guard', () => {
@@ -341,12 +342,10 @@ describe('SessionManager agent seam (grok design §2)', () => {
     }
   });
 
-  it('live.proc is set only by spawnProcess and cleared only by onExit; nothing sets live.agent yet', () => {
+  it('live.proc is set only by spawnProcess and cleared only by onExit; live.agent only by spawnGrok and processGone', () => {
     expect(assignments('proc')).toEqual(PROC_ASSIGNED_IN);
     expect(assignments('agent')).toEqual(AGENT_ASSIGNED_IN);
-    // Once the Grok spawn sets live.agent, a branch method has to split on it before it talks to Claude's process.
-    if (sum(AGENT_ASSIGNED_IN) > 0) {
-      expect(Object.keys(AGENT_ALIVE_BRANCH).filter((m) => !memberText(m).includes('live.agent')), 'branch methods with no live.agent split').toEqual([]);
-    }
+    // The Grok spawn sets live.agent, so a branch method has to split on it before it talks to Claude's process.
+    expect(Object.keys(AGENT_ALIVE_BRANCH).filter((m) => !memberText(m).includes('live.agent')), 'branch methods with no live.agent split').toEqual([]);
   });
 });

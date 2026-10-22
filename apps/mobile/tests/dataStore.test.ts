@@ -84,6 +84,19 @@ describe('the cold sync', () => {
     expect(catalogue.accounts).toEqual([CLAUDE_WORK]);
     expect(catalogue.summaries).toHaveLength(1);
     expect(catalogue.syncedAt).toBe(5_000);
+    expect(catalogue.grokSessions).toBe(false);   // app.getInfo carries no grokBinary: the Mac runs no Grok sessions
+  });
+
+  it('reads whether the Mac runs Grok sessions from app.getInfo().grokBinary, and keeps it when that call fails', async () => {
+    const h = harness();
+    (h.api.app.getInfo as unknown as { mockResolvedValue(v: unknown): void })
+      .mockResolvedValue({ settings: {}, grokBinary: { path: '/opt/grok-native', version: '1.0.62', source: 'system' } });
+    h.send({ type: 'welcome' });
+    await flush();
+    expect(h.store.catalogue().grokSessions).toBe(true);
+    (h.api.app.getInfo as unknown as { mockRejectedValue(e: unknown): void }).mockRejectedValue(new Error('nope'));
+    await h.store.refresh();
+    expect(h.store.catalogue().grokSessions).toBe(true);
   });
 
   it('keeps what it already had when one call fails, and does not claim a sync that did not happen', async () => {

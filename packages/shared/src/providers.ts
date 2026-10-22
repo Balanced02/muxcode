@@ -6,6 +6,7 @@
 // ACP (`grok agent --no-leader stdio`, TF 10.5), which has no `acceptEdits`, `dontAsk`, plan cards or question cards, and whose deny
 // ends the turn (TF 10.5, TF 10.7). Clients gate on `PROVIDER_CAPS[providerOf(…)]`; main refuses whatever a stale client still offers.
 
+import { imageMentions } from './mentions';
 import type { Conversation, EffortLevel, HandoffMode, PermissionMode, SlashCommandInfo } from './models';
 
 export type AgentProvider = 'claude' | 'grok';
@@ -58,6 +59,15 @@ export function candidateKeyOf(a: ProviderTagged & { configDir: string | null })
 /** GROK_SESSIONS_UNAVAILABLE when any of these (an account, a segment, a session's state) is Grok, else undefined. */
 export function grokSessionsUnavailable(...tagged: readonly (ProviderTagged | null | undefined)[]): string | undefined {
   return tagged.some((x) => providerOf(x) === 'grok') ? GROK_SESSIONS_UNAVAILABLE : undefined;
+}
+
+/**
+ * Why a client's new-session picker can't start a session on `account`, else undefined: a Grok account only while the Mac runs Grok
+ * sessions — `MUXCODE_EXPERIMENTAL_GROK=1`, which `AppInfo.grokBinary` reports (`grokSessions`). Main refuses `conversations.create`
+ * the same way. A handoff to or from Grok is another gate (grokSessionsUnavailable) until its phase lands.
+ */
+export function newSessionUnavailable(account: ProviderTagged | null | undefined, grokSessions: boolean): string | undefined {
+  return providerOf(account) === 'grok' && !grokSessions ? GROK_SESSIONS_UNAVAILABLE : undefined;
 }
 
 /** How a provider takes a permission mode: switched in the running process, by a restart at the next idle boundary, or not at all. */
@@ -236,6 +246,17 @@ export function grokSlashRefusal(text: string): string | undefined {
   const name = refusedGrokSlash(text);
   if (name === undefined) return undefined;
   return `MuxCode doesn't run /${name} on Grok sessions: ${GROK_SLASH_REASONS[name] ?? 'it could change approvals or the sign-in'}.`;
+}
+
+/**
+ * Why a message can't go to a Grok session, else undefined: it opens with a refused command (grokSlashRefusal), or it mentions an image
+ * (`imageMentions`), which Grok can't read (initialize promptCapabilities.image:false, TF 10.5) — the composer's own sentence for an image
+ * chip. Main checks every Grok send and every deny note it queues with it.
+ */
+export function grokMessageRefusal(text: string): string | undefined {
+  const refused = grokSlashRefusal(text);
+  if (refused !== undefined) return refused;
+  return imageMentions(text).length > 0 ? `${GROK_FEATURE_REASONS.images}. Remove the image to send this message.` : undefined;
 }
 
 /**

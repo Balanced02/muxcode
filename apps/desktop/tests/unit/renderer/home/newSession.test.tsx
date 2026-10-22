@@ -91,7 +91,17 @@ describe('accounts for a new session', () => {
     expect(accountSelectable(accounts[1]!, workLimited['claude-work'], project)).toEqual({ ok: true });
   });
 
-  it('a Grok account starts no session until Grok sessions land (ARCHITECTURE §2e): never the default, never selectable, with why', () => {
+  it('a Grok account starts a session only while the Mac runs Grok sessions (AppInfo.grokBinary, ARCHITECTURE §2e)', () => {
+    const accounts = [account('grok-team', { provider: 'grok' }), account('claude')];
+    const project = { id: 'p', name: 'Harbor', path: '/Users/alex/Projects/harbor', addedAt: 0 };
+    expect(accountSelectable(accounts[0]!, undefined, project, true)).toEqual({ ok: true });
+    expect(accountSelectable(accounts[0]!, undefined, { id: 'p', allowedAccountIds: ['claude'] }, true)).toEqual({ ok: false, reason: 'Not allowed in this project' });
+    // Grok sessions on: it is a choice like any other (the first selectable when listed first; main lists Claude accounts first).
+    expect(defaultAccountFor(accounts, usage, project, undefined, undefined, true)).toBe('grok-team');
+    expect(defaultAccountFor(accounts, usage, project, { defaultAccountId: 'claude' }, undefined, true)).toBe('claude');
+  });
+
+  it('without Grok sessions a Grok account starts none: never the default, never selectable, with why', () => {
     const accounts = [account('grok-team', { provider: 'grok' }), account('claude'), account('claude-work')];
     const project = { id: 'p', name: 'Harbor', path: '/Users/alex/Projects/harbor', addedAt: 0 };
     expect(accountSelectable(accounts[0]!, undefined, project)).toEqual({ ok: false, reason: GROK_SESSIONS_UNAVAILABLE });
