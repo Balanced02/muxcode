@@ -9,7 +9,7 @@ import { useAccountsStore } from '../../../../src/renderer/src/state/accountsSto
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
 import { bestSwitchTarget, nextSelectable, switcherRows, useSwitcherStore } from '../../../../src/renderer/src/state/switcherStore';
-import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
+import { GROK_NO_DEFAULT, GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
 import { resetWindowsStoreForTests, useWindowsStore } from '../../../../src/renderer/src/state/windowsStore';
 import { account, flush, installDomPolyfills, limitedUsage, loadMockStores } from './helpers';
@@ -70,7 +70,7 @@ describe('switcherRows (pure)', () => {
     expect(row(fromGrok, 'a-grok')).toMatchObject({ isCurrent: true, selectable: false });
     for (const scope of ['project', 'global'] as const) {
       const r = row(switcherRows({ accounts: all, usage: {}, scope, currentAccountId: 'a-work', grokSessions: true, now: NOW }), 'a-grok');
-      expect(r, scope).toMatchObject({ selectable: false, disabledReason: GROK_SESSIONS_UNAVAILABLE });
+      expect(r, scope).toMatchObject({ selectable: false, disabledReason: GROK_NO_DEFAULT });   // a default is never a Grok account in v1
     }
   });
 
@@ -90,7 +90,7 @@ describe('switcherRows (pure)', () => {
     const all = [...accounts, grok];
     for (const scope of ['session', 'project', 'global'] as const) {
       const row = switcherRows({ accounts: all, usage: {}, scope, currentAccountId: 'a-work', now: NOW }).find((r) => r.account.id === 'a-grok')!;
-      expect(row, scope).toMatchObject({ selectable: false, disabledReason: GROK_SESSIONS_UNAVAILABLE });
+      expect(row, scope).toMatchObject({ selectable: false, disabledReason: scope === 'session' ? GROK_SESSIONS_UNAVAILABLE : GROK_NO_DEFAULT });
     }
     // Listed, with all the headroom there is, and still not suggested; nor anything at all for a session on one.
     expect(bestSwitchTarget({ accounts: [grok, accounts[2]!], usage: {}, currentAccountId: 'a-work', now: NOW })?.id).toBe('a-client');

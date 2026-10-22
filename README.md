@@ -42,6 +42,8 @@ everything that needs you, background agents, git, a terminal, a browser for age
   MuxCode finds the ones you already use, and new ones sign in through Claude's own `claude auth login`.
 - **[Continue on another account.](#continue-on-another-account)** When an account reaches its 5-hour or weekly limit, move the
   conversation to another account with its full history, an editable summary, or a clean start.
+- **[Grok Build beside Claude.](#grok-build-sessions)** Add xAI Grok accounts with a device code and run native Grok sessions in the
+  same workspace, with their weekly credits on the Accounts page.
 - **[Usage you can see.](#bring-the-accounts-you-already-have)** 5-hour, weekly and per-model usage for every account, kept current
   without spending a model request.
 - **[Mission Control.](#mission-control)** One keyboard-first queue of everything that needs you, across every project and
@@ -96,6 +98,27 @@ fails over on its own. It works for chat sessions and for the Claude TUI running
 <p align="center">
   <img src="docs/images/desktop-handoff.png" alt="Continue this session with claude-client: options for full history (recommended), summary and start clean, the MCP servers that change with the account, the plan change, and a ticked cross-organisation confirmation." width="100%">
 </p>
+
+### Grok Build sessions
+
+MuxCode also runs xAI's Grok Build CLI. Install it (`npm i -g @xai-official/grok`) and MuxCode finds `grok` on your login shell's
+`PATH`; Settings › Grok Build shows the binary and version in use, or takes a custom path. It was tested with Grok 1.0.62: another
+version still runs, with a warning there.
+
+- **Accounts.** Each Grok account is one Grok home (`GROK_HOME`). First launch offers your signed-in `~/.grok`, checked only when you
+  import it. **Add account › Grok account** runs grok's own `grok login --device-auth` in a new home MuxCode creates: the dialog shows
+  the device code, and you confirm it at xAI in your browser. MuxCode never opens grok's `auth.json`.
+- **Weekly credits.** A Grok account's usage is its weekly credit period, shown as a **Weekly credits** meter with its reset time and
+  ranked like a weekly limit. It comes from grok's billing call, checked at most every 30 minutes and after each turn of a session.
+- **Chat.** A session on a Grok account streams, queues, stops and resumes after a restart like a Claude one, with tool cards, diffs
+  and permission cards (Deny ends Grok's turn; a note you type goes out as your next message). Its permission modes are Ask, and
+  Bypass behind the same Settings opt-in. Grok runs with its Claude and Cursor compatibility off, so it never loads your
+  `~/.claude` hooks, MCP servers, skills, rules or agents.
+- **Across providers.** Claude → Grok, Grok → Claude and Grok → Grok continue with a summary or a clean start. Full history moves only
+  between Claude accounts. A move to the other provider always asks you to confirm that the conversation goes to xAI or Anthropic.
+- **Not in this version:** images, the Accept edits, Plan, Auto and Don't ask modes, ultracode, Claude in Chrome, the agent browser,
+  computer control, the Agents view of background work, routines, a Grok account as the default account, and the Grok TUI (a Grok
+  session has no terminal or copyable resume command).
 
 ### Mission Control
 
@@ -244,8 +267,11 @@ MuxCode is a GUI around the unmodified `claude` binary, not a reimplementation o
   that carries one. Every session starts with an explicit `--permission-mode`. The CLI loads your CLAUDE.md files, settings, hooks,
   skills and MCP servers as usual, and the model list, slash commands and effort levels come from the CLI, not from MuxCode.
 - **One environment recipe.** Every child process gets its environment from `buildChildEnv()`. It starts from your login shell's
-  environment and drops every inherited `CLAUDE*` and `ANTHROPIC_*` variable. It then sets `CLAUDE_CONFIG_DIR` only for non-default
-  accounts, passing the directory byte for byte. The default account leaves it unset, exactly as a plain `claude` would.
+  environment and drops every inherited `CLAUDE*`, `ANTHROPIC_*`, `GROK_*`, `XAI_*` and `GROVE_*` variable. It then sets
+  `CLAUDE_CONFIG_DIR` (or, for a Grok account, `GROK_HOME`) only for non-default accounts, passing the directory byte for byte. The
+  default account leaves it unset, exactly as a plain `claude` or `grok` would.
+- **Grok the same way.** A Grok session is the unmodified `grok agent --no-leader stdio`, driven over ACP (`GrokDriver`): never grok's
+  TUI, never a system prompt of MuxCode's, and always an explicit approval mode.
 - **One writer per session.** A Claude session is never written by two processes at once, across the chat and the terminal.
 - **A narrow bridge.** The Electron main process owns everything that touches the system: CLI processes, accounts, Keychain checks,
   git, files, terminals, the agent browser and remote control. The sandboxed renderer reaches it only through a typed `window.mux`
@@ -259,22 +285,26 @@ Verified facts about the CLI's behaviour that these rules rest on are collected 
 
 ## Privacy and security
 
-- **MuxCode never reads, stores, logs or refreshes your OAuth tokens or API keys.** Sign-in always runs Claude's own
-  `claude auth login`. MuxCode opens its sign-in link in your browser and, if the automatic return doesn't work, passes the code you
-  paste straight to the CLI without keeping it. The CLI exchanges it for tokens and stores them, and your credentials stay where
-  Claude Code keeps them: normally the macOS Keychain, or a profile's own plaintext `.credentials.json`, which MuxCode checks for
-  (and flags) but never opens. It checks `settings.json` only for whether an API key is set.
+- **MuxCode never reads, stores, logs or refreshes your OAuth tokens or API keys.** Sign-in always runs the provider's own CLI.
+  - **Claude:** `claude auth login`. MuxCode opens its sign-in link in your browser and, if the automatic return doesn't work, passes
+    the code you paste straight to the CLI without keeping it. The CLI exchanges it for tokens and stores them, and your credentials
+    stay where Claude Code keeps them: normally the macOS Keychain, or a profile's own plaintext `.credentials.json`, which MuxCode
+    checks for (and flags) but never opens. It checks `settings.json` only for whether an API key is set.
+  - **Grok:** `grok login --device-auth`, in the sign-in dialog. You confirm the device code at xAI in your browser, and grok keeps
+    the credentials in its home's `auth.json`. MuxCode only checks that that file, `mcp_credentials.json` and `logs/unified.jsonl`
+    exist, and never opens them.
 - **Access to Claude's Keychain items is attribute-only.** MuxCode checks whether they exist and never asks for a secret; a unit
   test fails if that code ever gains a flag that would read one. MuxCode's own remote-control keys are encrypted with Electron
   `safeStorage`.
-- **Your existing profiles are left to the CLI.** MuxCode only logs out of or deletes profiles it created. Removing an imported
-  profile just makes MuxCode forget it. The only thing MuxCode deletes from an imported profile is a session you ask it to delete,
+- **Your existing profiles are left to the CLI.** MuxCode only logs out of or deletes profiles and Grok homes it created. Removing an
+  imported profile or Grok home just makes MuxCode forget it. The only thing MuxCode deletes from an imported profile is a session you ask it to delete,
   from the session menu or from the review in Settings › Storage (which also lists sessions MuxCode never started). It deletes that
   session's own files, lists them before you confirm, and the deletion is permanent.
 - **MCP servers are listed by name and status only.** MuxCode reads their config only to list server names; their environment,
   headers, arguments and URLs are never shown or sent anywhere.
-- **No telemetry.** MuxCode sends no analytics and has no update check. Network traffic comes from the `claude` CLI, git, Chrome
-  and, if you turn it on, the LAN listener.
+- **No telemetry.** MuxCode sends no analytics and has no update check. Network traffic comes from the `claude` CLI, the `grok`
+  CLI, git, Chrome and, if you turn it on, the LAN listener. What the `grok` CLI uploads beyond the conversation isn't known, so a
+  Grok session never claims to be "Saved locally".
 - **A hardened Electron app.** The renderer runs sandboxed with context isolation and a strict content security policy. Main accepts
   IPC only from its own windows, and file and git calls stay inside known project folders.
 - **Remote control is LAN-only and off by default.** The listener accepts only loopback and private or link-local addresses, and
@@ -330,7 +360,8 @@ legal advice.
   MuxCode's git features need a real git.
 - **One or more Claude accounts.** You don't need to install Claude Code separately: `npm install` fetches the pinned CLI binary
   (see [BUILD-NOTES §1](docs/BUILD-NOTES.md#1-versions)). Settings › Claude Code can point MuxCode at a system install instead.
-- **Optional:** Google Chrome 136+ for the agent browser, and the Claude in Chrome extension for Claude in Chrome.
+- **Optional:** Google Chrome 136+ for the agent browser, and the Claude in Chrome extension for Claude in Chrome. For Grok accounts,
+  the Grok Build CLI (`npm i -g @xai-official/grok`; see [Grok Build sessions](#grok-build-sessions)).
 - **For the phone app:** Xcode to build for iOS (plus an Apple account to install on a physical iPhone), or an Android SDK and JDK
   to build the Android APK. See [The phone app](#the-phone-app).
 

@@ -10,7 +10,7 @@
 //     row quietly going missing (docs/REMOTE.md §9).
 //   - **A row that is not a choice is not pressable.** The account the session already runs on is announced as selected and
 //     does nothing when tapped, instead of opening a preview whose only answer would be "this session already runs here". So is an
-//     `unavailable` one (a Grok account until Grok sessions land, ARCHITECTURE §2e), whose reason is the line under it.
+//     `unavailable` one (a Grok account while the Mac runs no Grok sessions, ARCHITECTURE §2e), whose reason is the line under it.
 
 import Check from 'lucide-react-native/icons/check';
 import { Pressable, StyleSheet, View } from 'react-native';

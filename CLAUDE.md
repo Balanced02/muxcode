@@ -1,6 +1,6 @@
 # MuxCode
 
-MuxCode is an open-source macOS Electron + React + TypeScript app that runs Claude Code sessions across several Claude accounts, one config dir per account. When one account hits a usage limit, you can continue the same conversation on another account.
+MuxCode is an open-source macOS Electron + React + TypeScript app that runs Claude Code and Grok Build sessions across several accounts: one config dir per Claude account, one Grok home (`GROK_HOME`) per Grok account. When one account hits a usage limit, you can continue the same conversation on another account (with its full history between Claude accounts; any move that involves a Grok account takes a summary or a clean start).
 
 - `docs/ARCHITECTURE.md` holds the contracts: the module APIs, the IPC API, the domain types and the UI spec. Follow them exactly. If a contract has to change, update the doc in the same change.
 - `docs/DESIGN.md` is the UI spec: it is the source of truth for the UI, uses Geist Sans and Geist Mono, and is dark-first. It was drawn from a pencil.dev design file (`designs/designs.pen`, Variant A) that is not in the repo; where a local copy exists it may only be read through the pencil MCP tools, never edited.
@@ -9,20 +9,21 @@ MuxCode is an open-source macOS Electron + React + TypeScript app that runs Clau
 
 ## Hard rules
 - This is a public repo. Never commit personal data: real names, emails, org names, UUIDs, `/Users/<real name>` paths, or real project names. Use placeholders (`alex@example.com`, `Acme Ltd`, `/Users/alex`, Harbor/Tempo). `npm run check:privacy` must pass.
-- Never read, copy, log or refresh OAuth tokens or API keys. Keychain access is attribute-only: no `security … -w` or `-g`, and no `dump-keychain -d`.
-- The default account is `configDir: null`, meaning `CLAUDE_CONFIG_DIR` is unset. Pass other accounts' config dirs byte for byte. Never pass `~`, a trailing slash, `""`, or `$HOME/.claude`.
-- Build every child process env with `buildChildEnv()`. Never inherit `CLAUDE*` or `ANTHROPIC_*` variables.
+- Never read, copy, log or refresh OAuth tokens or API keys. Keychain access is attribute-only: no `security … -w` or `-g`, and no `dump-keychain -d`. A Grok home's `auth.json` (and `mcp_credentials.json`, `logs/unified.jsonl`) is only ever stat'ed, never opened.
+- The default account is `configDir: null`, meaning `CLAUDE_CONFIG_DIR` is unset; for a Grok account it means `GROK_HOME` is unset (`~/.grok`). Pass other accounts' config dirs and Grok homes byte for byte. Never pass `~`, a trailing slash, `""`, `$HOME/.claude` or `$HOME/.grok` (`assertValidConfigDir`, `assertValidGrokHome`).
+- Build every child process env with `buildChildEnv()`. Never inherit `CLAUDE*`, `ANTHROPIC_*`, `GROK_*`, `XAI_*` or `GROVE_*` variables (nor `CODEX_HOME`), in any child.
 - Talk to the CLI over the stream-json control protocol (`ClaudeProcess`). Never send `systemPrompt` in `initialize`. Always pass `--permission-mode`. Use `@anthropic-ai/claude-agent-sdk` for types and the pinned binary only.
-- Never write into, log out of, or delete a profile the app did not create.
-- One live writer per Claude session id, across chat and terminal.
+- Talk to grok only over ACP, through `GrokDriver` (`AcpProcess`), as `grok agent --no-leader stdio`: never its TUI, `-p`, `-r` or `--leader`. Never send a system prompt override (`_meta.systemPromptOverride`, `rules`, `agentProfile`, `pluginDirs`); always send explicit `yoloMode` and `autoMode`. Never start or resume a Grok session in a signed-out home (TF 10.3).
+- Never write into, log out of, or delete a profile or Grok home the app did not create. `grok login --device-auth` runs only from the visible sign-in dialog; `grok logout` only in an app-created home.
+- One live writer per session id (Claude or Grok), across chat and terminal. Grok sessions get no terminal or resume command (no way to see a second grok on them).
 - MuxCode.app itself never holds Screen Recording or Accessibility; only MuxCode Computer Helper does, launched through LaunchServices.
-- Tests must not touch real profiles. Use `MUXCODE_HOME`, `MUXCODE_USER_DATA` and `MUXCODE_CLAUDE_BIN=tests/fixtures/fake-claude.mjs`, plus an injected fake keychain (`MUXCODE_KEYCHAIN_FILE` for the built app in E2E). Real-account tests live in `tests/live` and run only with `MUXCODE_LIVE=1`. Computer control is tested against the fake helper (`MUXCODE_COMPUTER_HELPER=fake:tests/fixtures/fake-computer-helper.mjs`); nothing a test runs may raise a macOS permission prompt.
+- Tests must not touch real profiles. Use `MUXCODE_HOME`, `MUXCODE_USER_DATA`, `MUXCODE_CLAUDE_BIN=tests/fixtures/fake-claude.mjs` and `MUXCODE_GROK_BIN=tests/fixtures/fake-grok.mjs` (or an injected binary), plus an injected fake keychain (`MUXCODE_KEYCHAIN_FILE` for the built app in E2E). A home that is not the OS user's own never searches the PATH for grok, so a test gets one only by naming it. Real-account tests live in `tests/live` and run only with `MUXCODE_LIVE=1`. Computer control is tested against the fake helper (`MUXCODE_COMPUTER_HELPER=fake:tests/fixtures/fake-computer-helper.mjs`); nothing a test runs may raise a macOS permission prompt.
 
 ## Commands
 - `npm run dev`: run the app
 - `npm run typecheck`, `npm test`, `npm run test:e2e`, `npm run build`
 - `npm run check:privacy`: scans for personal data (local `.personal-denylist` + generic patterns)
-- `npm run test:live`: real accounts. Uses a haiku model and a scratch cwd, and cleans up its scratch session dirs. It skips `tests/live/browserHeadful.test.ts`, which puts a visible Chrome on the screen and lets dialogs take the focus: that one runs only with the owner at the Mac, on its own (`MUXCODE_LIVE=1 MUXCODE_LIVE_HEADFUL=1 npx vitest run tests/live/browserHeadful.test.ts` in `apps/desktop`; no account). It also skips `tests/live/grokCapture.test.ts` (TF 10.12), which drives the real `grok` in the owner's default `~/.grok` and deletes only the sessions it creates: `MUXCODE_LIVE=1 MUXCODE_LIVE_GROK=1 npx vitest run tests/live/grokCapture.test.ts` in `apps/desktop`.
+- `npm run test:live`: real accounts. Uses a haiku model and a scratch cwd, and cleans up its scratch session dirs. It skips `tests/live/browserHeadful.test.ts`, which puts a visible Chrome on the screen and lets dialogs take the focus: that one runs only with the owner at the Mac, on its own (`MUXCODE_LIVE=1 MUXCODE_LIVE_HEADFUL=1 npx vitest run tests/live/browserHeadful.test.ts` in `apps/desktop`; no account). It also skips `tests/live/grokLive.test.ts` (TF 10.13) and `tests/live/grokCapture.test.ts` (TF 10.12), which drive the real `grok` in the owner's default `~/.grok` and delete only the sessions they create: `MUXCODE_LIVE=1 MUXCODE_LIVE_GROK=1 npx vitest run tests/live/grokLive.test.ts` in `apps/desktop` (re-run on every Grok CLI bump).
 - `npm run build:helper`: builds MuxCode Computer Helper and `muxcode-peercheck` (release, unsigned; `predist` runs it). `MUXCODE_SKIP_HELPER=1` skips it.
 - `npm run helper:dev`: builds and signs the dev helper (`app.muxcode.computer.dev`, its own TCC identity). Rebuild it after every Electron update.
 - `npm run test:helper`: the Swift tests (not part of `npm test`).

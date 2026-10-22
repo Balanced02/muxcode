@@ -171,7 +171,7 @@ export interface ScanResult {
   git: GitInstallInfo;
   recentRepos: RecentRepo[];       // RecentRepos.discover() (top 20)
   reposRoot?: string;              // the settings.reposRoots entry holding the most repos ("14 in ~/Projects")
-  grokBinary?: BinaryInfo;         // the grok CLI found (§2e); present only with MUXCODE_EXPERIMENTAL_GROK=1
+  grokBinary?: BinaryInfo;         // the grok CLI (§2e, §5.3b): `path: ''` when none was found; absent only when resolving it failed
 }
 
 // ---- usage ----
@@ -891,5 +891,5 @@ export interface AppInfo {
   name: 'MuxCode'; version: string; platform: string;
   home: string; userDataDir: string; binary: BinaryInfo; settings: AppSettings;
   git?: GitInstallInfo;            // GitService.info(), cached
-  grokBinary?: BinaryInfo;         // the grok CLI found (§2e); present only with MUXCODE_EXPERIMENTAL_GROK=1
+  grokBinary?: BinaryInfo;         // the grok CLI (§2e, §5.3b): `path: ''` when none was found; absent only when resolving it failed (or an older Mac)
 }

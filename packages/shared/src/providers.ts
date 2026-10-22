@@ -24,24 +24,34 @@ export const providerOf = (x: ProviderTagged | null | undefined): AgentProvider 
  */
 export const GROK_BYPASS_VERIFIED = true;
 
-/** What a build without Grok sign-in says to `accounts.beginLogin({ provider: 'grok' })`; main and the renderer mock say the same. */
-export const GROK_SIGN_IN_UNAVAILABLE = "Adding a Grok account isn't available in this build yet";
+/**
+ * What `accounts.beginLogin({ provider: 'grok' })` says when no grok was resolved at all (no `AppInfo.grokBinary`; a resolve that found
+ * none says its own `warning` instead). Main and the renderer mock say the same.
+ */
+export const GROK_SIGN_IN_UNAVAILABLE = "Adding a Grok account needs the grok CLI, which wasn't found on this Mac";
 
 /** What `accounts.submitLoginCode` says to a Grok attempt: its device code is typed at xAI, not pasted into MuxCode (ipc.ts). */
 export const GROK_NO_CODE_TO_PASTE = 'Grok sign-in has no code to paste';
 
 /**
- * What a build without Grok sessions says wherever a session would start, run or move on a Grok account or segment: a new session, a
- * send, a handoff to or from one, the default account, a routine, a terminal. Main refuses with it; clients show it on the choice they
- * disable. The session paths built since refuse with it only while the Mac runs no Grok sessions (no MUXCODE_EXPERIMENTAL_GROK=1:
- * `newSessionUnavailable`, `handoffUnavailable`); the default account and a routine refuse a Grok account in v1 whatever the flag says.
+ * What MuxCode says wherever a session would start, run or move on a Grok account or segment while the Mac runs no Grok sessions: no
+ * grok was resolved at all (`AppInfo.grokBinary` absent — the resolve failed, or an older Mac). A grok that was looked for and not found
+ * still counts as Grok sessions on: starting one then refuses with that resolve's `warning`, which says what to install. Main refuses
+ * with it; clients show it on the choice they disable (`newSessionUnavailable`, `handoffUnavailable`). It is also the fence a path that
+ * runs `claude` refuses a Grok account or segment with.
  */
-export const GROK_SESSIONS_UNAVAILABLE = 'Grok sessions arrive in a later build';
+export const GROK_SESSIONS_UNAVAILABLE = "Grok sessions need the grok CLI, which wasn't found on this Mac";
+
+/** Why a Grok account can't be the default account, the app's or a project's (v1, ARCHITECTURE §2e): main refuses it, selects grey it. */
+export const GROK_NO_DEFAULT = "A Grok account can't be the default account yet";
+
+/** Why a routine can't run on a Grok account (v1, ARCHITECTURE §2e, §5.17): refused when saved, a run skipped with it. */
+export const GROK_NO_ROUTINES = "Routines don't run on Grok accounts yet";
 
 /**
  * Why a Grok session has no Claude TUI, no copyable resume command and never hands over to a terminal (grok design D18): grok keeps no
  * registry of its live processes, so a `grok` the owner ran on the session could not be detected (§0 rule 6, TF 10.11 q9), and
- * `claude --resume` cannot open a Grok session. Outlives the Grok phases, unlike GROK_SESSIONS_UNAVAILABLE.
+ * `claude --resume` cannot open a Grok session. A v1 limit, whatever grok is installed.
  */
 export const GROK_NO_TERMINAL = "A Grok session doesn't run in a terminal: a second Grok process on it could not be detected";
 
@@ -62,10 +72,20 @@ export function grokSessionsUnavailable(...tagged: readonly (ProviderTagged | nu
   return tagged.some((x) => providerOf(x) === 'grok') ? GROK_SESSIONS_UNAVAILABLE : undefined;
 }
 
+/** GROK_NO_DEFAULT for a Grok account, else undefined: the default account's selects and star, and accounts.setDefault. */
+export function defaultAccountUnavailable(account: ProviderTagged | null | undefined): string | undefined {
+  return providerOf(account) === 'grok' ? GROK_NO_DEFAULT : undefined;
+}
+
+/** GROK_NO_ROUTINES for a Grok account, else undefined: the routine dialog's Account select, as RoutineService refuses and skips one. */
+export function routineAccountUnavailable(account: ProviderTagged | null | undefined): string | undefined {
+  return providerOf(account) === 'grok' ? GROK_NO_ROUTINES : undefined;
+}
+
 /**
  * Why a client's new-session picker can't start a session on `account`, else undefined: a Grok account only while the Mac runs Grok
- * sessions — `MUXCODE_EXPERIMENTAL_GROK=1`, which `AppInfo.grokBinary` reports (`grokSessions`). Main refuses `conversations.create`
- * the same way. A handoff to or from Grok has the same gate (handoffUnavailable).
+ * sessions (`grokSessions`: `AppInfo.grokBinary` present). Main refuses `conversations.create` the same way. A handoff to or from Grok
+ * has the same gate (handoffUnavailable).
  */
 export function newSessionUnavailable(account: ProviderTagged | null | undefined, grokSessions: boolean): string | undefined {
   return providerOf(account) === 'grok' && !grokSessions ? GROK_SESSIONS_UNAVAILABLE : undefined;

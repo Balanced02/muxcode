@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CreateConversationOptions } from '@shared/ipc';
 import type { Account, AccountUsageState, Conversation, LiveSessionState, Project } from '@shared/models';
 import type { RoutineInput, RoutineView } from '@shared/routines';
-import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
+import { GROK_NO_ROUTINES } from '@shared/providers';
 import { RoutineService, type RoutinesFile } from '../../../../src/main/routines/RoutineService';
 import type { SessionNotification } from '../../../../src/main/sessions/notifier';
 import { JsonStore } from '../../../../src/main/store/jsonStore';
@@ -173,19 +173,19 @@ describe('RoutineService', () => {
     expect(created.map((c) => c.internal)).toEqual([{ routineId: id }, { routineId: id }]);   // Run now tags its session too
   });
 
-  it('a Grok account runs no routine until Grok sessions land (ARCHITECTURE §2e): refused when saved, skipped when one already names it', async () => {
+  it('a Grok account runs no routine in v1 (ARCHITECTURE §2e): refused when saved, skipped when one already names it', async () => {
     const r = service();
     await r.load();
     accounts = [account(), account({ id: 'acc-grok', alias: 'grok-team', configDir: '/Users/alex/.grok-team', provider: 'grok' })];
-    await expect(r.create({ ...INPUT, accountId: 'acc-grok' })).rejects.toThrow(GROK_SESSIONS_UNAVAILABLE);
+    await expect(r.create({ ...INPUT, accountId: 'acc-grok' })).rejects.toThrow(GROK_NO_ROUTINES);
     const { id } = await r.create(INPUT);
-    await expect(r.update(id, { ...INPUT, accountId: 'acc-grok' })).rejects.toThrow(GROK_SESSIONS_UNAVAILABLE);
+    await expect(r.update(id, { ...INPUT, accountId: 'acc-grok' })).rejects.toThrow(GROK_NO_ROUTINES);
     // A routines.json naming a Grok account (hand-edited, or from a later build) never starts a session on it.
     accounts = [account({ provider: 'grok' })];
-    expect(await r.runNow(id)).toMatchObject({ status: 'skipped', reason: GROK_SESSIONS_UNAVAILABLE });
+    expect(await r.runNow(id)).toMatchObject({ status: 'skipped', reason: GROK_NO_ROUTINES });
     clock = at(9, 17, 9);
     await r.check();
-    expect(r.list()[0]!.runs[0]).toMatchObject({ trigger: 'schedule', status: 'skipped', reason: GROK_SESSIONS_UNAVAILABLE });
+    expect(r.list()[0]!.runs[0]).toMatchObject({ trigger: 'schedule', status: 'skipped', reason: GROK_NO_ROUTINES });
     expect(created).toEqual([]);
   });
 

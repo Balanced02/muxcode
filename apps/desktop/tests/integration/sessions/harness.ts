@@ -68,8 +68,9 @@ export interface Harness {
   /** The manager's crash registry (§5.4); default: none, so no spawn is recorded and no refusal reaps. Read at each use. */
   cliRegistry?: SessionManagerOptions['cliRegistry'];
   /**
-   * The grok the manager's Grok sessions run (§5.8 Grok sessions); default: none, as without MUXCODE_EXPERIMENTAL_GROK=1, so every Grok
-   * path refuses with GROK_SESSIONS_UNAVAILABLE. Grok tests set it to fake-grok. Read at each start.
+   * The grok the manager's Grok sessions run (§5.8 Grok sessions); default: none (a Mac whose grok resolve failed), so every Grok path
+   * refuses with GROK_SESSIONS_UNAVAILABLE and no test reaches a grok it did not choose. Grok tests set it to fake-grok explicitly.
+   * Read at each start.
    */
   grokBinary?: BinaryInfo;
   store: ConversationStore;
@@ -112,7 +113,16 @@ function account(id: string, alias: string, profile: ProfileInfo, kind: Account[
   };
 }
 
-export async function makeHarness(): Promise<Harness> {
+export interface HarnessOptions {
+  /**
+   * The SessionManager's `home` (default: the temp HOME). Only the live Grok suite (tests/live/grokLive.test.ts, MUXCODE_LIVE=1 and
+   * MUXCODE_LIVE_GROK=1) sets it, to the real HOME, so that a Grok account with `configDir: null` is the owner's default `~/.grok`. The
+   * manager then gets no account at all (the live suite adds its Grok one): a Claude account there would be the real `~/.claude`.
+   */
+  managerHome?: string;
+}
+
+export async function makeHarness(o: HarnessOptions = {}): Promise<Harness> {
   const h = makeTempHome({ prefix: 'muxcode-sessions-' });
   const home = h.home;
   const userData = h.path('userData');
@@ -129,7 +139,7 @@ export async function makeHarness(): Promise<Harness> {
   });
   const personal = account('acc-personal', 'claude', defaultProfile, 'personal');
   const work = account('acc-work', 'claude-work', workProfile, 'organization');
-  const accounts = [personal, work];
+  const accounts = o.managerHome === undefined ? [personal, work] : [];
 
   const gitFx = makeGitFixture('muxcode-sessions-git-');
   const repo = gitFx.initRepo('harbor', { 'README.md': '# Harbor\n', 'src/app.ts': 'export const app = 1;\n' });
@@ -172,7 +182,8 @@ export async function makeHarness(): Promise<Harness> {
   const harness = {} as Harness;
   const makeManager = (store: ConversationStore, activity: ActivityLog) => {
     const sm = new SessionManager({
-      store, accounts: () => accounts, binary: () => ({ path: harness.binary.path, version: '2.1.273', source: harness.binary.source ?? 'env' }), baseEnv, usage, index, home,
+      store, accounts: () => accounts, binary: () => ({ path: harness.binary.path, version: '2.1.273', source: harness.binary.source ?? 'env' }), baseEnv, usage, index,
+      home: o.managerHome ?? home,
       git, activity, settings: () => settings, now, mcpServers: async (a) => (a.configDir === null ? [{ name: 'linear', source: 'user' }] : [{ name: 'github', source: 'user' }]),
       regenerate: (opts) => (harness.regenerate ?? regenerateWithClaude)(opts),
       projectCommands: async (a, cwd) => harness.projectCommands?.(a, cwd),

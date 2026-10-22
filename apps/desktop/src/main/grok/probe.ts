@@ -85,7 +85,8 @@ const describe = (e: unknown): string => (e instanceof Error ? e.message : Strin
 /**
  * `initialize._meta.modelState` (TF 10.5) as AccountModel rows: `{ value: modelId, displayName: name, description, supportsEffort:
  * _meta.supportsReasoningEffort, supportedEffortLevels: reasoningEfforts ∩ EffortLevel, isDefault }`. Rows without a string modelId are
- * skipped; a non-object is undefined. Only read from a signed-in home (a signed-out one lists a shorter catalog, TF 10.5).
+ * skipped; a non-object is undefined. Only read from a signed-in home (a signed-out one lists a shorter catalog, TF 10.5). A
+ * `reasoningEfforts` entry is an object `{id, value, label, description, default}` on 1.0.62 (TF 10.13); a bare string is read too.
  */
 export function grokModelsFromState(state: unknown): AccountModel[] | undefined {
   if (!isObject(state) || !Array.isArray(state.availableModels)) return undefined;
@@ -102,7 +103,10 @@ export function grokModelsFromState(state: unknown): AccountModel[] | undefined 
     const description = str(raw.description);
     if (description) m.description = description;
     if (typeof meta.supportsReasoningEffort === 'boolean') m.supportsEffort = meta.supportsReasoningEffort;
-    if (Array.isArray(meta.reasoningEfforts)) m.supportedEffortLevels = EFFORT_LEVELS.filter((l) => (meta.reasoningEfforts as unknown[]).includes(l));
+    if (Array.isArray(meta.reasoningEfforts)) {
+      const offered = meta.reasoningEfforts.map((e) => (isObject(e) ? str(e.value) ?? str(e.id) : str(e)));
+      m.supportedEffortLevels = EFFORT_LEVELS.filter((l) => offered.includes(l));
+    }
     if (current !== undefined && value === current) m.isDefault = true;
     out.push(m);
   }

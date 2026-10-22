@@ -67,7 +67,7 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   const accounts = useAccountsStore((s) => s.accounts);
   const usage = useUsageStore((s) => s.states);
   const home = useAppStore((s) => s.appInfo?.home);
-  /** The Mac runs Grok sessions (MUXCODE_EXPERIMENTAL_GROK=1, which AppInfo.grokBinary reports): a Grok account may start one. */
+  /** The Mac runs Grok sessions (AppInfo.grokBinary present, ARCHITECTURE §2e): a Grok account may start one. */
   const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
   const navigate = useUiStore((s) => s.navigate);
 

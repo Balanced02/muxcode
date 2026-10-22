@@ -1,5 +1,6 @@
 // Settings (AppSettings via appStore.updateSettings, in the DESIGN §4 language: section labels over bordered cards of rows):
-// Claude Code binary (source, versions, warning) · usage polling + warning threshold · safety (cross-organisation confirmation) ·
+// Claude Code binary (source, versions, warning) · Grok Build binary (system or custom, the version and the warn-and-run notice; DESIGN
+// §6.22, ARCHITECTURE §5.3b) · usage polling + warning threshold · safety (cross-organisation confirmation) ·
 // defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · browser ·
 // notifications (DESIGN §6.16, settings.notifications) ·
 // remote control (DESIGN §6.15, its own section because remoteStore, not AppSettings, owns it) · appearance (theme, text size,
@@ -11,7 +12,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { AgentsViewKind, AppSettings, GraphMouseWheel, PermissionMode } from '@shared/models';
 import { CHROME_EXTENSION_URL } from '@shared/chrome';
 import { ALL_MODES, DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
-import { grokSessionsUnavailable } from '@shared/providers';
+import { defaultAccountUnavailable } from '@shared/providers';
 import { DEFAULT_UI_SCALE, ZOOM_STEPS, zoomPercent } from '@shared/zoom';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
@@ -109,6 +110,7 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
         </header>
 
         <BinarySection settings={settings} home={home} />
+        <GrokBinarySection settings={settings} home={home} />
 
         <Section title="Usage">
           <Row label="Check idle accounts every" description="How often MuxCode refreshes usage for accounts without a running session.">
@@ -429,6 +431,125 @@ function BinarySection({ settings, home }: { settings: AppSettings; home?: strin
   );
 }
 
+/**
+ * Settings › Grok Build (DESIGN §6.22): which grok runs Grok sessions, sign-in and credit checks — the login-shell PATH's grok-native
+ * (System) or an absolute path (Custom) — and what main resolved (AppInfo.grokBinary, ARCHITECTURE §5.3b): the one in use with its
+ * version, the PATH's, and the resolve's warning, which carries the warn-and-run notice for a version other than the tested one. No grok
+ * ships with MuxCode, so there is no Bundled. A phone never changes these (SETTINGS_NEVER).
+ */
+function GrokBinarySection({ settings, home }: { settings: AppSettings; home?: string }) {
+  const binary = useAppStore((s) => s.appInfo?.grokBinary);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const source = settings.grokBinary ?? 'system';
+  const [customPath, setCustomPath] = useState(settings.customGrokBinaryPath ?? '');
+  const [customError, setCustomError] = useState<string>();
+
+  useEffect(() => setCustomPath(settings.customGrokBinaryPath ?? ''), [settings.customGrokBinaryPath]);
+
+  /** AppInfo.grokBinary is resolved again in main after a change; refetch it without re-entering the boot skeleton. */
+  const refreshInfo = async () => {
+    try {
+      const info = await api.app.getInfo();
+      useAppStore.setState({ appInfo: info });
+    } catch {
+      /* the next launch shows it */
+    }
+  };
+
+  const setSource = async (next: NonNullable<AppSettings['grokBinary']>) => {
+    if (next === 'custom' && !settings.customGrokBinaryPath) {
+      await updateSettings({ grokBinary: next });
+      return;
+    }
+    if (await updateSettings({ grokBinary: next })) await refreshInfo();
+  };
+
+  const saveCustom = async () => {
+    const p = customPath.trim();
+    if (p === (settings.customGrokBinaryPath ?? '')) return setCustomError(undefined);
+    if (!p.startsWith('/')) return setCustomError('Enter an absolute path, e.g. /opt/homebrew/bin/grok');
+    setCustomError(undefined);
+    if (await updateSettings({ customGrokBinaryPath: p, grokBinary: 'custom' })) await refreshInfo();
+  };
+
+  return (
+    <Section title="Grok Build">
+      <Row label="Binary" description="Which grok runs Grok sessions, sign-in and credit checks. MuxCode doesn't include one.">
+        <SegmentedControl<NonNullable<AppSettings['grokBinary']>>
+          aria-label="Grok binary"
+          value={source}
+          onValueChange={(v) => void setSource(v)}
+          options={[
+            { value: 'system', label: 'System' },
+            { value: 'custom', label: 'Custom' },
+          ]}
+        />
+      </Row>
+      {source === 'custom' && (
+        <Row label="Custom path" description="Absolute path to a grok executable, outside any Grok home.">
+          <div className="flex flex-col items-end gap-1">
+            <input
+              value={customPath}
+              aria-label="Custom grok path"
+              aria-invalid={customError ? true : undefined}
+              placeholder="/opt/homebrew/bin/grok"
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(e) => setCustomPath(e.target.value)}
+              onBlur={() => void saveCustom()}
+              onKeyDown={(e) => {
+                // Blur saves (onBlur), so Enter doesn't save twice.
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
+              className={cn(
+                'selectable h-8 w-[300px] rounded-control border bg-surface-2 px-2.5 font-mono text-[11.5px] text-text outline-none transition-colors duration-150 placeholder:text-text-4 focus:border-primary light:bg-surface',
+                customError ? 'border-error' : 'border-border light:border-border-strong',
+              )}
+            />
+            {customError && (
+              <span role="alert" className="text-[11.5px] text-error">
+                {customError}
+              </span>
+            )}
+          </div>
+        </Row>
+      )}
+      <div className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 px-4 py-3.5 text-[12px]" data-testid="grok-binary-info">
+        <span className="text-text-3">In use</span>
+        <span className="flex min-w-0 items-center gap-2">
+          {binary?.path ? (
+            <>
+              <span className="selectable truncate font-mono text-[11.5px] text-text" title={binary.path}>{tildify(binary.path, home)}</span>
+              {binary.version && <span className="shrink-0 font-mono text-[11.5px] text-text-2">{binary.version}</span>}
+              {binary.source === 'env' && <span className="shrink-0 text-[11px] text-warning">MUXCODE_GROK_BIN override</span>}
+            </>
+          ) : (
+            <span className="text-text-3">{binary ? 'None' : '—'}</span>
+          )}
+        </span>
+        <span className="text-text-3">System</span>
+        <span className="flex min-w-0 items-center gap-2">
+          {binary?.systemPath ? (
+            <>
+              <span className="selectable truncate font-mono text-[11.5px] text-text-2" title={binary.systemPath}>{tildify(binary.systemPath, home)}</span>
+              <span className="shrink-0 font-mono text-[11.5px] text-text-3">{binary.systemVersion ?? 'unknown version'}</span>
+            </>
+          ) : (
+            <span className="text-text-3">Not found</span>
+          )}
+        </span>
+      </div>
+      {binary?.warning && (
+        <div className="px-3 py-3">
+          <Banner tone="warning" icon={TriangleAlert} title="Check the grok binary">
+            {binary.warning}
+          </Banner>
+        </div>
+      )}
+    </Section>
+  );
+}
+
 function RefreshUsageRow() {
   const refreshing = useUsageStore((s) => s.refreshing);
   const refresh = useUsageStore((s) => s.refresh);
@@ -470,8 +591,8 @@ function DefaultsSection({ settings, home }: { settings: AppSettings; home?: str
           options={[
             { value: FIRST_AVAILABLE, label: 'First available account' },
             ...accounts.map((a) => {
-              // A Grok account can't be the default until Grok sessions land (main refuses it, ARCHITECTURE §2e): listed, with why.
-              const grok = grokSessionsUnavailable(a);
+              // A Grok account can't be the default account in v1 (main refuses it, ARCHITECTURE §2e): listed, with why.
+              const grok = defaultAccountUnavailable(a);
               return {
                 value: a.id,
                 label: <span className="font-mono text-[12.5px]">{a.alias}</span>,

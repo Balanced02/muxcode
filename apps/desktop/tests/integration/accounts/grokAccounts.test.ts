@@ -150,7 +150,7 @@ describe('the scan (D15): stat only', () => {
     expect(claudeCalls).toEqual([]);
   });
 
-  it('offers nothing without the flag, without an auth.json, or for a symlinked ~/.grok', async () => {
+  it('offers nothing with no grok resolved, without an auth.json, or for a symlinked ~/.grok', async () => {
     addGrokHome(h.home, null);
     grokOn = false;
     service = await makeService();
@@ -271,12 +271,12 @@ describe('import (D15): grok runs in the home once, under its mutex', () => {
     expect(claudeCalls).toEqual([]);
   });
 
-  it('is refused without the flag, before anything runs', async () => {
+  it('is refused with no grok resolved, before anything runs', async () => {
     addGrokHome(h.home, null);
     service = await makeService();
     await service.scan();
     grokOn = false;
-    await expect(service.importCandidates([{ key: GROK_DEFAULT_CANDIDATE_KEY, alias: 'grok' }])).rejects.toThrow("Importing a Grok account isn't available in this build yet");
+    await expect(service.importCandidates([{ key: GROK_DEFAULT_CANDIDATE_KEY, alias: 'grok' }])).rejects.toThrow("There's no grok CLI to run, so MuxCode can't import a Grok account");
     expect(existsSync(log)).toBe(false);
   });
 });
@@ -317,7 +317,7 @@ describe('Add Grok account: grok login --device-auth (D16)', () => {
     expect(claudeCalls).toEqual([]);
   });
 
-  it('is refused without the flag before a home is created', async () => {
+  it('is refused with no grok resolved, before a home is created', async () => {
     grokOn = false;
     service = await makeService();
     await expect(service.beginLogin({ provider: 'grok' })).rejects.toThrow(GROK_SIGN_IN_UNAVAILABLE);

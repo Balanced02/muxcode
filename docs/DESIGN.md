@@ -1010,8 +1010,10 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - Status is "Current", "Available", "Limited · resets 3:45 PM" (warning) or "Disconnected" (warning).
   - Also shows compact usage in mono text-3: `5h 12% · wk 40%` (MuxCode addition, same style as the MCP chip).
   - Limited or disconnected rows are dimmed and not selectable for "This session" (still selectable for defaults).
-  - A Grok account's row (MuxCode addition, §6.22): while the Mac runs no Grok sessions it is dimmed and not selectable in any scope, its
-    reason "Grok sessions arrive in a later build", and never the suggested account; nor is any row of a session that runs on Grok.
+  - A Grok account's row (MuxCode addition, §6.22): while the Mac runs no Grok sessions it is dimmed and not selectable for "This
+    session", its reason "Grok sessions need the grok CLI, which wasn't found on this Mac", and never the suggested account; nor is
+    any row of a session that runs on Grok. In the two default scopes it is never selectable, its reason "A Grok account can't be the
+    default account yet".
     With Grok sessions, a row "This session" can reach only with a summary or a clean start — a Grok account for a Claude session, any
     account for a Grok session — is selectable and carries a **Summary only** tag after the alias (10 px, `surface-3` fill, text-3, radius
     5; the tooltip: "This session continues here from a summary or a clean start: the whole conversation can't move to this
@@ -1037,7 +1039,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - The card only shows for the summary option; for full history, show a compact line instead.
 - **Cross-organisation notice**, when moving between a personal and an organisation account: a warning-tinted row with a checkbox, "I understand this conversation's history is sent to <organisation>". It is required before continuing.
 - **A Grok side** (MuxCode addition, §6.22; ARCHITECTURE §5.16 Across providers). While the Mac runs no Grok sessions, Continue and
-  Regenerate are disabled, and the blocker line reads "Grok sessions arrive in a later build". With them, a move to or from Grok:
+  Regenerate are disabled, and the blocker line reads "Grok sessions need the grok CLI, which wasn't found on this Mac". With them, a move to or from Grok:
   - **Continue with full history** stays listed, disabled (50 % opacity), its detail replaced by the reason in 11.5 px text-3 (also its
     tooltip): "grok-team is a Grok account and can't read a Claude conversation. Continue with a summary or start clean." / "claude is
     a Claude account and can't read a Grok conversation. …" / "Grok can't carry a whole conversation to another Grok account yet. …".
@@ -1078,9 +1080,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - **Worktree:** checkbox "Create git worktree", then a mono branch input `session/<slug>` with "from main" on the right.
   - **Account for this session:** a select showing monogram, alias and "2 MCP servers · linear, github". A disconnected account is listed
     but not selectable, with "Disconnected" (or "Disconnected · Sign-in was revoked") in place of the servers. A Grok account is a choice
-    only while the Mac runs Grok sessions (MUXCODE_EXPERIMENTAL_GROK=1; MuxCode addition, §6.22); otherwise it is listed the same way,
-    with "Grok sessions arrive in a later build", and never preselected. The Settings and project default-account selects always list it
-    that way (a default is never a Grok account in v1).
+    only while the Mac runs Grok sessions (a grok was resolved: `AppInfo.grokBinary`; MuxCode addition, §6.22); otherwise it is listed the
+    same way, with "Grok sessions need the grok CLI, which wasn't found on this Mac", and never preselected. The Settings and project default-account selects always
+    list it disabled, with "A Grok account can't be the default account yet" (a default is never a Grok account in v1).
   - **Model**, then **Effort** — the same seven-stop dragger the session picker uses (Default · Low · Medium · High · Extra high · Max ·
     Ultracode, §4), the field's own label row naming the current choice in full on the right ("Effort" · "Extra high") and only the two ends
     named under the track. The whole control is dimmed and inert until an account is picked. Under it, the same one-line note: what ultracode
@@ -1102,7 +1104,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Next step (B `eXacd`):** each detected account, with the alias field prefilled (`claude`, `claude-work`), an Import toggle, and **Use these accounts**.
 - **Then (B `ry65w`):** Connect more accounts — the list of connected accounts plus "Add account", which opens the OAuth sign-in dialog and then Name this account (B `GFAXV`). The name step shows alias example chips and an optional "Add `claude-client` alias to ~/.zshrc" checkbox with a mono preview of the line.
 - **The flow waits for the user.** No background event or timer moves a step on or closes the dialog; a background click does not dismiss Name this account. Its footer reads "You can rename it later in Accounts." with **Skip** (keeps the proposed alias; Esc does the same) and **Add account**.
-- **Grok** (MuxCode addition; ARCHITECTURE §2e, §5.6; only with `MUXCODE_EXPERIMENTAL_GROK=1`, which resolves a grok: `AppInfo.grokBinary`).
+- **Grok** (MuxCode addition; ARCHITECTURE §2e, §5.6; whenever main resolved a grok, found or not: `ScanResult.grokBinary`).
   - **Discovery** adds rows after the Claude accounts: **Grok Build CLI** (the mono path and `v1.0.62`, Found; "Not found. Install it
     with npm i -g @xai-official/grok to add Grok accounts." and a Missing badge when there is none, and then no Grok account rows; Check
     details when it warns, e.g. another version) and a **Grok account** row per signed-in home: the default one ("Default Grok home · ~/.grok ·
@@ -1175,14 +1177,14 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
   - **Usage:** the weekly credits alone, `wk 23%` with its tiny bar (no `5h`: Grok has one weekly credit period), and "resets Thu 9:00 PM"
     under it in mono 10 `text-4`; the tooltip reads "Weekly credits 23% · resets in …".
   - **MCP servers:** "—" (a Grok home's servers are not listed yet).
-  - **Actions:** the default star is dimmed and not pressable, its tooltip "Grok sessions arrive in a later build" (so is the row menu's Set as
+  - **Actions:** the default star is dimmed and not pressable, its tooltip "A Grok account can't be the default account yet" (so is the row menu's Set as
     default, and there is no Set as default for project); no Add shell alias. Disconnect reads "MuxCode stops using grok. The Grok home stays
     signed in for grok in your terminal." for an imported home, and for an app-created one also **Log out and delete**: "Runs grok logout for
     grok-work and deletes the Grok home MuxCode created for it, including its local sessions."
-- **Add account** (MuxCode addition): with a grok resolved (`MUXCODE_EXPERIMENTAL_GROK=1`) the header's **+ Add account** gains a chevron and
+- **Add account** (MuxCode addition): with a grok resolved (`AppInfo.grokBinary`, found or not) the header's **+ Add account** gains a chevron and
   opens a menu of two: **Claude account** ("Sign in on claude.ai in your browser") and **Grok account** ("Confirm a device code at xAI;
   MuxCode runs grok login"), each opening its variant of the sign-in dialog (§6.5). With no grok found the Grok item is disabled, the
-  binary's warning as its description. Without the flag it is the plain button that signs in to Claude.
+  binary's warning as its description. Without `AppInfo.grokBinary` (main's resolve failed) it is the plain button that signs in to Claude.
 
 ### 6.8 Mission Control (C `HnVxs`, ⌘O)
 Two views behind an **Inbox | Board** toggle in the toolbar (the `SegmentedControl`; the Inbox segment reads "Inbox, N need you" to a
@@ -1332,7 +1334,8 @@ while it is open, each run in a new session.
 - **New / Edit routine dialog** (560 px, centred; "MuxCode runs it on schedule while the app is open. Each run starts a new session."):
   - **Name** (placeholder "Morning PR summary") and **Instructions** (5 rows; hint "Sent as the first message of each run. Runs can start late
     (a catch-up), so say what period to look at.").
-  - A 2 × 2 grid: **Project**, **Account** (defaults: the project's default account, else the app default), **Model** ("Account default" plus
+  - A 2 × 2 grid: **Project**, **Account** (defaults: the project's default account, else the app default, else the first account that
+    isn't a Grok one; a Grok account is listed dimmed and not selectable, its reason "Routines don't run on Grok accounts yet"), **Model** ("Account default" plus
     the account's models; changing the account resets it. A stored model is shown as the row it is, the way the session pill names it
     (`@shared/modelNames`): a routine saved as `opus[1m]` before CLI 2.1.283 renamed that row reads "Opus", and saving keeps `opus[1m]`
     unless another row is picked; a model the list lacks is one more option, as typed) and **Permission mode** (Bypass only when allowed in Settings or already set). Under
@@ -1862,7 +1865,7 @@ full-width call to action and 44 pt in a row of them.
   and puts the Mac's ranking reason, "sign-in was revoked", under the address in `warning`; and a failed turn's card says "claude-ops's sign-in
   was revoked. Reconnect it on your Mac, then reply." Signing in again happens on the Mac.
 - **A Grok account on the switch sheet** (ARCHITECTURE §2e, §5.16 Across providers). While the Mac runs no Grok sessions it is listed,
-  not offered: its row says "Grok sessions arrive in a later build" under the address in `warning` and does nothing when tapped — and so
+  not offered: its row says "Grok sessions need the grok CLI, which wasn't found on this Mac" under the address in `warning` and does nothing when tapped — and so
   does every other row of a session that runs on Grok. While it does (`app.getInfo` carries `grokBinary`), a move to or from Grok is a
   choice and its row says "Summary only: the whole conversation can't move to this account" under the address. The handoff screen
   (s09) then lists **Continue with full history** as an unavailable option (the lock line, in `warningText`: "grok-team is a Grok
@@ -2411,6 +2414,17 @@ and its last line is the same sentence as the Mac's (a note that is a refused co
 with the Mac's sentence, and the card and the note stay), and a subagent's card says "Asked by a subagent of this session."; the
 inherited mode is a `warning` banner under the header (the warning as its title, "MuxCode can't turn it off over ACP: …" under it), and
 the mode sheet repeats the whole sentence; there is no Agents button.
+
+**Settings › Grok Build.** A section right after **Claude Code**, drawn the same way. **Binary**: "Which grok runs Grok sessions, sign-in
+and credit checks. MuxCode doesn't include one." with a segmented control **System | Custom** (no Bundled). With Custom, a **Custom path**
+row ("Absolute path to a grok executable, outside any Grok home."): the same 300 px mono input as Claude's, placeholder
+`/opt/homebrew/bin/grok`, saved on blur (↵ blurs), a relative path refused under it in `error` ("Enter an absolute path, e.g.
+/opt/homebrew/bin/grok"). Then the two-line grid: **In use** — the mono path, its version in `text-2`, and "MUXCODE_GROK_BIN override" in
+`warning` when the env names it; "None" when no grok was found, "—" when main resolved none at all — and **System** — the PATH's
+grok-native and its version in `text-3`, or "Not found". Main's warning sits under them in a `warning` Banner titled "Check the grok
+binary": the warn-and-run notice for a version other than the tested one ("MuxCode was tested with Grok 1.0.62; this grok is 1.0.70.
+Sessions still run, but what it sends may differ."), or why there is none ("No grok-native was found on the login-shell PATH. Install it
+with `npm i -g @xai-official/grok`."). Nothing here is settable from a phone.
 
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.

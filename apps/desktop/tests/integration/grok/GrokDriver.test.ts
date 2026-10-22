@@ -725,15 +725,22 @@ describe('resume after a restart', () => {
     expect(of(r.events, 'items')).toEqual([]);
   });
 
-  it('another spelling of the same folder is never substituted: path_moved (TF 10.4)', async () => {
+  it('another spelling of the same folder is never substituted, nor sent to grok: path_moved before anything runs (TF 10.4, 10.13)', async () => {
     const sid = await firstRun();
     const link = h.path('harbor-link');
     symlinkSync(cwd, link);
     expect(realpathSync(link)).toBe(realpathSync(cwd));
+    const startsBefore = readGrokLog(log).length;
+    writeFileSync(wire, '');
     const err = await make({ mode: 'resume', sessionId: sid, grokCwd: link }).d.start().catch((e: unknown) => e);
     expect((err as GrokStartError).kind).toBe('path_moved');
-    expect((err as Error).message).toBe(`The folder this Grok session ran in moved or was renamed (${link}).`);
-    expect(sent().filter((m) => m.method === 'session/resume').at(-1)!.params.cwd).toBe(link);
+    expect((err as Error).message).toBe(
+      `This Grok session was started in ${cwd}, and Grok resumes a session only from the exact path it started in (not ${link}).`);
+    expect(readGrokLog(log)).toHaveLength(startsBefore);
+    expect(sent()).toEqual([]);
+    // The spelling it started with still resumes.
+    await started({ mode: 'resume', sessionId: sid });
+    expect(methods()).toEqual(['initialize', 'session/resume']);
   });
 
   it('an id the home does not hold is never resumed or loaded; a never-written segment opens new with the same id', async () => {

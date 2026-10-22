@@ -5,7 +5,7 @@
 // Polling (TF 4.7): idle accounts every `idlePollMinutes` (+ jitter), never less than 3 min apart per account; active accounts are not
 // polled; boosted candidates every 3 min for 30 min; failures back off exponentially up to 30 min; re-poll at `resetsAt + 60 s`.
 // A Grok account (§2e) is probed by `probe` too (services dispatches to grok/probe.ts: weekly credits as the `seven_day` window, D9) when
-// `grokProbes()` says Grok is on (MUXCODE_EXPERIMENTAL_GROK=1), but sparingly: every grok start rotates the home's sign-in file
+// `grokProbes()` says Grok is on (a grok was found to run), but sparingly: every grok start rotates the home's sign-in file
 // (TF 10.3), so its idle poll is at least GROK_MIN_POLL_MS (D14), it is never cache-read or boosted, and a probe is put off while
 // `homeBusy` says something holds the home (a sign-in, an engine starting). A live session's credits come in through ingestLiveWindows.
 // Every timer goes through the injected `setTimer`, every clock read through `now`.
@@ -286,7 +286,7 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
 
   constructor(o: { accounts: () => Account[]; probe: (a: Account) => Promise<ProbeResult>; readCached: (a: Account) => Promise<UsageSnapshot | undefined>;
     settings: () => AppSettings; now?: () => number; setTimer?: typeof setTimeout;
-    /** Whether Grok accounts are probed at all (services: a grok was resolved, MUXCODE_EXPERIMENTAL_GROK=1). Default: never. */
+    /** Whether Grok accounts are probed at all (services: a grok was found, `grokBinary().path`). Default: never. */
     grokProbes?: () => boolean;
     /** True while something holds this Grok home (homeMutex: a sign-in, a session engine starting): its probe waits (D14). */
     homeBusy?: (a: Account) => boolean }) {

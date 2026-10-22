@@ -18,7 +18,7 @@
 // `grok login --device-auth` (GrokLoginRunner) in a new app-owned home `<newGrokAccountDirPrefix><slug>`; success = exit 0, auth.json on
 // disk (stat) and a probe that finds the sign-in. removeAppOwned runs `grok logout` (GROK_HOME set) for an app-owned home only, then
 // deletes it; an imported home is never logged out, deleted or written by MuxCode (§0 rule 4). The entry points (a new Grok sign-in, the
-// scan candidate, import) need MUXCODE_EXPERIMENTAL_GROK=1 (`grokBinary` defined, D28); Grok accounts that exist always load.
+// scan candidate, import) need a grok resolved with a path to run (§5.3b); Grok accounts that exist always load.
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -32,7 +32,7 @@ import type {
 import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
 import { ALIAS_RE, accountMonogram, signInLossLine } from '@shared/accounts';
 import {
-  GROK_NO_CODE_TO_PASTE, GROK_SESSIONS_UNAVAILABLE, GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS, providerOf, type AgentProvider,
+  GROK_NO_CODE_TO_PASTE, GROK_NO_DEFAULT, GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS, providerOf, type AgentProvider,
 } from '@shared/providers';
 import { JsonStore } from '../store/jsonStore';
 import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
@@ -88,8 +88,8 @@ export interface AccountServiceOptions {
   newId?: () => string;
   // ---- Grok (§2e) ----
   /**
-   * The grok CLI (§5.3b): undefined without MUXCODE_EXPERIMENTAL_GROK=1, which keeps every Grok entry point closed (a new Grok sign-in,
-   * the scan candidate, import; D28); `path: ''` when none was found. Grok accounts that exist load either way.
+   * The grok CLI (§5.3b): `path: ''` when none was found (its `warning` says why), which keeps every Grok entry point that runs grok
+   * closed (a new Grok sign-in, the scan candidate, import); undefined when none was resolved at all. Grok accounts that exist load either way.
    */
   grokBinary?: () => BinaryInfo | undefined;
   /** Runs `grok login --device-auth` (D16). Without it no Grok sign-in starts. */
@@ -115,8 +115,8 @@ export const LOGOUT_TIMEOUT_MS = 30_000;
 
 /** The file Grok accounts persist in, beside accounts.json (§5.6). An older build never opens it. */
 export const GROK_ACCOUNTS_FILE = 'grok-accounts.json';
-/** Why a Grok account cannot be checked, signed in again or removed: no MUXCODE_EXPERIMENTAL_GROK=1, so no grok was resolved (D28). */
-export const GROK_NOT_ENABLED = "Grok isn't turned on in this build";
+/** Why a Grok account cannot be checked, signed in again or removed when no grok was resolved at all (`grokBinary` undefined). */
+export const GROK_NOT_ENABLED = "There's no grok CLI to run";
 /** The Grok sign-in has nothing to paste: the code is typed at xAI (ipc.ts submitLoginCode); @shared/providers' constant. */
 export { GROK_NO_CODE_TO_PASTE };
 
@@ -421,8 +421,8 @@ export class AccountService extends EventEmitter {
       home: this.home, binary: this.o.binary(), baseEnv: this.o.baseEnv(), keychain: this.o.keychain, user: this.o.user,
       probeCwd: this.o.probeCwd, existingAccounts: this.list(), runAuthStatus: this.o.runAuthStatus, gitInfo: this.o.gitInfo,
       discoverRepos: this.o.discoverRepos,
-      // D15/D28: the stat-only Grok candidates only with MUXCODE_EXPERIMENTAL_GROK=1 and a grok found, as importing one runs it (a
-      // candidate with no grok to run would fail the whole selection); nothing runs grok during a scan. The CLI row says what is missing.
+      // D15: the stat-only Grok candidates only with a grok found, as importing one runs it (a candidate with no grok to run would fail
+      // the whole selection); nothing runs grok during a scan. The CLI row says what is missing.
       ...(grokBinary?.path ? { grok: true } : {}),
     });
     if (grokBinary) result.grokBinary = grokBinary;
@@ -449,9 +449,8 @@ export class AccountService extends EventEmitter {
       if (typeof s.alias !== 'string' || !ALIAS_RE.test(s.alias)) throw new Error(`Alias ${JSON.stringify(s.alias)} must be 1–32 lowercase letters, digits or '-'`);
       if (s.color !== undefined && !HEX_COLOR_RE.test(s.color)) throw new Error(`Colour ${JSON.stringify(s.color)} must be #RRGGBB`);
       if (providerOf(c) === 'grok') {
-        // D28: only a build with Grok turned on offers the candidate; import runs grok there (D15), so it needs one to run.
-        if (!this.o.grokBinary?.()) throw new Error("Importing a Grok account isn't available in this build yet");
-        this.grokBinaryPath();
+        // Only a scan that found a grok offers the candidate; import runs grok there (D15), so it needs one to run.
+        this.grokBinaryPath('import a Grok account');
         if (c.configDir !== null) assertValidGrokHome(c.configDir, this.home);
       } else if (c.configDir !== null) assertValidConfigDir(c.configDir, this.home);
       const existing = this.accounts.find((a) => sameHome(a, c.configDir, providerOf(c)));
@@ -713,7 +712,7 @@ export class AccountService extends EventEmitter {
     return view(current);
   }
 
-  /** The grok to run, or a refusal: Grok not turned on (D28), or no grok found (BinaryInfo.warning says why). `what` names the action. */
+  /** The grok to run, or a refusal: none resolved at all, or none found (BinaryInfo.warning says why). `what` names the action. */
   private grokBinaryPath(what?: string): string {
     const info = this.o.grokBinary?.();
     if (!info) throw new Error(what ? `${GROK_NOT_ENABLED}, so MuxCode can't ${what}` : GROK_NOT_ENABLED);
@@ -1097,8 +1096,8 @@ export class AccountService extends EventEmitter {
 
   /**
    * A Grok sign-in (D16): `grok login --device-auth` in a new app-owned home `<newGrokAccountDirPrefix><slug>` (0700), or in a Grok
-   * account's own home for a re-login. A new one needs MUXCODE_EXPERIMENTAL_GROK=1 (D28). There is no email hint and no SSO: the device
-   * code is confirmed at xAI in a browser of the owner's choosing.
+   * account's own home for a re-login. Either needs a grok to run (grokBinaryPath). There is no email hint and no SSO: the device code is
+   * confirmed at xAI in a browser of the owner's choosing.
    */
   private async beginGrokLogin(o: BeginLoginOptions, relogin: Account | undefined): Promise<LoginAttemptInfo> {
     const runner = this.o.grokLogin;
@@ -1318,13 +1317,13 @@ export class AccountService extends EventEmitter {
   // ---- v2 ----
 
   /**
-   * accounts.setDefault: settings.defaultAccountId = accountId (null clears). Rejects for an unknown id, and for a Grok account until Grok
-   * sessions land: the default is where a new session starts (§5.8 Grok fences).
+   * accounts.setDefault: settings.defaultAccountId = accountId (null clears). Rejects for an unknown id, and for a Grok account in v1:
+   * the default is where a new session, a routine and a shell alias start, all of them Claude's (§2e, §5.8 Grok fences).
    */
   async setDefault(accountId: AccountId | null): Promise<AppSettings> {
     if (accountId === null) return this.o.updateSettings({ defaultAccountId: undefined });
     const a = this.find(accountId);
-    if (providerOf(a) === 'grok') throw new Error(`${a.alias} is a Grok account. ${GROK_SESSIONS_UNAVAILABLE}.`);
+    if (providerOf(a) === 'grok') throw new Error(GROK_NO_DEFAULT);   // the words its greyed choice shows (defaultAccountUnavailable)
     return this.o.updateSettings({ defaultAccountId: accountId });
   }
 

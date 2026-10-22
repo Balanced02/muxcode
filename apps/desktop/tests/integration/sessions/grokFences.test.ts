@@ -1,7 +1,7 @@
-// Grok fences in SessionManager, TranscriptIndex and StaleSessions (ARCHITECTURE §2e, §5.8 "Grok fences"): until Grok sessions are built,
-// a Grok account or a Grok segment that exists — hand-made, or written by a later build — never reaches a path that runs `claude`, reads a
-// Claude profile for it, or deletes in its home; a Grok account's configDir null (~/.grok) never stands for ~/.claude. Nothing here
-// spawns grok or touches a real profile: the harness's temp HOME, the fake CLI, placeholder ids.
+// Grok fences in SessionManager, TranscriptIndex and StaleSessions (ARCHITECTURE §2e, §5.8 "Grok fences"): without Grok sessions (no grok
+// resolved: the harness's default), a Grok account or a Grok segment that exists — hand-made, or written by a later build — never reaches a
+// path that runs `claude`, reads a Claude profile for it, or deletes in its home; a Grok account's configDir null (~/.grok) never stands
+// for ~/.claude. Nothing here spawns grok or touches a real profile: the harness's temp HOME, the fake CLI, placeholder ids.
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

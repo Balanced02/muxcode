@@ -389,6 +389,11 @@ describe('ARCHITECTURE §2e providers', () => {
     expectTypeOf<typeof Providers.grokSlashRefusal>().toEqualTypeOf<(text: string) => string | undefined>();
     expectTypeOf<typeof Providers.grokMessageRefusal>().toEqualTypeOf<(text: string) => string | undefined>();
     expectTypeOf<typeof Providers.newSessionUnavailable>().toEqualTypeOf<(account: ProviderTagged | null | undefined, grokSessions: boolean) => string | undefined>();
+    // The v1 limits' own words (§2e), apart from GROK_SESSIONS_UNAVAILABLE: no Grok default account, no routine on a Grok account.
+    expectTypeOf<typeof Providers.defaultAccountUnavailable>().toEqualTypeOf<(account: ProviderTagged | null | undefined) => string | undefined>();
+    expectTypeOf<typeof Providers.GROK_NO_DEFAULT>().toEqualTypeOf<"A Grok account can't be the default account yet">();
+    expectTypeOf<typeof Providers.GROK_NO_ROUTINES>().toEqualTypeOf<"Routines don't run on Grok accounts yet">();
+    expectTypeOf<typeof Providers.GROK_SESSIONS_UNAVAILABLE>().toEqualTypeOf<"Grok sessions need the grok CLI, which wasn't found on this Mac">();
     // Handoffs across providers (§2e, §5.16): the same gate, the mode and regenerate rules, the acknowledgement, and the copy both clients show.
     expectTypeOf<typeof Providers.handoffUnavailable>().toEqualTypeOf<
       (from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean) => string | undefined>();
@@ -864,20 +869,21 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
 
 describe('ARCHITECTURE §5.3b Grok binary, paths, ids, home mutex / §5.4b AcpProcess', () => {
   it('matches', () => {
-    expectTypeOf<GrokBinary.ResolveGrokBinaryOptions>().toEqualTypeOf<{ baseEnv: Env; home: string; scratchHome: string }>();
+    expectTypeOf<GrokBinary.ResolveGrokBinaryOptions>().toEqualTypeOf<{ baseEnv: Env; home: string; scratchHome: string; searchPath?: boolean }>();
     expectTypeOf<typeof GrokBinary.resolveGrokBinary>().toEqualTypeOf<
       (settings: AppSettings, o: GrokBinary.ResolveGrokBinaryOptions) => Promise<BinaryInfo>>();
     expectTypeOf<typeof GrokBinary.resolveGrokBinaryWith>().toEqualTypeOf<(settings: AppSettings, d: GrokBinary.GrokBinaryDeps) => Promise<BinaryInfo>>();
     expectTypeOf<typeof GrokBinary.parseGrokVersion>().toEqualTypeOf<(stdout: string) => string | null>();
     expectTypeOf<typeof GrokBinary.GROK_TESTED_VERSION>().toEqualTypeOf<'1.0.62'>();
     expectTypeOf<typeof GrokBinary.GROK_AGENT_ARGS>().toEqualTypeOf<readonly string[]>();
-    expectTypeOf<typeof GrokBinary.grokExperimentOn>().toEqualTypeOf<(env?: Env) => boolean>();
+    expectTypeOf<typeof GrokBinary.GROK_PATH_NOT_SEARCHED>().toEqualTypeOf<string>();
     expectTypeOf<typeof GrokBinary.grokVersionEnv>().toEqualTypeOf<(base: Env, home: string, scratchHome: string) => Record<string, string>>();
 
     expectTypeOf<typeof GrokMainPaths.grokHomeDir>().toEqualTypeOf<(configDir: string | null, home: string) => string>();
     expectTypeOf<typeof GrokMainPaths.grokUpdatesPath>().toEqualTypeOf<(grokHome: string, cwd: string, sessionId: string) => string | undefined>();
     expectTypeOf<typeof GrokMainPaths.locateGrokSessionDir>().toEqualTypeOf<(grokHome: string, sessionId: string, cwd?: string) => Promise<string | undefined>>();
     expectTypeOf<typeof GrokMainPaths.grokSessionDirExists>().toEqualTypeOf<(grokHome: string, sessionId: string) => Promise<boolean>>();
+    expectTypeOf<typeof GrokMainPaths.grokSessionCwdElsewhere>().toEqualTypeOf<(grokHome: string, sessionId: string, cwd: string) => Promise<string | undefined>>();
     expectTypeOf<typeof GrokMainPaths.grokAuthFileExists>().toEqualTypeOf<(grokHome: string) => Promise<boolean>>();
     expectTypeOf<typeof GrokMainPaths.isGrokTranscriptPath>().toEqualTypeOf<typeof GrokPaths.isGrokTranscriptPath>();
     expectTypeOf<typeof GrokIds.newGrokSessionId>().toEqualTypeOf<(now?: number, random?: (n: number) => Uint8Array) => string>();
@@ -1009,7 +1015,7 @@ describe('ARCHITECTURE §5.6 accounts', () => {
       user: string; probeCwd: string; existingAccounts: Account[]; runAuthStatus?: typeof AuthStatusMod.runAuthStatus;
       readFile?: (p: string) => Promise<string | null>;
       gitInfo?: () => Promise<GitInstallInfo>; discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }>;
-      grok?: boolean }>();   // the stat-only default Grok home candidate (D15), only with MUXCODE_EXPERIMENTAL_GROK=1
+      grok?: boolean }>();   // the stat-only default Grok home candidate (D15), only with a grok found
     expectTypeOf<typeof Scanner.GROK_DEFAULT_CANDIDATE_KEY>().toEqualTypeOf<'grok:<default>'>();
     expectTypeOf<typeof Scanner.scanSystem>().toEqualTypeOf<(d: Scanner.ScanDeps) => Promise<ScanResult>>();
 
@@ -1039,7 +1045,7 @@ describe('ARCHITECTURE §5.6 accounts', () => {
       listMcpServers?: typeof Mcp.listMcpServers;
       shellAliases?: { preview: typeof ShellAlias.previewShellAlias; install: typeof ShellAlias.installShellAlias; rename: typeof ShellAlias.renameShellAlias };
       now?: () => number; newId?: () => string;
-      // Grok (§5.6): undefined grokBinary = MUXCODE_EXPERIMENTAL_GROK off (D28)
+      // Grok (§5.6): undefined grokBinary = no grok resolved at all; `path: ''` = none found
       grokBinary?: () => BinaryInfo | undefined; grokLogin?: GrokLogin.GrokLoginRunner; grokProbe?: typeof GrokProbe.probeGrokAccount;
       homeMutex?: GrokMutex.HomeMutex; homeBusy?: (a: Account) => boolean;   // a Grok engine runs or starts in the home: no probe (D14)
       onGrokProbe?: (accountId: AccountId, result: GrokProbe.GrokProbeResult) => void }>();

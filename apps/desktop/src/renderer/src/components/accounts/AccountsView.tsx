@@ -5,8 +5,9 @@
 // interrupted (Account.needsNaming) gets a "Name <alias>" banner that opens SignInDialog at Name this account; the row menu offers
 // "Add shell alias…" (ShellAliasDialog) when the profile has no shell alias and is not the default profile.
 // Grok accounts (ARCHITECTURE §2e) share the list: the monogram's Grok pip, "email · tier", the Usage column's weekly credits with their
-// reset, MCP "—", no plaintext badge, no default star until Grok sessions land. With MUXCODE_EXPERIMENTAL_GROK=1 (AppInfo.grokBinary)
-// Add account opens a choice: Claude account (OAuth sign-in) or Grok account (device code) — DESIGN §6.7.
+// reset, MCP "—", no plaintext badge, no default star (a Grok account can't be the default in v1). With a grok resolved (AppInfo.grokBinary)
+// Add account opens a choice: Claude account (OAuth sign-in) or Grok account (device code), the latter disabled with why when none was
+// found — DESIGN §6.7.
 
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
 import {
@@ -16,7 +17,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import type { Account, AccountUsageState, Project, SessionSummary } from '@shared/models';
 import { accountAvailability, signInLossLine } from '@shared/accounts';
-import { grokSessionsUnavailable, providerOf } from '@shared/providers';
+import { defaultAccountUnavailable, providerOf } from '@shared/providers';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { formatResetTime, tildify, usageWindows } from '../../lib/format';
@@ -196,8 +197,9 @@ export function AccountsView() {
 }
 
 /**
- * "+ Add account" (DESIGN §6.7). With Grok turned on (AppInfo.grokBinary, MUXCODE_EXPERIMENTAL_GROK=1) it opens a choice of Claude account
- * or Grok account; Grok's is disabled, with why, when no grok was found. Without it, the plain button that signs in to Claude.
+ * "+ Add account" (DESIGN §6.7). With a grok resolved (AppInfo.grokBinary, ARCHITECTURE §5.3b) it opens a choice of Claude account or
+ * Grok account; Grok's is disabled, with why, when no grok was found. Without one (the resolve failed), the plain button that signs in
+ * to Claude.
  */
 function AddAccountButton() {
   const openSignIn = useUiStore((s) => s.openSignIn);
@@ -288,8 +290,8 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
     : a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default profile');
   const plaintextNote = plaintextCredentialsNote(a.flags, a.provider);
   const lostSignIn = signInLossLine(a);   // DESIGN §6.7: a turn found the sign-in dead; ↻ Reconnect signs in again
-  // Until Grok sessions land a Grok account can't be where new sessions start (§2e); the star says why.
-  const noDefault = grokSessionsUnavailable(a);
+  // A Grok account can't be the default account in v1 (§2e); the star says why.
+  const noDefault = defaultAccountUnavailable(a);
   const credits = grok ? usageWindows(usage).week : undefined;
 
   return (

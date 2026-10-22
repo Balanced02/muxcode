@@ -15,7 +15,8 @@
 //   `file-history/<sid>`, `session-env/<sid>` and `tasks/<sid>` of the scratch session ids, in each imported profile.
 //   The slug dir must not exist before the run, so nothing that predates the run is ever deleted.
 // It never signs in or out, never installs shell aliases and never prints tokens, emails or organization names (assertions are
-// shape-only: e.g. an email matches /@/).
+// shape-only: e.g. an email matches /@/). It leaves Grok alone: its services resolve no grok (so no `grok --version`, and the scan
+// looks at no Grok home), as a test that names no grok gets none (ARCHITECTURE §0 rule 8); the Grok live tests are grokLive and grokCapture.
 //
 // Options (env):
 // - MUXCODE_LIVE_CWD      scratch project dir (created, `git init`). Default: a new temp dir. Must be empty or a previous scratch dir.
@@ -30,6 +31,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import type { MuxEvent, MuxHandlers } from '@shared/ipc';
 import type { Account, Conversation, LiveSessionState, Project, ScanCandidate, ScanResult } from '@shared/models';
+import { providerOf } from '@shared/providers';
 import { probeAccount } from '../../src/main/claude/probe';
 import { fakeSecretCrypto } from '../setup/fakeSecrets';
 import { fakeBrowserBindings } from '../setup/fakeBrowserBindings';
@@ -276,7 +278,10 @@ describe.skipIf(!LIVE)('live: the real Claude setup of this machine', () => {
     fs.mkdirSync(probeDir, { recursive: true });
     fs.mkdirSync(loginDir, { recursive: true, mode: 0o700 });
 
-    services = await timed('createServices', () => createServices({ home, userData, electron: electron(), probeDir, loginDir }));
+    // No grok: the real HOME would search the login-shell PATH and find the owner's (§5.3b `searchPath`).
+    services = await timed('createServices', () => createServices({
+      home, userData, electron: electron(), probeDir, loginDir, resolveGrokBinary: async () => ({ path: '', version: null, source: 'system' }),
+    }));
     services.onEvent((e) => events.push(e));
     api = services.handlersFor('live');
     diag.binary = { source: services.binary().source, version: services.binary().version, hasPath: !!services.binary().path };
@@ -297,14 +302,15 @@ describe.skipIf(!LIVE)('live: the real Claude setup of this machine', () => {
     expect(services!.binary().path).not.toBe('');
     expect(services!.binary().source).not.toBe('env');
     scan = await timed('scan', () => api.setup.scan());
-    const ready = scan.candidates.filter((c) => c.status === 'ready');
+    expect(scan.candidates.filter((c) => providerOf(c) === 'grok')).toEqual([]);
+    const ready = scan.candidates.filter((c) => providerOf(c) === 'claude' && c.status === 'ready');
     diag.scan = {
       candidates: scan.candidates.map((c) => ({ key: c.key, alias: c.proposedAlias, status: c.status, kind: c.kind, plan: c.planLabel, origins: c.origins.map((o) => o.kind), sessions: c.sessionCount })),
       orphanKeychainServices: scan.orphanKeychainServices.length, recentRepos: scan.recentRepos.length,
     };
     expect(ready.length).toBeGreaterThanOrEqual(2);
 
-    const def = scan.candidates.find((c) => c.configDir === null);
+    const def = scan.candidates.find((c) => providerOf(c) === 'claude' && c.configDir === null);
     expect(def).toBeDefined();
     expect(def!).toMatchObject({ status: 'ready', proposedAlias: 'claude', exists: true });
     expect(def!.identity.email ?? def!.authStatus?.email ?? '').toMatch(/@/);

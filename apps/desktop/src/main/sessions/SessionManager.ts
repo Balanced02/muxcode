@@ -138,9 +138,9 @@ export interface SessionManagerOptions {
    */
   cliRegistry?: Pick<CliRegistry, 'record' | 'forget' | 'reapLeftover'>;
   /**
-   * The grok CLI Grok sessions run on (§5.8 Grok sessions; services.ts `grokBinary`, AppInfo.grokBinary): undefined while Grok sessions
-   * are off (no MUXCODE_EXPERIMENTAL_GROK=1, grok design D28), when every Grok session path refuses with GROK_SESSIONS_UNAVAILABLE as
-   * before; `path: ''` when none was found (its `warning` says why). Read at each start.
+   * The grok CLI Grok sessions run on (§5.8 Grok sessions; services.ts `grokBinary`, AppInfo.grokBinary): undefined when none was
+   * resolved at all (services: the resolve threw; the harness's default), when every Grok session path refuses with
+   * GROK_SESSIONS_UNAVAILABLE; `path: ''` when none was found (its `warning` says why, and is the refusal of a start). Read at each start.
    */
   grokBinary?: () => BinaryInfo | undefined;
 }
@@ -2070,7 +2070,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const to = this.requireAccount(toAccountId);
     const fromId = this.accountIdFor(conv);
     const from = fromId ? this.o.accounts().find((a) => a.id === fromId) : undefined;
-    // A handoff to or from Grok, its regenerate included, runs only while Grok sessions are on (§5.8 Grok sessions, grok design D28).
+    // A handoff to or from Grok, its regenerate included, runs only while Grok sessions are on (§5.8 Grok sessions).
     const latest = this.o.store.latestSegment(conversationId);
     if (grokSessionsUnavailable(latest, from, to)) this.assertGrokSessions();
     // regenerateWithClaude runs `claude` on the target: never in a Grok home (§2e regenerateOnTarget). A Grok session's summary may be
@@ -2121,13 +2121,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (live?.switching) throw new Error('This session is already switching accounts');
     const fromId = this.accountIdFor(conv);
     const from = fromId ? this.o.accounts().find((a) => a.id === fromId) : undefined;
-    // A handoff to or from Grok runs only while Grok sessions are on (§5.8 Grok sessions, grok design D28), and takes the modes the pair
-    // can (§2e handoffModes, D17): Claude ↔ Grok and Grok → Grok a summary or a clean start, never the whole history (TF 10.4). Refused
-    // here, so the IPC glue and the phone's stale full_history are refused before the source — chat or Claude TUI — stops.
+    // A handoff to or from Grok runs only while Grok sessions are on (§5.8 Grok sessions), and takes the modes the pair can (§2e
+    // handoffModes, D17): Claude ↔ Grok and Grok → Grok a summary or a clean start, never the whole history (TF 10.4). Refused here, so
+    // the IPC glue and the phone's stale full_history are refused before the source — chat or Claude TUI — stops.
     const latest = this.o.store.latestSegment(conversationId);
     if (grokSessionsUnavailable(latest, from, to)) this.assertGrokSessions();
-    // A Grok target needs a grok to start (Grok sessions on with none found, or a custom path gone): refused before the source stops,
-    // not by spawnGrok once it has. A running source proves its own binary; a grok has no such link to it.
+    // A Grok target needs a grok to start (none found, or a custom path gone): refused before the source stops, not by spawnGrok once it
+    // has. A running source proves its own binary; a grok has no such link to it.
     const grokBinary = providerOf(to) === 'grok' ? this.o.grokBinary?.() : undefined;
     if (grokBinary && !grokBinary.path) throw new Error(grokBinary.warning ?? GROK_BINARY_MISSING);
     const fromProvider = this.providerOfSession(conv);
@@ -3336,9 +3336,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
-   * Until Grok sessions land (§2e, §5.8 Grok fences), nothing that runs `claude` for a session, or moves one, takes a Grok account or a
-   * Grok segment: the Grok home would become CLAUDE_CONFIG_DIR, its session id `claude --resume`'s. Throws `message`
-   * (GROK_SESSIONS_UNAVAILABLE by default) when any of `tagged` is Grok.
+   * Nothing that runs `claude` for a session, or moves one, takes a Grok account or a Grok segment (§2e, §5.8 Grok fences): the Grok
+   * home would become CLAUDE_CONFIG_DIR, its session id `claude --resume`'s. Throws GROK_SESSIONS_UNAVAILABLE when any of `tagged` is Grok.
    */
   private assertNoGrok(...tagged: (ProviderTagged | null | undefined)[]): void {
     const refusal = grokSessionsUnavailable(...tagged);
@@ -3361,8 +3360,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
-   * Grok sessions are on (§5.8 Grok sessions): `grokBinary` says so (MUXCODE_EXPERIMENTAL_GROK=1, grok design D28). Without them every
-   * path that would start or run one refuses with GROK_SESSIONS_UNAVAILABLE, as before they were built.
+   * Grok sessions are on (§5.8 Grok sessions): `grokBinary` was resolved (AppInfo.grokBinary present, what every client reads). Without
+   * it every path that would start or run one refuses with GROK_SESSIONS_UNAVAILABLE. A resolve that found no grok still counts: a start
+   * then refuses with its `warning` (spawnGrok), and a Grok session can still move to a Claude account.
    */
   private assertGrokSessions(): void {
     if (this.o.grokBinary?.() === undefined) throw new Error(GROK_SESSIONS_UNAVAILABLE);

@@ -42,7 +42,7 @@ export interface HandlerDeps {
   settings: () => AppSettings;
   updateSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>;
   binary: () => BinaryInfo;
-  /** The grok CLI (§5.3b): set only with MUXCODE_EXPERIMENTAL_GROK=1 and a resolve that did not fail, so app.getInfo carries it then only. */
+  /** The grok CLI (§5.3b): undefined only when resolving it threw, so app.getInfo carries it otherwise (`path: ''` when none was found). */
   grokBinary?: () => BinaryInfo | undefined;
   git: GitService;
   files: FileService;

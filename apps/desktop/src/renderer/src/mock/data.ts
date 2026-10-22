@@ -42,7 +42,7 @@ export const DAY = 24 * HOUR;
 
 /**
  * `?mock=` scenarios (lib/api.ts). `default` is the design state: claude-work limited on "Carer home layout pass". `grok` adds a Grok
- * account (grok-personal, weekly credits) and a resolved grok, as MUXCODE_EXPERIMENTAL_GROK=1 would (ARCHITECTURE §2e).
+ * account (grok-personal, weekly credits) and a resolved grok, as a Mac with grok-native on its PATH (ARCHITECTURE §2e, §5.3b).
  */
 export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox', 'grok'] as const;
 export type MockScenario = (typeof MOCK_SCENARIOS)[number];
@@ -104,7 +104,7 @@ export interface MockData {
   scenario: MockScenario;
   settings: AppSettings;
   binary: BinaryInfo;
-  /** The grok CLI, only in the `grok` scenario (AppInfo.grokBinary exists only with MUXCODE_EXPERIMENTAL_GROK=1). */
+  /** The grok CLI, only in the `grok` scenario; the others are a Mac whose grok resolve failed (no AppInfo.grokBinary: Grok off). */
   grokBinary?: BinaryInfo;
   git: GitInstallInfo;
   models: NonNullable<Account['models']>;

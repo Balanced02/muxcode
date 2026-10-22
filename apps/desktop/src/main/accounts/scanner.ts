@@ -8,7 +8,7 @@
 //    mtime (no parsing), cached usage (only when its accountUuid matches), status;
 // 4. dedupe by accountUuid + organizationUuid, proposed aliases, already-imported accounts, orphaned keychain items;
 // 5. first-launch extras (DESIGN §6.5): git install/identity and recent repositories from the injected deps;
-// 6. with `grok` (MUXCODE_EXPERIMENTAL_GROK=1): the default Grok home `<home>/.grok`, and the GROK_HOME the login shell exports, each
+// 6. with `grok` (a grok was found to run): the default Grok home `<home>/.grok`, and the GROK_HOME the login shell exports, each
 //    when it is a real folder holding an `auth.json`. Stat only, and nothing is spawned (grok design D15: every grok invocation writes
 //    into its home, TF 10.1); identity, plan and status are read when the owner picks Import (AccountService.importCandidates, under the
 //    home's mutex).
@@ -39,8 +39,8 @@ export interface ScanDeps { home: string; binary: BinaryInfo; baseEnv: Record<st
   gitInfo?: () => Promise<GitInstallInfo>;                                   // GitService.info; absent -> { installed: false }
   discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }>; // RecentRepos.discover; absent -> no repos
   /**
-   * Look for Grok homes too (stat only, grok design D15): the default one and an exported GROK_HOME (`baseEnv`). Only with
-   * MUXCODE_EXPERIMENTAL_GROK=1 (D28) and a grok to run at import. Default false.
+   * Look for Grok homes too (stat only, grok design D15): the default one and an exported GROK_HOME (`baseEnv`). Only with a grok
+   * found (AccountService), which import runs. Default false.
    */
   grok?: boolean;
 }

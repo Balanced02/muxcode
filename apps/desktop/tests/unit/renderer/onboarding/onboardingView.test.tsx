@@ -85,7 +85,7 @@ describe('OnboardingView: discovery', () => {
     expect(screen.getByRole('button', { name: 'Hide advanced details' }).getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('lists the Grok homes found once a grok is, and only the CLI row without one (MUXCODE_EXPERIMENTAL_GROK=1)', async () => {
+  it('lists the Grok homes found once a grok is, and only the CLI row without one (ScanResult.grokBinary)', async () => {
     const grok = (key: string, configDir: string | null) => candidate(key, configDir ? 'grok-work' : 'grok', {
       provider: 'grok', configDir, origins: [configDir ? { kind: 'discoveredDir' } : { kind: 'default' }], keychainService: '', identity: {},
       kind: 'unknown', sessionCount: 3,

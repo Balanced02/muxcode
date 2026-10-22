@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 // Grok accounts on the Accounts page (DESIGN §2, §6.7; ARCHITECTURE §2e): the Grok pip on the monogram, "email · tier", the Usage column's
 // weekly credits with their reset, MCP "—", no plaintext badge, the Grok default-home tooltip, no default star yet, Grok's disconnect
-// wording, and Add account as a choice of Claude or Grok only when a grok was resolved (MUXCODE_EXPERIMENTAL_GROK=1). Mock data only.
+// wording, and Add account as a choice of Claude or Grok only when a grok was resolved (AppInfo.grokBinary). Mock data only.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account } from '@shared/models';
-import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
+import { defaultAccountUnavailable, GROK_NO_DEFAULT } from '@shared/providers';
 import { AccountsView } from '../../../../src/renderer/src/components/accounts/AccountsView';
 import { credentialsFooterText, disconnectOptions, plaintextCredentialsNote } from '../../../../src/renderer/src/components/accounts/accountsModel';
 import { canAddShellAlias } from '../../../../src/renderer/src/components/accounts/ShellAliasDialog';
@@ -114,7 +114,7 @@ describe('AccountsView with a Grok account', () => {
     const setDefault = vi.spyOn(api.accounts, 'setDefault');
     fireEvent.click(star);
     expect(setDefault).not.toHaveBeenCalled();
-    expect(GROK_SESSIONS_UNAVAILABLE).toBeTruthy();
+    expect(defaultAccountUnavailable(useAccountsStore.getState().accounts.find((a) => a.id === MOCK_GROK_ACCOUNT_ID))).toBe(GROK_NO_DEFAULT);
     // The Claude rows are unmarked.
     expect(row('acc-claude').querySelector('[data-monogram]')?.hasAttribute('data-provider')).toBe(false);
   });

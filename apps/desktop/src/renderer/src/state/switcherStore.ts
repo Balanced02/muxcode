@@ -5,7 +5,7 @@
 import { create } from 'zustand';
 import type { Account, AccountAvailabilityInfo, AccountUsageState } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
-import { grokSessionsUnavailable, handoffUnavailable, providerOf, summaryOnlyHandoff } from '@shared/providers';
+import { defaultAccountUnavailable, handoffUnavailable, providerOf, summaryOnlyHandoff } from '@shared/providers';
 import { fuzzyScoreFields } from '../components/palette/fuzzy';
 
 /** "This session" (-> handoff route) · "Project default" (projects.update) · "All new sessions" (accounts.setDefault). */
@@ -57,7 +57,7 @@ export function switcherRows(i: SwitcherRowsInput): SwitcherRow[] {
     const availability = accountAvailability(account, i.usage[account.id], i.scope === 'session' ? i.currentAccountId ?? '' : undefined, i.now);
     const disallowed = !!i.allowedAccountIds && !i.allowedAccountIds.includes(account.id);
     let disabledReason: string | undefined;
-    const grok = i.scope === 'session' ? handoffUnavailable(sessionAccount, account, i.grokSessions === true) : grokSessionsUnavailable(account);
+    const grok = i.scope === 'session' ? handoffUnavailable(sessionAccount, account, i.grokSessions === true) : defaultAccountUnavailable(account);
     const summaryOnly = i.scope === 'session' && !isCurrent && !grok && summaryOnlyHandoff(providerOf(sessionAccount), providerOf(account));
     if (isCurrent) disabledReason = i.scope === 'session' ? `${account.alias} already runs this session` : `${account.alias} is already the default`;
     else if (grok) disabledReason = grok;

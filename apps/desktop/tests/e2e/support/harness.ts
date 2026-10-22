@@ -1,5 +1,5 @@
 // E2E journey harness: builds an isolated "world" per journey (temp HOME with two Claude profiles, a temp git repo, userData,
-// a file keychain, the fake CLI and its invocation log) and launches the BUILT app (out/) on the real backend with Playwright
+// a file keychain, the fake CLIs and their logs) and launches the BUILT app (out/) on the real backend with Playwright
 // _electron (ARCHITECTURE §0 rule 8, §5.10, §7). Nothing here touches a real profile, the real keychain, the clipboard, Finder or
 // a browser: those Electron entry points are stubbed in the main process right after launch, and the Dock's before main runs at all
 // (dock-stub.cjs). MuxCode has more than one window (session windows, §5.10): the helpers under "windows" find each one's live page and
@@ -81,6 +81,17 @@ export interface World {
    * the owner's (main honours it only with MUXCODE_HOME set). `installed`: that destination.
    */
   computer: { helper: string; world: string; log: string; socket: string; payload: string; installed: string };
+  /**
+   * The fake Grok CLI (ARCHITECTURE §7b, tests/fixtures/fake-grok.mjs), copied into the world: every launch points MUXCODE_GROK_BIN at it,
+   * so no journey can reach a real grok on the login-shell PATH (§0 rule 8).
+   */
+  grokBin: string;
+  /** <home>/.grok: the default Grok home (GROK_HOME unset, `configDir: null`). Nothing is in it until a journey seeds it (addGrokHome). */
+  grokHome: string;
+  /** FAKE_GROK_LOG: one JSON line per grok invocation (argv, cwd, the leaked keys; names only). */
+  grokLog: string;
+  /** FAKE_GROK_WIRE_LOG: every line MuxCode wrote to a grok's stdin, verbatim. */
+  grokWire: string;
 }
 
 export interface Launched {
@@ -155,8 +166,8 @@ function writeHarborRepo(w: World): void {
 /**
  * A fresh world for one journey: temp HOME (default profile alex@example.com Max; ~/.claude-work work@example.com Team at
  * Acme Ltd with the `claude-work` alias in ~/.zshrc; .fake-usage.json per profile), a harbor repo under ~/Projects, userData,
- * a file keychain with both credential items, a gitconfig for Alex, and the fake CLI copied into the temp dir (screenshots never
- * show the checkout path).
+ * a file keychain with both credential items, a gitconfig for Alex, and the fake CLIs (claude, grok) copied into the temp dir
+ * (screenshots never show the checkout path). No Grok home: a journey that wants one seeds it (`fx.addGrokHome(w.home, null)`).
  */
 export async function createWorld(journey: string): Promise<World> {
   expect(existsSync(MAIN_ENTRY), 'run `npm run build` first').toBe(true);
@@ -185,15 +196,20 @@ export async function createWorld(journey: string): Promise<World> {
       payload: path.join(root, 'MuxCode.app', 'Contents', 'Resources', 'computer-helper'),
       installed: path.join(home, 'Applications', 'MuxCode Computer Helper.app'),
     },
+    grokBin: path.join(root, 'bin', 'fake-grok.mjs'),
+    grokHome: fx.grokHomeOf(home, null),
+    grokLog: path.join(root, 'fake-grok.log'),
+    grokWire: path.join(root, 'fake-grok-wire.log'),
   };
   mkdirSync(home, { recursive: true });
   mkdirSync(w.userData, { recursive: true });
   mkdirSync(path.dirname(w.fakeBin), { recursive: true });
-  for (const f of ['fake-claude.mjs', 'fake-claude-interactive.mjs', 'fake-computer-helper.mjs']) {
+  for (const f of ['fake-claude.mjs', 'fake-claude-interactive.mjs', 'fake-computer-helper.mjs', 'fake-grok.mjs']) {
     copyFileSync(path.join(path.dirname(fx.FAKE_CLAUDE_BIN), f), path.join(path.dirname(w.fakeBin), f));
   }
   chmodSync(w.fakeBin, 0o755);
   chmodSync(w.computer.helper, 0o755);
+  chmodSync(w.grokBin, 0o755);
   // Computer control's fake Mac: nothing granted yet, the sealed never list, a Preview and a Notes window (journeys change it).
   writeFileSync(w.computer.world, `${JSON.stringify({ tcc: { screenRecording: 'denied', accessibility: 'denied' } })}\n`);
   rmSync(w.shots, { recursive: true, force: true });
@@ -329,7 +345,7 @@ export function disposeWorld(w: World | undefined): void {
 }
 
 /**
- * Launches the built app for the world. `env` adds fake CLI switches (FAKE_CLAUDE_DELAY_MS, FAKE_LOGIN_AUTO_COMPLETE_MS, …).
+ * Launches the built app for the world. `env` adds fake CLI switches (FAKE_CLAUDE_DELAY_MS, FAKE_LOGIN_AUTO_COMPLETE_MS, FAKE_GROK_DELAY_MS, …).
  * The main process gets stubs for the folder picker (see setPickDirectory), openExternal, showItemInFolder, the clipboard, the Trash
  * (trashItem deletes inside the world) and desktop notifications (each one kept, never shown: see notifications), so a journey never
  * opens a browser, Finder or a notification, and never changes the real clipboard or Trash. The Dock's menu, badge and bounce are
@@ -360,6 +376,11 @@ export async function launch(w: World, env: Record<string, string> = {}): Promis
       FAKE_HELPER_WORLD: w.computer.world,
       FAKE_HELPER_LOG: w.computer.log,
       MUXCODE_COMPUTER_OVERLAY: 'hidden',
+      // Grok (§5.3b, §7b): the world's fake, whatever grok the login shell's PATH has (an env binary never falls back to the PATH), and
+      // its logs.
+      MUXCODE_GROK_BIN: w.grokBin,
+      FAKE_GROK_LOG: w.grokLog,
+      FAKE_GROK_WIRE_LOG: w.grokWire,
       ...env,
     },
   });
@@ -805,9 +826,14 @@ export async function mux<T>(page: Page, fn: string, ...args: unknown[]): Promis
 
 // ---- common flows -------------------------------------------------------------------------------------------------------------
 
-export interface AccountLite { id: string; alias: string; configDir: string | null; monogram: string; status: string; identity: { email?: string } }
+export interface AccountLite { id: string; alias: string; configDir: string | null; monogram: string; status: string; identity: { email?: string }; provider?: 'grok' }
 export interface ProjectLite { id: string; name: string; path: string }
-export interface ConversationLite { id: string; title: string; cwd: string; projectId: string; segments: { accountId: string; claudeSessionId: string; transcriptPath: string; handoffMode?: string }[]; worktree?: { path: string; branch: string } }
+export interface ConversationLite {
+  id: string; title: string; cwd: string; projectId: string;
+  /** A Grok segment (§2e) has `provider: 'grok'` and the exact cwd string its session was opened in (`grokCwd`). */
+  segments: { accountId: string; claudeSessionId: string; transcriptPath: string; handoffMode?: string; provider?: 'grok'; grokCwd?: string }[];
+  worktree?: { path: string; branch: string };
+}
 
 /**
  * First-launch setup through the real services (setup.scan → importCandidates with the proposed aliases → completeOnboarding),
@@ -858,13 +884,14 @@ export async function createSessionViaApi(page: Page, projectId: string, opts: {
   return c;
 }
 
-export function composer(page: Page): Locator {
-  return page.getByRole('textbox', { name: 'Message Claude' });
+/** The session's composer: "Message Claude", or "Message Grok" on a Grok session (`agent`, PROVIDER_CAPS name). */
+export function composer(page: Page, agent: 'Claude' | 'Grok' = 'Claude'): Locator {
+  return page.getByRole('textbox', { name: `Message ${agent}` });
 }
 
-/** Types into the composer and sends with ↵. */
-export async function sendMessage(page: Page, text: string): Promise<void> {
-  const box = composer(page);
+/** Types into the composer and sends with ↵. `agent` as composer. */
+export async function sendMessage(page: Page, text: string, agent: 'Claude' | 'Grok' = 'Claude'): Promise<void> {
+  const box = composer(page, agent);
   await expect(box).toBeEnabled({ timeout: 15_000 });
   await box.fill(text);
   await box.press('Enter');

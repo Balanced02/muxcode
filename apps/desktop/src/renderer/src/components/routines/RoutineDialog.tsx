@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { basename } from '@shared/mentions';
 import type { PermissionMode } from '@shared/models';
 import { DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
+import { routineAccountUnavailable } from '@shared/providers';
 import { describeSchedule, nextRunAfter, scheduleError, type RoutineInput, type RoutineSchedule, type RoutineView } from '@shared/routines';
 import { api, errorMessage } from '../../lib/api';
 import { formatResetTime, tildify } from '../../lib/format';
@@ -90,7 +91,9 @@ export function RoutineDialog({ open, routine, onClose }: RoutineDialogProps) {
     setForm({
       name: routine?.name ?? '', prompt: routine?.prompt ?? '',
       projectId: project?.id ?? '', newProjectPath: '',
-      accountId: routine?.accountId ?? project?.defaultAccountId ?? settings?.defaultAccountId ?? accounts[0]?.id ?? '',
+      // Never a Grok account by default: no routine runs on one (routineAccountUnavailable).
+      accountId: routine?.accountId ?? project?.defaultAccountId ?? settings?.defaultAccountId
+        ?? accounts.find((a) => !routineAccountUnavailable(a))?.id ?? '',
       model: routine?.model ?? ACCOUNT_DEFAULT_MODEL,
       permissionMode: routine?.permissionMode ?? settings?.defaultPermissionMode ?? 'default',
       enabled: routine?.enabled ?? true,
@@ -231,7 +234,11 @@ export function RoutineDialog({ open, routine, onClose }: RoutineDialogProps) {
               label="Account"
               value={form.accountId || undefined}
               onValueChange={(v) => set({ accountId: v, model: ACCOUNT_DEFAULT_MODEL })}
-              options={accounts.map((a) => ({ value: a.id, label: a.alias, textValue: a.alias }))}
+              options={accounts.map((a) => {
+                // A routine's run is a Claude session (§5.17): a Grok account is listed, disabled with why (main refuses it, §2e).
+                const grok = routineAccountUnavailable(a);
+                return { value: a.id, label: a.alias, textValue: a.alias, ...(grok ? { disabled: true, description: grok } : {}) };
+              })}
               placeholder="Pick an account"
             />
             <Select

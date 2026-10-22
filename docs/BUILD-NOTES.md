@@ -298,9 +298,10 @@ npm run test:live                  # opt-in real-account check (tests/live/realS
                                    # ultracode go to diagnostics.json (a settings file's ultracode runs it at xhigh with orchestration)
                                    # tests/live/browserHeadful.test.ts (a visible Chrome, no account) is skipped unless
                                    # MUXCODE_LIVE_HEADFUL=1 too: run it alone, the owner at the Mac, since a dialog brings Chrome forward
-                                   # tests/live/grokCapture.test.ts (the Grok Phase 0 capture, TF 10.12) is skipped unless
-                                   # MUXCODE_LIVE_GROK=1 too: run it alone. It uses the default ~/.grok (GROK_HOME unset) and the
-                                   # cheapest listed model, in scratch cwds, and deletes only the sessions it created
+                                   # tests/live/grokLive.test.ts (the live Grok suite, TF 10.13) and grokCapture.test.ts (the Grok
+                                   # Phase 0 capture, TF 10.12) are skipped unless MUXCODE_LIVE_GROK=1 too: run each alone. They use
+                                   # the default ~/.grok (GROK_HOME unset) and the cheapest listed model, in scratch cwds, and delete
+                                   # only the sessions they created
 ```
 
 Results on 2026-09-16: typecheck ✔, `npm test` 3 files / 19 tests ✔, build ✔, `vite build --config vite.renderer.config.ts` ✔,

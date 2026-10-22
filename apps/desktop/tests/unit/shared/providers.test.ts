@@ -3,9 +3,10 @@
 import { describe, expect, it } from 'vitest';
 import type { HandoffMode, PermissionMode } from '@shared/models';
 import {
-  GROK_BYPASS_VERIFIED, GROK_REFUSED_SLASH, GROK_SESSIONS_UNAVAILABLE, PROVIDER_CAPS, PROVIDER_COMPANY, availableHandoffMode, crossProviderAckDetail,
-  crossProviderModelLine, crossesProvider, effectiveModeFor, handoffModeUnavailableReason, handoffModes, handoffUnavailable,
-  permissionModeUnavailableReason, providerOf, refusedGrokSlash, regenerateUnavailableReason, summaryOnlyHandoff,
+  GROK_BYPASS_VERIFIED, GROK_NO_DEFAULT, GROK_NO_ROUTINES, GROK_REFUSED_SLASH, GROK_SESSIONS_UNAVAILABLE, GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS,
+  PROVIDER_COMPANY, availableHandoffMode, crossProviderAckDetail, crossProviderModelLine, crossesProvider, defaultAccountUnavailable,
+  effectiveModeFor, handoffModeUnavailableReason, handoffModes, handoffUnavailable,
+  permissionModeUnavailableReason, providerOf, refusedGrokSlash, regenerateUnavailableReason, routineAccountUnavailable, summaryOnlyHandoff,
 } from '@shared/providers';
 import { isGrokTranscriptPath } from '@shared/grok/paths';
 import { ALL_MODES, availableCycleModes, nextMode } from '@shared/permissionModes';
@@ -120,6 +121,26 @@ describe('handoffs between providers', () => {
     expect(handoffUnavailable(grok, {}, false)).toBe(GROK_SESSIONS_UNAVAILABLE);
     expect(handoffUnavailable(grok, grok, true)).toBeUndefined();
     expect(handoffUnavailable({}, undefined, false)).toBeUndefined();
+  });
+
+  it('defaultAccountUnavailable: a Grok account is never a default in v1, with its own words; a Claude one always can be', () => {
+    expect(defaultAccountUnavailable({ provider: 'grok' })).toBe(GROK_NO_DEFAULT);
+    expect(defaultAccountUnavailable({})).toBeUndefined();
+    expect(defaultAccountUnavailable(undefined)).toBeUndefined();
+  });
+
+  it('routineAccountUnavailable: no routine runs on a Grok account in v1, in RoutineService\'s words; a Claude one always can', () => {
+    expect(routineAccountUnavailable({ provider: 'grok' })).toBe(GROK_NO_ROUTINES);
+    expect(routineAccountUnavailable({})).toBeUndefined();
+    expect(routineAccountUnavailable(undefined)).toBeUndefined();
+  });
+
+  it('no Grok refusal promises a later build: Grok ships, and each says what is missing or what v1 leaves out', () => {
+    for (const text of [GROK_SESSIONS_UNAVAILABLE, GROK_SIGN_IN_UNAVAILABLE, GROK_NO_DEFAULT, GROK_NO_ROUTINES]) {
+      expect(text).not.toMatch(/later build|in this build|turned on/i);
+    }
+    expect(GROK_SESSIONS_UNAVAILABLE).toMatch(/grok CLI/);
+    expect(GROK_SIGN_IN_UNAVAILABLE).toMatch(/grok CLI/);
   });
 
   it('crossesProvider, summaryOnlyHandoff and availableHandoffMode', () => {

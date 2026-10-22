@@ -4,8 +4,8 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import {
-  GROK_MAX_CWD_DIR_BYTES, grokAuthFileExists, grokCwdDirName, grokHomeDir, grokSessionDir, grokSessionDirExists, grokSessionsDir, grokUpdatesPath,
-  isGrokTranscriptPath, locateGrokSessionDir, locateGrokUpdatesPath,
+  GROK_MAX_CWD_DIR_BYTES, grokAuthFileExists, grokCwdDirName, grokHomeDir, grokSessionCwdElsewhere, grokSessionDir, grokSessionDirExists,
+  grokSessionsDir, grokUpdatesPath, isGrokTranscriptPath, locateGrokSessionDir, locateGrokUpdatesPath,
 } from '../../../../src/main/grok/paths';
 import { grokCwdDirName as fakeGrokCwdDirName, makeTempDir } from '../../../fixtures/home.mjs';
 
@@ -74,6 +74,21 @@ describe('on disk (stat only)', () => {
     // A different spelling of the cwd still finds it by id (Grok keys the folder by the exact string, TF 10.4).
     expect(await locateGrokSessionDir(home, SID, '/private/Users/alex/Harbor')).toBe(dir);
     expect(await locateGrokUpdatesPath(home, SID)).toBe(path.join(dir, 'updates.jsonl'));
+  });
+
+  it('grokSessionCwdElsewhere names the other spelling a session is held under, and nothing it cannot compare (TF 10.4, 10.13)', async () => {
+    const id = '0190a000-0000-7000-8000-00000000000c';
+    makeSession('/tmp/harbor (2)', id);
+    expect(await grokSessionCwdElsewhere(home, id, '/tmp/harbor (2)')).toBeUndefined();
+    expect(await grokSessionCwdElsewhere(home, id, '/private/tmp/harbor (2)')).toBe('/tmp/harbor (2)');
+    expect(await grokSessionCwdElsewhere(home, '0190a000-0000-7000-8000-0000000000fe', '/private/tmp/harbor (2)')).toBeUndefined();
+    // A cwd past 255 bytes has no predictable folder (the slug-plus-hash form): grok resolves it, MuxCode compares nothing.
+    expect(await grokSessionCwdElsewhere(home, id, `/${'x'.repeat(300)}`)).toBeUndefined();
+    // A folder whose name is no encoded path (a slug) names no other spelling.
+    const slugged = '0190a000-0000-7000-8000-00000000000d';
+    mkdirSync(path.join(home, 'sessions', 'harbor-1a2b3c', slugged), { recursive: true });
+    writeFileSync(path.join(home, 'sessions', 'harbor-1a2b3c', slugged, 'summary.json'), '{}\n');
+    expect(await grokSessionCwdElsewhere(home, slugged, '/tmp/harbor')).toBeUndefined();
   });
 
   it('finds the slug-plus-hash folder of a cwd past 255 bytes', async () => {

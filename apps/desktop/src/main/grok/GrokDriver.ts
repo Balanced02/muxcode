@@ -5,7 +5,8 @@
 // start(), under the home's mutex (D14: every grok start rewrites auth.json, TF 10.3):
 //   1. preflight, nothing spawned: `<home>/auth.json` is stat'ed (never opened, §0 rule 1) — none is a signed-out home (D13): an
 //      auth_failed event and GrokStartError('signed_out'); the session folder exists; a resume opens only a session whose folder this home
-//      holds (`grokSessionDirExists`: an id the home does not have is looked up on xAI's server and can start a sign-in, TF 10.3, 10.4);
+//      holds (`grokSessionDirExists`: an id the home does not have is looked up on xAI's server and can start a sign-in, TF 10.3, 10.4),
+//      under grokCwd's own spelling (`grokSessionCwdElsewhere`: `/tmp/x` is not `/private/tmp/x` to grok, TF 10.13);
 //      and the R1 check of the Claude settings Grok obeys over ACP (readInheritedPermissionModes: only `permissions.defaultMode`);
 //   2. spawn with buildChildEnv's Grok recipe plus a `GROK_CONFIG` overlay naming the model and effort the session starts with (TF 10.12:
 //      honoured by session/new and written nowhere, so the home's own default is never clobbered, D20);
@@ -50,7 +51,8 @@ import { buildChildEnv } from '../env/childEnv';
 import { GROK_AGENT_ARGS, GROK_TESTED_VERSION } from './binary';
 import { homeMutex, type HomeMutex } from './homeMutex';
 import {
-  grokAuthFileExists, grokHomeDir, grokSessionDirExists, grokSessionsDir, grokUpdatesPath, GROK_DEFAULT_HOME_NAME, GROK_UPDATES_FILE, locateGrokUpdatesPath,
+  grokAuthFileExists, grokHomeDir, grokSessionCwdElsewhere, grokSessionDirExists, grokSessionsDir, grokUpdatesPath, GROK_DEFAULT_HOME_NAME,
+  GROK_UPDATES_FILE, locateGrokUpdatesPath,
 } from './paths';
 import {
   GROK_ACP_PROTOCOL_VERSION, GROK_CACHED_TOKEN, GROK_INITIALIZE_PARAMS, GROK_INITIALIZE_TIMEOUT_MS, grokCommandsFromList, grokModelsFromState,
@@ -458,8 +460,16 @@ export class GrokDriver implements GrokDriverApi {
     }
     let opening: 'new' | 'resume' = 'new';
     if (o.mode === 'resume') {
-      if (await grokSessionDirExists(this.grokHome, this.sid)) opening = 'resume';
-      else if (o.transcriptWritten !== false) {
+      if (await grokSessionDirExists(this.grokHome, this.sid)) {
+        // Held under another spelling of the folder (`/tmp/x` for `/private/tmp/x`): never sent to grok, whatever it would make of it
+        // (TF 10.4: load answers -32603; TF 10.13).
+        const elsewhere = await grokSessionCwdElsewhere(this.grokHome, this.sid, o.grokCwd);
+        if (elsewhere !== undefined) {
+          throw new GrokStartError('path_moved',
+            `This Grok session was started in ${elsewhere}, and Grok resumes a session only from the exact path it started in (not ${o.grokCwd}).`);
+        }
+        opening = 'resume';
+      } else if (o.transcriptWritten !== false) {
         throw new GrokStartError('session_missing', "This Grok session is no longer in its account's Grok home.");
       }
       // else: nothing was ever sent (a crash before the first prompt): a new session with the same id, as Claude's (§5.8).

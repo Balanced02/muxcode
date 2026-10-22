@@ -122,7 +122,7 @@ describe('create, start, send', () => {
     expect(top.agentSettings).toEqual({ grok: { effort: 'xhigh' } });
   });
 
-  it('without Grok sessions (no MUXCODE_EXPERIMENTAL_GROK) create and send refuse, and nothing runs', async () => {
+  it('without Grok sessions (no grok resolved) create and send refuse, and nothing runs; with none found, its warning', async () => {
     const id = await grokSession();
     H.grokBinary = undefined;
     await expect(H.sm.create(H.project.id, { accountId: grok.id })).rejects.toThrow(GROK_SESSIONS_UNAVAILABLE);

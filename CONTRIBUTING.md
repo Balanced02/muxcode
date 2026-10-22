@@ -97,20 +97,25 @@ To keep your own email address out of the history, commit with your GitHub norep
 
 ### 2. Tests never touch real profiles
 
-No test may read or write your real `~/.claude`, your other Claude profiles, your Keychain or MuxCode's real app data.
+No test may read or write your real `~/.claude`, your other Claude profiles, your `~/.grok` or other Grok homes, your Keychain or
+MuxCode's real app data.
 
 - Point the app at temporary directories with `MUXCODE_HOME` (stands in for the home directory) and `MUXCODE_USER_DATA` (stands in
   for the app's data folder).
 - Use the fake CLI: `MUXCODE_CLAUDE_BIN=apps/desktop/tests/fixtures/fake-claude.mjs`. Extend it when a test needs new CLI behaviour.
+- For Grok, use the fake Grok CLI: `MUXCODE_GROK_BIN=apps/desktop/tests/fixtures/fake-grok.mjs` (or inject it as the service graph's
+  `resolveGrokBinary`, or the sessions harness's `grokBinary`). It refuses a real `~/.grok*` and exits 97 on any rule MuxCode must keep.
+  A MuxCode whose home is not your own never looks for grok on the `PATH`, so a test gets a grok only by naming one.
 - Use a fake keychain. Unit and integration tests inject one into the services. For the built app in E2E, point
   `MUXCODE_KEYCHAIN_FILE` at a JSON file; only unpackaged builds honour it.
-- The vitest setup strips inherited `CLAUDE*` and `ANTHROPIC_*` variables. Don't reintroduce them.
+- The vitest setup strips inherited `CLAUDE*`, `ANTHROPIC_*`, `GROK_*`, `XAI_*`, `GROVE_*` and `MUXCODE_GROK_BIN` variables. Don't
+  reintroduce them.
 
 Look at the existing integration and E2E tests for the helpers that set this up.
 
 **Never run `npm run test:live` unless you mean to use your real accounts.** The script sets `MUXCODE_LIVE=1` itself. It never
 signs in or out, but it runs real `haiku` turns on the accounts it finds on your Mac, in a scratch folder, and then deletes the
-session files those turns created in your profiles. `MUXCODE_LIVE_SONNET=1` adds two small Sonnet 5.5 turns to the same run; a profile whose settings file turns ultracode on runs its turn at extra-high effort with workflow orchestration, which costs more. Live tests belong in `apps/desktop/tests/live` and nowhere else. The one that puts a visible Chrome on your screen (`tests/live/browserHeadful.test.ts`, no account; a page's dialog brings that Chrome to the front) is skipped unless you also set `MUXCODE_LIVE_HEADFUL=1`; run it on its own, at the Mac: `cd apps/desktop && MUXCODE_LIVE=1 MUXCODE_LIVE_HEADFUL=1 npx vitest run tests/live/browserHeadful.test.ts`. The Grok capture (`tests/live/grokCapture.test.ts`) is skipped unless you also set `MUXCODE_LIVE_GROK=1`: it makes real model calls in your default `~/.grok` (on the cheapest listed model, in scratch folders) and then deletes only the sessions it created there; run it on its own: `cd apps/desktop && MUXCODE_LIVE=1 MUXCODE_LIVE_GROK=1 npx vitest run tests/live/grokCapture.test.ts`.
+session files those turns created in your profiles. `MUXCODE_LIVE_SONNET=1` adds two small Sonnet 5.5 turns to the same run; a profile whose settings file turns ultracode on runs its turn at extra-high effort with workflow orchestration, which costs more. Live tests belong in `apps/desktop/tests/live` and nowhere else. The one that puts a visible Chrome on your screen (`tests/live/browserHeadful.test.ts`, no account; a page's dialog brings that Chrome to the front) is skipped unless you also set `MUXCODE_LIVE_HEADFUL=1`; run it on its own, at the Mac: `cd apps/desktop && MUXCODE_LIVE=1 MUXCODE_LIVE_HEADFUL=1 npx vitest run tests/live/browserHeadful.test.ts`. The live Grok suite (`tests/live/grokLive.test.ts`, MuxCode's own Grok code against the real `grok`: at most six small prompts) and the Grok capture (`tests/live/grokCapture.test.ts`) are skipped unless you also set `MUXCODE_LIVE_GROK=1`: they make real model calls in your default `~/.grok` (on the cheapest listed model, in scratch folders) and then delete only the sessions they created there; run each on its own: `cd apps/desktop && MUXCODE_LIVE=1 MUXCODE_LIVE_GROK=1 npx vitest run tests/live/grokLive.test.ts` (and again after every Grok CLI update).
 
 ### 3. Contracts live in the docs and change with the code
 

@@ -1,7 +1,7 @@
 // The phone and a Grok session (docs/REMOTE.md §3; ARCHITECTURE §5.8 "Grok sessions", §5.20): a paired phone's conversations:create,
 // send and respondPermission reach the same policy rows, guards and SessionManager paths as a window's, so a Grok session takes from a
 // phone what it takes at the Mac and refuses what it refuses there — a refused command, an image, a lasting answer without `rules`, a
-// deny note that is a refused command. The real service graph with MUXCODE_EXPERIMENTAL_GROK=1 and fake-grok as the grok binary, a Grok
+// deny note that is a refused command. The real service graph with fake-grok injected as the grok binary, a Grok
 // account in grok-accounts.json (its default home, `<temp home>/.grok`), the in-process loopback (no sockets, no crypto). Temp HOME and
 // userData only; placeholder data.
 import fs from 'node:fs';
@@ -26,7 +26,7 @@ import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/
 import { createLoopback, type Loopback } from './remoteLoopback';
 
 const keychain: KeychainProbe = { itemExists: async () => false, listServices: async () => [] };
-const saved = { home: process.env.MUXCODE_HOME, flag: process.env.MUXCODE_EXPERIMENTAL_GROK };
+const saved = { home: process.env.MUXCODE_HOME };
 const restore = (key: string, value: string | undefined) => {
   if (value === undefined) delete process.env[key];
   else process.env[key] = value;
@@ -62,7 +62,6 @@ beforeEach(async () => {
   userData = path.join(outside, 'userData');
   fs.mkdirSync(path.join(userData, 'probe'), { recursive: true });
   process.env.MUXCODE_HOME = h.home;
-  process.env.MUXCODE_EXPERIMENTAL_GROK = '1';
   gitFx = makeGitFixture('muxcode-grok-remote-git-');
   repo = gitFx.initRepo('harbor', { 'README.md': '# Harbor\n' });
   grokHome = addGrokHome(h.home, null).dir;
@@ -103,7 +102,6 @@ afterEach(async () => {
   h?.cleanup();
   fs.rmSync(outside, { recursive: true, force: true });
   restore('MUXCODE_HOME', saved.home);
-  restore('MUXCODE_EXPERIMENTAL_GROK', saved.flag);
 });
 
 type AnyFn = (...a: unknown[]) => Promise<unknown>;
@@ -293,7 +291,7 @@ describe('usage.rankFor with Grok sessions on (§5.7, §5.10)', () => {
     });
     const states = vi.spyOn(s.usage, 'getAll').mockReturnValue([week('acc-grok', 5), week(claude!.id, 10)]);
 
-    // A Claude session on claude: the Grok account is eligible, marked summary only (never "Grok sessions arrive in a later build").
+    // A Claude session on claude: the Grok account is eligible, marked summary only (never GROK_SESSIONS_UNAVAILABLE).
     const fromClaude = await api.conversations.create(project.id, { accountId: claude!.id });
     expect(await api.usage.rankFor(fromClaude.id)).toEqual([
       expect.objectContaining({ accountId: 'acc-grok', eligible: true, summaryOnly: true }),

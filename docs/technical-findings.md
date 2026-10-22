@@ -4556,6 +4556,8 @@ Notes on these probes:
   - `authMethods` (§10.3)
   - `_meta: {currentWorkingDirectory, agentVersion:"1.0.62", agentId, agentInstanceId, hostname, grokShell:true, defaultAuthMethodId, modelState:{currentModelId, availableModels:[{modelId, name, description, _meta:{totalContextTokens, supportsReasoningEffort, reasoningEffort, reasoningEfforts, contextWindows}}]}, mcpServers:[], availableCommands:[…], cancelRewind:true, sessionRecap:true, voiceMode:true}`
   - **There is no `agentInfo` field.**
+  - **Each `reasoningEfforts` entry is an object,** `{id, value, label, description, default}` (`{id:"low", value:"low", label:"Low", …}`),
+    not a bare level (§10.13).
   - **`image:false` means ACP prompts can't carry images on 1.0.62.**
 - **`initialize` makes no model call** and creates no session.
 
@@ -4685,7 +4687,9 @@ Notes on these probes:
 **Stop reasons and cancellation:**
 - `stopReason` on the wire takes `end_turn | max_tokens | max_turn_requests | refusal | cancelled` [D: 14-headless-mode.md][S]
   (`EndTurn|MaxTokens|MaxTurnRequests|Refusal|Cancelled`). Only `end_turn` and `cancelled` were seen [R].
-- **`cancellationCategory` values seen:** `PermissionRejected`, `PermissionCancelled` (§10.12) and `MidTurnAbort` [R].
+- **`cancellationCategory` values seen:** `PermissionRejected`, `PermissionCancelled` (§10.12) and `MidTurnAbort` [R]. Live, it is in the
+  `session/prompt` result's `_meta`, in `_x.ai/session/prompt_complete`, and in the envelope `params._meta` of `turn_completed`, never in
+  the update itself (§10.13) [R].
 - **Hook-side categories** [D: 10-hooks.md]:
   - `permission_rejected`, `permission_cancelled`, `user_interrupt`
   - `cancelTrigger` is "Omitted for a bare `session/cancel`"
@@ -4728,7 +4732,8 @@ The reply was `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected"
     later session, the owner's TUI included. A wrapper sends it only for a pick the owner makes mid-session, and only when it differs from
     the session's `currentValue`.
   - Whether `session/resume` and `session/load` take the overlay or the session's stored model is untested (§10.12): a resumed session whose
-    stored model differs from the owner's pick needs `set_config_option`, with the persistence that brings.
+    stored model differs from the owner's pick needs `set_config_option`, with the persistence that brings. A resume whose overlay named
+    the session's own model and effort opened on them, not on the home's default effort (§10.13); the two are still not told apart.
 
 **Reasoning effort:**
 - **The model menus offer** `xhigh | high | medium | low`, default `high` [R].
@@ -5371,3 +5376,125 @@ live in most turns. It is persisted in `updates.jsonl` and replayed by `session/
 - two permission requests outstanding at once (every request was answered as it arrived)
 - SIGINT, and EOF or SIGTERM mid-stream
 - a non-empty `background_tasks`, and any usage limit
+
+### 10.13 Live suite (2026-10-22, 1.0.62)
+
+MuxCode's own Grok code against the real CLI: the probe, `GrokDriver`, and one SessionManager round trip on the sessions harness.
+Everything here is [R] unless it is tagged otherwise.
+
+**How it ran.**
+- **The script:** `apps/desktop/tests/live/grokLive.test.ts`, with `MUXCODE_LIVE=1 MUXCODE_LIVE_GROK=1`, so `npm run test:live` skips it.
+  It ran twice on 2026-10-22. The first run failed two of its eight steps, most likely 3 and 4 [I]: the suite looked for
+  `cancellationCategory` in the update, where grok does not put it (see "Where `cancellationCategory` is" below), a fix to the suite,
+  not to MuxCode (no log of that run was kept, and its summary has only nulls there). That run's summary also showed every model with no
+  effort level (mismatch 1 below); mismatch 2 was found before it ran. The second run, after the fixes, passed all eight in 34 s. Each
+  summary (key sets, booleans, methods, kinds and timings, never an identity value) went to a notes folder outside the repo.
+- **The home:** the owner's default `~/.grok` (`GROK_HOME` unset: a Grok account with `configDir: null`), signed in. A `grok` the owner
+  had started kept running in that home through both runs.
+- **The binary:** found as the app finds it. `resolveGrokBinary` ran on the captured login-shell env, and the `PATH`'s `grok` resolved
+  to `grok-native` 1.0.62 (source `system`, no warning).
+- **The env:** `buildChildEnv`'s Grok recipe, plus `GROK_MEMORY=0` as in §10.12.
+  - No `grok agent` child (the two probes and the three sessions, all spawned through `AcpProcess`) carried a `GROK_*` key outside
+    `GROK_CONFIG`, `GROK_DISABLE_AUTOUPDATER`, `GROK_MEMORY` and the ten compat cells. The first session's carried exactly those, the
+    only keys the runs recorded; a probe's cannot carry `GROK_CONFIG` (`probe.ts` builds its env with no overlay). The suite now records
+    every child's keys and checks them exactly.
+  - None of them carried `GROK_HOME`, or any `CLAUDE*`, `ANTHROPIC_*`, `XAI_*`, `GROVE_*`, `OTEL_*` or `CODEX_HOME` key. Two other grok
+    runs bypass that check: `grok --version` (`GROK_HOME` at a scratch folder, D15) and the cleanup's `grok sessions delete`, both
+    built with `buildChildEnv` too.
+  - The SessionManager round trip ran on the harness's base env, which includes its leak bait (`XAI_API_KEY`, `GROK_HOME`, `GROK_AUTH`,
+    `GROK_CONFIG`, `GROVE_AUTH_TOKEN`, `CODEX_HOME`, …). None of it reached grok.
+- **The model:** `grok-4.5` at `low` from the probe's catalog, opened through the `GROK_CONFIG` overlay. `grok-4.7-build-fast` was
+  skipped as "2x the price".
+- **Six prompts per run:**
+  - the main session: four turns, $0.045 (`costUsdTicks`);
+  - the resumed turn: $0.005;
+  - the Bypass turn: $0.036.
+- **An allow-list around `AcpProcess`:** no request but `initialize`, the three probe calls and
+  `session/new|resume|load|prompt|close`, and no notification but `session/cancel`, was ever written. A resume was allowed only for an id
+  the run created, in the exact cwd it was created in. Neither run broke the list.
+- **Cleanup:**
+  - Both sessions of each run were deleted with `grok sessions delete <id>`.
+  - Each scratch cwd's folder then held only `prompt_history.jsonl` and was removed.
+  - Afterwards no session folder of a scratch cwd and no grok of the run was left. The runs checked the driver's `/tmp` repo in both
+    spellings and the other scratch cwds as given; the suite now checks every one in both.
+  - `config.toml`, `trusted_folders.toml` and `active_sessions.json` kept their size and mtime: seen by a stat outside the suite after
+    both runs, which did not record it [I]. The suite now records it (`homeFilesUnchanged`) and requires it of the first two.
+
+**Two mismatches, and their fixes.**
+1. **`reasoningEfforts` is a list of objects** (§10.5).
+   - The shape: each model row's `_meta.reasoningEfforts` (`initialize`'s `modelState`) is `[{id, value, label, description,
+     default}]`, e.g. `{id:"low", value:"low", label:"Low", description:"Fastest responses. Best for simple tasks.", default:false}`. The
+     §10.12 capture holds the same shape.
+   - The bug: MuxCode's `grokModelsFromState` matched bare strings only, so every Grok model listed no effort levels. An account offered
+     no effort choice, and a new session's overlay named no effort. In the first run the sessions opened on the home's own default
+     effort (`xhigh` in this home), not `low`.
+   - The fix: the decoder takes an entry's `value` (then `id`), and still reads a bare string. `fake-grok` now sends the object shape.
+     In the second run the overlay's `low` applied.
+2. **A resume under another spelling of its cwd would have reached grok** (§10.4).
+   - The bug: the preflight (D13) found the session by id under any `sessions/<folder>/`. So a `grokCwd` of `/private/tmp/x`, for a
+     session started in `/tmp/x`, passed it, and `session/resume` would have gone out with the other string. What grok does with that
+     on `session/resume` is unverified (`session/load` answers `-32603 "Path not found."`).
+   - How it was found: by reading the driver against the suite's step 6 before the first run. The suite's allow-list refuses such a
+     resume as a violation.
+   - The fix: `grokSessionCwdElsewhere` (`grok/paths.ts`) decodes the name of the folder the session is in. When that is another
+     absolute path than `grokCwd`, the start fails `path_moved` with nothing spawned: "This Grok session was started in <cwd>, and Grok
+     resumes a session only from the exact path it started in (not <grokCwd>)."
+   - Not compared: a `grokCwd` past 255 encoded bytes. Its folder is the slug-plus-hash form with the path in a `.cwd` file, which
+     grok resolves by itself [D: 17-sessions.md]; no run has made one.
+
+**What the suite pinned through MuxCode's code.**
+- **The probe:**
+  - It sent `initialize`, `check_subscription`, `auth/info` and `billing`, nothing else, and grok exited after the EOF.
+  - Identity keys: `accountUuid`, `email`, `organizationUuid` and `subscriptionType` (no `displayName`); the kind was `personal`.
+  - The Weekly credits window came back in the same period before and after the run, and its usage did not go down.
+  - Six commands were left after MuxCode's filter, none of them a refused one.
+- **`session/new`:**
+  - MuxCode's UUIDv7 was honoured.
+  - `yoloMode:false` asked for every Write despite the `[ui] permission_mode = "always-approve"` the home had in §10.12 (not re-read
+    by this suite).
+  - `sessions/changed.yolo` was `[false, false]`: at the prompt's start and at its end.
+- **A plain turn:** about 2.5 s. The billing read after it gave the Weekly credits window.
+- **A Write card:**
+  - The agent's request id was `0` again.
+  - The card read ``title:"Write `<cwd>/a.txt`"``, tool `Write`; its only lasting option was `allow-edits-session`.
+  - `allow-once` wrote the file, and the tool card ended `done`.
+  - `reject-once` ended the turn `cancelled` / `PermissionRejected`, the tool card `denied` and no file.
+- **Where `cancellationCategory` is:** in the `session/prompt` result's `_meta`, in `_x.ai/session/prompt_complete`, and in the
+  envelope `params._meta` of the live `turn_completed` (not in the update, nor in the update's own `_meta`). MuxCode reads the first
+  and the third.
+- **Stop while the reply streams** (§10.5's `session/cancel`, now through MuxCode's interrupt):
+  - The first text arrived 1.5–1.7 s after the prompt.
+  - `session/cancel` then got the prompt's answer 27–29 ms later: `cancelled`, `MidTurnAbort` in all three places above.
+- **Stop (D21):** `session/close`, then EOF, then exit 0 about 3 s after the stop began; the exit was clean.
+- **Resume in a new process with the exact cwd:**
+  - The process received `initialize` and `session/resume` only. There was no replay.
+  - `background_tasks {tasks:[]}` and `model_changed` came before the reply.
+  - The session opened on `grok-4.5` / `low`, not on the home's default effort, so no `set_config_option` was needed. The overlay named
+    the same pair, so which of the two a resume takes is still not separated.
+  - The resumed conversation remembered the earlier Write: asked for the word in `a.txt`, it answered it.
+- **The other spelling:** the home held only `sessions/%2Ftmp%2F…/<sid>/`. MuxCode refused `/private/tmp/…` with nothing spawned.
+- **Bypass through SessionManager** (Settings' Bypass opt-in on, a conversation in `bypassPermissions`):
+  - `session/new` carried `_meta {sessionId, yoloMode:true, autoMode:false}`.
+  - No `session/request_permission` came, and no card showed. The Write ran (`done`).
+  - `pending_interaction` and `interaction_resolved` still came.
+  - `sessions/changed.yolo` was `[true, true]`; the yolo watch stayed quiet, and the phase ended `idle`.
+  - The segment: `provider: 'grok'`, `configDir: null`, `grokCwd` the conversation's cwd, a UUIDv7, and the located `updates.jsonl` as
+    `transcriptPath`.
+  - The usage monitor held the Weekly credits window from the live billing read.
+  - A title (`session_info_update`, with `session_summary_generated`) came during that first turn.
+- **`active_sessions.json`** in the home never named a session of the run, or its cwd, while it ran or after (a boolean; nothing of the
+  file was kept). It is no registry of live ACP sessions MuxCode could check for an external writer (§0 rule 6, design R5).
+- **`memtrace/`:** one file changed during each run, named `<n>-<pid>.jsonl` with the pid of the owner's own grok, which ran meanwhile.
+  No file of the run's processes appeared there (`GROK_MEMORY=0`).
+- **Trusted folders:** the scratch cwds were not added to `trusted_folders.toml`.
+
+**Not covered:**
+- a usage limit, and a non-empty `background_tasks`;
+- MCP permission options;
+- `session/load` (MuxCode's fallback) against the real CLI;
+- whether a resume takes the overlay or the session's stored model and effort;
+- the Ask ↔ Bypass restart through SessionManager (a `session/resume` with the other `yoloMode`), design §12's "yolo respawn both
+  ways": the Bypass step opens a new session already in Bypass. Its halves are verified apart: §10.12 saw `yoloMode` honoured on
+  `session/resume` both ways, and `tests/integration/sessions/grok.test.ts` checks the restart's resumes on fake-grok.
+
+Re-run the suite on every Grok CLI bump.

@@ -1,7 +1,7 @@
 // First launch, step 1: "Let's set up MuxCode" (DESIGN §6.5, A AmE5L, whose "…your workspace" R1 rewords; detail lines from C mprF0).
 // Checklist of Claude Code, one row per detected Claude account, Git identity and projects, with "Show advanced details"
 // (config paths, binary, keychain items, warnings). Scanning shows skeleton rows, then the checkmarks arrive one by one.
-// With MUXCODE_EXPERIMENTAL_GROK=1 (ScanResult.grokBinary) a "Grok Build CLI" row follows the Claude ones and, once a grok is found, the
+// With a grok resolved (ScanResult.grokBinary) a "Grok Build CLI" row follows the Claude ones and, once a grok is found, the
 // Grok accounts rows: ~/.grok and an exported GROK_HOME are only stat'ed during the scan, and read when imported (grok design D15).
 
 import {
@@ -143,7 +143,7 @@ function buildRows(scan: ScanResult, home: string | undefined, projectsOpts?: { 
   return rows;
 }
 
-/** The Grok Build CLI and the Grok homes found (DESIGN §6.5; only with ScanResult.grokBinary, MUXCODE_EXPERIMENTAL_GROK=1). */
+/** The Grok Build CLI and the Grok homes found (DESIGN §6.5; only with ScanResult.grokBinary). */
 function grokRows(scan: ScanResult, home: string | undefined): Row[] {
   const b = scan.grokBinary!;
   const rows: Row[] = [{

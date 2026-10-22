@@ -112,6 +112,27 @@ export async function grokSessionDirExists(grokHome: string, sessionId: string):
   }
 }
 
+/**
+ * The cwd this home holds the session under when that is another spelling than `cwd`, else undefined: when its folder is `cwd`'s own,
+ * when the home does not hold it, when `cwd` is past 255 encoded bytes (its folder is then the slug-plus-hash form, documented but not
+ * observed, whose hash is unknown: TF 10.4 [D: 17-sessions.md]), or when the folder's name decodes to no absolute path. Grok keys a
+ * session by the exact cwd string session/new got and resumes it only with that string (TF 10.4), so `/tmp/x` and `/private/tmp/x` are
+ * two folders to it (TF 10.13). The name is decoded, so a character Grok may encode unlike encodeURIComponent (`!'()*`) still compares
+ * equal. readdir and lstat only: no file is read.
+ */
+export async function grokSessionCwdElsewhere(grokHome: string, sessionId: string, cwd: string): Promise<string | undefined> {
+  if (grokCwdDirName(cwd) === undefined) return undefined;
+  const dir = await locateGrokSessionDir(grokHome, sessionId, cwd);
+  if (!dir) return undefined;
+  let recorded: string;
+  try {
+    recorded = decodeURIComponent(path.basename(path.dirname(dir)));
+  } catch {
+    return undefined;
+  }
+  return recorded.startsWith('/') && recorded !== cwd ? recorded : undefined;
+}
+
 /** Whether the home has a credential file (stat only; D13: never start or resume a Grok session in a signed-out home). */
 export async function grokAuthFileExists(grokHome: string): Promise<boolean> {
   try {

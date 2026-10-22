@@ -26,7 +26,7 @@ import { systemKeychain, type KeychainProbe } from './claude/keychain';
 import { accountFromInitialize, modelsForInitialize, probeAccount, probeCommands, ProbeTracker } from './claude/probe';
 import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
-import { grokExperimentOn, resolveGrokBinary } from './grok/binary';
+import { resolveGrokBinary } from './grok/binary';
 import { GrokLoginRunner } from './grok/GrokLoginRunner';
 import { homeMutex } from './grok/homeMutex';
 import { probeGrokAccount } from './grok/probe';
@@ -190,8 +190,12 @@ export interface CreateServicesOptions {
   baseEnv?: Env;
   keychain?: KeychainProbe;                            // default systemKeychain (attribute-only)
   resolveBinary?: (settings: AppSettings) => Promise<BinaryInfo>;   // default resolveClaudeBinary
-  /** The grok CLI (§5.3b); default grok/binary.ts resolveGrokBinary. Called only with MUXCODE_EXPERIMENTAL_GROK=1 (§2e). */
-  resolveGrokBinary?: (settings: AppSettings) => Promise<BinaryInfo>;
+  /**
+   * The grok CLI (§5.3b); default grok/binary.ts resolveGrokBinary, which searches the login-shell PATH only when `home` is the OS user's
+   * own: a test's temp home gets a grok only from MUXCODE_GROK_BIN, a custom path, or this (§0 rule 8). `baseEnv` is the env to search:
+   * at start the first capture's, and once more the background retry's when the first fell back.
+   */
+  resolveGrokBinary?: (settings: AppSettings, baseEnv: Env) => Promise<BinaryInfo>;
   /** Absolute git binary. Default: resolveGitBinary(baseEnv.PATH) (first git that is not Apple's /usr/bin/git stub). */
   gitBinary?: string;
   /**
@@ -248,7 +252,7 @@ export interface Services {
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>;
   baseEnv(): Env;
   binary(): BinaryInfo;
-  /** The grok CLI found (§5.3b): undefined unless MUXCODE_EXPERIMENTAL_GROK=1 (§2e); `path: ''` when there is none to run. */
+  /** The grok CLI found (§5.3b): `path: ''` when there is none to run (its `warning` says why); undefined only when resolving threw. */
   grokBinary(): BinaryInfo | undefined;
   readonly gitBinary: string;
   readonly git: GitService;
@@ -448,6 +452,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
 
   // 3. login-shell env (≤ 5 s, never rejects); a fallback is retried once in the background and refreshes baseEnv for later spawns.
   let baseEnv: Env;
+  /** The background retry of a fallback: true once it put the login shell's env in baseEnv (step 4b then resolves grok again). */
+  let shellEnvRetried: Promise<boolean> | undefined;
   if (o.baseEnv) {
     baseEnv = o.baseEnv;
   } else {
@@ -457,30 +463,39 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     baseEnv = first.env;
     if (first.source === 'fallback') {
       console.warn(`[muxcode] login shell environment not captured (${first.error ?? 'unknown error'}); retrying in the background`);
-      void capture({ shell, timeoutMs: SHELL_ENV_RETRY_TIMEOUT_MS }).then((r) => {
-        if (disposed) return;
-        if (r.source === 'shell') baseEnv = r.env;
-        else console.warn(`[muxcode] login shell environment retry failed (${r.error ?? 'unknown error'}); using the app environment`);
-      }, () => undefined);
+      shellEnvRetried = capture({ shell, timeoutMs: SHELL_ENV_RETRY_TIMEOUT_MS }).then((r) => {
+        if (disposed) return false;
+        if (r.source === 'shell') {
+          baseEnv = r.env;
+          return true;
+        }
+        console.warn(`[muxcode] login shell environment retry failed (${r.error ?? 'unknown error'}); using the app environment`);
+        return false;
+      }, () => false);
     }
   }
   const baseEnvFn = () => baseEnv;
 
-  // 4. claude binary, and (4b) the grok binary beside it: only behind the experiment flag until Grok sessions exist (§5.3b, grok design D28).
-  //    Its `--version` runs with GROK_HOME at an app-owned scratch folder, never an account's home (grok design D15).
-  const grokEnabled = grokExperimentOn(process.env);
+  // 4. claude binary, and (4b) the grok binary beside it, at every start: Grok is on whenever it resolves, and what runs grok needs its
+  //    path (§5.3b, §2e). Its `--version` runs with GROK_HOME at an app-owned scratch folder, never an account's home (grok design D15).
   const resolveGrok = o.resolveGrokBinary
-    ?? ((s: AppSettings) => resolveGrokBinary(s, { baseEnv: baseEnvFn(), home, scratchHome: path.join(userData, 'grok-version-home') }));
-  const grokResolving = grokEnabled
-    ? resolveGrok(settings()).catch((err: unknown) => {
-      console.error('[muxcode] resolving the grok binary failed', err);
-      return undefined;
-    })
-    : Promise.resolve(undefined);
+    ?? ((s: AppSettings, env: Env) => resolveGrokBinary(s, { baseEnv: env, home, scratchHome: path.join(userData, 'grok-version-home') }));
+  let grokBinaryInfo: BinaryInfo | undefined;
+  let grokResolves = 0;
+  /** Resolves grok against the current baseEnv and keeps the answer, unless a later resolve (a Settings change, the retry) started meanwhile. */
+  const resolveGrokNow = async (s: AppSettings, onError: (err: unknown) => BinaryInfo | undefined): Promise<void> => {
+    const seq = ++grokResolves;
+    const info = await resolveGrok(s, baseEnvFn()).catch(onError);
+    if (seq === grokResolves) grokBinaryInfo = info;
+  };
+  const grokResolving = resolveGrokNow(settings(), (err) => {
+    console.error('[muxcode] resolving the grok binary failed', err);
+    return undefined;
+  });
   const resolveBinary = o.resolveBinary ?? resolveClaudeBinary;
   let binaryInfo = await resolveBinary(settings());
   const binary = () => binaryInfo;
-  let grokBinaryInfo: BinaryInfo | undefined = await grokResolving;
+  await grokResolving;
   const grokBinary = () => grokBinaryInfo;
   let binaryNoticeText: string | undefined;
   const binaryNotice = (info: BinaryInfo) => {
@@ -497,6 +512,14 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   binaryNotice(binaryInfo);
 
   let usage: UsageMonitor | undefined;
+  // A fallback env (step 3) is the app's own: launched from Finder, its PATH is launchd's /usr/bin:/bin:/usr/sbin:/sbin, without the npm or
+  // nvm bin `npm i -g` puts grok in, and MuxCode bundles no grok to fall back on (§5.3b). So grok is resolved again once the retry brought
+  // the login shell's env (nothing else would until a Grok setting changes), and the usage monitor then probes the Grok accounts it can.
+  void shellEnvRetried?.then(async (retried) => {
+    if (!retried || disposed) return;
+    await resolveGrokNow(settings(), () => grokBinaryInfo);
+    if (!disposed) usage?.syncAccounts();
+  }).catch((err: unknown) => console.error('[muxcode] resolving the grok binary again failed', err));
   // §5.8f: built after the settings (they read them); updateSettings reaches them through these late-bound refs.
   let pageSnapshotsRef: PageSnapshots | undefined;
   let computerRef: ComputerService | undefined;
@@ -520,8 +543,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       binaryInfo = await resolveBinary(next);
       binaryNotice(binaryInfo);
     }
-    if (grokEnabled && (next.grokBinary !== current.grokBinary || next.customGrokBinaryPath !== current.customGrokBinaryPath)) {
-      grokBinaryInfo = await resolveGrok(next).catch(() => grokBinaryInfo);
+    if (next.grokBinary !== current.grokBinary || next.customGrokBinaryPath !== current.customGrokBinaryPath) {
+      await resolveGrokNow(next, () => grokBinaryInfo);
     }
     usage?.syncAccounts();
     computerRef?.settingsChanged(current, next);   // §5.21: the state again; turning it off stops every session using the Mac
@@ -558,11 +581,11 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   });
   await activity.load();
 
-  // 7. sign-in runner, and Grok's (`grok login --device-auth` in a pty, grok design D16) only behind the experiment flag (D28)
+  // 7. sign-in runner, and Grok's (`grok login --device-auth` in a pty, grok design D16; AccountService refuses it without a grok to run)
   const login = new LoginRunner({ binary: () => binaryInfo.path, baseEnv: baseEnvFn, loginDir: loginCwd, cwd: probeCwd });
-  const grokLogin = grokEnabled
-    ? new GrokLoginRunner({ binary: () => grokBinaryInfo?.path ?? '', baseEnv: baseEnvFn, home, cwd: probeCwd, spawn: o.ptySpawn })
-    : undefined;
+  const grokLogin = new GrokLoginRunner({
+    binary: () => grokBinaryInfo?.path ?? '', baseEnv: baseEnvFn, home, cwd: probeCwd, spawn: o.ptySpawn,
+  });
 
   // 8. accounts
   // Late-bound: SessionManager is built after the accounts and the monitor (its usage), and also serves ComputerService below (Stop
@@ -576,7 +599,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     openExternal: (url) => o.electron.openExternal(url), updateSettings, activity,
     gitInfo: () => git.info(), discoverRepos: () => repos.discover(),
     probe: (p) => probeAccount({ ...p, tracker: probes }),
-    // Grok (§5.6): undefined without MUXCODE_EXPERIMENTAL_GROK=1, which keeps the Grok entry points closed (D28).
+    // Grok (§5.6): its entry points (a new sign-in, the scan candidate, import) need a grok with a path to run.
     grokBinary, grokLogin, homeMutex,
     // A refresh never starts a probe beside a running Grok session's engine (D14).
     homeBusy: (a) => sessionsRef?.grokHomeBusy(a) === true,
@@ -708,7 +731,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   await leftoversReaped;   // every CLI an earlier run left is signalled before a session can start
   const sessions = new SessionManager({
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
-    // Grok sessions (§5.8): only with MUXCODE_EXPERIMENTAL_GROK=1, which is when there is a grok binary to report (D28).
+    // Grok sessions (§5.8): on while a grok was resolved; with none found (`path: ''`) a start refuses with its warning.
     grokBinary,
     toolImages: (image) => toolImages.put(image),
     forgetToolImages: (paths) => toolImages.forgetFrom(paths),
@@ -1009,7 +1032,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose(), probesStopped]);
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);
-        await grokLogin?.dispose().catch(() => undefined);
+        await grokLogin.dispose().catch(() => undefined);
         git.dispose();
         const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(), browserProfiles.flush(),
           computerRules.flush(), cliRegistry.flush()]);

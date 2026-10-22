@@ -6,7 +6,7 @@ import { ChevronRight, Download, FolderOpen, GitBranch, MessageSquarePlus, Plus,
 import { useEffect, useMemo, useState } from 'react';
 import type { Account, DiscoveredSession, Project, SessionSummary } from '@shared/models';
 import { accountAvailability, accountMonogram } from '@shared/accounts';
-import { grokSessionsUnavailable } from '@shared/providers';
+import { defaultAccountUnavailable } from '@shared/providers';
 import { accountTintStyle, paletteColor } from '../../lib/accountColor';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
@@ -391,8 +391,8 @@ function ProjectSettings({ project, onRemove }: { project: Project; onRemove(): 
               { value: APP_DEFAULT, label: appDefault ? `App default (${appDefault.alias})` : 'App default', textValue: 'App default' },
               ...accounts.map((a) => {
                 const info = accountAvailability(a, usage[a.id]);
-                // A Grok account can't start a project's sessions until Grok sessions land (ARCHITECTURE §2e): listed, with why.
-                const grok = grokSessionsUnavailable(a);
+                // A Grok account can't be a project's default account in v1 (ARCHITECTURE §2e): listed, with why.
+                const grok = defaultAccountUnavailable(a);
                 return {
                   value: a.id,
                   label: <span className="font-mono text-[12.5px]">{a.alias}</span>,

@@ -25,6 +25,13 @@ describe('mapping helpers', () => {
       { value: 'grok-4.7', displayName: 'Grok 4.7', description: 'The default model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
       { value: 'grok-4.5', supportsEffort: false },
     ]);
+    // 1.0.62's shape (TF 10.13): each effort an object, its `value` the level.
+    expect(grokModelsFromState({
+      availableModels: [{ modelId: 'grok-4.5', _meta: { supportsReasoningEffort: true, reasoningEfforts: [
+        { id: 'xhigh', value: 'xhigh', label: 'Extra High', default: false }, { id: 'high', value: 'high', label: 'High', default: true },
+        { id: 'low', label: 'Low' }, { label: 'no value' }, 3,
+      ] } }],
+    })).toEqual([{ value: 'grok-4.5', supportsEffort: true, supportedEffortLevels: ['low', 'high', 'xhigh'] }]);
     expect(grokModelsFromState(undefined)).toBeUndefined();
     expect(grokModelsFromState({ availableModels: 'x' })).toBeUndefined();
   });

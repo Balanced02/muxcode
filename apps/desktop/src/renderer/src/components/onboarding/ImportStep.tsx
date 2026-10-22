@@ -39,7 +39,7 @@ export function ImportStep() {
   const selected = candidates.filter((c) => drafts[c.key]?.import).length;
   const hasErrors = Object.keys(errors).length > 0;
   const total = candidates.length;
-  // With the default Grok home among them (MUXCODE_EXPERIMENTAL_GROK=1) the heading names no one provider.
+  // With the default Grok home among them (a grok was found) the heading names no one provider.
   const what = candidates.some((c) => providerOf(c) === 'grok') ? '' : 'Claude ';
 
   useEnterKey(() => void importSelected(), !importing && !hasErrors);

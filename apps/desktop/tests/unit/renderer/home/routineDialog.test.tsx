@@ -3,17 +3,20 @@
 // yet (recent repositories), then "Choose a folder…" and "Clone a repository…". A folder is added (projects.add) only when the routine is
 // created; a clone goes through the New project dialog stacked on the routine dialog (locked to cloning), which hands the project back
 // instead of navigating and focus back to the Project select. A running save can't be dismissed, and one the dialog outlived stays out
-// of the reopened form. Select's action rows run only from the open list, never from typeahead on the closed trigger.
+// of the reopened form. Select's action rows run only from the open list, never from typeahead on the closed trigger. A Grok account
+// is listed disabled with why (no routine runs on one in v1, ARCHITECTURE §2e) and never preselected.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project, RecentRepo } from '@shared/models';
+import { GROK_NO_ROUTINES } from '@shared/providers';
 import type { RoutineInput, RoutineView } from '@shared/routines';
 import { NewWorkspaceDialog } from '../../../../src/renderer/src/components/home/NewWorkspaceDialog';
 import { useNewProjectDraft } from '../../../../src/renderer/src/components/home/projectActions';
 import { RoutineDialog } from '../../../../src/renderer/src/components/routines/RoutineDialog';
 import { Select } from '../../../../src/renderer/src/components/ui/Select';
 import { api } from '../../../../src/renderer/src/lib/api';
-import { MOCK_ACCOUNT_IDS, MOCK_HOME, MOCK_PROJECT_IDS } from '../../../../src/renderer/src/mock/data';
+import { MOCK_ACCOUNT_IDS, MOCK_GROK_ACCOUNT_ID, MOCK_HOME, MOCK_PROJECT_IDS } from '../../../../src/renderer/src/mock/data';
+import { useAccountsStore } from '../../../../src/renderer/src/state/accountsStore';
 import { useAppStore } from '../../../../src/renderer/src/state/appStore';
 import { useProjectsStore } from '../../../../src/renderer/src/state/projectsStore';
 import { useUiStore } from '../../../../src/renderer/src/state/uiStore';
@@ -377,6 +380,59 @@ describe('RoutineDialog › Model', () => {
     fireEvent.click(saveButton());
     await act(tick);
     expect(update).toHaveBeenCalledWith('routine-deps', expect.objectContaining({ model: 'sonnet' }));
+  });
+});
+
+describe('RoutineDialog › Account', () => {
+  beforeAll(stubDom);
+  beforeEach(() => {
+    window.location.hash = '#/routines';
+    seedStores('grok');
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  /** The trigger, also while its list is open (Radix hides the rest of the page from the accessibility tree then). */
+  const accountPicker = () => screen.getByRole('combobox', { name: 'Account', hidden: true });
+  async function openAccounts(): Promise<void> {
+    await act(async () => {
+      fireEvent.pointerDown(accountPicker(), { button: 0, ctrlKey: false });
+      fireEvent.click(accountPicker());
+    });
+  }
+
+  it('a Grok account is listed disabled with why, and picking it changes nothing; the Claude ones stay choices', async () => {
+    const create = vi.spyOn(api.routines, 'create');
+    await renderNew();
+    await openAccounts();
+    const grok = screen.getByRole('option', { name: /grok-personal/ });
+    expect(grok.getAttribute('aria-disabled')).toBe('true');
+    expect(grok.textContent).toContain(GROK_NO_ROUTINES);
+    expect(screen.getByRole('option', { name: 'claude-ops' }).hasAttribute('aria-disabled')).toBe(false);
+    await act(async () => {
+      fireEvent.click(grok);
+    });
+    await act(tick);
+    expect(accountPicker().textContent).not.toContain('grok-personal');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('never preselects one: with no default set and the Grok account listed first, the first Claude account is the default', async () => {
+    const accounts = useAccountsStore.getState().accounts;
+    useAccountsStore.setState({ accounts: [...accounts.filter((a) => a.id === MOCK_GROK_ACCOUNT_ID), ...accounts.filter((a) => a.id !== MOCK_GROK_ACCOUNT_ID)] });
+    useProjectsStore.setState({ projects: useProjectsStore.getState().projects.map(({ defaultAccountId: _, ...p }) => p) });
+    const { defaultAccountId: _, ...settings } = useAppStore.getState().settings!;
+    useAppStore.setState({ settings });
+    await renderNew();
+    expect(accountPicker().textContent).toBe('claude');
+    // With Grok accounts only there is nothing to preselect: Create waits for an account.
+    cleanup();
+    useAccountsStore.setState({ accounts: accounts.filter((a) => a.id === MOCK_GROK_ACCOUNT_ID) });
+    await renderNew();
+    expect(accountPicker().textContent).toBe('Pick an account');
+    expect(saveButton().disabled).toBe(true);
   });
 });
 

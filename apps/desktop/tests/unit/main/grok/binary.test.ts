@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import type { AppSettings } from '@shared/models';
 import {
-  GROK_AGENT_ARGS, GROK_TESTED_VERSION, findSystemGrok, grokExperimentOn, grokVersionEnv, isGrokHomeBin, parseGrokVersion,
+  GROK_AGENT_ARGS, GROK_PATH_NOT_SEARCHED, GROK_TESTED_VERSION, findSystemGrok, grokVersionEnv, isGrokHomeBin, parseGrokVersion,
   resolveGrokBinaryWith, runGrokVersion, type GrokBinaryDeps,
 } from '../../../../src/main/grok/binary';
 import { FAKE_GROK_BIN, GROK_COMPAT_CELLS, makeTempDir } from '../../../fixtures/home.mjs';
@@ -15,7 +15,10 @@ const NPM_NATIVE = '/opt/homebrew/lib/node_modules/@xai-official/grok/bin/grok-n
 const settings = (patch: Partial<AppSettings> = {}) => ({ ...patch }) as AppSettings;
 
 /** A fake filesystem: executables and their realpaths. */
-function deps(o: { files?: Record<string, string>; env?: Record<string, string>; pathEnv?: string; versions?: Record<string, string | null>; grokHomes?: string[] } = {}) {
+function deps(o: {
+  files?: Record<string, string>; env?: Record<string, string>; pathEnv?: string; versions?: Record<string, string | null>; grokHomes?: string[];
+  searchPath?: boolean;
+} = {}) {
   const files = o.files ?? {};
   const versioned: string[] = [];
   const d: GrokBinaryDeps = {
@@ -30,6 +33,7 @@ function deps(o: { files?: Record<string, string>; env?: Record<string, string>;
       return o.versions && bin in o.versions ? o.versions[bin]! : GROK_TESTED_VERSION;
     },
     cwd: '/work',
+    ...(o.searchPath !== undefined ? { searchPath: o.searchPath } : {}),
   };
   return { d, versioned };
 }
@@ -147,6 +151,22 @@ describe('resolveGrokBinaryWith', () => {
     expect(versioned).toEqual([]);
   });
 
+  it('searchPath false (a home that is not the OS user\'s): the PATH is never searched or run; the env and custom binaries still are', async () => {
+    const files = { '/opt/homebrew/bin/grok': NPM_NATIVE, '/opt/grok/grok-native': '/opt/grok/grok-native' };
+    const off = deps({ files, searchPath: false });
+    expect(await resolveGrokBinaryWith(settings(), off.d)).toEqual({ path: '', version: null, source: 'system', warning: GROK_PATH_NOT_SEARCHED });
+    expect(off.versioned).toEqual([]);
+    const env = deps({ files, searchPath: false, env: { MUXCODE_GROK_BIN: '/opt/grok/grok-native' } });
+    expect(await resolveGrokBinaryWith(settings(), env.d)).toEqual({ path: '/opt/grok/grok-native', version: GROK_TESTED_VERSION, source: 'env' });
+    const custom = deps({ files, searchPath: false });
+    expect(await resolveGrokBinaryWith(settings({ grokBinary: 'custom', customGrokBinaryPath: '/opt/grok/grok-native' }), custom.d)).toEqual({
+      path: '/opt/grok/grok-native', version: GROK_TESTED_VERSION, source: 'custom',
+    });
+    expect([...env.versioned, ...custom.versioned]).toEqual(['/opt/grok/grok-native', '/opt/grok/grok-native']);   // never the PATH's
+    // searchPath true (the default) finds and versions the PATH's grok-native, as before.
+    expect((await resolveGrokBinaryWith(settings(), deps({ files, searchPath: true }).d)).path).toBe(NPM_NATIVE);
+  });
+
   it('a version that cannot be read warns', async () => {
     const { d } = deps({ files: { '/opt/homebrew/bin/grok': NPM_NATIVE }, versions: { [NPM_NATIVE]: null } });
     const info = await resolveGrokBinaryWith(settings(), d);
@@ -155,16 +175,10 @@ describe('resolveGrokBinaryWith', () => {
   });
 });
 
-describe('the argv and the flag', () => {
+describe('the argv', () => {
   it('the agent argv is exactly agent --no-leader stdio, frozen', () => {
     expect(GROK_AGENT_ARGS).toEqual(['agent', '--no-leader', 'stdio']);
     expect(Object.isFrozen(GROK_AGENT_ARGS)).toBe(true);
-  });
-
-  it('MUXCODE_EXPERIMENTAL_GROK=1 only', () => {
-    expect(grokExperimentOn({ MUXCODE_EXPERIMENTAL_GROK: '1' })).toBe(true);
-    expect(grokExperimentOn({ MUXCODE_EXPERIMENTAL_GROK: 'true' })).toBe(false);
-    expect(grokExperimentOn({})).toBe(false);
   });
 });
 

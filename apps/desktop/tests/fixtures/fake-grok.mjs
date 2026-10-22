@@ -420,7 +420,11 @@ function modelList() {
   const base = Array.isArray(custom) && custom.length ? custom : signedIn() ? SIGNED_IN_MODELS : SIGNED_OUT_MODELS;
   return base.map((m) => ({
     modelId: m.modelId, name: m.name ?? m.modelId, description: m.description ?? '',
-    _meta: { totalContextTokens: 256000, supportsReasoningEffort: true, reasoningEffort: 'high', reasoningEfforts: [...EFFORTS], contextWindows: [256000, 500000] },
+    // TF 10.13: each effort is an object on 1.0.62, not a bare string.
+    _meta: {
+      totalContextTokens: 256000, supportsReasoningEffort: true, reasoningEffort: 'high',
+      reasoningEfforts: EFFORTS.map((e) => ({ id: e, value: e, label: e, description: '', default: e === 'high' })), contextWindows: [256000, 500000],
+    },
   }));
 }
 function homeModel() {

@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, splitChannel, type CreateConversationOptions, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import type { AccountUsageState, LiveSessionState } from '@shared/models';
 import { modelLabel } from '@shared/modelNames';
-import { GROK_SESSIONS_UNAVAILABLE } from '@shared/providers';
 import { commandsProbeArgs, probeArgs } from '../../../src/main/claude/args';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
+import { GROK_PATH_NOT_SEARCHED } from '../../../src/main/grok/binary';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
 import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
@@ -209,8 +209,10 @@ describe('handlers', () => {
     const info = await api.app.getInfo();
     expect(info).toMatchObject({ name: 'MuxCode', version: '0.1.0-test', platform: 'darwin', home: h.home, userDataDir: userData });
     expect(info.binary).toMatchObject({ path: FAKE_CLAUDE_BIN, version: '2.1.273' });
-    // §4: only with MUXCODE_EXPERIMENTAL_GROK=1, which the vitest setup drops from a developer's shell (tests/setup/scrubEnv.ts).
-    expect(info).not.toHaveProperty('grokBinary');
+    // §4, §5.3b: the grok CLI beside it, always resolved. None here: the vitest setup drops a developer's MUXCODE_GROK_BIN, and a home
+    // that is not the OS user's own never has its PATH searched, so the real grok beside node is never found (and never run).
+    expect(info.grokBinary).toMatchObject({ path: '', version: null, source: 'system' });
+    expect(info.grokBinary!.warning).toMatch(/doesn't look for grok on the PATH/);
     expect(info.settings.onboardingComplete).toBe(false);
     expect(info.git?.installed).toBe(true);
     expect(info.git?.userName).toBe('Alex');
@@ -581,9 +583,10 @@ describe('handlers', () => {
     await waitFor(() => output().includes('Echo: remember the lighthouse'), 'the TUI reply');
     const exited = () => events.some((e) => e.type === 'terminal.exit' && e.terminalId === claude.terminalId);
 
-    // full_history is the mode that went straight to TerminalManager.switchAccount before: refused first, as summary and clean are.
+    // full_history is the mode that went straight to TerminalManager.switchAccount before: refused first, as summary and clean are. No
+    // grok here (a test home's PATH is never searched, §5.3b): the resolve's warning is the refusal, before anything stops.
     for (const mode of ['full_history', 'summary', 'clean'] as const) {
-      await expect(api.conversations.continueOn(conv.id, 'acc-grok', { mode, acknowledgeCrossOrg: true })).rejects.toThrow(GROK_SESSIONS_UNAVAILABLE);
+      await expect(api.conversations.continueOn(conv.id, 'acc-grok', { mode, acknowledgeCrossOrg: true })).rejects.toThrow(GROK_PATH_NOT_SEARCHED);
     }
     await new Promise((r) => setTimeout(r, 100));
     expect(exited()).toBe(false);

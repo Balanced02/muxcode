@@ -4,12 +4,14 @@
 // (customGrokBinaryPath) > the login-shell PATH's `grok`, realpath'd to the npm package's `grok-native` (source 'system'). No grok ships
 // inside MuxCode. `<GROK_HOME>/bin/grok` (the managed copy postinstall puts in a home) is never run, whichever source names it: it is the
 // one install the stdio agent updates itself from (TF 10.1). An env binary that is refused falls back to nothing, never to the PATH, so a
-// test can never reach a real grok. The version comes only from `<bin> --version`, the one invocation that writes nothing into its home
-// (TF 10.12), run with GROK_HOME pointing at an app-owned scratch folder anyway (D15). A version other than the one TF §10 was verified on
-// warns and runs (owner decision).
+// test can never reach a real grok. Nor does a MuxCode whose home is not the OS user's own (MUXCODE_HOME, a test's temp HOME) search the
+// PATH: the grok there is the owner's, and a test world gets one only from MUXCODE_GROK_BIN or a custom path it sets (§0 rule 8). The
+// version comes only from `<bin> --version`, the one invocation that writes nothing into its home (TF 10.12), run with GROK_HOME pointing
+// at an app-owned scratch folder anyway (D15). A version other than the one TF §10 was verified on warns and runs (owner decision).
 
 import { execFile } from 'node:child_process';
 import { accessSync, constants as fsConstants, realpathSync, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { AppSettings, BinaryInfo } from '@shared/models';
 import { buildChildEnv } from '../env/childEnv';
@@ -20,13 +22,10 @@ export const GROK_TESTED_VERSION = '1.0.62';
 export const GROK_NATIVE_NAME = 'grok-native';
 /** The only argv app code ever gives grok for a session or a probe: no TUI, `-p`, `-r` or leader (D30, TF 10.2, TF 10.3). */
 export const GROK_AGENT_ARGS: readonly string[] = Object.freeze(['agent', '--no-leader', 'stdio']);
-/** Grok's entry points stay behind this flag until the whole path is built (§2e, D28). */
-export const GROK_EXPERIMENT_ENV = 'MUXCODE_EXPERIMENTAL_GROK';
+/** What a MuxCode that does not search the PATH says when no grok was named (`searchPath` false: its home is not the OS user's). */
+export const GROK_PATH_NOT_SEARCHED = "MuxCode runs with a home that isn't yours (MUXCODE_HOME), so it doesn't look for grok on the PATH. "
+  + 'Set MUXCODE_GROK_BIN, or a custom path in Settings › Grok Build.';
 const VERSION_TIMEOUT_MS = 10_000;
-
-export function grokExperimentOn(env: Record<string, string | undefined> = process.env): boolean {
-  return env[GROK_EXPERIMENT_ENV] === '1';
-}
 
 /** Parses `grok 1.0.62 (1474f9cbdd91)` -> `1.0.62` (TF 10.1). */
 export function parseGrokVersion(stdout: string): string | null {
@@ -61,6 +60,8 @@ export interface GrokBinaryDeps {
   realpath: (p: string) => string | null;
   version: (bin: string) => Promise<string | null>;
   cwd?: string;                                 // base for a relative MUXCODE_GROK_BIN
+  /** Whether the login-shell PATH is searched at all (default true). resolveGrokBinary: only when the app's home is the OS user's own. */
+  searchPath?: boolean;
 }
 
 /** The first `grok` on PATH that is an executable whose realpath is `grok-native` outside any Grok home, with why the others were skipped. */
@@ -119,12 +120,14 @@ export async function resolveGrokBinaryWith(settings: AppSettings, d: GrokBinary
       else if (managed(custom)) warnings.push(`${refusedText(custom)} Using the grok on the PATH.`);
       else chosen = { path: custom, source: 'custom' };
     }
-    system = findSystemGrok(d);
+    if (d.searchPath !== false) system = findSystemGrok(d);
     if (!chosen) {
-      if (system.path) chosen = { path: system.path, source: 'system' };
+      if (system?.path) chosen = { path: system.path, source: 'system' };
       else {
-        const why = system.skipped.length ? ` (${system.skipped.join('; ')})` : '';
-        warnings.push(`No grok-native was found on the login-shell PATH${why}. Install it with \`npm i -g @xai-official/grok\`.`);
+        const why = system?.skipped.length ? ` (${system.skipped.join('; ')})` : '';
+        warnings.push(system
+          ? `No grok-native was found on the login-shell PATH${why}. Install it with \`npm i -g @xai-official/grok\`.`
+          : GROK_PATH_NOT_SEARCHED);
         chosen = { path: '', source: 'system' };
       }
     }
@@ -204,6 +207,11 @@ export interface ResolveGrokBinaryOptions {
   home: string;
   /** GROK_HOME for `grok --version`: an app-owned folder (it need not exist). */
   scratchHome: string;
+  /**
+   * Search the login-shell PATH for grok. Default: only when `home` is the OS user's own (`os.userInfo().homedir`), so a MuxCode on
+   * another home — an E2E world, a test's temp HOME, a scratch MUXCODE_HOME — never runs the owner's grok by itself (§0 rule 8).
+   */
+  searchPath?: boolean;
 }
 
 export async function resolveGrokBinary(settings: AppSettings, o: ResolveGrokBinaryOptions): Promise<BinaryInfo> {
@@ -216,5 +224,6 @@ export async function resolveGrokBinary(settings: AppSettings, o: ResolveGrokBin
     isExecutable: defaultIsExecutable,
     realpath: defaultRealpath,
     version: (bin) => runGrokVersion(bin, o.baseEnv, o.home, o.scratchHome),
+    searchPath: o.searchPath ?? o.home === os.userInfo().homedir,
   });
 }

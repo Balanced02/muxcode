@@ -1,6 +1,6 @@
 // First launch, step 3: "Connect your Claude accounts" (B ry65w; DESIGN §6.5, empty/error states from B NR8vN).
 // The connected accounts (status from accountAvailability), "Connect another account" → SignInDialog, and Finish setup →
-// setup.completeOnboarding → #/home. With MUXCODE_EXPERIMENTAL_GROK=1 (AppInfo.grokBinary with a path) "Connect a Grok account" opens the
+// setup.completeOnboarding → #/home. With a grok found (AppInfo.grokBinary with a path) "Connect a Grok account" opens the
 // sign-in dialog's Grok variant (device code, DESIGN §6.5).
 
 import { ArrowLeft, Plug, Plus, RotateCw, UserPlus } from 'lucide-react';

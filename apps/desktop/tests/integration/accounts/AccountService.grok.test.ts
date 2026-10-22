@@ -1,14 +1,14 @@
 // Grok accounts in AccountService (ARCHITECTURE §2e, §5.6): one in-memory list, persisted in two files — accounts.json keeps the Claude
 // accounts exactly as an older build writes and reads them, grok-accounts.json the Grok ones — with lookups and duplicates scoped to the
 // provider, since `null` is ~/.claude for one and ~/.grok for the other. Nothing that runs `claude` or reads a Claude profile ever takes a
-// Grok account, and without MUXCODE_EXPERIMENTAL_GROK=1 (no grokBinary) nothing runs grok either: the Grok paths themselves are
+// Grok account, and with no grok resolved (no grokBinary) nothing runs grok either: the Grok paths themselves are
 // grokAccounts.test.ts's. Temp HOME and userData, stubbed auth status and probe; placeholder identities only.
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, AccountIdentity, AccountOrigin, AccountStatus, AppSettings, McpServerInfo } from '@shared/models';
 import { accountMonogram } from '@shared/accounts';
-import { GROK_SESSIONS_UNAVAILABLE, GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
+import { GROK_NO_DEFAULT, GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
 import { AccountService, GROK_ACCOUNTS_FILE, type AccountsFile } from '../../../src/main/accounts/AccountService';
 import { LoginRunner } from '../../../src/main/accounts/LoginRunner';
 import { accountKind, colorForIndex } from '../../../src/main/accounts/naming';
@@ -262,7 +262,7 @@ describe('duplicates are per provider', () => {
   });
 });
 
-describe('a Grok account never reaches a Claude path (Grok not turned on)', () => {
+describe('a Grok account never reaches a Claude path (no grok resolved)', () => {
   beforeEach(async () => {
     const appOwnedDir = path.join(h.home, '.grok-team');
     mkdirSync(appOwnedDir, { recursive: true });
@@ -271,9 +271,9 @@ describe('a Grok account never reaches a Claude path (Grok not turned on)', () =
   });
 
   it('refresh, removal, re-login and shell aliases refuse it without running anything; its dir stays', async () => {
-    await expect(service.refresh('grok-1')).rejects.toThrow("Grok isn't turned on in this build, so MuxCode can't check grok");
-    await expect(service.removeAppOwned('grok-2')).rejects.toThrow("Grok isn't turned on in this build, so MuxCode can't log grok-team out; the home was kept");
-    await expect(service.beginLogin({ reloginAccountId: 'grok-1' })).rejects.toThrow("Grok isn't turned on in this build, so MuxCode can't sign grok in again");
+    await expect(service.refresh('grok-1')).rejects.toThrow("There's no grok CLI to run, so MuxCode can't check grok");
+    await expect(service.removeAppOwned('grok-2')).rejects.toThrow("There's no grok CLI to run, so MuxCode can't log grok-team out; the home was kept");
+    await expect(service.beginLogin({ reloginAccountId: 'grok-1' })).rejects.toThrow("There's no grok CLI to run, so MuxCode can't sign grok in again");
     await expect(service.previewShellAlias('grok-2')).rejects.toThrow(/Grok account/);
     await expect(service.installShellAlias('grok-2')).rejects.toThrow(/Grok account/);
     expect(claudeCalls).toEqual([]);
@@ -303,8 +303,8 @@ describe('a Grok account never reaches a Claude path (Grok not turned on)', () =
     expect(claudeCalls[0]).toBe('auth status null');
   });
 
-  it('it cannot be the default for new sessions until Grok sessions land; a Claude account still can', async () => {
-    await expect(service.setDefault('grok-1')).rejects.toThrow(`grok is a Grok account. ${GROK_SESSIONS_UNAVAILABLE}.`);
+  it('it cannot be the default for new sessions in v1 (GROK_NO_DEFAULT, the words its greyed choice shows); a Claude account still can', async () => {
+    await expect(service.setDefault('grok-1')).rejects.toThrow(GROK_NO_DEFAULT);
     expect(settings.defaultAccountId).toBeUndefined();
     expect((await service.setDefault('acc-1')).defaultAccountId).toBe('acc-1');
     expect((await service.setDefault(null)).defaultAccountId).toBeUndefined();

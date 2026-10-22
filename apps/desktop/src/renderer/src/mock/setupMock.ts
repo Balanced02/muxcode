@@ -10,8 +10,8 @@
 //   scan=slow    setup.scan takes 4 s (skeleton rows)
 //   login=error  every sign-in fails after the login delay
 //   login=manual sign-in never completes by itself; pasting a code completes it ("bad…" is rejected like the CLI does)
-// A Grok sign-in (`provider: 'grok'`, or a re-login of a Grok account) works only where a grok was resolved (the `grok` scenario, as
-// MUXCODE_EXPERIMENTAL_GROK=1 would; otherwise GROK_SIGN_IN_UNAVAILABLE): the device code and grok's text arrive, then it completes
+// A Grok sign-in (`provider: 'grok'`, or a re-login of a Grok account) works only where a grok was resolved (the `grok` scenario;
+// otherwise GROK_SIGN_IN_UNAVAILABLE): the device code and grok's text arrive, then it completes
 // after the login delay like AccountService (a new app-owned home, needsNaming); there is no code to paste.
 
 import type { Account, ScanCandidate, ScanResult } from '@shared/models';
@@ -275,7 +275,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
         if (opts.provider !== undefined && opts.provider !== 'grok') return ctx.fail(`Unknown provider ${JSON.stringify(opts.provider)}`);
         const grokRelogin = opts.reloginAccountId ? ctx.findAccount(opts.reloginAccountId) : undefined;
         if (opts.provider === 'grok' || providerOf(grokRelogin) === 'grok') {
-          // AccountService refuses a Grok sign-in without a grok resolved (MUXCODE_EXPERIMENTAL_GROK, §2e), before anything else.
+          // AccountService refuses a Grok sign-in without a grok resolved (§2e, §5.3b), before anything else.
           if (!data.grokBinary) return ctx.fail(GROK_SIGN_IN_UNAVAILABLE);
           const relogin = providerOf(grokRelogin) === 'grok' ? grokRelogin : undefined;
           if (relogin && [...logins.values()].some((a) => a.reloginAccountId === relogin.id && !ended(a))) {
