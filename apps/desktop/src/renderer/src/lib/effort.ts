@@ -3,7 +3,7 @@
 // the same rule main uses when it starts a process (@shared/effort).
 
 import type { AccountModel, EffortLevel, LiveSessionState } from '@shared/models';
-import { clampEffort, effortChoiceOf, effortLabel, supportedLevelsFor, type EffortChoice } from '@shared/effort';
+import { clampEffort, effortLabel, supportedLevelsFor } from '@shared/effort';
 
 export interface EffortView {
   /** Levels the model accepts on this account, lowest first ([] = the model has no effort setting). */
@@ -55,9 +55,9 @@ export interface UltracodeView {
 }
 
 /**
- * The ultracode state of a session (or a new session: no live state) on `model` of an account's model list. In MuxCode ultracode is
- * "xhigh effort + workflow orchestration" (§5.8; SDK `Settings.ultracode` is the orchestration half); it needs an xhigh-capable model, so `supported` mirrors the effort control's own
- * gate (`supportedLevelsFor` includes 'xhigh'). `on` reflects reality without fighting the user: the applied state, else what was sent,
+ * The ultracode state of a session (or a new session: no live state) on `model` of an account's model list. Ultracode is workflow
+ * orchestration at any effort level (§5.8; SDK `Settings.ultracode`), independent of the effort dragger; it needs an xhigh-capable
+ * model, so `supported` is the gate the Ultracode switch uses (`supportedLevelsFor` includes 'xhigh'). `on` reflects reality without fighting the user: the applied state, else what was sent,
  * else the optimistic stored request.
  */
 export function ultracodeView(o: {
@@ -72,13 +72,4 @@ export function ultracodeView(o: {
   const view: UltracodeView = { supported, requested, on: !!on };
   if (applied !== undefined) view.applied = !!applied;
   return view;
-}
-
-/**
- * The choice the effort control shows (Default · a level · Ultracode): ultracode when it is on AND the session's model can run it —
- * a stored preference on an xhigh-incapable model renders as a plain level — else the effective level. Both views already prefer
- * reality over the stored request (the running CLI's applied state, then what was sent), so this only joins them.
- */
-export function effortChoice(effort: Pick<EffortView, 'supported' | 'effective'>, ultracode: Pick<UltracodeView, 'on'>): EffortChoice {
-  return effortChoiceOf({ effort: effort.effective, ultracode: ultracode.on, supported: effort.supported });
 }

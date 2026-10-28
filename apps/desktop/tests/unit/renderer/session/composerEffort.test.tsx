@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
-// "/effort" typed into the composer (DESIGN §6.1, ARCHITECTURE §5.8): the command makes the same ordered pick the Effort control
-// makes, not a bare setEffort. Ultracode is one of the choices, so typing a level has to turn ultracode OFF the way picking that
-// segment does — otherwise "/effort low" left a session claiming ultracode while it thought at low, and the next spawn re-applied it.
+// "/effort" typed into the composer (DESIGN §6.1, ARCHITECTURE §5.8): a level is a bare setEffort that never touches ultracode (its own
+// switch); "/effort ultracode" is the one pick that sets both, xhigh first and then ultracode on.
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Conversation } from '@shared/models';
@@ -42,7 +41,7 @@ function seed(extra: Partial<Conversation>): void {
 }
 
 describe('/effort in the composer', () => {
-  it('turns ultracode off BEFORE the lower level lands', async () => {
+  it('/effort low sets the level and leaves ultracode on', async () => {
     seed({ effort: 'xhigh', ultracode: true });
     const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
@@ -51,14 +50,12 @@ describe('/effort in the composer', () => {
     type('/effort low');
     await enter();
 
-    expect(setUltracode).toHaveBeenCalledWith(CONV, false);
     expect(setEffort).toHaveBeenCalledWith(CONV, 'low');
-    // The order is the one whose half-done state is harmless: off first, then the level.
-    expect(setUltracode.mock.invocationCallOrder[0]!).toBeLessThan(setEffort.mock.invocationCallOrder[0]!);
+    expect(setUltracode).not.toHaveBeenCalled();   // ultracode is its own switch and runs at any level
     expect(textarea().value).toBe('');
   });
 
-  it('/effort ultracode is a choice of its own: xhigh first, then ultracode on', async () => {
+  it('/effort ultracode is xhigh first, then ultracode on', async () => {
     seed({ effort: 'high' });
     const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
@@ -68,13 +65,13 @@ describe('/effort in the composer', () => {
     type('/effort ultracode');
     await enter();
 
-    expect(setEffort).toHaveBeenCalledWith(CONV, 'xhigh');            // MuxCode's ultracode IS xhigh (§5.8, TF 5.10)
+    expect(setEffort).toHaveBeenCalledWith(CONV, 'xhigh');            // `/effort ultracode` is xhigh with ultracode on, as the CLI's own (TF 5.10)
     expect(setUltracode).toHaveBeenCalledWith(CONV, true);
     expect(setEffort.mock.invocationCallOrder[0]!).toBeLessThan(setUltracode.mock.invocationCallOrder[0]!);
     expect(send).not.toHaveBeenCalled();                              // it never reaches the CLI as text
   });
 
-  it('leaves ultracode alone when the pick does not change it, and refuses an unknown level with a notice', async () => {
+  it('leaves ultracode alone for a level, and refuses an unknown level with a notice', async () => {
     seed({ effort: 'low' });
     const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);

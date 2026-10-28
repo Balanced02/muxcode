@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 export const FIXTURES_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const FAKE_CLAUDE_BIN = path.join(FIXTURES_DIR, 'fake-claude.mjs');
-export const FAKE_CLAUDE_VERSION = '2.1.292';   // what fake-claude.mjs reports: the pinned CLI (TF header)
+export const FAKE_CLAUDE_VERSION = '2.1.312';   // what fake-claude.mjs reports: the pinned CLI (TF header)
 
 // ---------------------------------------------------------------------------------------------------------------
 // basics

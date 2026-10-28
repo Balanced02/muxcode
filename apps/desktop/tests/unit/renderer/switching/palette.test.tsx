@@ -334,7 +334,7 @@ describe('CommandPalette (mock backend)', () => {
     }
   });
 
-  it('effort commands offer the control\'s choices — the levels, Ultracode, Default — and store both pieces of state', async () => {
+  it('effort commands offer the levels and Default, then an ultracode toggle that never moves the level', async () => {
     const summary = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-carer-home')!;
     const base = {
       route: { name: 'session' as const, conversationId: 'conv-carer-home', tab: 'chat' as const },
@@ -346,26 +346,31 @@ describe('CommandPalette (mock backend)', () => {
     };
     const all = buildCommands(base);
     const effort = all.filter((c) => c.id.startsWith('set-effort:'));
-    expect(effort.map((c) => c.id)).toEqual(
-      ['low', 'medium', 'high', 'xhigh', 'max', 'ultracode', 'default'].map((x) => `set-effort:${x}`));
-    // Ultracode is one of the effort choices now, not a separate toggle command.
-    expect(all.map((c) => c.id)).not.toContain('toggle-ultracode');
-    const ultra = effort.find((c) => c.id === 'set-effort:ultracode')!;
-    expect(ultra.label).toBe('Set effort: Ultracode');
-    expect(ultra.disabled).toBeFalsy();
-    expect(ultra.meta).toBe('Extra high effort with workflow orchestration');
+    expect(effort.map((c) => c.id)).toEqual(['low', 'medium', 'high', 'xhigh', 'max', 'default'].map((x) => `set-effort:${x}`));
+    expect(all.map((c) => c.id)).not.toContain('set-effort:ultracode');
+    const toggle = all.find((c) => c.id === 'toggle-ultracode')!;
+    expect(toggle.label).toBe('Turn ultracode on');
+    expect(toggle.disabled).toBeFalsy();
+    expect(toggle.meta).toBe('Workflow orchestration at any effort level');
 
     const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
     await act(async () => {
-      await ultra.run();
+      await toggle.run();
       await flush(2);
     });
-    expect(setEffort).toHaveBeenCalledWith('conv-carer-home', 'xhigh');   // MuxCode runs ultracode at xhigh (§5.8, TF 5.10)
     expect(setUltracode).toHaveBeenCalledWith('conv-carer-home', true);
+    expect(setEffort).not.toHaveBeenCalled();   // the level is not touched
+
+    await act(async () => {
+      await effort.find((c) => c.id === 'set-effort:low')!.run();
+      await flush(2);
+    });
+    expect(setEffort).toHaveBeenCalledWith('conv-carer-home', 'low');
+    expect(setUltracode).toHaveBeenCalledTimes(1);   // a level never touches ultracode
   });
 
-  it('effort commands: Ultracode reads as the current effort when it is on, and is disabled off an xhigh-capable model', () => {
+  it('ultracode toggle: reads "Turn ultracode off" when it is on, and is disabled off an xhigh-capable model', () => {
     const summary = useProjectsStore.getState().summaries.find((x) => x.conversation.id === 'conv-carer-home')!;
     const accounts = useAccountsStore.getState().accounts;
     const accountId = summary.live?.accountId ?? summary.accountId;
@@ -377,12 +382,12 @@ describe('CommandPalette (mock backend)', () => {
     };
     const on = buildCommands({
       ...base, accounts,
-      summary: { ...summary, conversation: { ...summary.conversation, effort: 'xhigh', ultracode: true } },
+      summary: { ...summary, conversation: { ...summary.conversation, effort: 'high', ultracode: true } },
     });
-    expect(on.find((c) => c.id === 'set-effort:ultracode')!.meta).toBe('Current effort');
-    expect(on.find((c) => c.id === 'set-effort:xhigh')!.meta).not.toBe('Current effort');
+    expect(on.find((c) => c.id === 'toggle-ultracode')!.label).toBe('Turn ultracode off');
+    expect(on.find((c) => c.id === 'set-effort:high')!.meta).toBe('Current effort');
 
-    // A model whose levels stop at high cannot carry ultracode: the choice stays listed, disabled, with the reason.
+    // A model whose levels stop at high cannot carry ultracode: the toggle stays listed, disabled, with the reason.
     const base3 = buildCommands({
       ...base,
       accounts: accounts.map((a) => (a.id === accountId
@@ -390,9 +395,10 @@ describe('CommandPalette (mock backend)', () => {
         : a)),
       summary: { ...summary, conversation: { ...summary.conversation, model: 'base-model', ultracode: true } },
     });
-    const ultra = base3.find((c) => c.id === 'set-effort:ultracode')!;
-    expect(ultra.disabled).toBe(true);
-    expect(ultra.meta).toContain('Not available for');
+    const toggle = base3.find((c) => c.id === 'toggle-ultracode')!;
+    expect(toggle.disabled).toBe(true);
+    expect(toggle.label).toBe('Turn ultracode on');
+    expect(toggle.meta).toBe('Needs an xhigh-capable model');
     expect(base3.find((c) => c.id === 'set-effort:xhigh')!.disabled).toBe(true);
   });
 

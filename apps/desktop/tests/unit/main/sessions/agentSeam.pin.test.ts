@@ -105,7 +105,6 @@ const CLAUDE_REQUESTS: Readonly<Record<string, readonly string[]>> = {
   spawnProcess: ['initialize: proc'],
   syncEffort: ['apply_flag_settings: proc', 'apply_flag_settings: proc'],
   syncUltracode: ['apply_flag_settings: proc'],
-  alignSettingsUltracode: ['apply_flag_settings: proc'],
   getSettings: ['get_settings: proc'],
   stopProcess: ['interrupt: proc'],
   contextTokens: ['get_context_usage: agentAlive'],
@@ -318,7 +317,7 @@ describe('SessionManager agent seam (grok design §2)', () => {
     const byMethod: Record<string, string[]> = {};
     for (const s of sites) (byMethod[s.member] ??= []).push(`${s.subtype ?? '?'}: ${s.guard}`);
     expect(byMethod).toEqual(CLAUDE_REQUESTS);
-    expect(sites).toHaveLength(23);
+    expect(sites).toHaveLength(22);
   });
 
   it('every live.proc! sits under claudeAlive, under agentAlive in a branch method, or in a helper whose every call does', () => {

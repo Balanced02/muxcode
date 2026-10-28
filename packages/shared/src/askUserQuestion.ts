@@ -61,3 +61,23 @@ export function sanitizeAnswers(input: unknown, answers: unknown): Record<string
   }
   return out;
 }
+
+/** system/init capability (2.1.312, TF 5.5): an answer may mark a question it leaves unanswered, `annotations[question].unanswered`. */
+export const ASK_UNANSWERED_CAPABILITY = 'ask_user_question_unanswered_v1';
+
+/**
+ * The `annotations` to send beside `answers` for a CLI that advertises ASK_UNANSWERED_CAPABILITY: each asked question the answers leave out
+ * marked `{ unanswered: 'skipped' }` (Skip, or a Submit with some left blank), over any annotations the input already carries. The model
+ * does not see the mark — `answers` still says "The user did not answer" — but the tool result and the transcript record how it ended.
+ * Undefined when every question was answered and the input had none. Send it only to a CLI that advertises it: an older one on a strict host
+ * refuses the whole answer (sdk.d.ts).
+ */
+export function unansweredAnnotations(input: unknown, answers: Readonly<Record<string, string>>): Record<string, unknown> | undefined {
+  const given = isObj(input) && isObj(input.annotations) ? input.annotations : {};
+  const out: Record<string, unknown> = { ...given };
+  for (const q of askQuestions(input) ?? []) {
+    if (q.question in answers || q.question === '__proto__') continue;
+    out[q.question] = { ...(isObj(given[q.question]) ? given[q.question] as Record<string, unknown> : {}), unanswered: 'skipped' };
+  }
+  return Object.keys(out).length ? out : undefined;
+}

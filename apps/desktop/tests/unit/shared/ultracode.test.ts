@@ -1,6 +1,7 @@
 // supportsUltracode (docs/ARCHITECTURE.md §2; ULTRA_SPEC A1/A5): a model supports ultracode iff it supports xhigh effort —
-// i.e. supportedLevels(model) includes 'xhigh'. Ultracode is "xhigh effort + workflow orchestration" (SDK Settings.ultracode),
-// so a model without xhigh (base, or a no-effort model like Haiku) can never carry it, and the toggle must be disabled for it.
+// i.e. supportedLevels(model) includes 'xhigh'. Ultracode is workflow orchestration at any effort level (SDK Settings.ultracode, TF 5.10),
+// but only on a model the CLI reports as able to (xhigh-capable), so a base or no-effort model (Haiku) cannot carry it and the switch is
+// disabled for it.
 import { describe, expect, it } from 'vitest';
 import type { AccountModel, EffortLevel } from '@shared/models';
 import { supportsUltracode } from '@shared/effort';

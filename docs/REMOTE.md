@@ -455,22 +455,18 @@ All default **off**. A device is paired into read-plus-prompt and nothing more.
 Splitting a single `elevate` bit into four is the point: one bit forces "I want to commit from my phone" to also mean "I want a
 remote shell", which is exactly the pressure that makes people leave it switched on.
 
-**One control can be two channels.** The Thinking sheet offers ultracode as one of the effort choices (DESIGN §6.17), but the wire keeps the
-two settings the Mac keeps: a pick may send `conversations:setEffort` *and* `conversations:setUltracode`, in a defined order — effort first
-when turning ultracode on, ultracode off first when picking a level — because the CLI couples them (ARCHITECTURE §5.8, TF 5.10) and the
-half-done state of that order is the harmless one. Both entries are `allow`, so nothing here changes the table or the four capabilities; what
-it changes is how a refusal is shown: a row whose pick would *change* ultracode is greyed with the **ultracode** channel's reason, not the
-effort channel's, so the sentence on the row is the one that actually applies (§9).
-A **typed `/effort`** is the same two channels in the same order: the phone's composer runs `nativeSlashAction`'s effort choice through
-`session/controls.effortPickSteps`, the very planner the Thinking sheet uses, so `/effort ultracode` is the Ultracode row and `/effort low`
-turns ultracode off exactly as tapping Low does. A device without the ultracode capability is refused by the Mac and the refusal is shown as
-a notice — the typed form cannot grey a row in advance the way the sheet does. The sheet is also told what the CLI *applied*:
-`live.ultracode.applied` goes to `EffortSheet` beside `live.effort.applied`, and to the thinking chip. A pick, typed or tapped, is
-planned against that value (`controls.ultracodeNow`: the applied flag when the Mac reports one, else `Conversation.ultracode`), the one
-the chip and the checked row show, as the Mac plans its pick against what the CLI applied. The two differ after a model change: the
-owner's settings file can run ultracode the conversation never stored, and a model that cannot run it takes the owner's own off while
-the preference stays stored (ARCHITECTURE §5.8). Planned against the stored flag alone, Extra high under the file's ultracode and
-Ultracode after the owner's was taken off each sent one `setEffort('xhigh')`, which changed nothing the owner could see.
+**Two controls, two channels.** The Thinking sheet offers the levels and, separately, an Ultracode switch (DESIGN §6.17); the wire keeps
+the two settings the Mac keeps. A level (or the model's default) sends `conversations:setEffort` only and never touches ultracode; the switch
+sends `conversations:setUltracode` only and never touches the level. Both entries are `allow`, so nothing here changes the table or the four
+capabilities; what it changes is how a refusal is shown: the level rows are greyed with the **effort** channel's reason and the switch with the
+**ultracode** channel's, so the sentence on the row is the one that actually applies (§9).
+A **typed `/effort`** goes through `session/controls.effortPickSteps`, the planner the sheet uses: a level is the same single `setEffort`, and
+`/effort ultracode` is the one pick of two calls, `setEffort('xhigh')` then `setUltracode(true)` (skipped when ultracode is already on). A device
+without the ultracode capability is refused by the Mac and the refusal is shown as a notice — the typed form cannot grey a control in advance the
+way the sheet does. The sheet is also told what the CLI *applied*: `live.ultracode.applied` goes to `EffortSheet` beside `live.effort.applied`, and
+to the thinking chip. The switch, the chip and the skip above read that value (`controls.ultracodeNow`: the applied flag when the Mac reports one,
+else `Conversation.ultracode`), as the Mac does. The two differ after a model change: the owner's settings file can run ultracode the conversation
+never stored, and a model that cannot run it takes the owner's own off while the preference stays stored (ARCHITECTURE §5.8).
 
 ### 3.3 Guards
 
@@ -931,7 +927,7 @@ packages/shared/          extractions from the renderer, so the clients cannot d
                           never offered on either client). Only the *route out* of a refusal
                           differs per client (a Mac names ⌘⇧N, a phone names its + button), so that is a
                           `NativeSlashHints` parameter defaulting to the desktop's wording, not a second function.
-                          `/effort` yields an `EffortChoice` (a level, `ultracode`, or the model's default), which each
+                          `/effort` yields an `EffortChoice` (a level, `ultracode` — xhigh with ultracode on — or the model's default), which each
                           client runs through its own ordered pick — the phone's is `effortPickSteps` (§3.2)
   src/inbox/              Mission Control's inbox model, moved whole: `model.ts` (the sections, the kinds, oldest first by the
                           real wait, the row text, where a decision moves to), `cleared.ts` (the cleared log's shape and day

@@ -1,6 +1,6 @@
 // AskUserQuestion helpers (TF 5.5): parsing the tool input, formatting an answer like the CLI's dialog, and what MuxCode passes on.
 import { describe, expect, it } from 'vitest';
-import { MAX_ANSWER_CHARS, askQuestions, formatAnswer, sanitizeAnswers } from '@shared/askUserQuestion';
+import { MAX_ANSWER_CHARS, askQuestions, formatAnswer, sanitizeAnswers, unansweredAnnotations } from '@shared/askUserQuestion';
 
 const INPUT = {
   questions: [
@@ -47,5 +47,29 @@ describe('askUserQuestion', () => {
     expect(sanitizeAnswers(INPUT, { 'Which screens need the new header?': 42 })).toEqual({});
     expect(sanitizeAnswers(INPUT, undefined)).toEqual({});
     expect(sanitizeAnswers(INPUT, { 'Which screens need the new header?': 'x'.repeat(MAX_ANSWER_CHARS + 10) })['Which screens need the new header?']).toHaveLength(MAX_ANSWER_CHARS);
+  });
+});
+
+describe('unansweredAnnotations (2.1.312 ask_user_question_unanswered_v1)', () => {
+  const SIGN_IN = 'Which sign-in should the berth planner use?';
+  const SCREENS = 'Which screens need the new header?';
+
+  it('marks every question the answers leave out as skipped, and nothing when all are answered', () => {
+    expect(unansweredAnnotations(INPUT, {})).toEqual({ [SIGN_IN]: { unanswered: 'skipped' }, [SCREENS]: { unanswered: 'skipped' } });
+    expect(unansweredAnnotations(INPUT, { [SIGN_IN]: 'Email link' })).toEqual({ [SCREENS]: { unanswered: 'skipped' } });
+    expect(unansweredAnnotations(INPUT, { [SIGN_IN]: 'Email link', [SCREENS]: 'Home' })).toBeUndefined();
+  });
+
+  it("keeps the input's own annotations, adding the mark beside a question's notes", () => {
+    const input = { ...INPUT, annotations: { [SIGN_IN]: { notes: 'Ask the harbour master' }, [SCREENS]: { preview: 'Home' } } };
+    expect(unansweredAnnotations(input, { [SCREENS]: 'Home' })).toEqual({
+      [SIGN_IN]: { notes: 'Ask the harbour master', unanswered: 'skipped' },
+      [SCREENS]: { preview: 'Home' },
+    });
+  });
+
+  it('is undefined for an input without questions', () => {
+    expect(unansweredAnnotations({}, {})).toBeUndefined();
+    expect(unansweredAnnotations(null, {})).toBeUndefined();
   });
 });

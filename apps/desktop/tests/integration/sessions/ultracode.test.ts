@@ -1,12 +1,12 @@
-// SessionManager session ultracode against the fake CLI (ULTRA_SPEC A3/A5; in MuxCode ultracode = xhigh effort + standing workflow
-// orchestration, §5.8). The fake follows the pinned 2.1.284 (TF 5.10): `{ ultracode: true }` alone no longer moves the level, a request
-// carrying both keys applies both, an effortLevel that moves the level turns ultracode off, and get_settings reports ultracodeRequested /
-// ultracodeAvailable — an unavailable ultracode is answered with success, not refused. Covers: setUltracode(true) sends ONE
-// apply_flag_settings { ultracode: true, effortLevel: 'xhigh' }, persists Conversation.ultracode and the xhigh level and reads back applied;
-// setUltracode(false) sends { ultracode: null } (off keeping the current effort); the persisted value is re-applied on the next spawn
-// (resume); a session that cannot run it (get_settings ultracodeAvailable false, or a CLI that refuses) reverts the stored + live value
-// with a warn notice and sends nothing. The last block is the other direction: an effort request that moves the level off xhigh turns
-// ultracode off and MuxCode's record has to follow. Nothing here touches a real profile or the real CLI.
+// SessionManager session ultracode against the fake CLI (ULTRA_SPEC A3/A5; §5.8). In MuxCode ultracode is a switch of its own beside the
+// effort level, and runs at whatever level the session has (SDK Settings.ultracode, "at any effort level"). The fake follows the pinned
+// CLI (TF 5.10, unchanged from 2.1.284 to 2.1.312): `{ ultracode: true }` alone keeps the level, a request carrying both keys applies
+// both, an effortLevel that moves the level turns ultracode off, and get_settings reports ultracodeRequested / ultracodeAvailable — an
+// unavailable ultracode is answered with success, not refused. Covers: setUltracode(true) sends ONE apply_flag_settings
+// { ultracode: true } and persists it; setUltracode(false) sends { ultracode: null }; the persisted value is re-applied on every spawn; an
+// explicit toggle on a session that cannot run it reverts with a warn notice and sends nothing; a level never turns ultracode off (it goes
+// with ultracode: true while ultracode is on), across model changes too; and the owner's settings-file ultracode is shown as it runs.
+// Nothing here touches a real profile or the real CLI.
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ULTRACODE_UNAVAILABLE_NOTE } from '../../../src/main/sessions/SessionManager';
@@ -53,7 +53,7 @@ function effortCalls(file: string): { effortLevel: unknown }[] {
 }
 
 describe('setUltracode over the control protocol', () => {
-  it('setUltracode(true) sends ONE apply_flag_settings { ultracode: true, effortLevel: \'xhigh\' }, persists it, and reads back applied', async () => {
+  it('setUltracode(true) sends ONE apply_flag_settings { ultracode: true }, persists it, and reads back applied', async () => {
     const flags = H.h.path('flags.log');
     H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
@@ -63,10 +63,10 @@ describe('setUltracode over the control protocol', () => {
     await H.sm.setUltracode(conv.id, true);
     const calls = ultracodeCalls(flags);
     expect(calls).toHaveLength(1);
-    // The exact wire shape: both keys in one request. 2.1.284 keeps the session's level on a bare { ultracode: true } (TF 5.10), and
-    // this is the request that gives xhigh + ultracode on either CLI.
-    expect(calls[0]).toEqual({ ultracode: true, effortLevel: 'xhigh' });
+    // The exact wire shape: the flag alone, which keeps the session's level (TF 5.10).
+    expect(calls[0]).toEqual({ ultracode: true });
     expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);   // persisted app-side
+    expect(H.store.getConversation(conv.id)!.effort).toBeUndefined();   // the level is not touched
     const state = H.state(conv.id)!;
     expect(state.ultracode).toEqual({ requested: true, applied: true });   // get_settings readback
   });
@@ -119,8 +119,8 @@ describe('setUltracode over the control protocol', () => {
   });
 
   it('get_settings ultracodeAvailable false: nothing is sent, the stored + live value reverts and a warning names why', async () => {
-    // 2.1.284 over stream-json never refuses ultracode: it answers success and leaves it off, and says so only in get_settings. Sending
-    // anyway would move the level to xhigh for nothing and leave the store claiming an ultracode the session does not run.
+    // Over stream-json the CLI never refuses ultracode: it answers success and leaves it off, and says so only in get_settings. Sending
+    // anyway would leave the store claiming an ultracode the session does not run.
     const flags = H.h.path('flags.log');
     H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
     H.extraEnv.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE = '1';
@@ -131,7 +131,7 @@ describe('setUltracode over the control protocol', () => {
     await H.sm.setUltracode(conv.id, true);          // read first -> unavailable -> revert (no throw)
     expect(ultracodeCalls(flags)).toHaveLength(0);
     expect(H.store.getConversation(conv.id)!.ultracode).toBeFalsy();   // reverted (off = absent)
-    expect(H.store.getConversation(conv.id)!.effort).toBe(effortBefore);   // the level is not moved to xhigh
+    expect(H.store.getConversation(conv.id)!.effort).toBe(effortBefore);   // the level is not touched
     expect(H.state(conv.id)!.ultracode?.requested).toBe(false);
     expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message === ULTRACODE_UNAVAILABLE_NOTE && e.conversationId === conv.id)).toBe(true);
   });
@@ -149,9 +149,10 @@ describe('setUltracode over the control protocol', () => {
     expect(H.events.some((e) => e.type === 'notice' && e.level === 'warn' && e.message === ULTRACODE_UNAVAILABLE_NOTE)).toBe(true);
   });
 
-  it('a SPAWN onto an unavailable account keeps the stored preference (no interactive revert, no notice, nothing sent)', async () => {
-    // Enable ultracode on a capable account, then resume where the CLI reports it unavailable: the preference must survive (a capable
-    // account re-applies it later) and there is NO revert/notice — only the interactive toggle reverts and warns.
+  it('a SPAWN onto an unavailable account keeps the stored preference and sends it anyway (no revert, no notice)', async () => {
+    // Enable ultracode on a capable account, then resume where the CLI reports it unavailable: the preference must survive and there is
+    // NO revert/notice — only the interactive toggle reverts and warns. The CLI records the request (not in effect), so a model that can
+    // run it later turns it on by itself (set_model keeps the flag, TF 5.10).
     const flags = H.h.path('flags.log');
     H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
@@ -163,393 +164,234 @@ describe('setUltracode over the control protocol', () => {
     H.extraEnv.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE = '1';   // the next spawn's account can't run ultracode
     await H.restart();
     H.events.length = 0;
-    await H.sendAndWait(conv.id, 'Again');                // spawn reads availability -> unavailable -> keep preference, mark inactive
+    await H.sendAndWait(conv.id, 'Again');                // spawn re-applies it -> the CLI records it, not in effect
     await H.waitFor(() => (H.state(conv.id)!.ultracode && 'applied' in H.state(conv.id)!.ultracode! ? true : undefined), 'ultracode state read on spawn');
     expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);   // preference KEPT (not cleared)
     expect(H.state(conv.id)!.ultracode?.applied).toBe(false);        // not active on this account
-    expect(ultracodeCalls(flags)).toHaveLength(1);                    // nothing re-applied onto an account that cannot run it
+    expect(ultracodeCalls(flags)).toHaveLength(2);                    // re-applied: requested, not in effect
+    expect(H.state(conv.id)!.ultracode?.requested).toBe(true);
     expect(H.events.some((e) => e.type === 'notice' && e.message === ULTRACODE_UNAVAILABLE_NOTE)).toBe(false);
   });
 });
 
-describe('setEffort while ultracode is on (the CLI couples them, TF 5.10)', () => {
-  it('clears the stored + live ultracode when the level sent moves the session off xhigh, so the next spawn does not bring it back', async () => {
-    // conversations:setEffort is a channel of its own (and a REMOTE.md `allow` entry): both pickers send ultracode off first, but a
-    // bare call must not leave MuxCode claiming an ultracode the CLI has just dropped.
+/**
+ * A lineup with a model that cannot run ultracode, for the fake and the account alike: Opus 5.5 and Sonnet 5.5 take every level, and
+ * `haiku` runs Haiku 4.5, which takes none (2.1.312 lists Haiku 5.5 there, which takes all five; Haiku 4.5 named by id is the model
+ * without xhigh it still knows, TF 5.10).
+ */
+function withNoXhighHaiku(): void {
+  const all = ['low', 'medium', 'high', 'xhigh', 'max'];
+  const rows = [
+    { value: 'default', resolvedModel: 'claude-opus-5-5', supportsEffort: true, supportedEffortLevels: all },
+    { value: 'opus', resolvedModel: 'claude-opus-5-5', supportsEffort: true, supportedEffortLevels: all },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', supportsEffort: true, supportedEffortLevels: all },
+    { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', supportsEffort: false },
+  ];
+  H.extraEnv.FAKE_MODELS_JSON = JSON.stringify(rows);
+  H.personal.models = rows.map((r) => ({ ...r, supportedEffortLevels: r.supportedEffortLevels ? [...r.supportedEffortLevels] as never : undefined }));
+}
+
+describe('a level never turns ultracode off (§5.8; the CLI would, TF 5.10)', () => {
+  beforeEach(withNoXhighHaiku);
+
+  it('setEffort while ultracode is on sends the level with ultracode: true in ONE request, and both stay as picked', async () => {
+    // A bare { effortLevel: 'low' } moves the level and so turns ultracode off in the CLI: the switch is its own control.
     const flags = H.h.path('flags.log');
     H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus' });
     await H.sendAndWait(conv.id, 'Hello');
     await H.sm.setUltracode(conv.id, true);
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
 
     await H.sm.setEffort(conv.id, 'low');
 
-    expect(effortCalls(flags).at(-1)!.effortLevel).toBe('low');          // one request, the effort one: ultracode rides along with it
-    expect(H.store.getConversation(conv.id)!.ultracode).toBeFalsy();     // the record follows the CLI
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
+    expect(effortCalls(flags).at(-1)).toEqual({ effortLevel: 'low', ultracode: true });
+    expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);
+    expect(H.store.getConversation(conv.id)!.effort).toBe('low');
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
     expect(H.state(conv.id)!.effort).toEqual({ requested: 'low', applied: 'low' });
+  });
 
-    // The proof that the stored flag mattered: a fresh process re-applies Conversation.ultracode, and there is nothing to re-apply.
-    await H.sm.stop(conv.id);
-    await H.sendAndWait(conv.id, 'Again');
-    expect(ultracodeCalls(flags).filter((s) => s.ultracode === true)).toHaveLength(1);   // only the original enable
+  it('setEffort while ultracode is off sends the level alone', async () => {
+    const flags = H.h.path('flags.log');
+    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus' });
+    await H.sendAndWait(conv.id, 'Hello');
+
+    await H.sm.setEffort(conv.id, 'high');
+
+    expect(effortCalls(flags)).toEqual([{ effortLevel: 'high' }]);
     expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
   });
 
-  it('a level re-clamped because the MODEL changed keeps the stored preference (the next start brings ultracode back)', async () => {
-    // The opposite of an explicit pick: the owner chose a model, not a level. The CLI still drops ultracode for this process (and the
-    // readback says so), but the session's standing preference waits — the same rule a spawn onto an account that cannot run it follows.
-    H.personal.models = [
-      { value: 'default', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
-      { value: 'haiku', supportsEffort: false },
-    ];
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    await H.sendAndWait(conv.id, 'Hello');
-    await H.sm.setEffort(conv.id, 'xhigh');
-    await H.sm.setUltracode(conv.id, true);
-    expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);
-
-    await H.sm.setModel(conv.id, 'haiku');   // no xhigh there: the effort re-clamps and the CLI drops ultracode
-
-    expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);        // the preference stays the owner's
-    expect(H.state(conv.id)!.ultracode?.applied).toBe(false);              // reality is reported honestly
-  });
-
-  describe("the owner's own Ultracode across a model that cannot run it", () => {
-    const XHIGH = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-    beforeEach(() => {
-      // The rows as modelsFromList maps 2.1.284's list: Haiku has no level at all.
-      H.personal.models = H.personal.models!.map((m) => (m.value === 'haiku' ? { ...m, supportsEffort: false } : { ...m, supportsEffort: true, supportedEffortLevels: [...XHIGH] }));
-    });
-
-    it('Opus to Haiku to Sonnet 5.5 brings it back on Sonnet 5.5, as the settings file\'s ultracode comes back', async () => {
-      // Haiku's level turns ultracode off in the CLI while Conversation.ultracode stays the owner's. Back on a model that can run it, a
-      // bare { effortLevel: 'xhigh' } moves Haiku's level and so leaves ultracode off (TF 5.10): the pill read "Extra high" until the next
-      // start brought Ultracode back unasked.
-      const flags = H.h.path('flags.log');
-      H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-      const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus' });
-      await H.sendAndWait(conv.id, 'Hello');
-      await H.sm.setUltracode(conv.id, true);
-      expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-
-      await H.sm.setModel(conv.id, 'haiku');
-      expect(effortCalls(flags).at(-1)).toEqual({ effortLevel: null });
-      expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
-      expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);
-
-      await H.sm.setModel(conv.id, 'sonnet');
-      expect(effortCalls(flags).at(-1)).toEqual({ ultracode: true, effortLevel: 'xhigh' });
-      expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-      expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
-
-      // A model that can run it all along gets nothing: set_model keeps the level and the flag.
-      const sent = effortCalls(flags).length;
-      await H.sm.setModel(conv.id, 'opus');
-      expect(effortCalls(flags)).toHaveLength(sent);
-      expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-    });
-
-    it('a stored Ultracode a Haiku start kept but could not apply is applied by the switch to a model that can run it', async () => {
-      const flags = H.h.path('flags.log');
-      H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-      const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'haiku' });
-      H.store.updateConversation(conv.id, { effort: 'xhigh', ultracode: true });
-      await H.sendAndWait(conv.id, 'Hello');
-      await H.waitFor(() => (H.state(conv.id)?.ultracode && 'applied' in H.state(conv.id)!.ultracode! ? true : undefined), 'the spawn\'s readback');
-      expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: false });   // kept, not running (§5.8's spawn rule)
-      expect(ultracodeCalls(flags)).toEqual([]);
-
-      await H.sm.setModel(conv.id, 'sonnet');
-
-      expect(ultracodeCalls(flags)).toEqual([{ ultracode: true, effortLevel: 'xhigh' }]);
-      expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-      expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
-    });
-
-    it('an account that cannot run ultracode at all gets no pairing from a model change: the level alone, as before', async () => {
-      // get_settings says ultracodeAvailable false on every model (workflows off): pairing there would only move the flag the CLI ignores.
-      const flags = H.h.path('flags.log');
-      H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-      H.extraEnv.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE = '1';
-      const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'haiku' });
-      H.store.updateConversation(conv.id, { effort: 'xhigh', ultracode: true });
-      await H.sendAndWait(conv.id, 'Hello');
-      await H.waitFor(() => (H.state(conv.id)?.ultracode && 'applied' in H.state(conv.id)!.ultracode! ? true : undefined), 'the spawn\'s readback');
-
-      await H.sm.setModel(conv.id, 'sonnet');
-
-      expect(ultracodeCalls(flags)).toEqual([]);
-      expect(effortCalls(flags)).toEqual([{ effortLevel: 'xhigh' }]);
-      expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
-      expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);   // still the owner's, for an account that can
-    });
-
-    it('a CLI that refuses the pair outright still gets the level: the model change is not left at the other model\'s', async () => {
-      // No availability keys, and "ultracode is not available" for every request that turns it on (the Remote Control bridge's reply):
-      // the pair is tried, and on that refusal the re-clamped level goes out alone, as it did before the pair existed.
-      const flags = H.h.path('flags.log');
-      H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-      H.extraEnv.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE = 'reject';
-      const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'haiku' });
-      H.store.updateConversation(conv.id, { effort: 'xhigh', ultracode: true });
-      await H.sendAndWait(conv.id, 'Hello');
-      await H.waitFor(() => (H.state(conv.id)?.ultracode && 'applied' in H.state(conv.id)!.ultracode! ? true : undefined), 'the spawn\'s readback');
-
-      await H.sm.setModel(conv.id, 'sonnet');
-
-      expect(effortCalls(flags).at(-1)).toEqual({ effortLevel: 'xhigh' });
-      expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
-      expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
-      expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);
-      expect(H.events.some((e) => e.type === 'notice' && e.message === ULTRACODE_UNAVAILABLE_NOTE)).toBe(false);   // a model change, not a pick
-    });
-  });
-
-  it('a bare setUltracode(true) at low ends with the session applied at xhigh, the stored level with it', async () => {
-    // conversations:setUltracode is its own channel (and a REMOTE.md allow entry), so a bare call is a whole pick. On 2.1.284 a bare
-    // { ultracode: true } would leave the session at low with ultracode on while the record said xhigh (TF 5.10); the both-keys request
-    // makes the CLI run what the record names.
-    H.personal.models = H.personal.models!.map((m) => ({ ...m, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] }));
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+  it('setUltracode(true) at low runs ultracode at low: the level is not touched', async () => {
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus' });
     await H.sendAndWait(conv.id, 'Hello');
     await H.sm.setEffort(conv.id, 'low');
-    expect(H.store.getConversation(conv.id)!.effort).toBe('low');
 
     await H.sm.setUltracode(conv.id, true);
 
-    expect(H.store.getConversation(conv.id)!.effort).toBe('xhigh');
-    expect(H.state(conv.id)!.effort).toMatchObject({ requested: 'xhigh', applied: 'xhigh' });
+    expect(H.store.getConversation(conv.id)!.effort).toBe('low');
+    expect(H.state(conv.id)!.effort).toEqual({ requested: 'low', applied: 'low' });
     expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
+
+    await H.sm.setUltracode(conv.id, false);
+    expect(H.state(conv.id)!.effort).toEqual({ requested: 'low', applied: 'low' });   // off keeps the level too
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
   });
 
-  it('leaves ultracode alone when the level sent IS xhigh (the level does not move, so the CLI keeps it on)', async () => {
-    // The harness account lists its models without effort fields, which means the base three levels — so give this one xhigh, or
-    // 'xhigh' would be clamped to 'high' here and never reach the CLI as the level that keeps ultracode on.
-    H.personal.models = H.personal.models!.map((m) => ({ ...m, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] }));
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
+  it('a model that cannot run it keeps it requested, and the next model that can runs it again', async () => {
+    // Opus → Haiku re-clamps the level to none, which goes out with ultracode: true, so the CLI keeps the request (not in effect on
+    // Haiku); set_model keeps the flag, so Sonnet 5.5 turns it on by itself (TF 5.10's set_model rows).
+    const flags = H.h.path('flags.log');
+    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus', effort: 'high' });
     await H.sendAndWait(conv.id, 'Hello');
     await H.sm.setUltracode(conv.id, true);
 
-    await H.sm.setEffort(conv.id, 'xhigh');
-
+    await H.sm.setModel(conv.id, 'haiku');
+    expect(effortCalls(flags).at(-1)).toEqual({ effortLevel: null, ultracode: true });
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: false });
     expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);
+
+    const sent = effortCalls(flags).length;
+    await H.sm.setModel(conv.id, 'sonnet');
+    expect(effortCalls(flags).at(-1)).toEqual({ effortLevel: 'high', ultracode: true });   // the stored level, back where it fits
+    expect(effortCalls(flags)).toHaveLength(sent + 1);
     expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-    expect(H.state(conv.id)!.effort?.applied).toBe('xhigh');
+    expect(H.state(conv.id)!.effort).toEqual({ requested: 'high', applied: 'high' });
+
+    // A model that can run it all along gets nothing: set_model keeps the level and the flag.
+    await H.sm.setModel(conv.id, 'opus');
+    expect(effortCalls(flags)).toHaveLength(sent + 1);
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
+  });
+
+  it('a Haiku start sends the stored ultracode anyway, and the switch to Sonnet 5.5 runs it at the stored level', async () => {
+    const flags = H.h.path('flags.log');
+    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'haiku' });
+    H.store.updateConversation(conv.id, { effort: 'medium', ultracode: true });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.waitFor(() => (H.state(conv.id)?.ultracode && 'applied' in H.state(conv.id)!.ultracode! ? true : undefined), 'the spawn\'s readback');
+    expect(ultracodeCalls(flags)).toEqual([{ ultracode: true }]);
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: false });   // kept, not running
+
+    await H.sm.setModel(conv.id, 'sonnet');
+
+    expect(effortCalls(flags)).toEqual([{ effortLevel: 'medium', ultracode: true }]);
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
+    expect(H.state(conv.id)!.effort).toEqual({ requested: 'medium', applied: 'medium' });
+  });
+
+  it('an account that cannot run ultracode at all keeps the preference across a model change', async () => {
+    // get_settings says ultracodeAvailable false on every model (workflows off): the request is recorded, never in effect.
+    const flags = H.h.path('flags.log');
+    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
+    H.extraEnv.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE = '1';
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'haiku' });
+    H.store.updateConversation(conv.id, { effort: 'xhigh', ultracode: true });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.waitFor(() => (H.state(conv.id)?.ultracode && 'applied' in H.state(conv.id)!.ultracode! ? true : undefined), 'the spawn\'s readback');
+
+    await H.sm.setModel(conv.id, 'sonnet');
+
+    expect(effortCalls(flags)).toEqual([{ effortLevel: 'xhigh', ultracode: true }]);
+    expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
+    expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
+    expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);   // still the owner's, for an account that can
+    expect(H.events.some((e) => e.type === 'notice' && e.message === ULTRACODE_UNAVAILABLE_NOTE)).toBe(false);   // not a pick
+  });
+
+  it('a CLI that refuses ultracode outright still gets the level: the model change is not left at the other model\'s', async () => {
+    // No availability keys, and "ultracode is not available" for every request that turns it on (the Remote Control bridge's reply):
+    // the level with the flag is tried, and on that refusal the level goes out alone.
+    const flags = H.h.path('flags.log');
+    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
+    H.extraEnv.FAKE_CLAUDE_ULTRACODE_UNAVAILABLE = 'reject';
+    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'haiku' });
+    H.store.updateConversation(conv.id, { effort: 'xhigh', ultracode: true });
+    await H.sendAndWait(conv.id, 'Hello');
+    await H.waitFor(() => (H.state(conv.id)?.ultracode && 'applied' in H.state(conv.id)!.ultracode! ? true : undefined), 'the spawn\'s readback');
+
+    await H.sm.setModel(conv.id, 'sonnet');
+
+    expect(effortCalls(flags).at(-1)).toEqual({ effortLevel: 'xhigh' });
+    expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
+    expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
+    expect(H.store.getConversation(conv.id)!.ultracode).toBe(true);
+    expect(H.events.some((e) => e.type === 'notice' && e.message === ULTRACODE_UNAVAILABLE_NOTE)).toBe(false);   // a model change, not a pick
   });
 });
 
-describe("ultracode the owner's settings turn on (2.1.284 starts it at the session's own level, TF 5.10)", () => {
-  const XHIGH = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+describe("ultracode the owner's settings turn on (it starts at the session's own level, TF 5.10)", () => {
   beforeEach(() => {
-    // The profile's own settings.json asks for ultracode; Sonnet 5.5 runs at its default, medium, and can run ultracode. Haiku's row is
-    // the one modelsFromList makes of 2.1.284's list, which gives Haiku no effort keys: no level at all, so a Haiku start sends no --effort.
+    // The profile's own settings.json asks for ultracode; Sonnet 5.5 runs at its default, medium, and can run it.
+    withNoXhighHaiku();
     fs.writeFileSync(`${H.defaultProfile.dir}/settings.json`, JSON.stringify({ ultracode: true }));
-    H.personal.models = H.personal.models!.map((m) => (m.value === 'haiku' ? { ...m, supportsEffort: false } : { ...m, supportsEffort: true, supportedEffortLevels: [...XHIGH] }));
   });
 
-  it("a spawn pairs it with xhigh, so the session runs what the pill's Ultracode means; nothing is stored", async () => {
+  it('a spawn shows it as it runs: on at medium, nothing sent and nothing stored', async () => {
     const flags = H.h.path('flags.log');
     H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'sonnet' });
     await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.effort?.applied === 'xhigh', 'the session at xhigh');
-    // One request with both keys, as for a pick; before it the CLI ran ultracode at medium while MuxCode showed "Ultracode".
-    expect(ultracodeCalls(flags)).toEqual([{ ultracode: true, effortLevel: 'xhigh' }]);
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-    // The preference is the settings file's: the conversation's record is not written.
-    expect(H.store.getConversation(conv.id)!.ultracode).toBeUndefined();
+    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true, 'the settings\' ultracode read back');
+
+    expect(ultracodeCalls(flags)).toEqual([]);
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: true });
+    expect(H.state(conv.id)!.effort?.applied).toBe('medium');
+    expect(H.store.getConversation(conv.id)!.ultracode).toBeUndefined();   // the preference is the settings file's
     expect(H.store.getConversation(conv.id)!.effort).toBeUndefined();
   });
 
-  it("a bare level pick (the phone's) turns it off and the readback says so; the settings file turns it on again at the next start", async () => {
+  it('a level pick keeps it on: the level goes with ultracode: true', async () => {
     const flags = H.h.path('flags.log');
     H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'sonnet' });
     await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true && H.state(conv.id)?.effort?.applied === 'xhigh', 'the pairing');
+    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true, 'the settings\' ultracode read back');
 
-    // A bare setEffort, with no ultracode-off step: a client that plans by Conversation.ultracode, which the settings never set, sends it.
     await H.sm.setEffort(conv.id, 'high');
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
+
+    expect(effortCalls(flags)).toEqual([{ effortLevel: 'high', ultracode: true }]);
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
     expect(H.state(conv.id)!.effort).toEqual({ requested: 'high', applied: 'high' });
-
-    // The preference is the file's, as on 2.1.280: a new process has it again, paired.
-    await H.sm.stop(conv.id);
-    await H.sendAndWait(conv.id, 'Again');
-    await H.waitFor(() => ultracodeCalls(flags).length === 2, 'the second start');
-    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true && H.state(conv.id)?.effort?.applied === 'xhigh', 'the pairing again');
+    expect(H.store.getConversation(conv.id)!.ultracode).toBeUndefined();   // still the file's
   });
 
-  it('a model change keeps the pairing: Opus to Sonnet 5.5 sends no level and stays at xhigh with ultracode on', async () => {
-    // The pairing stored no level, so re-clamping Conversation.effort (null) for the new model would send a bare { effortLevel: null },
-    // which moves the level and turns ultracode off on 2.1.284 (TF 5.10): the owner changed only the model.
+  it('turned off by hand, no later level or model change turns it back on', async () => {
     const flags = H.h.path('flags.log');
     H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus' });
     await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true && H.state(conv.id)?.effort?.applied === 'xhigh', 'the pairing');
+    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true, 'the settings\' ultracode read back');
+    await H.sm.setUltracode(conv.id, false);
 
+    await H.sm.setEffort(conv.id, 'low');
+    await H.sm.setModel(conv.id, 'haiku');
     await H.sm.setModel(conv.id, 'sonnet');
 
-    expect(effortCalls(flags)).toEqual([{ ultracode: true, effortLevel: 'xhigh' }]);   // the start's pairing only
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-    expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
-    expect(H.store.getConversation(conv.id)!.effort).toBeUndefined();   // still the file's preference, not the conversation's
-  });
-
-  it('a model without xhigh takes the pairing off for now, and the next model that has it pairs again', async () => {
-    const flags = H.h.path('flags.log');
-    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus' });
-    await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true && H.state(conv.id)?.effort?.applied === 'xhigh', 'the pairing');
-
-    await H.sm.setModel(conv.id, 'haiku');   // no level there: the model's default, which moves the level, and the CLI drops ultracode
-    expect(effortCalls(flags).at(-1)).toEqual({ effortLevel: null });
+    expect(ultracodeCalls(flags)).toEqual([{ ultracode: null }]);
     expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
-
-    await H.sm.setModel(conv.id, 'sonnet');
-    expect(effortCalls(flags).at(-1)).toEqual({ ultracode: true, effortLevel: 'xhigh' });
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-    expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
   });
 
-  it('a start on Haiku, which cannot run it, is paired by the model change that can: Sonnet 5.5 would run it at medium', async () => {
-    // On 2.1.284 applied.ultracode is requested AND available for the model (TF 5.10), so set_model alone turns the settings file's
-    // ultracode on: no level is sent (the conversation has none), and the spawn found nothing to pair on Haiku.
+  it('a start on Haiku, which cannot run it, gets it from the model change that can, with nothing sent', async () => {
+    // applied.ultracode is the flag AND the model's availability (TF 5.10): set_model alone turns the file's ultracode on.
     const flags = H.h.path('flags.log');
     H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'haiku' });
     await H.sendAndWait(conv.id, 'Hello');
     await H.waitFor(() => (H.state(conv.id)?.ultracode && 'applied' in H.state(conv.id)!.ultracode! ? true : undefined), 'the spawn\'s readback');
     expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
+
+    await H.sm.setModel(conv.id, 'sonnet');
     expect(effortCalls(flags)).toEqual([]);
-
-    await H.sm.setModel(conv.id, 'sonnet');
-
-    expect(effortCalls(flags)).toEqual([{ ultracode: true, effortLevel: 'xhigh' }]);
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-    expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
-    expect(H.store.getConversation(conv.id)!.effort).toBeUndefined();   // still the file's preference, not the conversation's
-
-    // And it is a pairing like the spawn's: Haiku takes it off for now, and Sonnet 5.5 after it pairs again.
-    await H.sm.setModel(conv.id, 'haiku');
-    expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
-    await H.sm.setModel(conv.id, 'sonnet');
-    expect(effortCalls(flags).at(-1)).toEqual({ ultracode: true, effortLevel: 'xhigh' });
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-  });
-
-  it.each(['high', 'xhigh'] as const)(
-    'a Haiku start with a stored %s is paired by the switch to Sonnet 5.5, as a start there would be: its own level is not sent first',
-    async (stored) => {
-      // The conversation keeps a level from earlier use on Sonnet 5.5 and starts on Haiku, which takes none: no --effort, and the settings
-      // file's ultracode is requested but cannot run, so nothing is paired. set_model turns it on at medium (TF 5.10). The stored level
-      // re-clamped for Sonnet 5.5, sent bare before the readback, moved the level and so turned ultracode off: nothing was left to pair,
-      // while a start on Sonnet 5.5 with the same record runs xhigh + ultracode.
-      const flags = H.h.path('flags.log');
-      H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-      const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'haiku' });
-      H.store.updateConversation(conv.id, { effort: stored });
-      await H.sendAndWait(conv.id, 'Hello');
-      await H.waitFor(() => (H.state(conv.id)?.ultracode && 'applied' in H.state(conv.id)!.ultracode! ? true : undefined), 'the spawn\'s readback');
-      expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
-      expect(H.state(conv.id)!.effort?.requested).toBeNull();
-
-      await H.sm.setModel(conv.id, 'sonnet');
-
-      expect(effortCalls(flags)).toEqual([{ ultracode: true, effortLevel: 'xhigh' }]);
-      expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-      expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
-      expect(H.store.getConversation(conv.id)!.effort).toBe(stored);   // the conversation's own level is kept, as at a spawn
-
-      // A pairing like any other: Haiku takes it off for now, and the next model that can run it pairs it again.
-      await H.sm.setModel(conv.id, 'haiku');
-      expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
-      await H.sm.setModel(conv.id, 'opus');
-      expect(effortCalls(flags).at(-1)).toEqual({ ultracode: true, effortLevel: 'xhigh' });
-      expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-    },
-  );
-
-  it('a model change that sends no level still reads applied.ultracode back: Haiku turns it off, and the pill must not keep "Ultracode"', async () => {
-    // A process whose pairing was refused runs the settings file's ultracode unpaired; Haiku gets no level (the conversation has none),
-    // and set_model alone turns ultracode off there (TF 5.10).
-    H.extraEnv.FAKE_CLAUDE_FAIL = 'apply_flag_settings';
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'sonnet' });
-    await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true, 'the settings\' ultracode read back');
+    expect(ultracodeCalls(flags)).toEqual([]);
     expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: true });
-
-    await H.sm.setModel(conv.id, 'haiku');
-
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
-  });
-
-  it('a start already at xhigh is marked too: Opus to Haiku to Sonnet 5.5 pairs again, as a start with no stored level does', async () => {
-    // The stored xhigh made the spawn send nothing; unmarked, Sonnet 5.5 got a bare { effortLevel: 'xhigh' }, which moves the level off
-    // Haiku's (the model's default) and so leaves ultracode off on 2.1.284 (TF 5.10).
-    const flags = H.h.path('flags.log');
-    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus', effort: 'xhigh' });
-    await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true, 'the settings\' ultracode read back');
-    expect(effortCalls(flags)).toEqual([]);
-
-    await H.sm.setModel(conv.id, 'haiku');
-    expect(effortCalls(flags)).toEqual([{ effortLevel: null }]);
-    expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
-
-    await H.sm.setModel(conv.id, 'sonnet');
-    expect(effortCalls(flags).at(-1)).toEqual({ ultracode: true, effortLevel: 'xhigh' });
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: true, applied: true });
-    expect(H.state(conv.id)!.effort).toEqual({ requested: 'xhigh', applied: 'xhigh' });
-  });
-
-  it('after an explicit level pick a model change keeps that level: the pick ended the pairing', async () => {
-    const flags = H.h.path('flags.log');
-    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus' });
-    await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true && H.state(conv.id)?.effort?.applied === 'xhigh', 'the pairing');
-    await H.sm.setEffort(conv.id, 'high');
-    const sent = effortCalls(flags).length;
-
-    await H.sm.setModel(conv.id, 'sonnet');
-
-    expect(effortCalls(flags)).toHaveLength(sent);   // high on Sonnet 5.5 too: nothing to send, and ultracode is not brought back
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
-    expect(H.state(conv.id)!.effort).toEqual({ requested: 'high', applied: 'high' });
-  });
-
-  it('after ultracode is turned off by hand, no later model change turns it back on', async () => {
-    const flags = H.h.path('flags.log');
-    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'opus' });
-    await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true && H.state(conv.id)?.effort?.applied === 'xhigh', 'the pairing');
-    await H.sm.setUltracode(conv.id, false);
-
-    await H.sm.setModel(conv.id, 'haiku');
-    await H.sm.setModel(conv.id, 'sonnet');
-
-    expect(ultracodeCalls(flags).filter((s) => s.ultracode === true)).toHaveLength(1);   // the start's pairing only
-    expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
-  });
-
-  it('already at xhigh nothing is sent; a later level that moves it off is read back, not left showing "Ultracode"', async () => {
-    const flags = H.h.path('flags.log');
-    H.extraEnv.FAKE_CLAUDE_FLAGS_LOG = flags;
-    const conv = await H.sm.create(H.project.id, { accountId: H.personal.id, model: 'sonnet', effort: 'xhigh' });
-    await H.sendAndWait(conv.id, 'Hello');
-    await H.waitFor(() => H.state(conv.id)?.ultracode?.applied === true, 'the settings\' ultracode read back');
-    expect(ultracodeCalls(flags)).toEqual([]);                          // xhigh + ultracode already: MuxCode's pairing as it is
-    expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: true });
-
-    await H.sm.setEffort(conv.id, 'medium');                            // moves the level: the CLI turns ultracode off
-    expect(H.state(conv.id)!.ultracode?.applied).toBe(false);
     expect(H.state(conv.id)!.effort?.applied).toBe('medium');
+
+    // And back: the read after set_model turns it off on Haiku, so the switch must not keep showing it on.
+    await H.sm.setModel(conv.id, 'haiku');
+    expect(H.state(conv.id)!.ultracode).toEqual({ requested: false, applied: false });
   });
 });

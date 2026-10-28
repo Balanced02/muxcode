@@ -1,5 +1,5 @@
 // Geometry of the Effort dragger (EffortControl.tsx; DESIGN §6.1, ARCHITECTURE §5.8). Pure arithmetic over "n stops evenly spaced along a
-// track", kept out of the component so the snapping rules can be read and tested without a DOM: the seven effort choices sit at fixed
+// track", kept out of the component so the snapping rules can be read and tested without a DOM: the six effort choices sit at fixed
 // fractions, a pointer lands on the nearest **enabled** stop (a level the model lacks is drawn but never landed on), and the keyboard
 // steps between enabled stops without wrapping — a slider's ends are ends (WAI-ARIA slider pattern), unlike the radio group this replaced.
 
@@ -20,7 +20,7 @@ export interface TrackRect {
 /**
  * The enabled stop nearest pointer `x`. The stops span the track inset by `inset` px at each end (the thumb's radius — the first and last
  * sit that far in), and an `x` outside the track clamps to the end stops, so a drag that runs past the popover keeps the thumb parked at
- * Default or Ultracode. An exact tie keeps the lower stop, so the same position reads the same dragging left or right.
+ * Default or Max. An exact tie keeps the lower stop, so the same position reads the same dragging left or right.
  * Returns -1 when no stop is enabled.
  */
 export function stopAtPoint(x: number, rect: TrackRect, enabled: readonly boolean[], inset = 0): number {

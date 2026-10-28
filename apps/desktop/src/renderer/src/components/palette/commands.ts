@@ -12,9 +12,9 @@ import {
   type LucideProps,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
-import type { Account, AccountUsageState, PermissionMode, Project, SessionSummary } from '@shared/models';
+import type { Account, AccountUsageState, EffortLevel, PermissionMode, Project, SessionSummary } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
-import { EFFORT_LEVELS, ULTRACODE_CHOICE, effortChoiceDescription, effortChoiceLabel, isUltracodeChoice, type EffortChoice } from '@shared/effort';
+import { EFFORT_LEVELS, ULTRACODE_DESCRIPTION, effortChoiceDescription, effortChoiceLabel } from '@shared/effort';
 import { ALL_MODES, MODE_META, modeDescriptionFor, modeLabel, nextMode } from '@shared/permissionModes';
 import {
   PROVIDER_CAPS, effectiveModeFor, permissionModeUnavailableReason, providerOf, sessionModelSettings, summaryOnlyHandoff, type AgentProvider,
@@ -23,7 +23,7 @@ import { homeDefaultModel } from '@shared/modelNames';
 import { providerOfSession } from '../../lib/provider';
 import { DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, nearestZoomStep, zoomPercent } from '@shared/zoom';
 import { api, errorMessage } from '../../lib/api';
-import { effortChoice, effortView, ultracodeView } from '../../lib/effort';
+import { effortView, ultracodeView } from '../../lib/effort';
 import { plural, tildify } from '../../lib/format';
 import { modelLabel } from '../../lib/models';
 import { routeProjectId, type Route } from '../../lib/router';
@@ -153,11 +153,11 @@ async function continueOnBestAccount(c: PaletteContext, conversationId: string, 
 
 /**
  * Effort commands for a session (DESIGN §6.6, ARCHITECTURE §5.8): the same choices as the Model & effort popover's control — every level
- * as "Set effort: <Label>", then "Set effort: Ultracode" (xhigh effort + workflow orchestration), then "Set effort: Default" for the
- * model's default. Choices the session's model does not accept are listed disabled (`meta` says why, per the CLI's per-model clamp —
- * shared/effort.ts; ultracode needs an xhigh-capable model). Nothing when the model has no effort setting at all (e.g. Haiku). Runs
- * `sessionStore.setEffortChoice`, which stores the pick as effort + ultracode (a live process picks both up via apply_flag_settings).
- * A Grok session lists its own levels (agentSettings.grok) and no Ultracode: that is Claude Code's (ARCHITECTURE §2e).
+ * as "Set effort: <Label>", then "Set effort: Default" for the model's default, then "Turn ultracode on" / "Turn ultracode off" — the
+ * Ultracode switch, which runs at whatever level is set (disabled when the model cannot run it: it needs xhigh). Levels the session's
+ * model does not accept are listed disabled (`meta` says why, per the CLI's per-model clamp — shared/effort.ts). Nothing when the model
+ * has no effort setting at all (e.g. Haiku). A level runs `sessionStore.setEffort` (never touching ultracode), the toggle `setUltracode`.
+ * A Grok session lists its own levels (agentSettings.grok) and no ultracode: that is Claude Code's (ARCHITECTURE §2e).
  */
 function effortCommands(summary: SessionSummary, current: Account | undefined, provider: AgentProvider): PaletteCommand[] {
   const conversationId = summary.conversation.id;
@@ -171,24 +171,32 @@ function effortCommands(summary: SessionSummary, current: Account | undefined, p
     ? { supported: false, requested: false, on: false }
     : ultracodeView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.ultracode, live: summary.live });
   if (view.supported.length === 0) return []; // the session's model takes no effort level
-  const choice = effortChoice(view, ultra);
   const modelName = modelLabel(chosen, running, current?.models);
-  const set = (picked: EffortChoice) => () => void useSessionStore.getState().setEffortChoice(conversationId, picked);
-  const entry = (picked: EffortChoice, supported: boolean): PaletteCommand => ({
+  const entry = (picked: EffortLevel | null, supported: boolean): PaletteCommand => ({
     id: `set-effort:${picked ?? 'default'}`,
     section: 'session',
     label: `Set effort: ${effortChoiceLabel(picked)}`,
-    keywords: isUltracodeChoice(picked)
-      ? ['ultracode', 'xhigh', 'workflow', 'orchestration', 'effort']
-      : ['effort', 'reasoning', 'thinking', effortChoiceLabel(picked).toLowerCase()],
-    meta: !supported ? `Not available for ${modelName}` : choice === picked ? 'Current effort' : effortChoiceDescription(picked),
+    keywords: ['effort', 'reasoning', 'thinking', ...(picked === null ? ['model default'] : [effortChoiceLabel(picked).toLowerCase()])],
+    meta: !supported ? `Not available for ${modelName}` : view.effective === picked ? 'Current effort' : picked === null ? "The model's default" : effortChoiceDescription(picked),
     icon: Gauge,
     disabled: !supported,
-    run: supported ? set(picked) : () => {},
+    run: supported ? () => void useSessionStore.getState().setEffort(conversationId, picked) : () => {},
   });
   const out: PaletteCommand[] = EFFORT_LEVELS.map((level) => entry(level, view.supported.includes(level)));
-  if (PROVIDER_CAPS[provider].ultracode) out.push(entry(ULTRACODE_CHOICE, ultra.supported));
-  out.push({ ...entry(null, true), keywords: ['effort', 'reasoning', 'model default'], meta: choice === null ? 'Current effort' : "The model's default" });
+  out.push(entry(null, true));
+  if (PROVIDER_CAPS[provider].ultracode) {
+    const on = ultra.on && ultra.supported;
+    out.push({
+      id: 'toggle-ultracode',
+      section: 'session',
+      label: on ? 'Turn ultracode off' : 'Turn ultracode on',
+      keywords: ['ultracode', 'workflow', 'orchestration', 'effort'],
+      meta: !ultra.supported ? 'Needs an xhigh-capable model' : on ? 'Ultracode is on' : ULTRACODE_DESCRIPTION,
+      icon: Gauge,
+      disabled: !ultra.supported,
+      run: ultra.supported ? () => void useSessionStore.getState().setUltracode(conversationId, !on) : () => {},
+    });
+  }
   return out;
 }
 

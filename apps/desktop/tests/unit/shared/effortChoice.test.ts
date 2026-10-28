@@ -1,16 +1,11 @@
-// Effort choices (docs/ARCHITECTURE.md §2 EffortLevel, §5.8; DESIGN §6.1): the effort control offers ultracode as one more choice
-// beside the levels. 'ultracode' is a UI-side value — it is stored as the pair the app already carries (Conversation.effort +
-// Conversation.ultracode) and is never an effort level on the wire — so these map both ways: what a pick stores (effortChoiceState)
-// and what a stored pair shows as (effortChoiceOf, which only checks Ultracode on a model that can run it).
+// Effort choices (docs/ARCHITECTURE.md §2 EffortLevel, §5.8; DESIGN §6.1): the effort dragger offers Default and the levels; Ultracode is
+// a separate switch that runs at any level. 'ultracode' survives only as the value `/effort ultracode` and the palette take — xhigh with
+// ultracode on — and is never an effort level on the wire. These cover what a pick changes (effortChoiceState).
 import { describe, expect, it } from 'vitest';
-import type { EffortLevel } from '@shared/models';
 import {
-  EFFORT_LEVELS, ULTRACODE_CHOICE, effortChoiceDescription, effortChoiceLabel, effortChoiceOf, effortChoiceState, effortDescription,
-  effortLabel, isUltracodeChoice, type EffortChoice,
+  EFFORT_LEVELS, ULTRACODE_CHOICE, ULTRACODE_DESCRIPTION, ULTRACODE_LABEL, effortChoiceDescription, effortChoiceLabel, effortChoiceState,
+  effortDescription, effortLabel, isUltracodeChoice, type EffortChoice,
 } from '@shared/effort';
-
-const ALL: readonly EffortLevel[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const BASE: readonly EffortLevel[] = ['low', 'medium', 'high'];
 
 describe('isUltracodeChoice', () => {
   it('is true only for the ultracode choice', () => {
@@ -48,22 +43,28 @@ describe('effortChoiceLabel / effortChoiceDescription', () => {
   });
 
   it('describes ultracode as xhigh plus orchestration, and Default as the model default', () => {
-    expect(effortChoiceDescription(ULTRACODE_CHOICE)).toBe('Extra high effort with workflow orchestration');
+    expect(effortChoiceDescription(ULTRACODE_CHOICE)).toBe('Extra high effort with ultracode on');
+    expect(ULTRACODE_LABEL).toBe('Ultracode');
+    expect(ULTRACODE_DESCRIPTION).toBe('Workflow orchestration at any effort level');
     expect(effortChoiceDescription(null)).toBe("Use the model's default effort");
   });
 });
 
 describe('effortChoiceState: what a pick stores', () => {
-  it('stores ultracode as xhigh + the flag (MuxCode runs ultracode at xhigh, §5.8 / TF 5.10)', () => {
+  it('sets xhigh + ultracode for the ultracode choice only (as the CLI\'s own /effort ultracode, TF 5.10)', () => {
     expect(effortChoiceState(ULTRACODE_CHOICE)).toEqual({ effort: 'xhigh', ultracode: true });
   });
 
-  it('stores a level with ultracode off', () => {
-    for (const level of EFFORT_LEVELS) expect(effortChoiceState(level)).toEqual({ effort: level, ultracode: false });
+  it('sets a level and leaves ultracode untouched (the key is absent, not false)', () => {
+    for (const level of EFFORT_LEVELS) {
+      const state = effortChoiceState(level);
+      expect(state).toEqual({ effort: level });
+      expect('ultracode' in state).toBe(false);
+    }
   });
 
-  it('stores Default as no level with ultracode off', () => {
-    expect(effortChoiceState(null)).toEqual({ effort: null, ultracode: false });
+  it('sets Default as no level and leaves ultracode untouched', () => {
+    expect(effortChoiceState(null)).toEqual({ effort: null });
   });
 
   it('never yields an effort the CLI does not know', () => {
@@ -72,34 +73,5 @@ describe('effortChoiceState: what a pick stores', () => {
       const { effort } = effortChoiceState(c);
       expect(effort === null || (EFFORT_LEVELS as readonly string[]).includes(effort)).toBe(true);
     }
-  });
-});
-
-describe('effortChoiceOf: what a stored pair shows as', () => {
-  it('shows Ultracode when it is on and the model accepts xhigh', () => {
-    expect(effortChoiceOf({ effort: 'xhigh', ultracode: true, supported: ALL })).toBe(ULTRACODE_CHOICE);
-    // Even when the stored level drifted from xhigh (an older session, or a level set elsewhere).
-    expect(effortChoiceOf({ effort: 'high', ultracode: true, supported: ALL })).toBe(ULTRACODE_CHOICE);
-    expect(effortChoiceOf({ effort: null, ultracode: true, supported: ALL })).toBe(ULTRACODE_CHOICE);
-  });
-
-  it('does NOT show Ultracode on an xhigh-incapable model: the effective level instead', () => {
-    // A stored ultracode preference on a base model must not render as selected (the segment is disabled there).
-    expect(effortChoiceOf({ effort: 'xhigh', ultracode: true, supported: BASE })).toBe('high');
-    expect(effortChoiceOf({ effort: 'low', ultracode: true, supported: BASE })).toBe('low');
-    expect(effortChoiceOf({ effort: null, ultracode: true, supported: BASE })).toBeNull();
-    // A model with no effort setting at all (Haiku) shows Default.
-    expect(effortChoiceOf({ effort: 'xhigh', ultracode: true, supported: [] })).toBeNull();
-  });
-
-  it('shows the effective level with ultracode off, clamping what the model lacks', () => {
-    expect(effortChoiceOf({ effort: 'max', ultracode: false, supported: ALL })).toBe('max');
-    expect(effortChoiceOf({ effort: 'max', ultracode: false, supported: BASE })).toBe('high');
-    expect(effortChoiceOf({ effort: null, ultracode: false, supported: ALL })).toBeNull();
-  });
-
-  it('round-trips every choice on a model that accepts them all', () => {
-    const choices: EffortChoice[] = [null, ...EFFORT_LEVELS, ULTRACODE_CHOICE];
-    for (const c of choices) expect(effortChoiceOf({ ...effortChoiceState(c), supported: ALL })).toBe(c);
   });
 });

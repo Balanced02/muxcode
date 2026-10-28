@@ -442,7 +442,7 @@ export interface Conversation {
   worktree?: WorktreeInfo;
   titleSource?: 'auto' | 'user';   // §9.4: undefined = 'auto' (SessionManager may update the title); 'user' = renamed, never auto-titled
   effort?: EffortLevel | null;     // requested reasoning effort; undefined/null = the model's default. Clamped per model at use (shared/effort.ts)
-  ultracode?: boolean;             // requested session ultracode (xhigh effort + workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode)
+  ultracode?: boolean;             // requested session ultracode (workflow orchestration at any effort level, independent of `effort`); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode)
   chrome?: boolean;                // Claude in Chrome: every spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome
   browserProfileId?: string;       // the agent browser profile the session drives (§5.19); set at creation from settings.defaultBrowserProfileId
   computer?: boolean;              // computer control for this session (§5.21): the chat's process declares muxcode-computer. Only true is stored; set at creation from settings.computerControl && settings.computerNewSessions

@@ -34,7 +34,7 @@ export interface NewConversationInput {
   initialAccountId?: AccountId;
   worktree?: WorktreeInfo;
   effort?: EffortLevel | null;       // null/undefined: not stored (the model's default)
-  ultracode?: boolean;               // true: session ultracode (xhigh effort + workflow orchestration); false/undefined: not stored (off)
+  ultracode?: boolean;               // true: session ultracode (workflow orchestration at the session's effort level); false/undefined: not stored (off)
   chrome?: boolean;                  // true: Claude in Chrome (--chrome on every spawn, TF 5.13); false/undefined: not stored (off)
   browserProfileId?: string;         // the agent browser profile (§5.19); undefined: none
   computer?: boolean;                // true: computer control for the session (§5.21); false/undefined: not stored (off)

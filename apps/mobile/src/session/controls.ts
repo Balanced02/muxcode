@@ -24,8 +24,8 @@ import {
   type PolicyView, type RemoteCap, type RemoteCaps,
 } from '@protocol/policy';
 import {
-  effortChoiceDescription, effortChoiceLabel, effortChoiceOf, effortChoiceState, supportedLevelsFor,
-  ULTRACODE_CHOICE, type EffortChoice,
+  clampEffort, effortChoiceDescription, effortChoiceLabel, effortChoiceState, supportedLevelsFor,
+  ULTRACODE_DESCRIPTION, ULTRACODE_LABEL, type EffortChoice,
 } from '@shared/effort';
 import { formatClock } from '@shared/format';
 import { DEFAULT_MODEL_VALUE, homeDefaultModel, modelLabel, selectedModelValue } from '@shared/modelNames';
@@ -200,12 +200,13 @@ export function capNote(cap: RemoteCap, ctx: ControlContext): string | undefined
 
 // ---- the Thinking control's choices ------------------------------------------------------------------------------------
 //
-// Effort and ultracode are **one** control, here as on the Mac (DESIGN §6.1): ultracode *is* xhigh effort plus standing workflow
-// orchestration, so it is one more choice in the same list as the levels rather than a switch underneath them. Nothing below
-// changes: two values are stored (`Conversation.effort` + `Conversation.ultracode`, ARCHITECTURE §5.8) and two channels carry
-// them (`conversations:setEffort`, `conversations:setUltracode`, REMOTE.md §3) — `'ultracode'` is a UI-side choice and is never
-// sent as an effort level. This is the list, the reason a row cannot be picked, and the calls one pick makes; the sheet draws it
-// and the tests read it, which is the only way a React Native screen's rules get asserted in this runner.
+// Effort and ultracode are **two independent controls**, here as on the Mac (DESIGN §6.1, §6.17): the level rows (the model's default
+// and the levels it accepts) and an Ultracode on/off switch under them that runs at whatever level is picked (TF 5.10). A level never
+// changes ultracode. Two values are stored (`Conversation.effort` + `Conversation.ultracode`, ARCHITECTURE §5.8) and two channels carry
+// them (`conversations:setEffort`, `conversations:setUltracode`, REMOTE.md §3). `'ultracode'` survives only as a typed
+// `/effort ultracode` (xhigh with ultracode on) and is never sent as an effort level. This is the list, the switch, the reason a row
+// cannot be used, and the calls a pick makes; the sheet draws it and the tests read it, which is the only way a React Native screen's
+// rules get asserted in this runner.
 
 /** What the current value is read from: the session's model, what it is set to, and what the CLI says it actually applied. */
 export interface EffortChoiceState {
@@ -236,7 +237,7 @@ export interface EffortChoiceContext extends EffortChoiceState {
 
 /** One row of the Thinking sheet, and of the chip that opens it. */
 export interface EffortOption {
-  choice: EffortChoice;
+  choice: EffortLevel | null;
   label: string;
   description: string;
   /** The current value: `currentEffortChoice`, so the list and the chip never disagree. */
@@ -267,58 +268,71 @@ function choiceModel(o: EffortChoiceState): string | undefined {
 }
 
 /**
- * What the control shows as chosen. Reality beats the request: the CLI's applied state when the Mac reports one (a level the org
- * caps or the model lowered, an ultracode the account could not run), else what was asked for. A stored ultracode preference on a
- * model that cannot do xhigh is not the answer either — `effortChoiceOf` renders it as the plain level it really is.
+ * The level the control shows as chosen (null = the model's default). Reality beats the request: the CLI's applied level when the Mac
+ * reports one (lowered by the model or an organisation cap), else what was asked for; a level the model lacks reads as the nearest
+ * lower one it has. Ultracode is not part of it: the switch carries that (`ultracodeSwitch`).
  */
-export function currentEffortChoice(o: EffortChoiceState): EffortChoice {
+export function currentEffortChoice(o: EffortChoiceState): EffortLevel | null {
   const levels = supportedLevelsFor(o.models, choiceModel(o));
-  return effortChoiceOf({
-    effort: o.applied !== undefined ? o.applied : o.effort ?? null,
-    ultracode: ultracodeNow(o),
-    supported: levels,
-  });
+  return clampEffort(o.applied !== undefined ? o.applied : o.effort ?? null, levels);
+}
+
+/** Whether the session's model can run ultracode (xhigh among its levels) and the agent has it at all (never a Grok session, §2e). */
+function ultracodeCapable(o: EffortChoiceState): boolean {
+  return (o.provider === undefined || PROVIDER_CAPS[o.provider].ultracode) && supportedLevelsFor(o.models, choiceModel(o)).includes('xhigh');
 }
 
 /**
- * The thinking chip's text: what the sheet behind it shows as chosen (`currentEffortChoice`), with "Default thinking" rather than the
- * sheet's bare "Default", since a chip is read on its own without the sheet's title beside it.
+ * The thinking chip's text: the level the sheet behind it checks, with "Default thinking" rather than the sheet's bare "Default"
+ * (a chip is read on its own), and " · Ultracode" appended while ultracode is on and this model can run it.
  */
 export function effortChipLabel(o: EffortChoiceState): string {
-  const choice = currentEffortChoice(o);
-  return choice === null ? 'Default thinking' : effortChoiceLabel(choice);
+  const level = currentEffortChoice(o);
+  const base = level === null ? 'Default thinking' : effortChoiceLabel(level);
+  return ultracodeNow(o) && ultracodeCapable(o) ? `${base} · ${ULTRACODE_LABEL}` : base;
 }
 
-/** The Thinking sheet's rows: the model's default, the levels that model accepts, then ultracode (never on a Grok session, §2e). */
+/** The Thinking sheet's level rows: the model's default, then the levels that model accepts. Ultracode is the switch, not a row. */
 export function effortOptions(ctx: EffortChoiceContext): EffortOption[] {
   const levels = supportedLevelsFor(ctx.models, choiceModel(ctx));
-  // Ultracode iff xhigh (`supportsUltracode`), read off the same list the level rows come from: a phone that has not seen the
-  // account's models yet offers every level, and an Ultracode row greyed out beside an Extra high row that is not would be a
-  // rule the owner cannot see. The Mac refuses what the account cannot run, and the refusal comes back as a notice.
-  const capable = levels.includes('xhigh');
   const current = currentEffortChoice(ctx);
-  // A pick that *changes* ultracode needs both channels: picking Ultracode turns it on, and picking a level while it is on turns
-  // it off. A level picked with ultracode already off is the single call it has always been, so it is judged on effort alone.
-  // "Already on" is `ultracodeNow`, because that is what the calls below are planned against.
-  const on = ultracodeNow(ctx);
-  const blocked = (touchesUltracode: boolean): string | undefined => {
-    if (!ctx.effortControl.enabled) return ctx.effortControl.reason ?? NOT_AVAILABLE;
-    if (touchesUltracode && !ctx.ultracodeControl.enabled) return ctx.ultracodeControl.reason ?? NOT_AVAILABLE;
-    return undefined;
-  };
-  const row = (choice: EffortChoice, unavailable: string | undefined): EffortOption => ({
+  // A level is judged on the effort channel alone: it never touches ultracode.
+  const unavailable = ctx.effortControl.enabled ? undefined : ctx.effortControl.reason ?? NOT_AVAILABLE;
+  const row = (choice: EffortLevel | null): EffortOption => ({
     choice,
     label: effortChoiceLabel(choice),
     description: effortChoiceDescription(choice),
     selected: current === choice,
     ...(unavailable !== undefined ? { unavailable } : {}),
   });
+  return [row(null), ...levels.map(row)];
+}
 
-  return [
-    row(null, blocked(on)),
-    ...levels.map((level) => row(level, blocked(on))),
-    ...(ctx.provider === undefined || PROVIDER_CAPS[ctx.provider].ultracode ? [row(ULTRACODE_CHOICE, blocked(true) ?? (capable ? undefined : NO_XHIGH))] : []),
-  ];
+/** The Ultracode switch under the level rows. */
+export interface UltracodeSwitch {
+  label: string;
+  description: string;
+  /** On now: the CLI's applied flag when known, else the stored one; never on where the model cannot run it. */
+  on: boolean;
+  /** Why it cannot be flipped (the ultracode channel's reason, or the model's lack of xhigh). Present means the switch is greyed. */
+  unavailable?: string;
+}
+
+/**
+ * The switch, or null where the agent has no ultracode (a Grok session). Enabled iff the session's model is xhigh-capable (the levels
+ * the rows come from, so a phone that has not seen the account's models yet offers it, as it offers every level) and the ultracode
+ * channel is open.
+ */
+export function ultracodeSwitch(ctx: EffortChoiceContext): UltracodeSwitch | null {
+  if (ctx.provider !== undefined && !PROVIDER_CAPS[ctx.provider].ultracode) return null;
+  const capable = ultracodeCapable(ctx);
+  const unavailable = !capable ? NO_XHIGH : ctx.ultracodeControl.enabled ? undefined : ctx.ultracodeControl.reason ?? NOT_AVAILABLE;
+  return {
+    label: ULTRACODE_LABEL,
+    description: ULTRACODE_DESCRIPTION,
+    on: capable && ultracodeNow(ctx),
+    ...(unavailable !== undefined ? { unavailable } : {}),
+  };
 }
 
 /** Why `/effort ultracode` is refused on this session (a Grok one: the Mac's own sentence), else undefined. */
@@ -330,17 +344,20 @@ export function ultracodeRefusal(provider: AgentProvider | undefined): string | 
 export type EffortPickStep = { kind: 'effort'; level: EffortLevel | null } | { kind: 'ultracode'; on: boolean };
 
 /**
- * The calls one pick makes, in the order they are sent. A level picked while ultracode is off is one `setEffort`, exactly as
- * before; a pick that changes ultracode is two, and the order is the one whose half-done state is the harmless one: ultracode
- * goes **off before** a lower level lands, and the level goes to xhigh **before** ultracode goes on. A pick interrupted between
- * the two therefore leaves the weaker setting, never a session claiming ultracode while it thinks at low.
+ * The calls one pick of a level (or the model's default) makes: one `setEffort`, ultracode untouched. `/effort ultracode` is the one
+ * pick that is two: the level goes to xhigh **before** ultracode goes on, so a pick interrupted between them leaves the weaker setting,
+ * and the `setUltracode` is skipped when ultracode is already on (`ultracodeNow`: the CLI's flag when the Mac reports one).
  */
 export function effortPickSteps(choice: EffortChoice, current: { ultracode?: boolean; appliedUltracode?: boolean; provider?: AgentProvider }): EffortPickStep[] {
   const next = effortChoiceState(choice);
-  const on = ultracodeNow(current);
-  const effort: EffortPickStep = { kind: 'effort', level: next.effort };
-  if (next.ultracode === on) return [effort];
-  return next.ultracode ? [effort, { kind: 'ultracode', on: true }] : [{ kind: 'ultracode', on: false }, effort];
+  const steps: EffortPickStep[] = [{ kind: 'effort', level: next.effort }];
+  if (next.ultracode && !ultracodeNow(current)) steps.push({ kind: 'ultracode', on: true });
+  return steps;
+}
+
+/** The one call the Ultracode switch makes. */
+export function ultracodeSwitchSteps(on: boolean): EffortPickStep[] {
+  return [{ kind: 'ultracode', on }];
 }
 
 // ---- the model chip and sheet ------------------------------------------------------------------------------------------------------

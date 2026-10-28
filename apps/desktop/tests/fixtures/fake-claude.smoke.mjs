@@ -179,7 +179,7 @@ await test('--version', async () => {
   const home = tempHome();
   const r = await run(['--version'], { env: fakeClaudeEnv(home) });
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, '2.1.292 (Claude Code)\n');
+  assert.equal(r.stdout, '2.1.312 (Claude Code)\n');
 });
 
 await test('auth status: signed out, signed in, custom dir, --text, logged-out marker', async () => {
@@ -380,10 +380,13 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   const sysInit = frames.find((f) => f.type === 'system' && f.subtype === 'init');
   assert.equal(sysInit.session_id, sid);
   assert.equal(sysInit.cwd, cwd);
-  assert.equal(sysInit.model, 'claude-haiku-4-5-20251001');   // the id the alias runs, as the real CLI names it (TF 5.6)
+  assert.equal(sysInit.model, 'claude-haiku-5-5');   // the id the alias runs, as the real CLI names it (TF 5.6)
   assert.equal(sysInit.permissionMode, 'default');
   assert.equal(sysInit.apiKeySource, 'none');
-  assert.equal(sysInit.claude_code_version, '2.1.292');
+  assert.equal(sysInit.claude_code_version, '2.1.312');
+  assert.equal(sysInit.original_cwd, cwd);
+  assert.deepEqual(sysInit.additional_directories, []);
+  assert.equal(init.response.claude_code_version, '2.1.312');
   assert.equal(sysInit.memory_paths.auto, `${path.join(home, '.claude', 'projects', projectSlug(cwd), 'memory')}/`);
   assert.ok(t.includes('rate_limit_event'));
   const rle = frames.find((f) => f.type === 'rate_limit_event').rate_limit_info;
@@ -416,7 +419,7 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(asst.uuid, assistant[0].uuid);
   assert.equal(user.sessionId, sid);
   assert.equal(user.cwd, cwd);
-  assert.equal(user.version, '2.1.292');
+  assert.equal(user.version, '2.1.312');
   assert.equal(user.entrypoint, 'sdk-ts');
 
   const { code } = await p.closeAndWait();
@@ -698,7 +701,7 @@ await test('permission: allow -> tool_result success; deny -> permission_denied 
   assert.equal((await p.closeAndWait()).code, 0);
 });
 
-await test('models: the 2.1.292 lineup (Fable keeping 2.1.280\'s [1m] value), each alias running its resolved id with that model\'s window and default effort (TF 5.6)', async () => {
+await test('models: the 2.1.312 lineup (Fable keeping 2.1.280\'s [1m] value), each alias running its resolved id with that model\'s window and default effort (TF 5.6)', async () => {
   const home = tempHome();
   writeDefaultProfile(home);
   const cwd = project(home);
@@ -707,9 +710,13 @@ await test('models: the 2.1.292 lineup (Fable keeping 2.1.280\'s [1m] value), ea
   assert.deepEqual(init.response.models.map((m) => [m.value, m.resolvedModel, m.displayName]), [
     ['default', 'claude-opus-5-5', 'Default (recommended)'], ['opus', 'claude-opus-5-5', 'Opus'],
     ['claude-fable-5-1[1m]', 'claude-fable-5-1[1m]', 'Fable'], ['sonnet', 'claude-sonnet-5-5', 'Sonnet'],
-    ['haiku', 'claude-haiku-4-5-20251001', 'Haiku'],
+    ['haiku', 'claude-haiku-5-5', 'Haiku'],
   ]);
-  assert.equal(init.response.models[3].description, 'Sonnet 5.5 · Efficient for routine tasks');
+  assert.equal(init.response.models[3].description, 'Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok');
+  assert.ok(init.response.models.every((m) => m.supportsThinkingOff === false));
+  // Haiku 5.5 has all five effort levels (so it can run ultracode); Haiku 4.5 is not listed.
+  assert.deepEqual(init.response.models[4].supportedEffortLevels, ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.ok(!init.response.models.some((m) => m.value === 'claude-haiku-4-5-20251001'));
   /** What the session runs after set_model: get_settings' model and effort, get_context_usage's window. */
   const runs = async (model) => {
     assert.equal((await p.request('set_model', { model })).subtype, 'success');
@@ -723,7 +730,9 @@ await test('models: the 2.1.292 lineup (Fable keeping 2.1.280\'s [1m] value), ea
   assert.deepEqual(await runs('opus[1m]'), ['claude-opus-5-5[1m]', 'medium', 1_000_000, 967_000]);
   assert.deepEqual(await runs('claude-sonnet-5'), ['claude-sonnet-5', 'high', 1_000_000, 967_000]);
   assert.deepEqual(await runs('claude-fable-5-1[1m]'), ['claude-fable-5-1[1m]', 'high', 1_000_000, 967_000]);
-  assert.deepEqual(await runs('haiku'), ['claude-haiku-4-5-20251001', null, 200_000, 167_000]);
+  assert.deepEqual(await runs('haiku'), ['claude-haiku-5-5', 'medium', 200_000, 167_000]);
+  // Naming Haiku 4.5 still works: it runs as given, with no effort.
+  assert.deepEqual(await runs('claude-haiku-4-5-20251001'), ['claude-haiku-4-5-20251001', null, 200_000, 167_000]);
   // `sonnet-5-5` is no alias: sent as the literal string, with the unknown-model defaults.
   assert.deepEqual(await runs('sonnet-5-5'), ['sonnet-5-5', 'high', 200_000, 167_000]);
   assert.equal((await p.closeAndWait()).code, 0);
@@ -803,14 +812,15 @@ await test("set_model keeps the session's level and ultracode flag; applied.ultr
     assert.equal((await p.request(subtype, body)).subtype, 'success');
     return applied(p);
   };
+  // Haiku 4.5, which 2.1.312 lists no longer but still runs when named: no effort levels, so no ultracode (Haiku 5.5 can run it).
   const haiku = 'claude-haiku-4-5-20251001';
 
   // A start on Haiku: requested, not available. The model alone turns it on at the session's own level, and off again.
-  const p = new Fake(sessionArgs('--model', 'haiku'), { env: fakeClaudeEnv(home), cwd });
+  const p = new Fake(sessionArgs('--model', haiku), { env: fakeClaudeEnv(home), cwd });
   assert.equal((await p.request('initialize')).subtype, 'success');
   assert.deepEqual(await applied(p), [haiku, null, false, true, false]);
   assert.deepEqual(await step(p, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'medium', true, true, true]);
-  assert.deepEqual(await step(p, 'set_model', { model: 'haiku' }), [haiku, null, false, true, false]);
+  assert.deepEqual(await step(p, 'set_model', { model: haiku }), [haiku, null, false, true, false]);
   // A level that does not move Haiku's (none) keeps the request; Sonnet 5.5 then runs it at medium.
   assert.deepEqual(await step(p, 'apply_flag_settings', { settings: { effortLevel: null } }), [haiku, null, false, true, false]);
   assert.deepEqual(await step(p, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'medium', true, true, true]);
@@ -823,7 +833,7 @@ await test("set_model keeps the session's level and ultracode flag; applied.ultr
   assert.deepEqual(await applied(q), ['claude-opus-5-5', 'medium', true, true, true]);
   assert.deepEqual(await step(q, 'apply_flag_settings', { settings: { ultracode: true, effortLevel: 'xhigh' } }), ['claude-opus-5-5', 'xhigh', true, true, true]);
   assert.deepEqual(await step(q, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'xhigh', true, true, true]);
-  assert.deepEqual(await step(q, 'set_model', { model: 'haiku' }), [haiku, null, false, true, false]);
+  assert.deepEqual(await step(q, 'set_model', { model: haiku }), [haiku, null, false, true, false]);
   assert.deepEqual(await step(q, 'apply_flag_settings', { settings: { effortLevel: 'high' } }), [haiku, null, false, false, false]);
   assert.deepEqual(await step(q, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'high', false, false, true]);
   assert.equal((await q.closeAndWait()).code, 0);
@@ -833,7 +843,7 @@ await test("set_model keeps the session's level and ultracode flag; applied.ultr
   assert.equal((await r.request('initialize')).subtype, 'success');
   await step(r, 'apply_flag_settings', { settings: { ultracode: true, effortLevel: 'xhigh' } });
   assert.deepEqual(await step(r, 'apply_flag_settings', { settings: { ultracode: null } }), ['claude-opus-5-5', 'xhigh', false, false, true]);
-  assert.deepEqual(await step(r, 'set_model', { model: 'haiku' }), [haiku, null, false, false, false]);
+  assert.deepEqual(await step(r, 'set_model', { model: haiku }), [haiku, null, false, false, false]);
   assert.deepEqual(await step(r, 'set_model', { model: 'sonnet' }), ['claude-sonnet-5-5', 'xhigh', false, false, true]);
   assert.equal((await r.closeAndWait()).code, 0);
 });
@@ -1164,7 +1174,7 @@ await test('SIGTERM removes sessions/<pid>.json; real-profile guard; FAKE_CLAUDE
   assert.match(r.stderr, /refusing to use real Claude profile/);
 });
 
-await test("2.1.292's texts: a revoked, expired or failed sign-in, the Fable limit, the kill switch above VERSION and provider_not_allowed", async () => {
+await test("2.1.312's texts: a revoked, expired or failed sign-in, the Fable limit, the kill switch above VERSION and provider_not_allowed", async () => {
   const home = tempHome();
   const personal = writeDefaultProfile(home);
   const cwd = project(home);
@@ -1214,13 +1224,21 @@ await test("2.1.292's texts: a revoked, expired or failed sign-in, the Fable lim
   const env = (reason) => fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_STARTUP_FAILURE: reason, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1' } });
   const tooOld = await run(sessionArgs(), { env: env('cli_version_too_old'), cwd });
   assert.equal(tooOld.code, 1);
-  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.292\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
+  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.312\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
   const provider = await run(sessionArgs(), { env: env('provider_not_allowed'), cwd });
   assert.equal(provider.code, 1);
   const res = JSON.parse(provider.stdout.trim());
   assert.equal(res.startup_failure_reason, 'provider_not_allowed');
   assert.equal(res.result_index, 0);
   assert.equal(res.errors[0].split('\n')[0], "Your organization's managed settings allow Claude Code to use: Amazon Bedrock.");
+  for (const reason of ['org_config_required_unavailable', 'org_config_refused']) {
+    const org = await run(sessionArgs(), { env: env(reason), cwd });
+    assert.equal(org.code, 1);
+    const r = JSON.parse(org.stdout.trim());
+    assert.equal(r.startup_failure_reason, reason);
+    assert.equal(r.result_index, 0);
+    assert.match(org.stderr, /^\nYour organization(?:'s| requires its) policy limits and managed settings/);
+  }
   assert.match(provider.stderr, /^\nYour organization's managed settings allow Claude Code to use: Amazon Bedrock\.\n.*\n\nTo continue: .*\nAdmins: add "anthropic" to allowedProviders to permit it\.\n$/);
 });
 
@@ -1342,17 +1360,18 @@ await test('SDK MCP manifests as 2.1.292 takes them (TF 5.14): parked, mismatche
 
 const userFrame = (text, o = {}) => ({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: '', ...o });
 
-await test('capabilities: 2.1.292\'s lists; FAKE_CLAUDE_NO_SEND_NOW drops send now; session_state_changed only with the env opt-in', async () => {
+await test('capabilities: 2.1.312\'s lists; FAKE_CLAUDE_NO_SEND_NOW drops send now; session_state_changed only with the env opt-in', async () => {
   const home = tempHome();
   writeDefaultProfile(home);
   const cwd = project(home);
   const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd, stateEvents: false });
-  assert.deepEqual((await p.request('initialize', { perTaskStopAffordance: true })).response.capabilities, ['ui_surface_v1']);
+  assert.deepEqual((await p.request('initialize', { perTaskStopAffordance: true })).response.capabilities, ['ui_surface_v1', 'mcp_call_result_not_for_model_v1']);
   const from = p.frames.length;
   p.send(userFrame('hi', { uuid: crypto.randomUUID(), priority: 'later', origin: { kind: 'human' } }));
   const result = await p.frame((f) => f.type === 'result', 'result', from);
   const turn = p.frames.slice(from);
   assert.ok(turn.find((f) => f.subtype === 'init').capabilities.includes('interrupt_send_now_v1'));
+  assert.equal(turn.find((f) => f.subtype === 'init').capabilities.length, 14);
   assert.ok(!turn.some((f) => f.subtype === 'session_state_changed'), 'no state events without the opt-in');
   assert.deepEqual(result.origin, { kind: 'human' });
   assert.equal(result.queued_turn_count, 0);

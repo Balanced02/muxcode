@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
 // The Effort dragger (DESIGN §6.1, §4 colour tokens; ARCHITECTURE §5.8): one slider over Default · Low · Medium · High · Extra high ·
-// Max · Ultracode instead of seven pills. Ultracode is the top stop rather than a switch beside them; it needs an xhigh-capable model, so
-// on a model without xhigh it stays drawn as a dimmed tick the thumb skips, with its reason on hover. The thumb is the single tab stop and
-// carries the slider's aria; the ultracode sheen runs only while Ultracode is the choice.
+// Max instead of six pills. Levels a model lacks stay drawn as dimmed ticks the thumb skips, with their reason on hover. Ultracode is not
+// a stop (it is the switch beside the dragger). The thumb is the single tab stop and carries the slider's aria.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { EffortLevel } from '@shared/models';
-import { ULTRACODE_CHOICE, type EffortChoice } from '@shared/effort';
 import { EffortControl } from '../../../../src/renderer/src/components/session/EffortControl';
 import { installDomShims } from './fixtures';
 
@@ -17,7 +15,7 @@ const BASE: EffortLevel[] = ['low', 'medium', 'high'];
 /** The effort popover, measured in the browser: a 312 px track with a 14 px thumb, so the stops span 298 px from x = 107. */
 const TRACK = { left: 100, width: 312 };
 const INSET = 7;
-const STEP = (TRACK.width - INSET * 2) / 6;
+const STEP = (TRACK.width - INSET * 2) / 5;
 /** Viewport x of stop `i` (+ an optional nudge in px). */
 const at = (i: number, nudge = 0) => TRACK.left + INSET + i * STEP + nudge;
 
@@ -31,7 +29,7 @@ const valueLabel = () => screen.getByTestId('effort-value');
 const stops = () =>
   [...screen.getByTestId('effort-track').querySelectorAll<HTMLElement>('[data-effort]')].map((s) => `${s.dataset.effort}:${s.dataset.enabled}`);
 
-const tick = (choice: EffortChoice) => screen.getByTestId('effort-track').querySelector<HTMLElement>(`[data-effort="${choice ?? 'default'}"]`)!;
+const tick = (choice: EffortLevel | null) => screen.getByTestId('effort-track').querySelector<HTMLElement>(`[data-effort="${choice ?? 'default'}"]`)!;
 
 /** jsdom lays nothing out: the track only has a width because the test says so. */
 function measured(): HTMLElement {
@@ -42,8 +40,8 @@ function measured(): HTMLElement {
 }
 
 /** The control is controlled by its caller; this stands in for the session (or the New session popover) holding the choice. */
-function Dragger({ start = null, supported = ALL, onPick, ...rest }: { start?: EffortChoice; supported?: EffortLevel[]; onPick?: (c: EffortChoice) => void; disabled?: boolean }) {
-  const [value, setValue] = useState<EffortChoice>(start);
+function Dragger({ start = null, supported = ALL, onPick, ...rest }: { start?: EffortLevel | null; supported?: EffortLevel[]; onPick?: (c: EffortLevel | null) => void; disabled?: boolean }) {
+  const [value, setValue] = useState<EffortLevel | null>(start);
   return (
     <EffortControl
       value={value}
@@ -57,11 +55,11 @@ function Dragger({ start = null, supported = ALL, onPick, ...rest }: { start?: E
   );
 }
 
-describe('the seven stops', () => {
+describe('the six stops', () => {
   it('draws every choice in order, the ones the model lacks included', () => {
     render(<EffortControl value={null} supported={BASE} onChange={() => {}} modelName="Base" />);
     expect(stops()).toEqual([
-      'default:true', 'low:true', 'medium:true', 'high:true', 'xhigh:false', 'max:false', 'ultracode:false',
+      'default:true', 'low:true', 'medium:true', 'high:true', 'xhigh:false', 'max:false',
     ]);
   });
 
@@ -72,31 +70,34 @@ describe('the seven stops', () => {
     expect(screen.getAllByText('Default')).toHaveLength(1);
     expect(screen.queryByText('Med')).toBeNull();
     expect(screen.queryByText('X-high')).toBeNull();
-    view.rerender(<EffortControl value={ULTRACODE_CHOICE} supported={ALL} onChange={() => {}} />);
-    expect(valueLabel().textContent).toBe('Ultracode');
-    expect(screen.getAllByText('Ultracode')).toHaveLength(2);   // the value label and the right end of the scale
+    // The ends of the scale: Default and the top level (Max), and no Ultracode stop.
+    expect(screen.getAllByText('Max')).toHaveLength(1);
+    expect(screen.queryByText('Ultracode')).toBeNull();
+    view.rerender(<EffortControl value={'max'} supported={ALL} onChange={() => {}} />);
+    expect(valueLabel().textContent).toBe('Max');
+    expect(screen.getAllByText('Max')).toHaveLength(2);   // the value label and the right end of the scale
   });
 
   it('puts the thumb and the filled track on the current stop', () => {
     render(<EffortControl value={'medium'} supported={ALL} onChange={() => {}} />);
-    expect(thumb().style.left).toBe('calc(7px + 0.3333 * (100% - 14px))');
-    expect(screen.getByTestId('effort-fill').style.width).toBe('calc(7px + 0.3333 * (100% - 14px))');
-    expect(tick(ULTRACODE_CHOICE).style.left).toBe('calc(7px + 1 * (100% - 14px))');   // the far end of the track
+    expect(thumb().style.left).toBe('calc(7px + 0.4 * (100% - 14px))');
+    expect(screen.getByTestId('effort-fill').style.width).toBe('calc(7px + 0.4 * (100% - 14px))');
+    expect(tick('max').style.left).toBe('calc(7px + 1 * (100% - 14px))');   // the far end of the track
     expect(tick(null).style.left).toBe('calc(7px + 0 * (100% - 14px))');
   });
 
   it('names a stop on hover, with its description or the reason it cannot be reached', async () => {
     render(<EffortControl value={null} supported={BASE} onChange={() => {}} modelName="Base" />);
     await act(async () => {
-      fireEvent.pointerEnter(tick(ULTRACODE_CHOICE));
-      fireEvent.focus(tick(ULTRACODE_CHOICE));
-    });
-    await waitFor(() => expect(screen.getByText('Needs an xhigh-capable model')).toBeTruthy());
-    await act(async () => {
       fireEvent.pointerEnter(tick('max'));
       fireEvent.focus(tick('max'));
     });
     await waitFor(() => expect(screen.getByText("Max isn't available for Base")).toBeTruthy());
+    await act(async () => {
+      fireEvent.pointerEnter(tick('high'));
+      fireEvent.focus(tick('high'));
+    });
+    await waitFor(() => expect(screen.getByText('Deep reasoning for complex work')).toBeTruthy());
   });
 });
 
@@ -105,15 +106,15 @@ describe('the slider aria', () => {
     const view = render(<EffortControl value={'xhigh'} supported={ALL} onChange={() => {}} />);
     const slider = screen.getByRole('slider', { name: 'Effort' });
     expect(slider).toBe(thumb());
-    expect([slider.getAttribute('aria-valuemin'), slider.getAttribute('aria-valuenow'), slider.getAttribute('aria-valuemax')]).toEqual(['0', '4', '6']);
+    expect([slider.getAttribute('aria-valuemin'), slider.getAttribute('aria-valuenow'), slider.getAttribute('aria-valuemax')]).toEqual(['0', '4', '5']);
     expect(slider.getAttribute('aria-valuetext')).toBe('Extra high');
     expect(slider.getAttribute('aria-disabled')).toBeNull();
 
-    // On a model with three levels the scale is four stops long, not seven: the dimmed ones are not positions it can take.
+    // On a model with three levels the scale is four stops long, not six: the dimmed ones are not positions it can take.
     view.rerender(<EffortControl value={'high'} supported={BASE} onChange={() => {}} />);
     expect([slider.getAttribute('aria-valuenow'), slider.getAttribute('aria-valuemax')]).toEqual(['3', '3']);
-    view.rerender(<EffortControl value={ULTRACODE_CHOICE} supported={ALL} onChange={() => {}} />);
-    expect(slider.getAttribute('aria-valuetext')).toBe('Ultracode');
+    view.rerender(<EffortControl value={'max'} supported={ALL} onChange={() => {}} />);
+    expect(slider.getAttribute('aria-valuetext')).toBe('Max');
   });
 
   it('is the single tab stop', () => {
@@ -126,7 +127,7 @@ describe('the slider aria', () => {
     const view = render(<EffortControl value={null} supported={[]} onChange={() => {}} modelName="Haiku" />);
     expect(thumb().getAttribute('aria-disabled')).toBe('true');
     expect([thumb().getAttribute('aria-valuenow'), thumb().getAttribute('aria-valuemax')]).toEqual(['0', '0']);
-    expect(stops()).toEqual(['default:true', 'low:false', 'medium:false', 'high:false', 'xhigh:false', 'max:false', 'ultracode:false']);
+    expect(stops()).toEqual(['default:true', 'low:false', 'medium:false', 'high:false', 'xhigh:false', 'max:false']);
     view.rerender(<EffortControl value={null} supported={ALL} onChange={() => {}} disabled />);
     expect(thumb().getAttribute('aria-disabled')).toBe('true');
   });
@@ -146,17 +147,17 @@ describe('the keyboard', () => {
     expect(onPick).toHaveBeenLastCalledWith('medium');
   });
 
-  it('reaches Ultracode at the top and stops there — a slider does not wrap', () => {
+  it('reaches Max at the top and stops there — a slider does not wrap', () => {
     const onPick = vi.fn();
-    render(<Dragger start="max" onPick={onPick} />);
+    render(<Dragger start="xhigh" onPick={onPick} />);
     fireEvent.keyDown(thumb(), { key: 'ArrowRight' });
-    expect(onPick).toHaveBeenLastCalledWith(ULTRACODE_CHOICE);
-    expect(thumb().dataset.value).toBe('ultracode');
+    expect(onPick).toHaveBeenLastCalledWith('max');
+    expect(thumb().dataset.value).toBe('max');
     onPick.mockClear();
     fireEvent.keyDown(thumb(), { key: 'ArrowRight' });
     expect(onPick).not.toHaveBeenCalled();
     fireEvent.keyDown(thumb(), { key: 'ArrowLeft' });
-    expect(onPick).toHaveBeenLastCalledWith('max');
+    expect(onPick).toHaveBeenLastCalledWith('xhigh');
   });
 
   it('stops at Default at the bottom', () => {
@@ -172,7 +173,7 @@ describe('the keyboard', () => {
   it('skips the stops the model does not accept', () => {
     const onPick = vi.fn();
     render(<Dragger start="high" supported={BASE} onPick={onPick} />);
-    fireEvent.keyDown(thumb(), { key: 'ArrowRight' });   // High is the last one Base accepts: xhigh, max and ultracode are not positions
+    fireEvent.keyDown(thumb(), { key: 'ArrowRight' });   // High is the last one Base accepts: xhigh and max are not positions
     expect(onPick).not.toHaveBeenCalled();
     fireEvent.keyDown(thumb(), { key: 'End' });
     expect(onPick).not.toHaveBeenCalled();
@@ -182,7 +183,7 @@ describe('the keyboard', () => {
     const onPick = vi.fn();
     const view = render(<Dragger start="medium" onPick={onPick} />);
     fireEvent.keyDown(thumb(), { key: 'End' });
-    expect(onPick).toHaveBeenLastCalledWith(ULTRACODE_CHOICE);
+    expect(onPick).toHaveBeenLastCalledWith('max');
     fireEvent.keyDown(thumb(), { key: 'Home' });
     expect(onPick).toHaveBeenLastCalledWith(null);
     view.unmount();
@@ -227,8 +228,8 @@ describe('the pointer', () => {
     fireEvent.pointerMove(track, { pointerId: 1, clientX: at(4) });
     expect(onPick).toHaveBeenLastCalledWith('xhigh');
     // Pointer capture keeps the moves coming even once the pointer is far outside the track; it parks on the end stop.
-    fireEvent.pointerMove(track, { pointerId: 1, clientX: at(6, 600) });
-    expect(onPick).toHaveBeenLastCalledWith(ULTRACODE_CHOICE);
+    fireEvent.pointerMove(track, { pointerId: 1, clientX: at(5, 600) });
+    expect(onPick).toHaveBeenLastCalledWith('max');
     fireEvent.pointerMove(track, { pointerId: 1, clientX: at(0, -600) });
     expect(onPick).toHaveBeenLastCalledWith(null);
 
@@ -243,7 +244,7 @@ describe('the pointer', () => {
     const onPick = vi.fn();
     render(<Dragger start={null} supported={BASE} onPick={onPick} />);
     const track = measured();
-    fireEvent.pointerDown(track, { button: 0, pointerId: 1, clientX: at(6) });   // dragged onto Ultracode
+    fireEvent.pointerDown(track, { button: 0, pointerId: 1, clientX: at(5) });   // dragged onto Max
     expect(onPick).toHaveBeenLastCalledWith('high');
     fireEvent.pointerMove(track, { pointerId: 1, clientX: at(4) });   // and onto Extra high
     expect(onPick).toHaveBeenLastCalledWith('high');
@@ -254,7 +255,7 @@ describe('the pointer', () => {
   it('ignores a right-click and a disabled control', () => {
     const onPick = vi.fn();
     const view = render(<Dragger start={null} onPick={onPick} />);
-    fireEvent.pointerDown(measured(), { button: 2, pointerId: 1, clientX: at(5) });
+    fireEvent.pointerDown(measured(), { button: 2, pointerId: 1, clientX: at(4) });
     expect(onPick).not.toHaveBeenCalled();
     view.unmount();
 
@@ -267,19 +268,15 @@ describe('the pointer', () => {
   });
 });
 
-describe('the ultracode sheen', () => {
-  it('runs on the filled track, the thumb and the value label — only while Ultracode is the choice', () => {
+describe('no ultracode', () => {
+  it('has no Ultracode stop and no sheen at any level: ultracode is the switch beside the dragger', () => {
     const view = render(<EffortControl value={'max'} supported={ALL} onChange={() => {}} />);
-    const sheened = () => [screen.getByTestId('effort-fill'), thumb(), valueLabel()].filter((el) => /\bsheen-(fill|text)\b/.test(el.className));
-    expect(sheened()).toEqual([]);
+    expect(tick('max')).toBeTruthy();
+    expect(screen.getByTestId('effort-track').querySelector('[data-effort="ultracode"]')).toBeNull();
+    for (const level of ['max', 'xhigh', 'low'] as const) {
+      view.rerender(<EffortControl value={level} supported={ALL} onChange={() => {}} />);
+      for (const el of [screen.getByTestId('effort-fill'), thumb(), valueLabel()]) expect(el.className).not.toMatch(/sheen/);
+    }
     expect(valueLabel().className).toContain('text-text-2');
-
-    view.rerender(<EffortControl value={ULTRACODE_CHOICE} supported={ALL} onChange={() => {}} />);
-    expect(screen.getByTestId('effort-fill').className).toContain('sheen-fill');
-    expect(thumb().className).toContain('sheen-fill');
-    expect(valueLabel().className).toContain('sheen-text');
-
-    view.rerender(<EffortControl value={'xhigh'} supported={ALL} onChange={() => {}} />);
-    expect(sheened()).toEqual([]);   // xhigh is what ultracode runs at, but it is not ultracode
   });
 });

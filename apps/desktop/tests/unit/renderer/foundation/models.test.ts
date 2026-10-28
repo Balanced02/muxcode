@@ -11,16 +11,18 @@ const lineup = data.models;
 const team = data.accounts.find((a) => a.alias === 'claude-work')!;
 
 describe('lib/models', () => {
-  it("the mock carries the fake CLI's lineup, 2.1.284's but for Fable's 2.1.280 [1m] value, each row naming the id it runs; the Team account has no Fable", () => {
+  it("the mock carries the fake CLI's lineup, 2.1.312's but for Fable's 2.1.280 [1m] value, each row naming the id it runs; the Team account has no Fable", () => {
     expect(lineup.map((m) => [m.value, m.displayName, m.resolvedModel])).toEqual([
       ['default', 'Default (recommended)', 'claude-opus-5-5'], ['opus', 'Opus', 'claude-opus-5-5'],
       ['claude-fable-5-1[1m]', 'Fable', 'claude-fable-5-1[1m]'], ['sonnet', 'Sonnet', 'claude-sonnet-5-5'],
-      ['haiku', 'Haiku', 'claude-haiku-4-5-20251001'],
+      ['haiku', 'Haiku', 'claude-haiku-5-5'],
     ]);
     // Sonnet 5.5 arrives as content on the `sonnet` row (TF 5.6): its version is in the description, and it takes every level.
     expect(lineup.find((m) => m.value === 'sonnet')).toMatchObject({
       description: 'Sonnet 5.5 · Efficient for routine tasks', supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     });
+    // Haiku 5.5 (2.1.312) takes every level too; Haiku 4.5, which took none, is no longer listed.
+    expect(lineup.find((m) => m.value === 'haiku')?.supportedEffortLevels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     expect(team.models!.map((m) => m.value)).toEqual(['default', 'opus', 'sonnet', 'haiku']);
   });
 

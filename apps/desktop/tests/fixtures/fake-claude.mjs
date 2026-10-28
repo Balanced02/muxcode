@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.292 (the pin; most shapes were first taken from 2.1.273
+// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.312 (the pin; most shapes were first taken from 2.1.273
 // and re-checked since, TF header) that MuxCode uses.
 // Contract: docs/ARCHITECTURE.md §7. Shapes: docs/technical-findings.md (TF) §1.6, §1.8, §3.2-3.4, §4.2-4.3, §5.3-5.6, §5.14, §5.15.
 //
 // Surface
-//   --version | -v                          -> "2.1.292 (Claude Code)"
+//   --version | -v                          -> "2.1.312 (Claude Code)"
 //   auth status [--text]                    TF 1.6 (exit 0 logged in, 1 not)
 //   auth login [--claudeai|--console] [--email e] [--sso]   TF 1.8 (127.0.0.1 /callback listener, BROWSER <autoUrl>, stdin code#state)
 //   auth logout                             removes oauthAccount (+ account caches) from the global config
@@ -94,7 +94,7 @@
 //                       monotonic per task; a starting task joins the level before its task_started; a task ends with task_updated
 //                       (completed | killed, end_time) -> task_notification -> background_tasks_changed, stop_task included.
 //   .fake-usage.json    get_usage response (beats FAKE_USAGE_JSON); a bare rate_limits object is wrapped automatically
-//   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON); default: the 2.1.292 lineup (loadModels)
+//   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON); default: the 2.1.312 lineup (loadModels)
 //   .fake-max-effort    organisation effort cap (low|medium|high|xhigh|max; beats FAKE_CLAUDE_MAX_EFFORT): get_settings applies at most it
 //   .fake-hooks.json    hooks the profile has (beats FAKE_CLAUDE_HOOKS, JSON), reported as 2.1.284 reports them (TF 5.3; loadHooks):
 //                       { "userPromptSubmit": { "block": "<reason>" } } the prompt never runs: system/informational (level warning,
@@ -108,15 +108,17 @@
 //                       { "stop": { "continue": false, "stopReason": "<r>" } } the result carries terminal_reason stop_hook_prevented;
 //                             only the transcript's hook_stopped_continuation attachment names <r>
 //
-// Models (2.1.292, TF 5.6): the lineup is default / opus (Opus 5.5), Fable, sonnet (Sonnet 5.5) and haiku, each row naming the id it runs
-//   (resolvedModel). It is 2.1.292's but for Fable, which keeps 2.1.280's claude-fable-5-1[1m] value because many tests pin it: a real
-//   2.1.292 lists Fable signed out as `fable` (resolvedModel claude-fable-5-1; 2.1.284 listed claude-fable-5-1, and a 2.1.284 subscriber
-//   seven older rows besides, TF 5.6). A session runs the RESOLVED id: --model / set_model `sonnet` runs claude-sonnet-5-5 and
-//   system/init, get_settings.applied.model and the transcript's assistant records say so;
+// Models (2.1.312, TF 5.6): the lineup is default / opus (Opus 5.5), Fable, sonnet (Sonnet 5.5) and haiku (Haiku 5.5), each row naming the id
+//   it runs (resolvedModel) and every row carrying supportsThinkingOff:false. It is 2.1.312's but for Fable, which keeps 2.1.280's
+//   claude-fable-5-1[1m] value because many tests pin it: a real 2.1.312 lists Fable signed out as `fable` (resolvedModel claude-fable-5-1;
+//   2.1.284 listed claude-fable-5-1, and a 2.1.284 subscriber seven older rows besides, TF 5.6). A session runs the RESOLVED id: --model /
+//   set_model `sonnet` runs claude-sonnet-5-5 and system/init, get_settings.applied.model and the transcript's assistant records say so;
 //   `opus[1m]` runs claude-opus-5-5[1m]; no model runs the plan default, claude-opus-5-5. A value no row resolves runs as given
-//   (`sonnet-5-5` is no alias). Each id has its own window and default
-//   effort (MODEL_CATALOG): 1M and medium for Opus 5.5 and Sonnet 5.5, 1M and high for Sonnet 5 and Fable, 200k and none for Haiku,
-//   200k and high for an unknown id, 1M for any `[1m]` id.
+//   (`sonnet-5-5` is no alias). Each id has its own window and default effort (MODEL_CATALOG): 1M and medium for Opus 5.5 and Sonnet 5.5,
+//   1M and high for Sonnet 5 and Fable, 200k (ASSUMED, not measured) and medium for Haiku 5.5, 200k and high for an unknown id, 1M for any
+//   `[1m]` id. Haiku 5.5 lists all five effort levels (so it can run ultracode); Haiku 4.5 (2.1.292's `haiku`) is only reachable by naming
+//   claude-haiku-4-5-20251001: as on the real CLI, a row for it is appended (initialize / list_models of a session on that id) with no effort
+//   fields, and ultracode is unavailable there. Tests that need a model without effort or xhigh name that id, or use FAKE_MODELS_JSON.
 //
 // Effort (verified against the pinned 2.1.273): --effort <low|medium|high|xhigh|max> (an unknown value warns on stderr and is ignored);
 //   control request apply_flag_settings { settings: { effortLevel } } (null resets to the model's default, an unknown value is ignored);
@@ -168,7 +170,8 @@
 //     never an initialize answer — and writes the zeroed error_during_execution result naming the reason first ONLY when the child env
 //     sets CLAUDE_CODE_STARTUP_FAILURE_RESULTS; the kill switch's five stderr lines for cli_version_too_old (requiring 2.1.300, above
 //     VERSION), the proxy text naming HTTPS_PROXY and its value for proxy_invalid, 2.1.292's allowedProviders refusal of a claude.ai
-//     sign-in (managed settings that allow only Amazon Bedrock) for provider_not_allowed, else FAKE_CLAUDE_STARTUP_FAILURE_TEXT),
+//     sign-in (managed settings that allow only Amazon Bedrock) for provider_not_allowed, synthetic texts for the two 2.1.312 org_config_*
+//     reasons, else FAKE_CLAUDE_STARTUP_FAILURE_TEXT),
 //   FAKE_CLAUDE_MCP_CLIENT_PROTOCOL (the MCP protocol version the fake's sdk-control client asks an SDK MCP server for, default
 //     2025-11-25 as 2.1.292 asks it, TF 5.14): a manifest captured with another version is `protocol_version_mismatch` and that server
 //     handshakes live, asking this version (connectSdkServer),
@@ -204,8 +207,8 @@
 //   FAKE_LOGIN_ACCOUNT_UUID, FAKE_LOGIN_ORG_UUID, FAKE_LOGIN_DISPLAY_NAME, FAKE_LOGIN_RESULT (success|fail)
 //
 // Turns, priorities and stopping (stream-json; as probed on 2.1.292 and 2.1.284, TF 5.4 and 5.8)
-//   capabilities: system/init carries 2.1.292's list (INIT_CAPABILITIES, interrupt_send_now_v1 among them), the initialize answer
-//     ['ui_surface_v1']. FAKE_CLAUDE_NO_SEND_NOW=1 stands for an older CLI: no interrupt_send_now_v1, and "now" never moves a tool.
+//   capabilities: system/init carries 2.1.312's list (INIT_CAPABILITIES, interrupt_send_now_v1 among them), the initialize answer
+//     ['ui_surface_v1', 'mcp_call_result_not_for_model_v1'] and claude_code_version. FAKE_CLAUDE_NO_SEND_NOW=1 stands for an older CLI: no interrupt_send_now_v1, and "now" never moves a tool.
 //   user frames queue by `priority`: now < next (the default) < later, first-in-first-out within one; a frame with a uuid gets
 //     command_lifecycle {command_uuid, state} queued / started / completed, or cancelled when an interrupt or a "now" message ended its
 //     turn. A "now" frame while a turn runs ends that turn: with origin {kind:'human'} and no slash command (2.1.292) a running `bash`
@@ -235,7 +238,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
-const VERSION = '2.1.292';
+const VERSION = '2.1.312';
 const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 const MANUAL_REDIRECT = 'https://platform.claude.com/oauth/code/callback';
 const OAUTH_SCOPES =
@@ -795,21 +798,33 @@ function loadModels() {
     }
   }
   if (Array.isArray(m)) return m;
-  // The CLI 2.1.292 lineup (TF 5.6), each row with the id it runs (resolvedModel): Opus 5.5 on `default` and `opus` (the row 2.1.283
-  // renamed from `opus[1m]` "Opus (1M context)"), Sonnet 5.5 on `sonnet` — but for Fable, which keeps the `[1m]` value real accounts
-  // listed on 2.1.280, since many tests pin it; 2.1.292 lists `fable` (resolvedModel claude-fable-5-1) signed out, 2.1.284 listed
-  // `claude-fable-5-1`, signed out and for a subscriber, and a subscriber seven older rows besides (TF 5.6). Verified with the binary
-  // signed out, where the rows also carry a "· $x/$y per Mtok" price the subscriber lineup of 2.1.280 did not: default, Opus, Fable and
-  // Sonnet list low..max with adaptive thinking and auto mode, the Opus rows fast mode too; Haiku carries no effort fields.
-  const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true, supportsAutoMode: true };
-  const opus = 'Opus 5.5 · Best for everyday, complex tasks';
+  // The CLI 2.1.312 lineup (TF 5.6), each row with the id it runs (resolvedModel): Opus 5.5 on `default` and `opus` (the row 2.1.283
+  // renamed from `opus[1m]` "Opus (1M context)"), Sonnet 5.5 on `sonnet`, Haiku 5.5 on `haiku` — but for Fable, which keeps the `[1m]`
+  // value real accounts listed on 2.1.280, since many tests pin it; 2.1.312 lists `fable` (resolvedModel claude-fable-5-1) signed out,
+  // 2.1.284 listed `claude-fable-5-1`, signed out and for a subscriber, and a subscriber seven older rows besides (TF 5.6). Verified with
+  // the binary signed out, where the rows also carry a "· $x/$y per Mtok" price the subscriber lineup of 2.1.280 did not: every row lists
+  // low..max with adaptive thinking and auto mode (Haiku 5.5 too, since 2.1.312), the Opus rows fast mode too, and every row (2.1.312)
+  // supportsThinkingOff:false.
+  const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true, supportsAutoMode: true, supportsThinkingOff: false };
+  const opus = 'Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok';
   return [
-    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: opus, ...effort, supportsFastMode: true },
+    { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Use the default model (currently Opus 5.5) · $4/$20 per Mtok', ...effort, supportsFastMode: true },
     { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: opus, ...effort, supportsFastMode: true },
-    { value: 'claude-fable-5-1[1m]', resolvedModel: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks', ...effort },
-    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks', ...effort },
-    { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+    { value: 'claude-fable-5-1[1m]', resolvedModel: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks · $10/$50 per Mtok', ...effort },
+    { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok', ...effort },
+    { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)', ...effort },
   ];
+}
+
+/** Haiku 4.5, which 2.1.312 no longer lists: naming it appends this row (no effort levels). The displayName is assumed. */
+const LEGACY_HAIKU = 'claude-haiku-4-5-20251001';
+const legacyHaikuRow = () => ({
+  value: LEGACY_HAIKU, resolvedModel: LEGACY_HAIKU, displayName: 'Haiku 4.5', description: 'Haiku 4.5 · Fastest for quick answers', supportsThinkingOff: false,
+});
+/** The lineup plus, when the session model names Haiku 4.5, its appended row (de-duped by value). */
+function modelsFor(model) {
+  const models = loadModels();
+  return model === LEGACY_HAIKU && !models.some((m) => m?.value === LEGACY_HAIKU) ? [...models, legacyHaikuRow()] : models;
 }
 
 /** The hooks the header's .fake-hooks.json describes (beats FAKE_CLAUDE_HOOKS); {} when none or unreadable. Read on every turn. */
@@ -826,8 +841,8 @@ function loadHooks() {
 }
 
 /**
- * What each model id runs with on 2.1.284 (TF 5.6, measured through get_settings and get_context_usage): its context window and its
- * default effort. Sonnet 5.5 and Opus 5.5 default to medium, Sonnet 5 and Fable to high; the 1M models need no `[1m]`. An id not here
+ * What each model id runs with on 2.1.284 and 2.1.312 (TF 5.6, measured through get_settings and get_context_usage): its context window and its
+ * default effort. Sonnet 5.5, Opus 5.5 and Haiku 5.5 default to medium, Sonnet 5 and Fable to high; the 1M models need no `[1m]`. An id not here
  * (`sonnet-5-5`, which is no alias, or a model this CLI does not know) runs with the unknown-model defaults: 200k and high.
  */
 const MODEL_CATALOG = {
@@ -835,6 +850,7 @@ const MODEL_CATALOG = {
   'claude-sonnet-5-5': { window: 1_000_000, defaultEffort: 'medium' },
   'claude-sonnet-5': { window: 1_000_000, defaultEffort: 'high' },
   'claude-fable-5-1': { window: 1_000_000, defaultEffort: 'high' },
+  'claude-haiku-5-5': { window: 200_000, defaultEffort: 'medium' },   // the window is ASSUMED (not measured on 2.1.312)
   'claude-haiku-4-5-20251001': { window: 200_000, defaultEffort: null },
 };
 const ONE_M = /\[1m\]$/i;
@@ -872,7 +888,7 @@ const isEffort = (v) => typeof v === 'string' && EFFORT_LEVELS.includes(v);
  * family (fable/opus/sonnet/haiku) and [1m] suffix, else same family.
  */
 function modelRowFor(model) {
-  const models = loadModels();
+  const models = modelsFor(typeof model === 'string' ? model : '');
   const value = typeof model === 'string' ? model : '';
   const exact = models.find((m) => m?.value === value);
   if (exact) return exact;
@@ -1406,14 +1422,15 @@ const TOOLS = [
   'Task', 'Bash', 'Glob', 'Grep', 'ExitPlanMode', 'Read', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'TodoWrite',
   'WebSearch', 'BashOutput', 'KillShell', 'SlashCommand',
 ];
-// The capabilities 2.1.292 advertises (TF 5.3, probed 2026-10-07): system/init's list, and the initialize answer's one entry (2.1.284's
-// had none there). FAKE_CLAUDE_NO_SEND_NOW stands for an older CLI: no interrupt_send_now_v1, and a "now" message never moves a running
-// tool to the background (TF 5.4).
+// The capabilities 2.1.312 advertises (TF 5.3, probed 2026-10-28): system/init's list, and the initialize answer's (2.1.292's was
+// ['ui_surface_v1'] alone, 2.1.284's had none there). FAKE_CLAUDE_NO_SEND_NOW stands for an older CLI: no interrupt_send_now_v1, and a
+// "now" message never moves a running tool to the background (TF 5.4).
 const INIT_CAPABILITIES = [
-  'interrupt_receipt_v1', 'interrupt_cancel_queued_v1', 'interrupt_send_now_v1', 'msg_lifecycle_v1', 'sdk_mcp_tools_list_changed',
-  'sdk_mcp_manifests', 'mcp_read_resource_v1', 'mcp_tool_ui_meta_v1', 'ui_surface_v1',
+  'interrupt_receipt_v1', 'interrupt_cancel_queued_v1', 'interrupt_send_now_v1', 'interrupt_requeue_taken_v1', 'msg_lifecycle_v1',
+  'request_marker_lists_v1', 'ask_user_question_unanswered_v1', 'lifecycle_wakeup_source_v1', 'sdk_mcp_tools_list_changed',
+  'sdk_mcp_manifests', 'mcp_read_resource_v1', 'mcp_tool_ui_meta_v1', 'ui_surface_v1', 'mcp_call_result_not_for_model_v1',
 ];
-const INITIALIZE_CAPABILITIES = ['ui_surface_v1'];
+const INITIALIZE_CAPABILITIES = ['ui_surface_v1', 'mcp_call_result_not_for_model_v1'];
 const sendNowOn = () => !envTruthy(env.FAKE_CLAUDE_NO_SEND_NOW);
 /** session_state_changed only when the env opts in (TF 5.3): MuxCode's never does. */
 const stateEventsOn = () => envTruthy(env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS) || envTruthy(env.CLAUDE_CODE_SDK_READS_SESSION_STATE);
@@ -1691,6 +1708,8 @@ class Engine {
       slash_commands: [...new Set([...commandList(this.args).map((c) => c.name), ...SLASH_COMMANDS])],
       apiKeySource: acct.apiKeySource ?? 'none',
       claude_code_version: VERSION,
+      original_cwd: S.cwd,
+      additional_directories: [...(this.args.multi['--add-dir'] ?? [])],
       output_style: 'default',
       agents: ['general-purpose', 'statusline-setup', 'Explore', 'Plan'],
       skills: [],
@@ -3632,7 +3651,14 @@ const PROVIDER_NOT_ALLOWED_TEXT = [
 ].join('\n');
 
 /**
- * FAKE_CLAUDE_STARTUP_FAILURE (the header): the start-up failure 2.1.292 reports for that reason. Its text goes to stderr; with
+ * The two 2.1.312 reasons for an organisation that requires its policy limits and managed settings before a session starts (TF 5.15).
+ * The SDK's description of each (SDKStartupFailureReason) stands in for the CLI's own stderr text, which was not captured: SYNTHETIC.
+ */
+const ORG_CONFIG_REQUIRED_UNAVAILABLE_TEXT = "Your organization requires its policy limits and managed settings before a session starts, and they could not be loaded. Check your network or proxy and try again.";
+const ORG_CONFIG_REFUSED_TEXT = "Your organization's policy limits and managed settings could not be loaded: Anthropic refused them for this sign-in. Sign in again, or ask your administrator.";
+
+/**
+ * FAKE_CLAUDE_STARTUP_FAILURE (the header): the start-up failure 2.1.312 reports for that reason. Its text goes to stderr; with
  * CLAUDE_CODE_STARTUP_FAILURE_RESULTS set (stream-json only, as here) a zeroed result carrying it and the reason comes first, before any
  * initialize answer (the kill switch's without a result_index). Then exit 1. The kill switch asks for 2.1.300, a version above VERSION.
  */
@@ -3643,7 +3669,11 @@ function startupFailureExit(reason) {
       ? `Invalid proxy URL in HTTPS_PROXY: "${env.HTTPS_PROXY ?? ''}" cannot be parsed as a URL.\nProxy settings must be a complete URL including the scheme, e.g. "http://proxy.example.com:8080".\nFix or unset HTTPS_PROXY and restart Claude Code.`
       : reason === 'provider_not_allowed'
         ? PROVIDER_NOT_ALLOWED_TEXT
-        : env.FAKE_CLAUDE_STARTUP_FAILURE_TEXT || `Claude Code could not start (${reason}).`;
+        : reason === 'org_config_required_unavailable'
+          ? ORG_CONFIG_REQUIRED_UNAVAILABLE_TEXT
+          : reason === 'org_config_refused'
+            ? ORG_CONFIG_REFUSED_TEXT
+            : env.FAKE_CLAUDE_STARTUP_FAILURE_TEXT || `Claude Code could not start (${reason}).`;
   if (envTruthy(env.CLAUDE_CODE_STARTUP_FAILURE_RESULTS)) {
     const zero = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
     out(`${JSON.stringify({
@@ -3883,11 +3913,12 @@ function streamJsonMode(args) {
         return answer(
           id,
           {
+            claude_code_version: VERSION,
             commands: commandList(args),
             agents: [{ name: 'general-purpose', description: 'General-purpose agent' }],
             output_style: 'default',
             available_output_styles: ['default', 'Explanatory', 'Learning'],
-            models: loadModels(),
+            models: modelsFor(S.model),
             account,
             current_permission_mode: S.permissionMode,
             ...(parked ? { sdk_mcp_manifests_parked: parked } : {}),
@@ -3975,7 +4006,7 @@ function streamJsonMode(args) {
         // SPEC FEATURE 2: list_models is the session's full selectable catalog. It advertises one model the initialize lineup omits
         // (SYNTHETIC claude-opus-4-8) so SessionManager.listModels and the probe merge can be proven to surface a model initialize did
         // not. De-duped against loadModels() by value, so a custom .fake-models.json that already lists it stays a no-op.
-        const catalog = loadModels();
+        const catalog = modelsFor(S.model);
         const legacyEffort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true };
         const extra = { value: 'claude-opus-4-8', displayName: 'Opus 4.8', description: 'synthetic legacy model', ...legacyEffort };
         const models = catalog.some((m) => m?.value === extra.value) ? catalog : [...catalog, extra];

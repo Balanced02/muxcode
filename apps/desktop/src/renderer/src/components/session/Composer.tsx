@@ -342,7 +342,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       }
       const store = useSessionStore.getState();
       if (native.kind === 'model') await store.setModel(conversationId, native.model);
-      // The same ordered pick the effort control makes, so "/effort low" turns ultracode off exactly as picking Low does.
+      // The same pick the palette makes: "/effort low" sets the level and leaves ultracode as it is; "/effort ultracode" is xhigh with it on.
       else if (native.kind === 'effort') await store.setEffortChoice(conversationId, native.choice);
       else if (native.kind === 'clear') {
         // The rest of the line, with its chips folded in as @paths exactly as an ordinary send would: the clear costs the owner

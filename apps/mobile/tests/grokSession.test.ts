@@ -18,7 +18,7 @@ import { refusedNoteProblem } from '@mobile/approvals/errors';
 import { attachRefusal, sendRefusal } from '@mobile/composer/parsing';
 import { composerPlaceholder } from '@mobile/composer/queue';
 import {
-  currentEffortChoice, effortChipLabel, effortOptions, effortPickSteps, modelChipLabel, modelSheetRows, permissionModeControl, ultracodeRefusal,
+  currentEffortChoice, effortChipLabel, effortOptions, effortPickSteps, modelChipLabel, modelSheetRows, permissionModeControl, ultracodeRefusal, ultracodeSwitch,
   type ControlContext,
 } from '@mobile/session/controls';
 
@@ -59,8 +59,9 @@ describe('the Thinking list on a Grok session', () => {
     const rows = effortOptions({ models: GROK_MODELS, provider: 'grok', ...controls });
     expect(rows.map((r) => r.choice)).toEqual([null, 'low', 'medium', 'high', 'xhigh']);
     expect(effortOptions({ models: GROK_MODELS, model: 'grok-4.5', provider: 'grok', ...controls }).map((r) => r.choice)).toEqual([null, 'low', 'medium', 'high']);
-    // A Claude session on an xhigh model still ends with Ultracode.
-    expect(effortOptions({ models: GROK_MODELS, model: 'grok-4.7', ...controls }).at(-1)?.choice).toBe('ultracode');
+    // The switch is Claude's own: absent on Grok, offered on a Claude session whose model has xhigh.
+    expect(ultracodeSwitch({ models: GROK_MODELS, provider: 'grok', ...controls })).toBeNull();
+    expect(ultracodeSwitch({ models: GROK_MODELS, model: 'grok-4.7', ...controls })).not.toBeNull();
   });
 
   it('never reads a stored ultracode as the choice, and a pick is one setEffort', () => {

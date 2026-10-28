@@ -8,14 +8,15 @@
 import * as RadixMenu from '@radix-ui/react-dropdown-menu';
 import { Check, ChevronDown, GitBranch, Info, SquarePlus } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import type { McpServerInfo, PermissionMode } from '@shared/models';
+import type { EffortLevel, McpServerInfo, PermissionMode } from '@shared/models';
 import { accountAvailability } from '@shared/accounts';
-import { ULTRACODE_CHOICE, effortChoiceDescription, effortChoiceOf, effortChoiceState, effortLabel, isUltracodeChoice, type EffortChoice } from '@shared/effort';
+import { ULTRACODE_DESCRIPTION, ULTRACODE_LABEL, effortLabel } from '@shared/effort';
 import { DEFAULT_MODES, MODE_META } from '@shared/permissionModes';
 import { homeDefaultModel } from '@shared/modelNames';
 import { effectiveModeFor, permissionModeUnavailableReason, PROVIDER_CAPS, providerOf } from '@shared/providers';
-import { effortView } from '../../lib/effort';
+import { effortView, ultracodeView } from '../../lib/effort';
 import { EffortControl } from '../session/EffortControl';
+import { UltracodeSwitch } from '../session/UltracodeSwitch';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { tildify } from '../../lib/format';
@@ -81,8 +82,10 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   const [repo, setRepo] = useState<{ ok: boolean; reason?: string } | null>(null);
   const [accountId, setAccountId] = useState<string>();
   const [model, setModel] = useState<string>();
-  /** The effort choice picked in this popover; undefined = settings.defaultEffort (null = the model's default, 'ultracode' = xhigh + orchestration). */
-  const [effortPick, setEffortPick] = useState<EffortChoice | undefined>();
+  /** The effort level picked in this popover; undefined = settings.defaultEffort (null = the model's default). */
+  const [effortPick, setEffortPick] = useState<EffortLevel | null | undefined>();
+  /** The Ultracode switch (independent of the level); it only counts on a model that can run it. */
+  const [ultracodePick, setUltracodePick] = useState(false);
   const settings = useAppStore((s) => s.settings);
   /** Permission mode for the new session; starts from settings.defaultPermissionMode. */
   const [modePick, setModePick] = useState<PermissionMode>('default');
@@ -118,7 +121,8 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
     setBranches(null);
     setRepo(null);
     setModel(undefined);   // each open starts on the account's default model
-    setEffortPick(undefined);   // … and on the default effort for new sessions
+    setEffortPick(undefined);
+    setUltracodePick(false);   // … and on the default effort for new sessions
     // Read the stores at open time without subscribing: the default is chosen once per open.
     const p = useProjectsStore.getState().projects.find((x) => x.id === projectId);
     const openSettings = useAppStore.getState().settings;
@@ -181,12 +185,13 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   const chosenModel = model && model !== DEFAULT_MODEL_VALUE ? model : undefined;
   const chosenModelName = chosenModel ? modelOptionName(findModelOption(selectedModels, chosenModel) ?? { value: chosenModel }) : undefined;
   // Effort: settings.defaultEffort until picked here (null = the model's default), clamped to the chosen model on the chosen account.
-  // Ultracode is one of the choices (xhigh + workflow orchestration): it stores xhigh as the level and the flag beside it (§5.8), and it
-  // only counts on a model that can run it — changing the model to an xhigh-incapable one leaves the clamped level behind, not ultracode.
-  const effortRequest = effortPick === undefined ? settings?.defaultEffort : effortChoiceState(effortPick).effort;
+  // Ultracode is its own switch (§5.8): it runs at whatever level is picked and only counts on a model that can run it — changing the
+  // model to an xhigh-incapable one leaves the switch off and disabled, not a stale request.
+  const effortRequest = effortPick === undefined ? settings?.defaultEffort : effortPick;
   const effort = effortView({ models: selectedModels, model: chosenModel, requested: effortRequest });
-  const ultracode = ultracodeOffered && isUltracodeChoice(effortPick) && effort.supported.includes('xhigh');
-  const effortValue = effortChoiceOf({ effort: effort.effective, ultracode, supported: effort.supported });
+  const ultracodeSupported = ultracodeView({ models: selectedModels, model: chosenModel, requested: ultracodePick }).supported;
+  const ultracode = ultracodeOffered && ultracodePick && ultracodeSupported;
+  const effortValue = effort.effective;
   const effortModelName = chosenModelName ?? modelOptionName(findModelOption(selectedModels, DEFAULT_MODEL_VALUE) ?? { value: 'the default model' });
   const branchError = worktree ? branchNameError(branch.trim(), branches?.local ?? []) : undefined;
   const selectable = selected ? accountSelectable(selected, usage[selected.id], project, grokSessions).ok : false;
@@ -409,18 +414,17 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
                 supported={effort.supported}
                 modelName={effortModelName}
                 disabled={!selected}
-                ultracode={ultracodeOffered}
                 onChange={setEffortPick}
               />
+              {ultracodeOffered && <UltracodeSwitch on={ultracodePick} supported={ultracodeSupported} disabled={!selected} onChange={setUltracodePick} />}
               {effort.supported.length === 0 ? (
                 <p className="text-[11px] leading-snug text-text-3">{effortModelName} has no effort setting.</p>
-              ) : ultracode ? (
-                <p className="text-[11px] leading-snug text-text-3">Ultracode runs {effortChoiceDescription(ULTRACODE_CHOICE)}.</p>
               ) : effort.loweredForModel && effort.requested && effort.effective ? (
                 <p role="status" className="text-[11px] leading-snug text-warning-text">
                   {effortLabel(effort.requested)} isn't available for {effortModelName}; {effortLabel(effort.effective)} is used.
                 </p>
               ) : null}
+              {ultracode && <p className="text-[11px] leading-snug text-text-3">{ULTRACODE_LABEL}: {ULTRACODE_DESCRIPTION}.</p>}
             </div>
 
             <div className="flex flex-col gap-1.5">

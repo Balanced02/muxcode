@@ -125,7 +125,7 @@ full history between Claude accounts, and with a summary or a clean start when t
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`), three + `@react-three/fiber` (the Agents tab's Office view, a lazy chunk loaded on first use, §6; React is pinned to 19.3.0 for it, BUILD-NOTES §1).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit` in the renderer, and `@xterm/headless` with `@xterm/addon-serialize` in main (the mirror a window takes a terminal over from, §5.9).
-- CLI: `@anthropic-ai/claude-agent-sdk@0.3.292` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.292; Sonnet 5.5 since 2.1.284) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
+- CLI: `@anthropic-ai/claude-agent-sdk@0.3.312` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.312; Sonnet 5.5 since 2.1.284) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
 - Grok: the Grok Build CLI is not bundled. MuxCode runs the owner's own install (`npm i -g @xai-official/grok`, its `grok-native` on the login-shell `PATH`, or Settings › Grok Build's custom path; §5.3b), verified on 1.0.62 (TF §10); another version warns and runs. It is driven over ACP (`grok agent --no-leader stdio`, §5.4b, §5.4c) with no SDK.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
@@ -626,7 +626,7 @@ export interface Conversation {
   createdAt: number; updatedAt: number;
   model?: string; permissionMode: PermissionMode;
   effort?: EffortLevel | null;     // reasoning effort ('low'|'medium'|'high'|'xhigh'|'max'); null/undefined = the model's default. Clamped per model at use (shared/effort.ts); §5.8 setEffort
-  ultracode?: boolean;             // session ultracode (xhigh effort + standing workflow orchestration); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode); §5.8 setUltracode. The UI offers it as the last choice of the effort control (EffortChoice, §5.8), never as an effort level on the wire
+  ultracode?: boolean;             // session ultracode (standing workflow orchestration at any effort level, independent of `effort`); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode); §5.8 setUltracode. The UI offers it as a switch beside the effort control, never as an effort level on the wire
   chrome?: boolean;                // Claude in Chrome: every chat and Claude-terminal spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome; §5.8 setChrome
   browserProfileId?: string;       // the agent browser profile the session drives (§5.19); set at creation from settings.defaultBrowserProfileId while that profile exists; §5.8 setBrowserProfile
   computer?: boolean;              // computer control for the session (§5.21): its chat process declares muxcode-computer. Only true is stored; set at creation from settings.computerControl && settings.computerNewSessions; §5.8 setComputer
@@ -1295,7 +1295,7 @@ export function isGrokTranscriptPath(p: unknown): p is string;
     four disabled with `permissionModeUnavailableReason`; a stored mode Grok lacks shows as the Ask it runs as (`effectiveModeFor`);
   - images (Attach image, a pasted, picked or dropped image, an "@"-picked file, a chip kept from before or a typed `@` mention whose
     extension is an image's — `isImagePath`, the rule main's `imageMentions` refuses a mention by, so the client refuses at the attach or
-    the send what main would refuse after the round trip), Ultracode (the effort control's top stop,
+    the send what main would refuse after the round trip), Ultracode (the switch beside the effort control,
     the palette's entry, `/effort ultracode`), Claude in Chrome, the agent browser (its tab and the right panel's browser dock are
     hidden, the palette has no "Show the browser" and ⌘⇧J does nothing), computer control and the Agents tab (drawn, off, with its
     reason): `featureUnavailableReason` (a typed `/effort ultracode` is refused in the composer like a refused command: the draft stays
@@ -1605,8 +1605,8 @@ export interface CreateConversationOptions {
   accountId: AccountId; model?: string; permissionMode?: PermissionMode; title?: string;
   effort?: EffortLevel | null;     // undefined = settings.defaultEffort; null = the model's default. Clamped to the account's model
   worktree?: { branch: string; baseBranch?: string };
-  // No `ultracode`: an Ultracode pick in the New session popover is `effort: 'xhigh'` here plus `conversations.setUltracode(id, true)`
-  // right after create, before the session ever spawns (§5.8 EffortChoice, §6).
+  // No `ultracode`: the New session popover's Ultracode switch is `conversations.setUltracode(id, true)` right after create, before the
+  // session ever spawns, at whatever level is picked here (§5.8, §6).
 }
 
 /** conversations.continueOn options (DESIGN §6.3). `package` is the (edited) summary for mode 'summary'. */
@@ -2238,8 +2238,8 @@ Implemented behaviour:
 - **args:** `sessionArgs` appends `('--add-dir', d)*` after `--settings`. `sessionArgs`/`terminalArgs` throw when `sessionId` and `resume`
   are both set without `forkSession` (TF 3.4). `terminalArgs` order: `--resume`, `--fork-session`, `--session-id`, `--model`,
   `--permission-mode`, `--allow-dangerously-skip-permissions`?, `--settings`. No builder ever emits a system-prompt flag.
-- **startupFailure:** the SDK's `SDKStartupFailureReason` has 17 values on 2.1.292 (16 on 2.1.280 and 2.1.284; `provider_not_allowed` is
-  new). Known reasons get their fix (§5.8); the policy group — `org_pin_api_key_conflict`, `provider_not_allowed` (managed settings'
+- **startupFailure:** the SDK's `SDKStartupFailureReason` has 19 values on 2.1.312 (17 on 2.1.292, 16 on 2.1.280 and 2.1.284; `org_config_required_unavailable` and `org_config_refused` are the two 2.1.312 added, each worded on its own in `startupFailure.ts`, TF 5.15; `provider_not_allowed` was
+  new on 2.1.292). Known reasons get their fix (§5.8); the policy group — `org_pin_api_key_conflict`, `provider_not_allowed` (managed settings'
   `allowedProviders` do not list the session's provider), `org_verify_failed`, `org_pin_mismatch`, `managed_settings_invalid`,
   `remote_settings_required_unavailable`, `gateway_signin_required`, `gateway_access_denied` — is "Your organisation's settings for this
   account stopped Claude Code from starting." plus "Claude Code said: <its first line>", redacted and at most 300 characters; any other
@@ -4110,101 +4110,66 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   `path` of `''` "…: it isn't a valid settings file (JSON, one object)…" — never the CLI's message, which often misleads. Once per
   conversation, file and key while MuxCode runs (`Live.settingsWarned`), not per process.
 - **Effort & ultracode (§5.8; `apply_flag_settings`, TF 5.10, DESIGN §5 · §6.1).** Both are session flags carried on the conversation and
-  re-applied on every spawn; `ConversationStore.ConversationPatch` carries `effort` and `ultracode`.
+  re-applied on every spawn; `ConversationStore.ConversationPatch` carries `effort` and `ultracode`. They are **two independent
+  controls**: the effort level, and an Ultracode switch beside it that runs at whatever level is picked (SDK `Settings.ultracode`,
+  "standing dynamic-workflow orchestration at any effort level"). **A level never turns ultracode off, and ultracode never moves the
+  level.**
   - `setEffort(id, effort)` stores `Conversation.effort` (null = the model's default); when a process is live, `syncEffort` clamps the level
     to what the model accepts (`shared/effort.ts`) and sends `apply_flag_settings { settings: { effortLevel } }` (null resets it), then
     `get_settings` reads `applied.effort` back into `live.state.effort.applied` (org caps, model downgrades; unknown when the CLI omits it).
-    The two flags are **coupled in the CLI** (TF 5.10): on 2.1.284 an `effortLevel` sent without an `ultracode` key turns ultracode OFF
-    when it **moves the session's level** — `null` (the model's default) included — and leaves it when it names the level the session has.
-    MuxCode only ever turns ultracode on together with `'xhigh'` (below), so while it is on the level is xhigh and "moves" means every level
-    but `'xhigh'` — the same set 2.1.280 used. **`syncEffort` follows that truth rather than leaving it stale.** When a request is
-    actually sent (a changed level, or `force`) *and* ultracode was on — `live.state.ultracode.requested`, the stored
-    `Conversation.ultracode`, or the last readback's `live.state.ultracode.applied` (the owner's settings turn it on without MuxCode, and a
-    bare `conversations:setEffort` — its own channel, so any caller that did not plan an ordered pick — sends no ultracode-off step then) —
-    a level other than `'xhigh'` clears
-    `live.state.ultracode.requested`, and (for an explicit pick, `force`)
-    the stored `Conversation.ultracode` with it, and the
-    same `get_settings` that reads the applied level reads `applied.ultracode` beside it (`readAppliedEffort(live, proc, { ultracode })`,
-    sharing `setAppliedUltracode` with `readAppliedUltracode`), so the pair costs **one** round-trip and the ordinary case — ultracode already
-    off, which is what the ordered pick sends first — is byte for byte the old plain readback. `conversations:setEffort` is a channel of its
-    own (and a REMOTE.md `allow` entry), so a bare call from the phone or a typed `/effort low` cannot leave a stored ultracode the CLI has
-    dropped and quietly bring it back on the next spawn. Callers still send the **pair in the order below**: that
-    is about the half-done state, not about the readback. With **no live process** nothing was applied, so nothing is cleared — there is no
-    CLI truth to follow yet, and the next spawn re-applies the stored pair.
-    Only an **explicit pick** replaces the preference. `setModel` re-clamps the effort through the same `syncEffort` (no `force`), so moving a
-    session that is running ultracode onto a model without `'xhigh'` sends the clamped level and the CLI drops the flag — the readback reports
-    that honestly — but `Conversation.ultracode` is left alone, and moving to a capable model again does not cost the owner their choice: the
-    first model change onto a model that can run it (the `get_settings` read before the level, below, says `ultracodeAvailable`) sends the
-    pair `{ ultracode: true, effortLevel: 'xhigh' }`, not the bare `{ effortLevel: 'xhigh' }` its level re-clamps to, which moves the level
-    off the other model's and so leaves ultracode off (TF 5.10). Opus → Haiku → Sonnet 5.5 ends at Ultracode, as it does for the settings
-    file's ultracode, and so does a stored preference a Haiku start kept but could not apply. It is the model that cannot run ultracode, not
-    a decision they made. That matches the **spawn** rule: re-applying a stored preference onto an account that cannot run ultracode keeps
-    it and only marks it inactive; an account where no model can run it (workflows off) gets no pair from a model change either, and a CLI
-    that refuses the pair outright ("ultracode is not available") gets the level alone, the preference marked inactive.
+    The CLI **couples the two one way** (TF 5.10, unchanged from 2.1.284 to 2.1.312): an `effortLevel` sent without an `ultracode` key
+    turns ultracode OFF when it **moves the session's level** — `null` (the model's default) included — and leaves it when it names the
+    level the session has. So whenever ultracode may be on — `live.state.ultracode.requested`, the stored `Conversation.ultracode`, or the
+    last readback's `live.state.ultracode.applied` (the owner's settings turn it on without MuxCode) — the level goes out in **one**
+    request with `ultracode: true` beside it, `{ effortLevel, ultracode: true }`, and the same `get_settings` that reads the applied level
+    reads `applied.ultracode` beside it (`readAppliedEffort(live, proc, { ultracode })`, sharing `setAppliedUltracode` with
+    `readAppliedUltracode`). On a session that cannot run ultracode that request only keeps it requested (the CLI answers success and
+    reports it not in effect), so the preference survives a level picked there. `setEffort` never writes `Conversation.ultracode`.
+    `setModel` re-clamps the effort through the same `syncEffort` (no `force`). **Every model change reads `get_settings` first**
+    (`syncEffort(live, effort, { model: true })`), before any level goes out: `set_model` keeps the session's level and ultracode flag, and
+    `applied.ultracode` is the flag AND the new model's availability (TF 5.10's `set_model` rows), so the model alone turns ultracode on (a
+    model that can run it) or off (one that cannot), with nothing sent. A re-clamped level that moves goes with `ultracode: true` as above.
+    So Opus → Haiku 4.5 → Sonnet 5.5 keeps it requested on Haiku 4.5 (not in effect) and running on Sonnet 5.5. The conversation's
+    ultracode that this process was never sent (a refusal at the spawn, below) goes out with the first model that can run it
+    (`ultracodeAvailable`). When nothing is sent, the first read is the change's readback.
   - `setUltracode(id, on)` mirrors it: it stores `Conversation.ultracode` (a plain boolean via `updateConversation`) and, on a live process,
-    `syncUltracode(live, on, { force: true })` sends **one** `apply_flag_settings`: on is `{ settings: { ultracode: true, effortLevel:
-    'xhigh' } }`, off is `{ settings: { ultracode: null } }` — `null` turns ultracode OFF while **keeping the current effort** (TF 5.10) —
-    then reads `live.state.ultracode.applied` back from `get_settings` (optimistically `= requested` when `get_settings` does not report
-    `ultracode`); `emitState` follows. In MuxCode ultracode is **xhigh + orchestration**, and since CLI 2.1.284 that pairing is MuxCode's:
-    a bare `{ ultracode: true }` keeps whatever level the session had (2.1.280 forced xhigh), and a request carrying both keys is the one
-    that gives xhigh + ultracode on either CLI (TF 5.10's matrix). So turning it **on** also moves the stored `Conversation.effort` to
-    `'xhigh'`, and the same `get_settings` reads `applied.effort` back beside the flag (`readAppliedUltracode(live, proc, { effort: true })`,
-    sharing `setAppliedEffort` with `readAppliedEffort`) — one round-trip, and a bare `conversations:setUltracode` (its own channel, a
-    REMOTE.md `allow` entry) ends with the record naming the level the session runs. A model **supports ultracode** iff it is xhigh-capable
-    (`supportedEffortLevels` includes `'xhigh'`, `shared/effort.ts supportsUltracode`); a live session's CLI says so itself in
-    `get_settings.applied.ultracodeAvailable` (2.1.284).
-  - **Revert on unavailable:** over stream-json the CLI never refuses ultracode — an unavailable `{ ultracode: true }` answers success and
-    stays off (TF 5.10; the "ultracode is not available" refusal is the Remote Control bridge's). So before turning it **on**, `syncUltracode`
-    reads `get_settings`; `applied.ultracodeAvailable: false` (workflows disabled, or a model that is not xhigh-capable) means **nothing is
-    sent** — the level is not moved to xhigh for nothing — and an explicit toggle (`force`) REVERTS the stored `Conversation.ultracode` and
-    `live.state.ultracode.requested` to the previous value and emits a `warn` notice ("Ultracode needs workflows enabled and an xhigh-capable
-    model on this account"), while re-applying the stored preference on a spawn keeps it and marks it inactive (`applied: false`, no
-    notice). A `control_response` error matching "ultracode is not available" (code `ultracode_unavailable`) is handled the same way, as a
-    lenient fallback; any other error rethrows.
+    `syncUltracode(live, on, { force: true })` sends **one** `apply_flag_settings`: on is `{ settings: { ultracode: true } }`, off is
+    `{ settings: { ultracode: null } }` — neither touches the level (TF 5.10) — then reads `live.state.ultracode.applied` back from
+    `get_settings` (optimistically `= requested` when `get_settings` does not report `ultracode`); `emitState` follows. A model **supports
+    ultracode** iff it is xhigh-capable (`supportedEffortLevels` includes `'xhigh'`, `shared/effort.ts supportsUltracode`; still the CLI's
+    own test on 2.1.312, where every listed model has xhigh and only an unlisted one such as Haiku 4.5 by id does not); a live session's
+    CLI says so itself in `get_settings.applied.ultracodeAvailable`.
+  - **Revert on unavailable:** over stream-json the CLI never refuses ultracode — an unavailable `{ ultracode: true }` answers success, stays
+    off and is recorded as requested (TF 5.10; the "ultracode is not available" refusal is the Remote Control bridge's). So before an
+    explicit toggle turns it **on**, `syncUltracode` reads `get_settings`; `applied.ultracodeAvailable: false` (workflows disabled, or a
+    model that is not xhigh-capable) means **nothing is sent**, the stored `Conversation.ultracode` and `live.state.ultracode.requested`
+    REVERT to the previous value, and a `warn` notice explains ("Ultracode needs workflows enabled and an xhigh-capable model on this
+    account"). Re-applying the stored preference on a spawn sends it either way and gives no notice: the CLI records it, the readback says
+    `applied: false`, and a later model that can run it turns it on by itself. A `control_response` error matching "ultracode is not
+    available" (code `ultracode_unavailable`) is handled as unavailable — an explicit toggle reverts and warns, a spawn keeps the preference
+    and marks it inactive, and a level that carried `ultracode: true` into that refusal goes out again alone — as a lenient fallback; any
+    other error rethrows.
   - **Carry across spawns:** ultracode is a session flag, not a launch argument, so every spawn re-applies it — after `initialize` the manager
     syncs model → effort → ultracode, calling `syncUltracode(live, conv.ultracode)` so a resume / `continueOn` / respawn (including a bypass
     respawn) restores it.
-  - **Ultracode the owner's settings turn on** (`"ultracode": true` in a settings file): a 2.1.284 session starts with it on at its own
-    level — the model's default, medium on Sonnet 5.5 — where 2.1.280 also raised the level to xhigh (TF 5.10). The pill would then read
-    "Ultracode" over a session running medium. So after the spawn's readback, `alignSettingsUltracode` brings ultracode MuxCode did not
-    send (`requested` false, `applied` true) into MuxCode's pairing with one `{ ultracode: true, effortLevel: 'xhigh' }` (then `requested`
-    true, and one `get_settings` reads both back), unless the level is xhigh already. Nothing is stored: the preference is the settings
-    file's, so a level picked later turns it off for that process only (`syncEffort` reads it back) and the next start pairs it again, as
-    2.1.280 did. The pairing is marked on the live entry (`Live.settingsUltracode`) — at xhigh already too, where nothing is sent, and not
-    when the CLI refused the request — because `Conversation.effort` stays null (or names a level of its own): a **model
-    change** (`setModel` → `syncEffort` without `force`) re-clamps the pairing's `'xhigh'` for the new model instead of the conversation's
-    null, which would go out as a bare `{ effortLevel: null }` and turn ultracode off (TF 5.10). A model that still takes xhigh gets
-    nothing (2.1.284's `set_model` keeps the session's level and ultracode flag, TF 5.10's `set_model` rows); one that does not gets its
-    clamped level (ultracode off for now, the stored-preference rule above); the next model that takes xhigh again is paired again with
-    `{ ultracode: true, effortLevel: 'xhigh' }`. An explicit effort or ultracode pick (`force`) and the next start clear the mark
-    (`integration/sessions/ultracode.test.ts`). **Every model change reads `get_settings` first** (`syncEffort(live, effort, { model: true
-    })`), before any level goes out: `applied.ultracode` is the flag AND the model's availability, so the model alone turns the settings
-    file's ultracode on (a session started on Haiku, where it cannot run, then switched to Sonnet 5.5 runs it at medium) or off (a switch to
-    Haiku). Ultracode the CLI then runs that MuxCode did not send is paired as at a spawn (`alignSettingsUltracode`, which sets the mark) and
-    nothing else is sent, so a pairing the spawn could not make is made by the first model that can run it — whatever level the
-    conversation stores. Sending that level first, re-clamped for the new model, moved the level and turned the flag off before the readback
-    could see it (a Haiku start with a stored `'high'` or `'xhigh'`), where a start on Sonnet 5.5 with the same record is paired. When
-    nothing is sent, that read is the change's readback; when a level or the pair is sent, `get_settings` is read again after it.
-  - **One control, two pieces of state (`shared/effort.ts`, pure; DESIGN §4 · §6.17).** The UI offers ultracode as the last *choice* of the
-    effort control rather than a switch beside it, so `EffortChoice = EffortLevel | 'ultracode' | null` describes a pick:
-    `ULTRACODE_CHOICE`, `isUltracodeChoice`, `effortChoiceLabel` ("Default" … "Max", "Ultracode"), `effortChoiceDescription`,
-    `effortChoiceState(choice)` → `{ effort, ultracode }` (ultracode → `{ effort: 'xhigh', ultracode: true }`, because MuxCode runs ultracode
-    at xhigh and a level that agrees with it survives turning ultracode off; anything else → that level with ultracode off) and
-    `effortChoiceOf({ effort, ultracode, supported })` → `'ultracode'` only when it is on AND the model is xhigh-capable, else the clamped
-    level. `'ultracode'` is a UI value only: it is stored as `Conversation.effort` + `Conversation.ultracode` and never sent as
-    `--effort` / `apply_flag_settings.effortLevel`, which keep `EFFORT_LEVELS`. `EFFORT_LEVELS`, `effortLabel`, `effortDescription`,
-    `supportedLevels`, `supportsUltracode` and `clampEffort` are unchanged — they describe the CLI's levels.
-    **A pick is ordered**, because of the coupling above: ultracode → `setEffort('xhigh')` then `setUltracode(true)`; a level or Default →
-    `setUltracode(false)` first (only when it is on: `{ ultracode: null }` keeps the current effort) then `setEffort(level)`. The half-done
-    state of either order is the weaker setting, never "ultracode on at low effort". The renderer's `state/sessionStore.setEffortChoice` and
-    the phone's `session/controls.effortPickSteps` both implement exactly that.
+  - **Ultracode the owner's settings turn on** (`"ultracode": true` in a settings file) starts the session with it on at its own level —
+    the model's default, medium on Sonnet 5.5 and Haiku 5.5 (TF 5.10). It is shown as it runs (`requested` false, `applied` true) and
+    nothing is sent or stored: a level picked later carries `ultracode: true` like any other (so it stays on, and `requested` becomes
+    true), the switch turns it off for that process with `{ ultracode: null }`, and the next start has the file's ultracode again.
+  - **`/effort` and the palette (`shared/effort.ts`, pure; DESIGN §6.1 · §6.17).** `EffortChoice = EffortLevel | 'ultracode' | null` is
+    what a typed `/effort` or a palette entry picks: `ULTRACODE_CHOICE`, `isUltracodeChoice`, `effortChoiceLabel` ("Default" … "Max",
+    "Ultracode"), `effortChoiceDescription`, and `effortChoiceState(choice)` → `{ effort }` for a level or Default (ultracode untouched)
+    and `{ effort: 'xhigh', ultracode: true }` for `'ultracode'`, as the CLI's own `/effort ultracode` (TF 5.10). `ULTRACODE_LABEL` and
+    `ULTRACODE_DESCRIPTION` name the switch. `'ultracode'` is a UI value only, never sent as `--effort` / `apply_flag_settings.effortLevel`,
+    which keep `EFFORT_LEVELS`. The effort dragger itself offers Default and the levels; the switch calls `setUltracode`.
+    The renderer's `state/sessionStore.setEffortChoice` and the phone's `session/controls.effortPickSteps` turn a pick into calls: a level or
+    Default → `setEffort(level)` alone; ultracode → `setEffort('xhigh')` then `setUltracode(true)` (skipped when it is on already).
     **A typed `/effort` is the same pick.** `shared/slashCommands.ts`'s `NativeSlash` effort variant is `{ kind: 'effort'; choice:
-    EffortChoice }` — a *choice*, not `{ effort: EffortLevel | null }` — so `/effort ultracode` (case-insensitive, as the CLI's own `/effort`
-    list has it) is the Ultracode choice, `default`/`auto` is the model's default, and an unknown word refuses with "Unknown effort level
-    “x”. Use low, medium, high, xhigh, max, ultracode or default." Both composers run it through the ordered pick above — the desktop's
-    through `sessionStore.setEffortChoice`, the phone's through `effortPickSteps` — so typing a level turns ultracode off exactly as picking
-    that stop does. The shared file stays pure: it knows the words, not the model, so `/effort ultracode` parses on any model and the main
-    side's clamp + the CLI's `get_settings.applied.ultracodeAvailable` (with its revert and warn notice) decide what happens.
+    EffortChoice }`, so `/effort ultracode` (case-insensitive, as the CLI's own `/effort` list has it) is the ultracode choice,
+    `default`/`auto` is the model's default, and an unknown word refuses with "Unknown effort level “x”. Use low, medium, high, xhigh, max,
+    ultracode or default." Typing a level leaves ultracode as it is, exactly as dragging to it does. The shared file stays pure: it knows
+    the words, not the model, so `/effort ultracode` parses on any model and the main side's clamp + the CLI's
+    `get_settings.applied.ultracodeAvailable` (with its revert and warn notice) decide what happens.
 - **Claude in Chrome (TF 5.13; DESIGN §6.13).** A launch flag carried on the conversation.
   - `create` stores `Conversation.chrome: true` when `settings.claudeInChrome` is on. Every chat spawn (send, resume, `continueOn`) passes
     `--chrome` when the stored choice is on, re-read at spawn; the Claude terminal (`terminalArgs`) and `terminalCommand` too.
@@ -14024,3 +13989,37 @@ on its own branch, each green with the Claude goldens byte-equal, behind `MUXCOD
   integration/computer/menu.test.ts, a timing case that passed alone), mobile 514 of 514, protocol 287 of 287; E2E 181 of 181 (journey
   31 8 of 8), every world with its `MUXCODE_GROK_BIN`, the app never in front; the goldens byte-equal; `check:privacy` clean. The live
   suite's runs are above; each earlier phase's numbers are in its commit.
+
+### 9.76 CLI 2.1.312, and Ultracode as a switch at any effort level (2026-10-28)
+
+The pin moves from 2.1.292 to **2.1.312** (SDK 0.3.312; sha256 and size match the manifest, TF header). Re-verified offline on both
+binaries side by side (TF 8.4's 2.1.292 → 2.1.312 pass): keychain naming, the login surface, resume and fork, the stdin/SIGTERM exit and
+the ultracode/effort coupling all held; the protocol changed additively only.
+
+- **Haiku is Haiku 5.5** (TF 5.6): `haiku` runs `claude-haiku-5-5`, which takes every effort level (default medium) and can run
+  ultracode; Haiku 4.5, which took none, is reachable only by naming its id. The fake CLI, the browser mock and the tests follow; a test
+  that needs a model without xhigh names Haiku 4.5 or sets `FAKE_MODELS_JSON` (`integration/sessions/ultracode.test.ts`
+  `withNoXhighHaiku`). The `set-model` golden was re-recorded for exactly that: switching to `haiku` no longer resets effort to none, and
+  system/init names `claude-haiku-5-5`.
+- **Ultracode is a switch, independent of the level** (§5.8; DESIGN §6.1, §6.4, §6.17; the owner's decision). The CLI has run ultracode
+  at any level since 2.1.284 (TF 5.10); MuxCode kept it as the top stop of the effort dragger, paired with xhigh. Now the dragger is
+  Default · Low … Max, and an Ultracode switch sits under it (and in the New session popover, and on the phone under the Thinking sheet's
+  levels). `setUltracode` sends `{ ultracode: true }` / `{ ultracode: null }` and never moves the level; `syncEffort` sends a level with
+  `ultracode: true` beside it while ultracode may be on, because a bare level that moves the session's level turns it off in the CLI.
+  `setEffort` no longer clears `Conversation.ultracode`. A stored preference is re-applied at every spawn even where it cannot run (the CLI
+  records it, and a later model that can run it turns it on with nothing sent). `alignSettingsUltracode` and `Live.settingsUltracode` are
+  gone: the settings file's ultracode is shown at the level it runs. `/effort ultracode` still sets xhigh and ultracode, as the CLI's own;
+  `/effort <level>` leaves the switch alone. The palette's "Set effort: Ultracode" became "Turn ultracode on" / "Turn ultracode off".
+  `shared/effort.ts`: `effortChoiceOf` removed, `effortChoiceState` returns `ultracode` only for the ultracode choice, `ULTRACODE_LABEL`
+  and `ULTRACODE_DESCRIPTION` added; the renderer's `effortChoice()` removed; `UltracodeSwitch.tsx` new; the phone's `ultracodeSwitch` /
+  `ultracodeSwitchSteps` new.
+- **Skipped questions are marked** (TF 5.5): with system/init's `ask_user_question_unanswered_v1`, an AskUserQuestion answer carries
+  `annotations[question].unanswered: 'skipped'` for each asked question it leaves out (`shared/askUserQuestion.ts unansweredAnnotations`).
+  The model never sees it; the tool result and the transcript record how the question ended.
+- **Two start-up failure reasons** (TF 5.15, 19 on 2.1.312): `org_config_required_unavailable` (the organisation's settings couldn't be
+  loaded; try again) and `org_config_refused` (sign in again or ask an administrator) get their own sentences.
+- **Not taken up:** the rest of the 0.3.312 type diff is enterprise policy, SDK-host plumbing and `@internal` capabilities (TF 5.19), and
+  the new `api-request*` transcript records carry no `uuid` or `cwd`, so every reader already skips them.
+- **Verification:** typecheck clean; desktop 6,264/6,266 (the known `interactive.test.ts` display-scale failure, and
+  `computer/click.test.ts` once under load, which passed 3 of 3 alone), mobile 624/624, protocol 294/294; fake smoke 35/35. Not run: the
+  E2E suite, `npm run build` / `dist`, and `npm run test:live`.

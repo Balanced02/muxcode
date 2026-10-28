@@ -95,7 +95,7 @@ export interface SessionStoreState {
   setEffort(conversationId: string, effort: EffortLevel | null): Promise<void>;
   /** conversations.setUltracode; Conversation.ultracode updates optimistically (mirrors setEffort) and is restored when the call fails. */
   setUltracode(conversationId: string, on: boolean): Promise<void>;
-  /** One pick of the effort control (Default · a level · Ultracode) as the two pieces of state it stores: setEffort + setUltracode. */
+  /** One `/effort` or palette pick: a level or Default is setEffort alone; ultracode is setEffort('xhigh') then setUltracode(true). */
   setEffortChoice(conversationId: string, choice: EffortChoice): Promise<void>;
   setPermissionMode(conversationId: string, mode: PermissionMode): Promise<void>;
 }
@@ -394,9 +394,8 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
     },
 
     /**
-     * Ultracode is one of the effort choices in the UI but two flags underneath (§5.8): a pick always ends with both stored. Ultracode
-     * → effort xhigh first, then ultracode on (whose request carries xhigh again, §5.8 / TF 5.10); a level → ultracode off first (its
-     * `apply_flag_settings { ultracode: null }` keeps the current effort), then the level. Ultracode is only touched when it changes.
+     * What `/effort` and the palette take (Default · a level · ultracode). A level or Default is `setEffort` alone: ultracode is its own
+     * switch and a level never touches it (§5.8). `ultracode` is xhigh effort first, then ultracode on (skipped when it already is on).
      */
     async setEffortChoice(conversationId, choice) {
       const { effort, ultracode } = effortChoiceState(choice);
@@ -411,16 +410,12 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
         await get().setEffort(conversationId, effort);
         return;
       }
+      await get().setEffort(conversationId, effort);
+      if (!ultracode) return;
       const live = e?.live?.ultracode;
       // What ultracode is now, when this window positively knows (the session may not be open here): otherwise send it either way.
       const on: boolean | undefined = live?.applied ?? live?.requested ?? (e?.conversation ? !!e.conversation.ultracode : undefined);
-      if (ultracode) {
-        await get().setEffort(conversationId, effort);
-        if (on !== true) await get().setUltracode(conversationId, true);
-      } else {
-        if (on !== false) await get().setUltracode(conversationId, false);
-        await get().setEffort(conversationId, effort);
-      }
+      if (on !== true) await get().setUltracode(conversationId, true);
     },
 
     async setPermissionMode(conversationId, mode) {

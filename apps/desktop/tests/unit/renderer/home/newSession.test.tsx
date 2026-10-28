@@ -152,15 +152,15 @@ describe('NewSessionPopover', () => {
   const createButton = () => screen.getByRole('button', { name: /Create session/ }) as HTMLButtonElement;
   const branchInput = () => screen.getByRole('textbox', { name: 'Worktree branch' }) as HTMLInputElement;
 
-  /** The Effort dragger (DESIGN §6.4/§6.1): seven stops, dragged rather than clicked, so a test has to measure the track itself. */
-  const STOPS = ['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'] as const;
+  /** The Effort dragger (DESIGN §6.4/§6.1): six stops, dragged rather than clicked, so a test has to measure the track itself. */
+  const STOPS = ['default', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
   const stop = (choice: string) => screen.getByTestId('effort-track').querySelector<HTMLElement>(`[data-effort="${choice}"]`)!;
   const TRACK = { left: 100, width: 318 };   // the 346 px popover, less its 14 px body padding on each side
   function dragTo(choice: (typeof STOPS)[number]) {
     const track = screen.getByTestId('effort-track');
     track.getBoundingClientRect = () =>
       ({ ...TRACK, top: 0, bottom: 20, height: 20, right: TRACK.left + TRACK.width, x: TRACK.left, y: 0, toJSON: () => ({}) }) as DOMRect;
-    const x = TRACK.left + 7 + STOPS.indexOf(choice) * ((TRACK.width - 14) / 6);
+    const x = TRACK.left + 7 + STOPS.indexOf(choice) * ((TRACK.width - 14) / 5);
     fireEvent.pointerDown(track, { button: 0, pointerId: 1, clientX: x });
     fireEvent.pointerUp(track, { pointerId: 1 });
   }
@@ -229,45 +229,51 @@ describe('NewSessionPopover', () => {
     expect(useUiStore.getState().composerFocusRequest).toMatchObject({ conversationId: 'conv-new' });
   });
 
-  it('offers Ultracode at the top of the Effort dragger and starts the session with both pieces of state', async () => {
-    // Ultracode is one of the effort choices (DESIGN §6.1): the new session carries the level AND the flag, since ultracode is a session
-    // flag rather than a create option (§4 CreateConversationOptions) — it is stored on the fresh conversation before it spawns.
+  it('offers an Ultracode switch beside the Effort dragger and starts the session with both pieces of state', async () => {
+    // Ultracode is its own switch (DESIGN §6.1) and runs at whatever level is picked: the new session carries the level AND the flag,
+    // since ultracode is a session flag rather than a create option (§4 CreateConversationOptions) — stored on the fresh conversation.
     const created = { id: 'conv-new', projectId: 'proj-harbor', title: 'Ultra run' } as Conversation;
     const create = vi.spyOn(api.conversations, 'create').mockResolvedValue(created);
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
     await open();
-    expect(stop('ultracode').dataset.enabled).toBe('true');
+    const sw = () => screen.getByRole('switch', { name: 'Ultracode' });
+    expect(stop('max')).toBeTruthy();
+    expect(screen.getByTestId('effort-track').querySelector('[data-effort="ultracode"]')).toBeNull();
+    expect(sw().getAttribute('aria-checked')).toBe('false');
+    expect((sw() as HTMLButtonElement).disabled).toBe(false);
     expect(screen.getByTestId('effort-value').textContent).toBe('Default');
 
-    dragTo('ultracode');
+    dragTo('medium');
     await act(tick);
-    const thumb = screen.getByTestId('effort-thumb');
-    expect(thumb.dataset.value).toBe('ultracode');
-    expect(thumb.getAttribute('aria-valuetext')).toBe('Ultracode');
-    expect(screen.getByTestId('effort-value').textContent).toBe('Ultracode');
-    // The sheen runs only on this choice, and the note under the control says what it does.
-    expect(screen.getByTestId('effort-fill').className).toContain('sheen-fill');
-    expect(within(screen.getByTestId('new-session-effort')).getByText('Ultracode runs Extra high effort with workflow orchestration.')).toBeTruthy();
+    fireEvent.click(sw());
+    await act(tick);
+    expect(sw().getAttribute('aria-checked')).toBe('true');
+    // The level stays what was picked; the switch and its label carry the sheen, and the note says what it does.
+    expect(screen.getByTestId('effort-value').textContent).toBe('Medium');
+    expect(screen.getByTestId('effort-fill').className).not.toContain('sheen');
+    expect(screen.getByTestId('ultracode-label').className).toContain('sheen-text');
+    expect(within(screen.getByTestId('new-session-effort')).getByText('Ultracode: Workflow orchestration at any effort level.')).toBeTruthy();
 
     fireEvent.click(createButton());
     await act(tick);
-    expect(create).toHaveBeenCalledWith('proj-harbor', expect.objectContaining({ accountId: 'acc-claude', effort: 'xhigh' }));
+    expect(create).toHaveBeenCalledWith('proj-harbor', expect.objectContaining({ accountId: 'acc-claude', effort: 'medium' }));
     expect(setUltracode).toHaveBeenCalledWith('conv-new', true);
     expect(window.location.hash).toBe('#/s/conv-new');
   });
 
-  it('a level leaves ultracode off for the new session', async () => {
+  it('changing the level keeps the switch on; with the switch off the new session gets no ultracode', async () => {
     const created = { id: 'conv-new', projectId: 'proj-harbor', title: 'Low run' } as Conversation;
     const create = vi.spyOn(api.conversations, 'create').mockResolvedValue(created);
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
     await open();
-    dragTo('ultracode');
+    fireEvent.click(screen.getByRole('switch', { name: 'Ultracode' }));
     await act(tick);
-    // Dragging back down to a level drops ultracode again — there is nothing else to switch.
     dragTo('low');
     await act(tick);
     expect(screen.getByTestId('effort-value').textContent).toBe('Low');
-    expect(screen.getByTestId('effort-fill').className).not.toContain('sheen');
+    expect(screen.getByRole('switch', { name: 'Ultracode' }).getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('switch', { name: 'Ultracode' }));
+    await act(tick);
     fireEvent.click(createButton());
     await act(tick);
     expect(create).toHaveBeenCalledWith('proj-harbor', expect.objectContaining({ effort: 'low' }));
@@ -289,7 +295,7 @@ describe('NewSessionPopover', () => {
     expect(screen.getByTestId('effort-value').textContent).toBe('Default');
     fireEvent.keyDown(thumb, { key: 'End' });
     await act(tick);
-    expect(screen.getByTestId('effort-value').textContent).toBe('Ultracode');
+    expect(screen.getByTestId('effort-value').textContent).toBe('Max');
   });
 
   it('focus after closing: a create leaves the anchor alone, Cancel returns to it', async () => {

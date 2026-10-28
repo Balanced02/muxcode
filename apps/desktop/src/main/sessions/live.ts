@@ -147,12 +147,6 @@ export interface Live {
    * computer card one of them raises is that agent's, not the turn's (askComputer). Per process, bounded.
    */
   agentToolUses?: Map<string, string>;
-  /**
-   * The current process runs the owner's settings-file ultracode paired with xhigh by MuxCode, or found at xhigh already
-   * (alignSettingsUltracode), which stored nothing: a model change re-clamps that xhigh, not Conversation.effort (syncEffort). Cleared by
-   * an explicit effort or ultracode pick and by the next start (which pairs again if the file still asks for it).
-   */
-  settingsUltracode?: boolean;
   /** The in-flight respawn (stop + resume with new launch flags); guards against overlapping respawns. */
   respawning?: Promise<void>;
   /** Messages sent while a turn ran, held until it ends (§5.8 message queue); mirrored to state.queuedMessages. */
