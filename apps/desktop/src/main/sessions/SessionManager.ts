@@ -737,8 +737,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (typeof text !== 'string' || !text.trim()) throw new Error('A message is required');
     this.assertNotDisposed();
     const conv = this.assertNotArchived(conversationId);
-    // A Grok session only while Grok sessions are on, and never with a command MuxCode refuses there or an image (grok design D12, D25):
-    // refused before anything loads or queues. Claude's checks are startForSend's, after the awaits.
+    // A Grok session only while Grok sessions are on, and never with a command MuxCode refuses there (grok design D12): refused before
+    // anything loads or queues. An image is read when the prompt is sent. Claude's checks are startForSend's, after the awaits.
     if (this.providerOfSession(conv) === 'grok') this.assertGrokMessage(text);
     const live = this.getLive(conversationId);
     await this.ensureLoaded(live);
@@ -1992,7 +1992,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * An answer to a driver's card (grok design §7.2, D26, D27): Allow is `allow_once`; Allow for this session the request's one
    * session-scoped option (an `acpOption` suggestion echoed back exactly, matchingPermissionSuggestions); Deny is `reject_once`, which ends
    * Grok's whole turn (TF 10.5), and a note typed with it (denyEndsTurnNote) is queued as the next message — checked as a send first, so a
-   * refused command or an image is refused before anything is answered, and the card stays. MuxCode never picks an option itself. A
+   * refused command is refused before anything is answered, and the card stays. MuxCode never picks an option itself. A
    * question's answers or a plan's mode are not Grok's (no such cards): ignored. A request the driver no longer holds throws, its card
    * withdrawn.
    */
@@ -2166,7 +2166,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const fromProvider = this.providerOfSession(conv);
     const unavailable = handoffModeUnavailableReason(mode, fromProvider, providerOf(to), to.alias);
     if (unavailable) throw new Error(unavailable);
-    // The first prompt a Grok target is sent: refused now, not once the source has stopped (a refused command, an image; D12, D25).
+    // The first prompt a Grok target is sent: a refused command is refused now, not once the source has stopped (D12).
     const firstMessage = typeof o.message === 'string' ? o.message.trim() : '';
     const refusedMessage = providerOf(to) === 'grok' && firstMessage ? grokMessageRefusal(firstMessage) : undefined;
     if (refusedMessage !== undefined) throw new Error(refusedMessage);
@@ -2430,7 +2430,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const conv = this.conv(conversationId);
     // Renderer input: a message that is not a string is ignored, like continueOn's.
     const message = typeof o.message === 'string' && o.message.trim() ? o.message.trim() : undefined;
-    // What a Grok session refuses to be sent (a refused command, an image) is refused before its engine stops, not after (grok design D12).
+    // What a Grok session refuses to be sent (a refused command) is refused before its engine stops, not after (grok design D12).
     const refused = message !== undefined && this.providerOfSession(conv) === 'grok' ? grokMessageRefusal(message) : undefined;
     if (refused !== undefined) throw new Error(refused);
     const live = this.getLive(conversationId);
@@ -3404,7 +3404,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (this.o.grokBinary?.() === undefined) throw new Error(GROK_SESSIONS_UNAVAILABLE);
   }
 
-  /** A message for a Grok session: Grok sessions on, and not a refused command or an image (grokMessageRefusal, grok design D12, D25). */
+  /** A message for a Grok session: Grok sessions on, and not a refused command (grokMessageRefusal, grok design D12). */
   private assertGrokMessage(text: string): void {
     this.assertGrokSessions();
     const refused = grokMessageRefusal(text);
@@ -4749,7 +4749,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     if (!o.force && (live.state.phase === 'limited' || live.state.phase === 'error' || live.authFailed || live.queueHeld)) return;
     const batch = live.queue[0]!.interrupt ? live.queue.slice(0, 1) : live.queue.slice();
     if (live.agent) {
-      // A driver takes the batch as ONE prompt, a part per message (Grok: a text block each, TF 10.12), each keeping its queue id — but
+      // A driver takes the batch as ONE prompt, a part per message (Grok: a text block each, then an image block per image @mention, TF 10.12), each keeping its queue id — but
       // never a slash command with anything else: grok joins the blocks with a blank line (TF 10.12), so a command would take the next
       // message as its argument, or not run at all behind one (Claude's CLI never merges a command either, TF 5.4). A command goes alone,
       // and a batch stops before the next one; the rest goes at the next turn's end, as a send-now message's does.
@@ -4810,7 +4810,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
 
   /**
    * One prompt to a driver (grok design §7.1): its parts go as one request, and each part's echoed user item reaches promptWritten. Throws,
-   * nothing sent, when the driver no longer takes input, while its turn runs, or for a refused command (the driver checks again).
+   * nothing sent, when the driver no longer takes input, while its turn runs, for a refused command, or when an image it mentions can't be read.
    */
   private promptAgent(live: Live, driver: AgentDriver, parts: PromptPart[], o: { handoffSummary?: boolean; autoTitle?: boolean }): void {
     const echoed = driver.prompt(live.tx, parts, { segmentIndex: live.segment?.index ?? 0, now: this.now() });

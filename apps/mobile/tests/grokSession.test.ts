@@ -98,13 +98,12 @@ describe('the composer on a Grok session', () => {
     expect(grokSlashRefusal('/yolo on')).toBe("MuxCode doesn't run /yolo on Grok sessions: it would approve every tool while MuxCode shows Ask.");
   });
 
-  it('refuses an "@"-picked image at the pick and an image mention at the send, by its extension, as the Mac does', () => {
-    expect(attachRefusal('grok', 'docs/screenshot.PNG')).toBe("Couldn't attach screenshot.PNG: Grok can't read images yet");
+  it('accepts an "@"-picked image and an image mention, and still refuses a command the Mac refuses', () => {
+    expect(attachRefusal('grok', 'docs/screenshot.PNG')).toBeUndefined();
     expect(attachRefusal('grok', 'docs/notes.md')).toBeUndefined();
     expect(attachRefusal('claude', 'docs/screenshot.png')).toBeUndefined();
-    const image = "Grok can't read images yet. Remove the image to send this message.";
-    expect(sendRefusal('grok', 'Use this layout', [{ path: 'docs/screenshot.png', kind: 'file' }])).toBe(image);
-    expect(sendRefusal('grok', 'What is in @/Users/alex/Desktop/shot.heic ?', [])).toBe(image);
+    expect(sendRefusal('grok', 'Use this layout', [{ path: 'docs/screenshot.png', kind: 'file' }])).toBeUndefined();
+    expect(sendRefusal('grok', 'What is in @/Users/alex/Desktop/shot.heic ?', [])).toBeUndefined();
     expect(sendRefusal('grok', '/always-approve', [])).toBe(grokSlashRefusal('/always-approve'));
     expect(sendRefusal('grok', 'Fix it', [{ path: 'src/a.ts', kind: 'file' }])).toBeUndefined();
     expect(sendRefusal('claude', 'Use this layout', [{ path: 'docs/screenshot.png', kind: 'file' }])).toBeUndefined();

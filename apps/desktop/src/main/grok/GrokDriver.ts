@@ -16,7 +16,8 @@
 //      (TF 10.4), falling back to `session/load` on -32601/-32602 with its replay dropped (history comes from updates.jsonl, §5);
 //   5. a model or effort the session did not open on (a resume, or an overlay a later CLI ignores) is set with set_config_option, which
 //      persists in the home (TF 10.5): only for a pick of the owner's that differs from the session's value (D20).
-// Turns: one `session/prompt` per batch, a text block per queued message (TF 10.12: multi-block prompts work); every session update goes
+// Turns: one `session/prompt` per batch, a text block per queued message and an image block per image @mention (TF 10.12: multi-block
+// prompts work; grok advertises promptCapabilities.image:false and still accepts image blocks, TF 10.5); every session update goes
 // through the ACP reducer (@shared/transcript/acp, grokToolView); the prompt's answer, which comes last (TF 10.5), ends the turn. A limit
 // candidate is confirmed with `_x.ai/billing` before it blocks the account (TF 10.8, R3); after each turn the credits are read again,
 // at most once a minute, and reported as a `usage` event. Cards: `session/request_permission` (its id may be 0) is a card whose Deny ends
@@ -49,6 +50,7 @@ import type { CliRegistrar } from '../claude/ClaudeProcess';
 import { redactForUi, stderrForUi } from '../claude/stderrForUi';
 import { buildChildEnv } from '../env/childEnv';
 import { GROK_AGENT_ARGS, GROK_TESTED_VERSION } from './binary';
+import { grokPromptBlocks } from './promptImages';
 import { homeMutex, type HomeMutex } from './homeMutex';
 import {
   grokAuthFileExists, grokHomeDir, grokSessionCwdElsewhere, grokSessionDirExists, grokSessionsDir, grokUpdatesPath, GROK_DEFAULT_HOME_NAME,
@@ -717,7 +719,10 @@ export class GrokDriver implements GrokDriverApi {
 
   // ---- turns ----------------------------------------------------------------------------------------------------
 
-  /** One session/prompt for the batch, a text block per part (TF 10.12). Returns the echoed user items; undefined = the input is closed. */
+  /**
+   * One session/prompt for the batch: a text block per part, then an image block per image @mention (TF 10.12). Returns the echoed user
+   * items; undefined = the input is closed.
+   */
   prompt(tx: TranscriptState, parts: PromptPart[], o: { segmentIndex: number; now: number }): ChatItem[] | undefined {
     const proc = this.proc;
     if (!proc || !this.opened || this.exited || this.stopRequested || this.fatalText !== undefined) return undefined;
@@ -728,14 +733,16 @@ export class GrokDriver implements GrokDriverApi {
       const refused = grokSlashRefusal(p.text);
       if (refused) throw new Error(refused);
     }
-    // Text only: ACP prompts take no image on 1.0.62 (promptCapabilities.image:false, TF 10.5; D25), and a PromptPart carries none.
+    // Before the turn: a missing or unreadable image fails the send and grok is not given one. The text stays whole so the transcript
+    // chips survive; the pixels ride beside it. grok advertises promptCapabilities.image:false and accepts the blocks (TF 10.5).
+    const blocks = parts.flatMap((p) => grokPromptBlocks(p.text, this.o.grokCwd));
     const t: TurnState = {
       promptIds: parts.map((p) => p.uuid), prompted: true, answered: false, signals: {}, reply: '', replyOpen: true, cancelSent: false,
       cancelledByUser: false,
     };
     this.turn = t;
     const echoed = echoAcpPrompt(tx as AcpTranscriptState, parts, { segmentIndex: o.segmentIndex, now: o.now });
-    proc.request('session/prompt', { sessionId: this.sid, prompt: parts.map((p) => ({ type: 'text', text: p.text })) }, Number.POSITIVE_INFINITY)
+    proc.request('session/prompt', { sessionId: this.sid, prompt: blocks }, Number.POSITIVE_INFINITY)
       .then((result) => this.finishTurn(t, result, undefined), (e: unknown) => this.finishTurn(t, undefined, e))
       .catch((e: unknown) => console.error('[GrokDriver] a turn end failed', e));
     return echoed;

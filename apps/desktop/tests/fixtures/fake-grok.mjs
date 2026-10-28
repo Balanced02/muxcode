@@ -75,6 +75,7 @@
 // ACP (one JSON-RPC 2.0 object per line; the agent's own request ids start at 0, TF 10.5)
 //   initialize                   authMethods and _meta.defaultAuthMethodId ('cached_token' | null) follow the home; modelState, the
 //                                commands (with /always-approve, /auto, /login, /logout, /import-claude, /settings, /config), promptCapabilities.image:false
+//                                (advertised; session/prompt still accepts image blocks and does not echo their bytes)
 //   _x.ai/auth/check_subscription, _x.ai/auth/info, _x.ai/billing   TF 10.3 / 10.8 shapes; billing is -32000 signed out
 //   session/new                  honours _meta.sessionId (any UUID; -32602 otherwise); opens on GROK_CONFIG's model and effort, else
 //                                the home's; -32000 signed out, still leaving summary.json;
@@ -85,7 +86,9 @@
 //                                collapsed to one tool_call with the final status, where and with the envelope of the call's last
 //                                persisted frame; user chunks with update._meta.promptIndex), both push background_tasks (persisted) and
 //                                model_changed; resume_unsupported answers resume -32601
-//   session/prompt               one at a time per session; text (and resource) blocks only, an image is -32602. Order (TF 10.5):
+//   session/prompt               one at a time per session; text and resource blocks are echoed. An image block
+//                                ({type:'image', mimeType starting with 'image/', non-empty data}) is accepted and not echoed.
+//                                Anything else is -32602. initialize still advertises promptCapabilities.image:false. Order (TF 10.5):
 //                                sessions/changed (working, yolo), queue/changed ×2, models/update, settings/update,
 //                                announcements/update, the scenario's frames, response_completed, turn_completed, prompt_complete,
 //                                sessions/changed (idle), the result
@@ -1477,7 +1480,10 @@ async function sessionPrompt(params) {
   for (const b of params.prompt) {
     if (b?.type === 'text' && typeof b.text === 'string') texts.push(b.text);
     else if (b?.type === 'resource' || b?.type === 'resource_link') texts.push(String(b.resource?.text ?? b.uri ?? ''));
-    else throw new RpcError(-32602, 'Invalid params', `unsupported prompt block ${JSON.stringify(b?.type)} (promptCapabilities.image:false)`);
+    else if (b?.type === 'image' && typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') && typeof b.data === 'string' && b.data.length > 0) {
+      // Accepted and not echoed. grok advertises promptCapabilities.image:false and still takes inline image blocks.
+    }
+    else throw new RpcError(-32602, 'Invalid params', `unsupported prompt block ${JSON.stringify(b?.type)}`);
   }
   const turn = new Turn(s);
   s.turn = turn;

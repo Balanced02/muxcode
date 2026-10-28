@@ -121,7 +121,10 @@ version still runs, with a warning there.
   is read too.
 - **Across providers.** Claude → Grok, Grok → Claude and Grok → Grok continue with a summary or a clean start. Full history moves only
   between Claude accounts. A move to the other provider always asks you to confirm that the conversation goes to xAI or Anthropic.
-- **Not in this version:** images, the Accept edits, Plan, Auto and Don't ask modes, ultracode, Claude in Chrome, the agent browser,
+- **Images.** A Grok session takes the same image attachments as a Claude one (png, jpeg, gif, webp, heic, heif, avif, bmp, tiff): drop,
+  pick, paste or @-mention. MuxCode sends each image to grok as an ACP image block. grok still advertises that its prompts take no
+  images; the blocks are accepted anyway.
+- **Not in this version:** the Accept edits, Plan, Auto and Don't ask modes, ultracode, Claude in Chrome, the agent browser,
   computer control, the Agents view of background work, routines, a Grok account as the default account, and the Grok TUI (no Grok
   TUI, no Claude TUI and no copyable resume command for a Grok session; its Terminal tab's shells export its account's `GROK_HOME`, so a
   `grok` you run there is on that account, and MuxCode can't see it as a second writer on the session).

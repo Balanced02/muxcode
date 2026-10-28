@@ -4664,7 +4664,7 @@ Notes on these probes:
   - **There is no `agentInfo` field.**
   - **Each `reasoningEfforts` entry is an object,** `{id, value, label, description, default}` (`{id:"low", value:"low", label:"Low", …}`),
     not a bare level (§10.13).
-  - **`image:false` means ACP prompts can't carry images on 1.0.62.**
+  - **`image:false` is what 1.0.62 advertises.** The capture sent only text blocks, and this was read as "ACP prompts can't carry images." An ACP client later measured that inline `{type:"image", mimeType, data}` blocks are accepted on 1.0.4 and 1.0.5 while the flag stayed false. That measurement is not MuxCode's own live probe: spawning grok rewrites `auth.json` (TF 10.3). MuxCode sends one such block per image @mention.
 - **`initialize` makes no model call** and creates no session.
 
 **Client → agent methods:**
@@ -5092,7 +5092,7 @@ The reply was `{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected"
 - **The model is not taken from `-m`.** `session/new` overrides it with an account or campaign default, and a `set_model` choice persists
   across processes. The `GROK_CONFIG` overlay's `models.default` is honoured without writing the home (§10.12). The reported model id
   differs from the catalog id.
-- **No images in ACP prompts** (`promptCapabilities.image:false`).
+- **`promptCapabilities.image` is advertised false**, and inline `{type:"image", mimeType, data}` blocks are still accepted (measured by an ACP client on 1.0.4 and 1.0.5; MuxCode sends them). The 1.0.62 capture itself only sent text.
 - **Thinking is model-dependent.** `agent_thought_chunk` streamed with `grok-4.5` (§10.12) but never with `grok-4.7`, and the
   reasoning in `chat_history.jsonl` is stored encrypted.
 - **Limits are a weekly credit percentage**, polled through `_x.ai/billing`, not Claude's 5-hour and 7-day rate-limit frames. No limit

@@ -26,12 +26,12 @@ describe('providerOf', () => {
 });
 
 describe('PROVIDER_CAPS', () => {
-  it('Claude keeps every capability it has today; Grok has none but a deny that ends the turn', () => {
+  it('Claude keeps every capability it has today; Grok has images and a deny that ends the turn', () => {
     const { name: _c, permissionModes: _cm, ...claude } = PROVIDER_CAPS.claude;
     expect(Object.values(claude).every((v) => v === true || v === false)).toBe(true);
     expect(Object.entries(claude).filter(([, v]) => !v).map(([k]) => k)).toEqual(['denyEndsTurn']);
     const { name: _g, permissionModes: _gm, ...grok } = PROVIDER_CAPS.grok;
-    expect(Object.entries(grok).filter(([, v]) => v).map(([k]) => k)).toEqual(['denyEndsTurn']);
+    expect(Object.entries(grok).filter(([, v]) => v).map(([k]) => k)).toEqual(['images', 'denyEndsTurn']);
     expect(Object.keys(grok).sort()).toEqual(Object.keys(claude).sort());
   });
 

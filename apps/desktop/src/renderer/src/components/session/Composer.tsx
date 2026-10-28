@@ -28,7 +28,7 @@ import { useFileDrop } from './useFileDrop';
 /** An attachment chip, sent as an @-mention: cwd-relative for repository files, absolute for dropped/picked files. */
 export type ComposerAttachment = PromptAttachment;
 const NO_ATTACHMENTS: ComposerAttachment[] = [];
-/** An image chip, or a file chip whose extension is an image's (an @-picked screenshot): what a Grok session refuses (main: imageMentions). */
+/** An image chip, or a file chip whose extension is an image's: refused when the provider has no images. */
 const isImageChip = (a: ComposerAttachment): boolean => a.kind === 'image' || isImagePath(a.path);
 
 export interface ComposerProps {
@@ -80,10 +80,9 @@ const MAX_TEXTAREA_PX = 220;
  * @ opens a files.search popover; picking a file adds a chip, and chips are sent as a trailing line of @-mentions. ↑ / ↓ on the first / last
  * row walk the messages sent before (prompts.history), like the Claude Code CLI.
  *
- * On a Grok session (ARCHITECTURE §2e, DESIGN §6.22) it speaks of Grok ("Ask Grok to change something…"), takes no images — Attach image
- * is disabled with its reason, and a dropped, picked or pasted image is refused with a notice, other files still attaching (TF 10.5:
- * promptCapabilities.image false) — leaves the commands MuxCode refuses out of the "/" menu and refuses them typed (grokSlashRefusal), and
- * its mode chip offers Ask and Bypass only.
+ * On a Grok session (ARCHITECTURE §2e, DESIGN §6.22) it speaks of Grok ("Ask Grok to change something…") and takes images the way a Claude
+ * session does — main reads each image @mention and sends an ACP image block. It leaves the commands MuxCode refuses out of the "/" menu
+ * and refuses them typed (grokSlashRefusal), and its mode chip offers Ask and Bypass only.
  */
 export function Composer({ conversationId, cwd, account, repoName, branch, running, canStop = running, awaitingPermission, disabledReason, busy, layout = 'session', notice, onEscape }: ComposerProps) {
   const draft = useSessionStore((s) => s.drafts[conversationId] ?? '');
@@ -264,7 +263,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     const caret = el?.selectionStart ?? draft.length;
     const next = draft.slice(0, mention.start) + draft.slice(caret);
     setDraft(conversationId, next);
-    // Grok: an image is judged by its extension, as main judges a mention (DESIGN §6.22): refused here, not at the send.
+    // A provider with no images: an image is judged by its extension, as main judges a mention, and refused here.
     if (imagesOff && isImagePath(entry.path)) {
       useAppStore.getState().pushNotice({ level: 'error', message: `Couldn't attach ${entry.path.split('/').pop() || entry.path}`, detail: imagesOff });
     } else addAttachment({ path: entry.path, kind: 'file' });
@@ -318,7 +317,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
       useAppStore.getState().pushNotice({ level: 'warn', message: refusal });
       return;
     }
-    // An image chip, a chip or a typed @mention whose extension is an image's: main's rule (grokMessageRefusal, imageMentions).
+    // A provider with no images: a chip or a typed @mention whose extension is an image's is refused before the send.
     if (imagesOff && (chips.some(isImageChip) || imageMentions(draft).length > 0)) {
       useAppStore.getState().pushNotice({ level: 'warn', message: `${imagesOff}. Remove the image to send this message.` });
       return;
@@ -540,7 +539,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     if (disabled || files.length === 0) return;
     const id = conversationId;
     textareaRef.current?.focus();
-    // Grok takes no images: each is refused with the reason (a pasted screenshot too), and the other files still attach.
+    // A provider with no images refuses each one (a pasted screenshot too); the other files still attach.
     const accepted = imagesOff ? files.filter((f) => !f.type.startsWith('image/') && !isImagePath(f.name)) : files;
     if (imagesOff) {
       for (const f of files) {
@@ -652,7 +651,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
             {attachments.length > 0 && (
               <div className="flex flex-wrap gap-1.5" aria-label="Attached files">
                 {attachments.map((a) => {
-                  // An image chip a Grok session cannot send (one kept from before the session moved to Grok): marked, and the send says so.
+                  // An image chip the provider cannot send: marked, and the send says so.
                   const refused = isImageChip(a) ? imagesOff : undefined;
                   return (
                   <span
@@ -913,7 +912,7 @@ function QueuedAction({ icon: Icon, label, onClick }: { icon: typeof Paperclip; 
 }
 
 /**
- * A footer icon button. `unavailable` (the session's agent lacks it: images on Grok) keeps it hoverable — aria-disabled rather than
+ * A footer icon button. `unavailable` (the provider lacks the control) keeps it hoverable — aria-disabled rather than
  * disabled, so its tooltip can give the reason — and dimmed, and a click does nothing.
  */
 function ToolbarIcon({ icon: Icon, label, onClick, disabled, unavailable }: {

@@ -1,6 +1,6 @@
 // The phone and a Grok session (docs/REMOTE.md §3; ARCHITECTURE §5.8 "Grok sessions", §5.20): a paired phone's conversations:create,
 // send and respondPermission reach the same policy rows, guards and SessionManager paths as a window's, so a Grok session takes from a
-// phone what it takes at the Mac and refuses what it refuses there — a refused command, an image, a lasting answer without `rules`, a
+// phone what it takes at the Mac and refuses what it refuses there — a refused command, a missing image, a lasting answer without `rules`, a
 // deny note that is a refused command. The real service graph with fake-grok injected as the grok binary, a Grok
 // account in grok-accounts.json (its default home, `<temp home>/.grok`), the in-process loopback (no sockets, no crypto). Temp HOME and
 // userData only; placeholder data.
@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { splitChannel, type IpcChannel, type MuxEvent, type MuxHandlers } from '@shared/ipc';
 import type { AccountUsageState, LiveSessionState, PermissionRequest } from '@shared/models';
-import { featureUnavailableReason, GROK_NO_TERMINAL, grokSlashRefusal, handoffModeUnavailableReason } from '@shared/providers';
+import { GROK_NO_TERMINAL, grokSlashRefusal, handoffModeUnavailableReason } from '@shared/providers';
 import { isRemoteError, type RemoteError } from '@protocol/frames';
 import { CAP_TTL_MS, capMessage, noCaps } from '@protocol/policy';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
@@ -169,13 +169,23 @@ describe('a phone and a Grok session', () => {
     expect(lastState(id)).toMatchObject({ provider: 'grok', phase: 'idle' });
   });
 
-  it('a refused command or an image from the phone is refused as at the Mac, and nothing reaches grok', async () => {
+  it('a refused command from the phone is refused, a missing image fails the send, and a present image goes out as an image block', async () => {
     const id = await phoneSession();
     const slash = await refused('conversations:send', [id, '/always-approve']);
     expect([slash.code, slash.message]).toEqual(['HANDLER_ERROR', grokSlashRefusal('/always-approve')]);
-    const image = await refused('conversations:send', [id, 'look\n\n@/Users/alex/shot.png']);
-    expect(image.message).toBe(`${featureUnavailableReason('images', 'grok')}. Remove the image to send this message.`);
+    const missing = await refused('conversations:send', [id, 'look\n\n@missing.png']);
+    expect(missing.message).toBe("Couldn't attach missing.png: the file is not there.");
     expect(prompts()).toEqual([['hello from my phone']]);
+
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    fs.writeFileSync(path.join(repo, 'shot.png'), png);
+    await viaPhone('conversations:send', [id, 'look\n\n@shot.png']);
+    await waitFor(() => prompts().length === 2 && idle(id), 'the image turn');
+    const blocks = readGrokWire(wire).filter((m) => m.method === 'session/prompt').at(-1)!.params.prompt;
+    expect(blocks).toEqual([
+      { type: 'text', text: 'look\n\n@shot.png' },
+      { type: 'image', mimeType: 'image/png', data: png.toString('base64') },
+    ]);
   });
 
   it('the phone answers a Grok card: Allow is allow-once; a deny note is sent next; a note that is a refused command is refused', async () => {

@@ -1160,7 +1160,7 @@ export interface ProviderCaps {
   name: 'Claude' | 'Grok';
   permissionModes: Readonly<Record<PermissionMode, ModeSupport>>;
   sendNow: boolean;            // grok false: ⌘↵ queues at the front and cancels the turn
-  images: boolean;             // grok false (initialize promptCapabilities.image:false, TF 10.5)
+  images: boolean;             // grok true: image blocks are sent though initialize advertises promptCapabilities.image:false (TF 10.5)
   ultracode: boolean; chrome: boolean; agentBrowser: boolean; computer: boolean;
   backgroundAgents: boolean;   // the Agents tab, time limits, Stop chips
   planCard: boolean; questionCard: boolean;
@@ -1173,7 +1173,7 @@ export interface ProviderCaps {
 }
 export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>>;
 // claude: every mode 'live' but bypassPermissions 'restart'; every boolean true but denyEndsTurn.
-// grok: default and bypassPermissions 'restart'; acceptEdits, plan, auto, dontAsk 'unsupported'; every boolean false but denyEndsTurn.
+// grok: default and bypassPermissions 'restart'; acceptEdits, plan, auto, dontAsk 'unsupported'; images and denyEndsTurn true, every other boolean false.
 export function permissionModeUnavailableReason(mode: PermissionMode, provider: AgentProvider): string | undefined;
 export function effectiveModeFor(provider: AgentProvider, stored: PermissionMode): PermissionMode;   // the stored mode, or 'default' when unsupported; never persisted
 export function handoffModes(from: AgentProvider | undefined, to: AgentProvider): readonly HandoffMode[];
@@ -1208,8 +1208,8 @@ export function crossProviderModelLine(to: AgentProvider, toAlias: string, model
 //   "grok-team is a Grok account: the session runs Grok's default model there" (SwitchPreview's `model` warning across providers, the handoff screen's model row)
 export function crossProviderAckDetail(fromAlias: string, from: AgentProvider, toAlias: string, to: AgentProvider): string;
 //   "claude runs Claude and grok-team runs Grok, at xAI. Required before continuing." (the acknowledgement's second line, both clients)
-export function grokMessageRefusal(text: string): string | undefined;   // grokSlashRefusal(text), else "Grok can't read images yet. Remove the
-//   image to send this message." when `imageMentions(text)` names one (shared/mentions.ts); main checks every Grok send and deny note
+export function grokMessageRefusal(text: string): string | undefined;   // grokSlashRefusal(text): a refused command. An image is not refused
+//   here; the driver attaches it (grok/promptImages.ts). Main checks every Grok send and deny note
 export const GROK_NO_TERMINAL: string;                  // why a Grok session has no Claude TUI, resume command or terminal handoff (D18)
 // The client gates of a Grok session (below), read by the Mac and the phone alike:
 export function sessionProvider(live: ProviderTagged | null | undefined, latestSegment: ProviderTagged | null | undefined, account: ProviderTagged | null | undefined): AgentProvider;   // the live tag, else the latest segment's, else the account's
@@ -1293,11 +1293,11 @@ export function isGrokTranscriptPath(p: unknown): p is string;
   session's controls from `PROVIDER_CAPS.grok`; main refuses whatever a stale client still offers, with the same sentences:
   - the mode chip, the mode sheet, the badges and ⇧Tab: Ask and Bypass only (Bypass still behind `allowBypassPermissions`), the other
     four disabled with `permissionModeUnavailableReason`; a stored mode Grok lacks shows as the Ask it runs as (`effectiveModeFor`);
-  - images (Attach image, a pasted, picked or dropped image, an "@"-picked file, a chip kept from before or a typed `@` mention whose
-    extension is an image's — `isImagePath`, the rule main's `imageMentions` refuses a mention by, so the client refuses at the attach or
-    the send what main would refuse after the round trip), Ultracode (the switch beside the effort control,
-    the palette's entry, `/effort ultracode`), Claude in Chrome, the agent browser (its tab and the right panel's browser dock are
-    hidden, the palette has no "Show the browser" and ⌘⇧J does nothing), computer control and the Agents tab (drawn, off, with its
+  - images work as on Claude (Attach image, paste, drop, pick, an "@"-picked file, a chip, a typed `@` mention whose extension is an
+    image's — `isImagePath`). Main reads each one and sends an ACP image block beside the text (`grok/promptImages.ts`). grok still
+    advertises `promptCapabilities.image:false` (TF 10.5);
+  - Ultracode (the switch beside the effort control, the palette's entry, `/effort ultracode`), Claude in Chrome, the agent browser (its tab and
+    the right panel's browser dock are hidden, the palette has no "Show the browser" and ⌘⇧J does nothing), computer control and the Agents tab (drawn, off, with its
     reason): `featureUnavailableReason` (a typed `/effort ultracode` is refused in the composer like a refused command: the draft stays
     and nothing goes into the prompt history); the Claude TUI and the copyable resume command: `GROK_NO_TERMINAL`;
   - the model and effort controls read and set `agentSettings.grok` (main stores the pick there, `conversations.setModel` /
@@ -2678,10 +2678,13 @@ Implemented behaviour:
   Claude's precedence (the project's local file, the project's, a deeper folder before its parents, then the user's local file, the
   user's). Ask (`default`) is not one of them, so a more specific Ask does not clear a less specific file's warning: whether a project's
   file applies at all depends on folder trust (TF 10.12), which is not visible, so the warning may be what Grok runs.
-- **Turns.** `prompt(tx, parts)` sends one `session/prompt {sessionId, prompt: [{type:'text', text}, …]}`, a block per part (TF 10.12:
-  multi-block prompts work; text only, D25), with no timeout, and returns `echoAcpPrompt`'s user items (ids = the parts' uuids); undefined
-  once the session is gone or stopping, and a throw while a turn runs or for a refused slash command (`grokSlashRefusal`, §2e: "MuxCode
-  doesn't run /always-approve on Grok sessions: it would approve every tool while MuxCode shows Ask.", D12 — checked here again). Every `session/update`, `_x.ai/session_notification` and
+- **Turns.** `prompt(tx, parts)` sends one `session/prompt {sessionId, prompt: [{type:'text', text}, {type:'image', mimeType, data}, …]}`:
+  a text block per part (TF 10.12: multi-block prompts work), then one image block per image @mention in that part (`imageMentions`, read
+  against `grokCwd`, at most 25 MB; `grok/promptImages.ts`). grok advertises `promptCapabilities.image:false` (TF 10.5) and accepts the
+  blocks. A read that fails throws before the turn starts ("Couldn't attach shot.png: the file is not there."). No timeout, and returns
+  `echoAcpPrompt`'s user items (ids = the parts' uuids); undefined once the session is gone or stopping, and a throw while a turn runs or
+  for a refused slash command (`grokSlashRefusal`, §2e: "MuxCode doesn't run /always-approve on Grok sessions: it would approve every tool
+  while MuxCode shows Ask.", D12 — checked here again). Every `session/update`, `_x.ai/session_notification` and
   `_x.ai/session/update` frame of this session (another session's — a subagent's —, replayed ones and a live `user_message_chunk`, which
   is replay-only and would draw the echoed prompt twice, are dropped) goes through
   `applyAcpUpdate` (agentName 'Grok', `grokToolView`): `items` (urgent unless every changed item is streaming), `title`, `context.tokens`
@@ -3770,10 +3773,11 @@ sentOn?: Set<string>;   // the Grok segments known to have sent a prompt (this r
   (no `max`) — and never `Conversation.model`, `effort` or `ultracode`, nor Claude in Chrome, the agent browser or computer control
   (Claude's own, §2e). `permissionMode` is stored as given; the run uses `effectiveModeFor`.
 - **send** on a Grok session refuses, before anything loads or queues, a message `grokMessageRefusal` names: a refused command
-  (`grokSlashRefusal`, D12) or an image mention (D25: `promptCapabilities.image:false`, TF 10.5). The rest is the generic path: while a
+  (`grokSlashRefusal`, D12). The rest is the generic path: while a
   turn runs the message queues; Grok has no send now (`PROVIDER_CAPS.sendNow`), so ⌘↵ / Send now queues it at the front and cancels the
   turn (`session/cancel`), and the cancelled turn's end sends it alone. `flushQueue` hands a driver the batch as ONE prompt, a text block
-  per message (TF 10.12), each keeping its queue id as its user item's id — but never a slash command with anything else: grok joins a
+  per message and an image block per image @mention in it (read from disk, base64, beside the original text; grok advertises
+  `promptCapabilities.image:false` and accepts the blocks, TF 10.5, TF 10.12), each keeping its queue id as its user item's id — but never a slash command with anything else: grok joins a
   prompt's blocks with a blank line (TF 10.12), so a command would take the next message as its argument, or not run at all behind one
   (Claude's CLI never merges one either, TF 5.4). A queued command goes alone, and a batch stops before the next one; the rest goes at
   the next turn's end; `writeUser` hands it a one-part prompt (`promptAgent`), and
@@ -4882,7 +4886,7 @@ concatenates them, because it emits a divider for any segment carrying a `handof
 
 **On a Grok session** (§5.8 Grok sessions; grok design §7.5) the same seam, in Grok's terms (`clearGrokContext`), behind the same refusals
 and only while the Mac runs Grok sessions (`GROK_SESSIONS_UNAVAILABLE` otherwise). The rest of the line is checked like a send first
-(`grokMessageRefusal`: a refused command or an image is refused before the engine stops). Then the engine stops with its own sequence
+(`grokMessageRefusal`: a refused command is refused before the engine stops). Then the engine stops with its own sequence
 (`session/cancel`, `session/close`, EOF; D21), the old id must be free in the app lock (Grok keeps no process registry, §0 rule 6), and a
 NEW Grok session starts on the same account with `newGrokSessionId()` (UUIDv7) in `conv.cwd` as stored — `session/new`, never a resume,
 so Grok's context really is empty — with the conversation's `agentSettings.grok` model and effort and the stored mode. Its segment is
@@ -9270,7 +9274,7 @@ AppShell is already wired: sidebar and right panel sizes live in `uiStore`, and 
     - `Transcript {items, running?, empty?, earlier?, onLoadEarlier?, loadingEarlier?}`: once every loaded block renders and `earlier` is set, a "Load N earlier messages" button calls `onLoadEarlier`; the prepended blocks keep the reader on the same content, and the task checklist includes `earlier.taskItems`.
   - The transcript grouping is pure and reusable: `components/session/chat/blocks.ts` (`buildTranscript(items) → { blocks, children }`), `chat/toolInfo.ts` (tool verb/target/meta, `editHunks` from `structuredPatch` (line counts recounted from the lines) or the input, cached per item, a replacement hunk past `MAX_DIFF_EDITS` 1 500 line edits; `bashOutput` and `stripAnsi`), `chat/mentions.ts` (`composePrompt`: the composer sends file chips as a trailing line of `@path` mentions, quoted when the path has spaces; `parsePrompt` turns that line back into chips; an unquoted mention runs to the next whitespace, like the CLI's; `imageMentions` in
 `@shared/mentions`, the mentions that name a picture by extension (`IMAGE_MENTION_EXTENSIONS`: png, jpg, jpeg, gif, webp, heic, heif,
-avif, bmp, tif, tiff), which main refuses on a Grok session, §2e `grokMessageRefusal`).
+avif, bmp, tif, tiff), which the Grok driver reads and sends as an ACP image block, §5.4c `promptImages.ts`).
   - Rendering limits: Bash output shows 12 lines / 2 000 chars collapsed and 64 000 chars expanded (Copy output copies all); a streaming text block re-renders its markdown at most every `clamp(chars / 200, 16, 200)` ms and highlights code once committed.
   - The Git tab reads `?file=<repo-relative path>` from the route to preselect a file, and reuses `panels/CommitBox` under its list.
 - **Background work / Agents tab (renderer-session, additive; §5.8 · §5.8e · TF 5.8, DESIGN §6.1).**

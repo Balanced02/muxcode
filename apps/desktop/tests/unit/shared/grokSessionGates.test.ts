@@ -40,12 +40,13 @@ describe('sessionProvider / latestSegmentOf', () => {
 describe('featureUnavailableReason', () => {
   const features: ProviderFeature[] = ['images', 'ultracode', 'chrome', 'agentBrowser', 'computer', 'backgroundAgents'];
 
-  it('Claude has every control; a Grok session has none of them, each with its own reason', () => {
+  it('Claude has every control; a Grok session has images and lacks the rest, each with its own reason', () => {
     for (const f of features) expect(featureUnavailableReason(f, 'claude'), f).toBeUndefined();
-    const reasons = features.map((f) => featureUnavailableReason(f, 'grok'));
+    expect(featureUnavailableReason('images', 'grok')).toBeUndefined();
+    const off = features.filter((f) => f !== 'images');
+    const reasons = off.map((f) => featureUnavailableReason(f, 'grok'));
     expect(reasons.every((r) => typeof r === 'string' && r.length > 0)).toBe(true);
-    expect(new Set(reasons).size).toBe(features.length);
-    expect(featureUnavailableReason('images', 'grok')).toBe("Grok can't read images yet");
+    expect(new Set(reasons).size).toBe(off.length);
   });
 });
 

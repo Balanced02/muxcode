@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // A Grok session's controls (ARCHITECTURE §2e, DESIGN §6.22): the mode chip offers Ask and Bypass only and ⇧Tab cycles them; the
-// composer speaks of Grok, takes no images and leaves refused commands out of "/"; the toolbar hides the browser and turns the Agents
+// composer speaks of Grok, takes images and leaves refused commands out of "/"; the toolbar hides the browser and turns the Agents
 // tab off with its reason; the header drops "Saved locally" and shows the inherited-mode warning (grok design R1, TF 10.12); the picker
 // reads agentSettings.grok and has no Ultracode; the permission card asks about Grok, offers Allow for this session for a -session
 // option only, and says its deny ends the turn with the note sent next (D26, D27). Placeholder data only.
@@ -153,15 +153,14 @@ describe('the mode chip on a Grok session', () => {
 });
 
 describe('the composer on a Grok session', () => {
-  it('speaks of Grok, and Attach image says why it is off', () => {
+  it('speaks of Grok, and Attach image is on', () => {
     seedGrok();
     render(<Composer conversationId={CONV} account={GROK} />);
     const box = screen.getByRole('textbox', { name: 'Message Grok' });
     expect(box.getAttribute('placeholder')).toBe('Ask Grok to change something…');
     const image = screen.getByRole('button', { name: 'Attach image' });
-    expect(image.getAttribute('aria-disabled')).toBe('true');
-    expect(image.getAttribute('aria-description')).toBe(featureUnavailableReason('images', 'grok'));
-    // Attach file and mention stay: a file goes to Grok as its path.
+    expect(image.getAttribute('aria-disabled')).toBeNull();
+    expect(image.getAttribute('aria-description')).toBeNull();
     expect(screen.getByRole('button', { name: 'Attach file' }).getAttribute('aria-disabled')).toBeNull();
   });
 
@@ -172,43 +171,47 @@ describe('the composer on a Grok session', () => {
     expect(screen.getByRole('button', { name: 'Attach image' }).getAttribute('aria-disabled')).toBeNull();
   });
 
-  it('a pasted screenshot is refused with the reason, and no chip is added', async () => {
+  it('a pasted screenshot becomes an image chip', async () => {
     seedGrok();
-    const save = vi.spyOn(api.conversations, 'saveAttachment');
+    // conv-grok is the session under test, not a row in the mock store, so the save is answered here.
+    const saved = `/Users/alex/.muxcode/attachments/${CONV}/4ff6ab670a58c142-image.png`;
+    const save = vi.spyOn(api.conversations, 'saveAttachment').mockResolvedValue(saved);
     render(<Composer conversationId={CONV} account={GROK} />);
     const shot = new File([new Uint8Array([1, 2, 3])], 'image.png', { type: 'image/png' });
-    await act(async () => {
-      fireEvent.paste(screen.getByRole('textbox', { name: 'Message Grok' }), { clipboardData: { getData: () => '', files: [shot] } });
-    });
-    expect(save).not.toHaveBeenCalled();
-    expect(screen.queryByTestId('composer-chip')).toBeNull();
-    expect(notices().at(-1)).toMatchObject({ level: 'error', message: "Couldn't attach image.png", detail: "Grok can't read images yet" });
+    fireEvent.paste(screen.getByRole('textbox', { name: 'Message Grok' }), { clipboardData: { getData: () => '', files: [shot] } });
+    const chip = await screen.findByTestId('composer-chip');
+    expect(save).toHaveBeenCalledWith(CONV, expect.objectContaining({ name: 'image.png', type: 'image/png' }));
+    expect(chip.getAttribute('data-kind')).toBe('image');
+    expect(chip.getAttribute('data-unavailable')).toBeNull();
+    expect(chip.getAttribute('title')).toBe(saved);
+    expect(notices().some((n) => n.message.startsWith("Couldn't attach"))).toBe(false);
   });
 
-  it('an image chip kept from before is marked, and the send is refused until it goes', async () => {
+  it('an image chip is sent with the other files', async () => {
     seedGrok();
     useSessionStore.setState({ attachments: { [CONV]: [{ path: '/Users/alex/Desktop/shot.png', kind: 'image' }, { path: 'src/a.ts', kind: 'file' }] } });
     const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
     render(<Composer conversationId={CONV} account={GROK} />);
     const chips = screen.getAllByTestId('composer-chip');
-    expect(chips[0]!.getAttribute('data-unavailable')).toBe('');
+    expect(chips[0]!.getAttribute('data-kind')).toBe('image');
+    expect(chips[0]!.getAttribute('data-unavailable')).toBeNull();
     expect(chips[1]!.getAttribute('data-unavailable')).toBeNull();
     const box = screen.getByRole('textbox', { name: 'Message Grok' });
     fireEvent.change(box, { target: { value: 'Use this layout' } });
     await act(async () => {
       fireEvent.keyDown(box, { key: 'Enter' });
     });
-    expect(send).not.toHaveBeenCalled();
-    expect(notices().at(-1)?.message).toBe("Grok can't read images yet. Remove the image to send this message.");
+    expect(send).toHaveBeenCalledWith(CONV, 'Use this layout\n\n@/Users/alex/Desktop/shot.png @src/a.ts');
   });
 
-  it('an @-picked image is refused at the pick, by its extension, as main judges a mention; other files still attach', async () => {
+  it('an @-picked image attaches by its extension, as main judges a mention; other files still attach', async () => {
     seedGrok({ conversation: { cwd: TEMPO } });
     vi.spyOn(api.files, 'search').mockImplementation(async (_cwd, query) => (query.startsWith('docs/s')
       ? [{ path: 'docs/screenshot.PNG', name: 'screenshot.PNG', type: 'file' as const }]
       : [{ path: 'docs/notes.md', name: 'notes.md', type: 'file' as const }]));
     const pick = async (text: string, name: RegExp) => {
       cleanup();
+      useSessionStore.setState({ attachments: {} });
       render(<Composer conversationId={CONV} cwd={TEMPO} account={GROK} />);
       const box = screen.getByRole('textbox', { name: 'Message Grok' });
       await act(async () => {
@@ -220,25 +223,24 @@ describe('the composer on a Grok session', () => {
       });
     };
     await pick('Use this @docs/s', /screenshot/);
-    expect(screen.queryByTestId('composer-chip')).toBeNull();
-    expect(notices().at(-1)).toMatchObject({ level: 'error', message: "Couldn't attach screenshot.PNG", detail: "Grok can't read images yet" });
+    expect(screen.getAllByTestId('composer-chip').map((c) => c.textContent)).toEqual(['screenshot.PNG']);
+    expect(screen.getByTestId('composer-chip').getAttribute('data-unavailable')).toBeNull();
     await pick('Use this @docs/n', /notes/);
     expect(screen.getAllByTestId('composer-chip').map((c) => c.textContent)).toEqual(['notes.md']);
   });
 
-  it('a file chip or a typed @mention whose extension is an image is marked and refused at the send, in MuxCode\'s words', async () => {
+  it('a file chip or a typed @mention whose extension is an image is sent', async () => {
     seedGrok();
     useSessionStore.setState({ attachments: { [CONV]: [{ path: 'docs/screenshot.png', kind: 'file' }] } });
     const send = vi.spyOn(api.conversations, 'send').mockResolvedValue(undefined);
     render(<Composer conversationId={CONV} account={GROK} />);
-    expect(screen.getByTestId('composer-chip').getAttribute('data-unavailable')).toBe('');
+    expect(screen.getByTestId('composer-chip').getAttribute('data-unavailable')).toBeNull();
     const box = screen.getByRole('textbox', { name: 'Message Grok' });
     fireEvent.change(box, { target: { value: 'Use this layout' } });
     await act(async () => {
       fireEvent.keyDown(box, { key: 'Enter' });
     });
-    expect(send).not.toHaveBeenCalled();
-    expect(notices().at(-1)?.message).toBe("Grok can't read images yet. Remove the image to send this message.");
+    expect(send).toHaveBeenCalledWith(CONV, 'Use this layout\n\n@docs/screenshot.png');
     cleanup();
     useSessionStore.setState({ attachments: { [CONV]: [] } });
     render(<Composer conversationId={CONV} account={GROK} />);
@@ -247,8 +249,8 @@ describe('the composer on a Grok session', () => {
     await act(async () => {
       fireEvent.keyDown(again, { key: 'Enter' });
     });
-    expect(send).not.toHaveBeenCalled();
-    expect(useSessionStore.getState().drafts[CONV]).toBe('What is in @/Users/alex/Desktop/shot.HEIC ?');
+    expect(send).toHaveBeenCalledWith(CONV, 'What is in @/Users/alex/Desktop/shot.HEIC ?');
+    expect(useSessionStore.getState().drafts[CONV]).toBe('');
   });
 
   it('typing /effort ultracode is refused with the draft kept and nothing recorded in the prompt history', async () => {

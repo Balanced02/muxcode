@@ -431,7 +431,7 @@ describe('ARCHITECTURE §2e providers', () => {
       grok: {
         name: 'Grok',
         permissionModes: { default: 'restart', acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', bypassPermissions: 'restart', dontAsk: 'unsupported' },
-        sendNow: false, images: false, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false, planCard: false,
+        sendNow: false, images: true, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false, planCard: false,
         questionCard: false, denyEndsTurn: true, claudeTui: false, terminalCommand: false, regenerateOnTarget: false, renameInCli: false, autoCompactPct: false,
       },
     });

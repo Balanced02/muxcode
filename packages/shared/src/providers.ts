@@ -6,7 +6,6 @@
 // ACP (`grok agent --no-leader stdio`, TF 10.5), which has no `acceptEdits`, `dontAsk`, plan cards or question cards, and whose deny
 // ends the turn (TF 10.5, TF 10.7). Clients gate on `PROVIDER_CAPS[providerOf(…)]`; main refuses whatever a stale client still offers.
 
-import { imageMentions } from './mentions';
 import type { Conversation, EffortLevel, HandoffMode, PermissionMode, SlashCommandInfo } from './models';
 
 export type AgentProvider = 'claude' | 'grok';
@@ -121,7 +120,7 @@ export interface ProviderCaps {
   name: 'Claude' | 'Grok';
   permissionModes: Readonly<Record<PermissionMode, ModeSupport>>;
   sendNow: boolean;            // grok false: ⌘↵ queues at the front and cancels the turn (SessionManager's send-now fallback)
-  images: boolean;             // grok false (initialize promptCapabilities.image:false, TF 10.5)
+  images: boolean;             // grok true: image blocks are sent though initialize advertises promptCapabilities.image:false (TF 10.5)
   ultracode: boolean; chrome: boolean; agentBrowser: boolean; computer: boolean;
   backgroundAgents: boolean;   // the Agents tab, time limits, Stop chips
   planCard: boolean; questionCard: boolean;
@@ -150,7 +149,7 @@ export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
       default: 'restart', bypassPermissions: GROK_BYPASS_VERIFIED ? 'restart' : 'unsupported',
       acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', dontAsk: 'unsupported',
     },
-    sendNow: false, images: false, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false,
+    sendNow: false, images: true, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false,
     planCard: false, questionCard: false, denyEndsTurn: true, claudeTui: false, terminalCommand: false, regenerateOnTarget: false,
     renameInCli: false, autoCompactPct: false,
   },
@@ -179,7 +178,7 @@ export type ProviderFeature = 'images' | 'ultracode' | 'chrome' | 'agentBrowser'
 
 /** Why each Claude-only control is off on a Grok session, worded for its disabled control and for main's refusal. */
 const GROK_FEATURE_REASONS: Readonly<Record<ProviderFeature, string>> = {
-  images: "Grok can't read images yet",                                            // initialize promptCapabilities.image:false (TF 10.5)
+  images: "Image attachments are turned off for this Grok session",               // unused while PROVIDER_CAPS.grok.images is true
   ultracode: "Ultracode is Claude Code's workflow orchestration; Grok doesn't have it",
   chrome: "Claude in Chrome isn't available on Grok sessions",
   agentBrowser: "The agent browser isn't available on Grok sessions yet",          // its MCP server is Claude's (§5.19)
@@ -343,14 +342,11 @@ export function grokSlashRefusal(text: string): string | undefined {
 }
 
 /**
- * Why a message can't go to a Grok session, else undefined: it opens with a refused command (grokSlashRefusal), or it mentions an image
- * (`imageMentions`), which Grok can't read (initialize promptCapabilities.image:false, TF 10.5) — the composer's own sentence for an image
- * chip. Main checks every Grok send and every deny note it queues with it.
+ * Why a message can't go to a Grok session, else undefined: it opens with a refused command (grokSlashRefusal). An image is not refused
+ * here — the driver reads each image @mention and sends it (promptImages.ts). Main checks every Grok send and every deny note it queues.
  */
 export function grokMessageRefusal(text: string): string | undefined {
-  const refused = grokSlashRefusal(text);
-  if (refused !== undefined) return refused;
-  return imageMentions(text).length > 0 ? `${GROK_FEATURE_REASONS.images}. Remove the image to send this message.` : undefined;
+  return grokSlashRefusal(text);
 }
 
 /**

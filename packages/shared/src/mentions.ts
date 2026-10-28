@@ -72,7 +72,7 @@ export function findMentions(text: string): string[] {
 /** The extensions of the pictures a mention hands the agent as an image (a composer's image chip, a pasted screenshot). */
 export const IMAGE_MENTION_EXTENSIONS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'heif', 'avif', 'bmp', 'tif', 'tiff']);
 
-/** Whether a path (or a file name) names an image by its extension (any case): the rule main refuses a Grok mention by. */
+/** Whether a path (or a file name) names an image by its extension (any case): how a composer and the Grok driver tell an image mention. */
 export function isImagePath(p: string): boolean {
   return IMAGE_MENTION_EXTENSIONS.has(/\.([^./]+)$/.exec(typeof p === 'string' ? p : '')?.[1]?.toLowerCase() ?? '');
 }

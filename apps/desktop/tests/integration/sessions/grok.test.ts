@@ -496,13 +496,11 @@ describe('sign-in and the fail-closed checks', () => {
     expect(stops.mock.calls.map(([o]) => o.cancelWaitMs)).toEqual(stops.mock.calls.map(() => 0));
   });
 
-  it('/always-approve, any refused command and an image are refused before anything runs, also while a turn runs', async () => {
+  it('/always-approve and any refused command are refused before anything runs, also while a turn runs', async () => {
     const id = await grokSession();
     for (const text of ['/always-approve', '/yolo on', '/auto', '/auto on', '/prefs', '/login', '/import-claude now']) {
       await expect(H.sm.send(id, text)).rejects.toThrow(grokSlashRefusal(text)!);
     }
-    const image = `${featureUnavailableReason('images', 'grok')}. Remove the image to send this message.`;
-    await expect(H.sm.send(id, 'what is in this?\n\n@/Users/alex/Desktop/shot.PNG')).rejects.toThrow(image);
     expect(starts()).toEqual([]);
     H.extraEnv.FAKE_GROK_SLOW_MS = '40';
     scenario('slow');
@@ -510,6 +508,24 @@ describe('sign-in and the fail-closed checks', () => {
     await H.waitFor(() => state(id)?.phase === 'running', 'the turn');
     await expect(H.sm.send(id, '/settings')).rejects.toThrow(grokSlashRefusal('/settings')!);
     expect(state(id).queuedMessages).toBeUndefined();
+  });
+
+  it('an image @mention is sent as an ACP image block beside the text', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+    fs.writeFileSync(path.join(H.repo, 'shot.PNG'), png);
+    const id = await grokSession();
+    await sendAndSettle(id, 'what is in this?\n\n@shot.PNG', 1);
+    expect(requests('session/prompt')[0]!.params.prompt).toEqual([
+      { type: 'text', text: 'what is in this?\n\n@shot.PNG' },
+      { type: 'image', mimeType: 'image/png', data: png.toString('base64') },
+    ]);
+  });
+
+  it('a missing image fails the send and adds no prompt', async () => {
+    const id = await grokSession();
+    await sendAndSettle(id, 'hello', 1);
+    await expect(H.sm.send(id, 'look\n\n@missing.png')).rejects.toThrow("Couldn't attach missing.png: the file is not there.");
+    expect(requests('session/prompt')).toHaveLength(1);
   });
 
   it('the Claude-only controls refuse a Grok session with the reason its control shows, and the session runs on', async () => {

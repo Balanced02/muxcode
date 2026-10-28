@@ -16,8 +16,8 @@ import { featureUnavailableReason, grokMessageRefusal, type AgentProvider } from
 export { activeMention, activeSlash };
 
 /**
- * Why an "@"-picked file can't attach to this session, else undefined: on Grok, an image by its extension, the rule the Mac refuses a
- * mention by (DESIGN §6.22) — said at the pick, not after a round trip.
+ * Why an "@"-picked file can't attach to this session, else undefined: a provider that can't take images refuses one by its extension
+ * (isImagePath), said at the pick. Grok takes images, so this is undefined there.
  */
 export function attachRefusal(provider: AgentProvider, path: string): string | undefined {
   const reason = featureUnavailableReason('images', provider);
@@ -25,8 +25,8 @@ export function attachRefusal(provider: AgentProvider, path: string): string | u
 }
 
 /**
- * Why a message can't go to this session, else undefined: on Grok, the Mac's own sentence for a refused command or an image mention
- * (grokMessageRefusal over the text with its chips folded in, as it is sent). The draft stays.
+ * Why a message can't go to this session, else undefined: on Grok, the Mac's own sentence for a refused command (grokMessageRefusal over
+ * the text with its chips folded in, as it is sent). An image is not refused. The draft stays.
  */
 export function sendRefusal(provider: AgentProvider, typed: string, chips: readonly PromptAttachment[]): string | undefined {
   return provider === 'grok' ? grokMessageRefusal(composePrompt(typed, chips.map((a) => a.path))) : undefined;

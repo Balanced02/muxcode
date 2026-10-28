@@ -90,7 +90,7 @@ export interface ComposerProps {
   now: number;
   /**
    * The agent the session runs on (ARCHITECTURE §2e): its name in the copy, and on Grok the commands MuxCode refuses there are left out of
-   * "/" and refused typed, with the Mac's sentence (grokMessageRefusal); an "@"-picked or typed image is refused the same way. Default Claude.
+   * "/" and refused typed, with the Mac's sentence (grokMessageRefusal). Images attach as on Claude. Default Claude.
    */
   provider?: AgentProvider;
 }
