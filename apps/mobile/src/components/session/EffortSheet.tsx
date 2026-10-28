@@ -1,22 +1,26 @@
 // Reasoning effort, ultracode included (ARCHITECTURE §5.8 effort, DESIGN §6.1, @shared/effort).
 //
-// One list rather than a list and a switch under it: ultracode *is* xhigh effort plus standing workflow orchestration, so it is
-// the last choice beside the levels and not a second setting to keep in step with them. A pick still moves the two values the
-// app stores and travels the two channels the wire has — `session/controls` plans that (`effortOptions`, `effortPickSteps`),
-// which is where the rules are asserted too, since this runner does not render React Native.
+// The level rows, then an Ultracode switch that is independent of them: ultracode runs at whatever level is picked, and a level
+// never changes it. The two values the app stores travel the two channels the wire has — `session/controls` plans that
+// (`effortOptions`, `ultracodeSwitch`, `effortPickSteps`, `ultracodeSwitchSteps`), which is where the rules are asserted too,
+// since this runner does not render React Native.
 //
 // The levels offered are the ones the session's own model accepts (`supportedLevelsFor`), so the sheet never shows a level the
 // CLI would silently downgrade — which on a phone would look like a control that did not take.
 
-import { effortLabel, supportedLevelsFor, type EffortChoice } from '@shared/effort';
+import { effortLabel, supportedLevelsFor } from '@shared/effort';
 import { homeDefaultModel } from '@shared/modelNames';
 import type { AccountModel, EffortLevel } from '@shared/models';
 import { PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
 
+import { Switch, View } from 'react-native';
+
+import { useTheme } from '../../theme/ThemeProvider';
+import { alpha } from '../../theme/colour';
 import { Text } from '../Text';
 import { CapabilityNote, OptionRow } from '../sheets/OptionRow';
 import { Sheet } from '../sheets/Sheet';
-import { effortOptions, effortPickSteps, type ControlState } from '../../session/controls';
+import { effortOptions, effortPickSteps, ultracodeSwitch, ultracodeSwitchSteps, type ControlState } from '../../session/controls';
 
 export interface EffortSheetProps {
   open: boolean;
@@ -44,16 +48,17 @@ export function EffortSheet({
   open, onClose, models, model, effort, applied, ultracode, appliedUltracode, effortControl, ultracodeControl, onPickEffort,
   onSetUltracode, onNotice, provider,
 }: EffortSheetProps) {
-  const options = effortOptions({
+  const theme = useTheme();
+  const state = {
     models, model, effort, applied, ultracode, appliedUltracode, effortControl, ultracodeControl, ...(provider ? { provider } : {}),
-  });
+  };
+  const options = effortOptions(state);
+  const switchRow = ultracodeSwitch(state);
   const noLevels = supportedLevelsFor(models, model ?? (provider === 'grok' ? homeDefaultModel(models) : undefined)).length === 0;
 
   // The sheet closes on the press, so the calls run behind it — and a refusal from the Mac (a channel it made unreachable, a call it failed) comes
   // back as a notice on the session screen rather than as a row that quietly stayed where it was.
-  const pick = (choice: EffortChoice) => {
-    // Planned against the ultracode the rows show (the CLI's, when the Mac reports it), not the stored request alone.
-    const steps = effortPickSteps(choice, { ultracode, appliedUltracode, ...(provider ? { provider } : {}) });
+  const run = (steps: ReturnType<typeof effortPickSteps>) => {
     const apply = async () => {
       for (const step of steps) {
         if (step.kind === 'effort') await onPickEffort(step.level);
@@ -62,6 +67,10 @@ export function EffortSheet({
     };
     apply().catch((e: unknown) => onNotice(e instanceof Error ? e.message : 'That did not take effect.'));
   };
+
+  const pick = (level: EffortLevel | null) => run(effortPickSteps(level, { ultracode, appliedUltracode, ...(provider ? { provider } : {}) }));
+  // The switch stays open: flipping it is not leaving the sheet.
+  const flip = (on: boolean) => run(ultracodeSwitchSteps(on));
 
   // `Conversation.effort` is what was asked for; `LiveSessionState.effort.applied` is what the CLI says it actually sends after
   // model downgrades and organisation caps. `undefined` and `null` both mean "the model's default", so they are normalised
@@ -94,6 +103,28 @@ export function EffortSheet({
           }}
         />
       ))}
+
+      {switchRow ? (
+        <View
+          style={{
+            flexDirection: 'row', alignItems: 'flex-start', gap: 10, paddingHorizontal: 14, paddingVertical: 12,
+            borderWidth: 0.5, borderColor: theme.colours.border, borderRadius: theme.radii.card,
+          }}
+        >
+          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <Text variant="ui" tone={switchRow.unavailable !== undefined ? 'text3' : 'text'}>{switchRow.label}</Text>
+            <Text variant="secondary" tone={switchRow.unavailable !== undefined ? 'text3' : 'text2'}>{switchRow.description}</Text>
+            {switchRow.unavailable !== undefined ? <Text variant="meta" tone="warningText">{switchRow.unavailable}</Text> : null}
+          </View>
+          <Switch
+            accessibilityLabel={switchRow.label}
+            value={switchRow.on}
+            disabled={switchRow.unavailable !== undefined}
+            onValueChange={flip}
+            trackColor={{ true: theme.colours.primary, false: alpha(theme.colours.text3, 40) }}
+          />
+        </View>
+      ) : null}
 
       {noLevels ? (
         <Text variant="secondary">This model takes no effort setting, so there is nothing to choose.</Text>

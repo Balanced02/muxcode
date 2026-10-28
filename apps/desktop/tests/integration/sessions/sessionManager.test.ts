@@ -727,6 +727,7 @@ describe('AskUserQuestion (TF 5.5)', () => {
     expect(sent.behavior).toBe('allow');
     expect(sent.updatedInput.answers).toEqual({ [SIGN_IN]: 'Harbour account', [SCREENS]: 'Home, Berths' });
     expect(sent.updatedInput.questions).toHaveLength(2);
+    expect(sent.updatedInput).not.toHaveProperty('annotations');   // every question answered: nothing to mark
     await H.waitFor(() => H.state(id)?.phase === 'idle' && ofKind(H.items(id), 'turn_result').length === 1, 'the answered turn');
     expect(toolResult(id)?.text).toBe(`Your questions have been answered: "${SIGN_IN}"="Harbour account", "${SCREENS}"="Home, Berths". You can now continue with these answers in mind.`);
     expect(toolResult(id)?.isError).toBe(false);
@@ -735,12 +736,18 @@ describe('AskUserQuestion (TF 5.5)', () => {
   it('a skip (allow with no answers) tells Claude the user did not answer; a typed answer is passed through as written', async () => {
     const first = await asked();
     await H.sm.respondPermission(first.id, first.request.requestId, { behavior: 'allow', answers: {} });
+    // The CLI advertises ask_user_question_unanswered_v1 (2.1.312): each question left out is marked skipped, which the model never sees.
+    const skipped = first.respond.mock.calls.at(-1)![1] as { updatedInput: { answers: object; annotations?: object } };
+    expect(skipped.updatedInput.answers).toEqual({});
+    expect(skipped.updatedInput.annotations).toEqual({ [SIGN_IN]: { unanswered: 'skipped' }, [SCREENS]: { unanswered: 'skipped' } });
     await H.waitFor(() => H.state(first.id)?.phase === 'idle' && ofKind(H.items(first.id), 'turn_result').length === 1, 'the skipped turn');
     expect(toolResult(first.id)?.text).toBe('The user did not answer the questions.');
 
     await H.sm.send(first.id, 'Ask again');
     const again = await H.waitFor(() => H.state(first.id)?.pendingPermissions[0], 'the second question');
     await H.sm.respondPermission(first.id, again.requestId, { behavior: 'allow', answers: { [SIGN_IN]: 'Ask me after the demo' } });
+    const partial = first.respond.mock.calls.at(-1)![1] as { updatedInput: { annotations?: object } };
+    expect(partial.updatedInput.annotations).toEqual({ [SCREENS]: { unanswered: 'skipped' } });   // only the one left blank
     await H.waitFor(() => H.state(first.id)?.phase === 'idle' && ofKind(H.items(first.id), 'turn_result').length === 2, 'the typed answer turn');
     const results = ofKind(H.items(first.id), 'tool_use').filter((t) => t.name === 'AskUserQuestion').map((t) => t.result?.text);
     expect(results[1]).toMatch(/^The user answered: "Which sign-in should the berth planner use\?"="Ask me after the demo"\. Read the answers carefully/);
@@ -1111,7 +1118,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'bundled';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = "MuxCode's built-in Claude Code (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.";
+    const message = "MuxCode's built-in Claude Code (2.1.312) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.";
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
     expect(H.items(conv.id).filter((i) => i.kind !== 'user')).toEqual([]);   // the result is no turn: no note, no turn_result
@@ -1124,7 +1131,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'system';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = `The Claude Code at ${H.binary.path} (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
+    const message = `The Claude Code at ${H.binary.path} (2.1.312) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
   });

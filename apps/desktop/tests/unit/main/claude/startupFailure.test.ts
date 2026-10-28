@@ -1,6 +1,6 @@
 // Start-up failures in plain words (src/main/claude/startupFailure.ts; TF 5.15). The `errors[]` texts are the ones CLI 2.1.284 wrote in
 // a lab (a scratch profile; the proxy and the folder are placeholders), or the kill switch's and provider_not_allowed's (2.1.292) texts
-// read from the binary.
+// read from the binary; org_config_required_unavailable and org_config_refused (2.1.312) are described by the SDK (TF 5.15), their texts not captured.
 import { describe, expect, it } from 'vitest';
 import { startupFailureMessage, startupFailureOf } from '../../../../src/main/claude/startupFailure';
 
@@ -80,6 +80,17 @@ describe('startupFailureMessage', () => {
       "Your organisation's settings for this account stopped Claude Code from starting. Claude Code said: Your organization's managed settings allow Claude Code to use: Amazon Bedrock.");
     expect(startupFailureMessage({ reason: 'gateway_access_denied', errors: ['Gateway refused token=fakeGatewayValue9\nsecond line'] }))
       .toBe("Your organisation's settings for this account stopped Claude Code from starting. Claude Code said: Gateway refused token=[redacted]");
+  });
+
+  it('says what to do for the two 2.1.312 org-config reasons: try again when the settings could not be loaded, sign in again when they were refused', () => {
+    const unavailable = startupFailureMessage({ reason: 'org_config_required_unavailable', errors: [] });
+    expect(unavailable).toBe("Your organisation requires its settings to be loaded before Claude Code starts, and they couldn't be loaded just now. Check your network connection, then try again.");
+    const refused = startupFailureMessage({ reason: 'org_config_refused', errors: [] });
+    expect(refused).toBe("Anthropic refused your organisation's settings for this account, so Claude Code didn't start. Sign in to this account again, or ask your administrator. Trying again won't help.");
+    // The CLI's first line is appended, redacted.
+    expect(startupFailureMessage({ reason: 'org_config_refused', errors: ['Refused token=fakeOrgValue12\nmore'] }))
+      .toBe(`${refused} Claude Code said: Refused token=[redacted]`);
+    expect(startupFailureOf(zeroed('org_config_required_unavailable', ['x']))).toEqual({ reason: 'org_config_required_unavailable', errors: ['x'] });
   });
 
   it("says an unknown reason with the CLI's first line, redacted (the env's secret values too), else the reason itself", () => {

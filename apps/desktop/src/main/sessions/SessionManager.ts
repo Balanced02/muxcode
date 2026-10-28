@@ -42,7 +42,7 @@ import { notConnectedText, orgLabel, signInLossFromText } from '@shared/accounts
 import {
   ACP_OPTION_SUGGESTION, matchingExitPlanModeSuggestions, matchingPermissionSuggestions, PERMISSION_UPDATE_MISMATCH, refuseSuppressedUpdates,
 } from '@shared/permissions';
-import { ASK_USER_QUESTION, sanitizeAnswers } from '@shared/askUserQuestion';
+import { ASK_UNANSWERED_CAPABILITY, ASK_USER_QUESTION, sanitizeAnswers, unansweredAnnotations } from '@shared/askUserQuestion';
 import { CHROME_LIST_BROWSERS_TOOL, CHROME_MCP_SERVER, CHROME_SELECT_BROWSER_TOOL, mcpResultText, parseConnectedBrowsers } from '@shared/chrome';
 import {
   BROWSER_MCP_SERVER, BROWSER_SITE_SUGGESTION, BROWSER_TOOL_PREFIX, BROWSER_UPLOAD_PATHS_MESSAGE, browserActionLabel, isAgentBrowserTool,
@@ -974,9 +974,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * nothing), then `get_settings` reads back `applied.effort` into live.effort.applied (org caps, model downgrades), and session.state
    * is emitted.
    *
-   * A level that moves the session off xhigh also turns session ultracode off in the CLI (TF 5.10), so syncEffort clears
-   * Conversation.ultracode with it: a caller that sets only the effort (this channel, or the phone through it) cannot leave a stored
-   * ultracode the CLI has dropped.
+   * A level never turns ultracode off (§5.8): while it is on, syncEffort sends `ultracode: true` beside the level, which a bare level that
+   * moves the session's level would otherwise turn off in the CLI (TF 5.10). Conversation.ultracode is setUltracode's alone.
    */
   async setEffort(conversationId: string, effort: EffortLevel | null): Promise<void> {
     if (effort !== null && !isEffortLevel(effort)) throw new Error(`Unknown effort level: ${String(effort)}`);
@@ -1011,10 +1010,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
-   * conversations.setUltracode (additive; mirrors setEffort): stores Conversation.ultracode (session ultracode = xhigh effort +
-   * standing workflow orchestration; re-applied on every spawn). A live process is brought in line via `syncUltracode({ force })`:
-   * on is `apply_flag_settings { settings: { ultracode: true, effortLevel: 'xhigh' } }` (and the stored level becomes xhigh), off is
-   * `{ ultracode: null }` (keeping the current effort, per the SDK); a session that cannot run it (get_settings
+   * conversations.setUltracode (additive; mirrors setEffort): stores Conversation.ultracode (session ultracode = standing workflow
+   * orchestration at the session's own effort level; re-applied on every spawn). A live process is brought in line via
+   * `syncUltracode({ force })`: on is `apply_flag_settings { settings: { ultracode: true } }`, off is `{ ultracode: null }`, neither
+   * touching the level (TF 5.10); a session that cannot run it (get_settings
    * `applied.ultracodeAvailable: false`, or an "ultracode is not available" rejection) reverts the stored value with a warn notice.
    * session.state is emitted.
    */
@@ -1925,8 +1924,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       response = { behavior: 'allow', toolUseID: request.toolUseId };
       if (isObject(request.input)) response.updatedInput = request.input;
       if (request.toolName === ASK_USER_QUESTION && isObject(request.input)) {
-        // The answer IS the allow: the CLI reads updatedInput.answers (only the asked questions' keys pass, TF 5.5).
-        response.updatedInput = { ...request.input, answers: sanitizeAnswers(request.input, decision.answers) };
+        // The answer IS the allow: the CLI reads updatedInput.answers (only the asked questions' keys pass, TF 5.5). A CLI that says it
+        // reads them also gets the questions left unanswered marked as skipped (2.1.312's ask_user_question_unanswered_v1).
+        const answers = sanitizeAnswers(request.input, decision.answers);
+        const annotations = live.capabilities?.includes(ASK_UNANSWERED_CAPABILITY) ? unansweredAnnotations(request.input, answers) : undefined;
+        response.updatedInput = { ...request.input, answers, ...(annotations ? { annotations } : {}) };
       }
       if (Array.isArray(decision.updatedPermissions) && decision.updatedPermissions.length) {
         // A request the CLI marked suppress_always_allow_rule takes no lasting answer at all, not even one it suggested (TF 5.5): the
@@ -4274,15 +4276,15 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // non-force syncUltracode below detects on !== prev and actually re-applies the persisted Conversation.ultracode over the control
     // protocol — otherwise a warm respawn (bypass respawn, continueOn, in-process resume) carries a stale requested:true and skips it.
     live.state.ultracode = { requested: false };
-    live.settingsUltracode = false;   // this process has not been paired yet (alignSettingsUltracode below)
     this.loadMcpBase(live, plan.account, plan.cwd);
     this.emitState(live);
     // Order model -> effort -> ultracode: model + effort ride the launch argv; ultracode has no CLI flag, so re-apply the persisted
     // Conversation.ultracode over the control protocol after the effort readback (§A3). Sequential so the two get_settings do not race.
+    // Ultracode the owner's settings file turns on starts at the session's own level and is shown as it is (TF 5.10): nothing to align.
     const ultracode = this.o.store.getConversation(live.id)?.ultracode;
     this.readAppliedEffort(live, proc).then((changed) => {
       if (changed && !this.disposed && live.proc === proc) this.emitState(live, { summaries: false });
-    }, () => undefined).then(() => this.syncUltracode(live, ultracode)).then(() => this.alignSettingsUltracode(live, proc)).then(() => {
+    }, () => undefined).then(() => this.syncUltracode(live, ultracode)).then(() => {
       if (!this.disposed && live.proc === proc) this.emitState(live, { summaries: false });
     }, (e) => { if (!this.disposed) console.warn('[SessionManager] ultracode on spawn failed', errorMessage(e)); });
     return proc;
@@ -4489,32 +4491,18 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * differs from what it was sent (`force`: always; a rejection propagates), then get_settings reads back live.effort.applied. Without a
    * process only `requested` changes (applied is unknown until the next start). Does not emit.
    *
-   * The CLI couples the two flags (TF 5.10): on 2.1.284 an `effortLevel` sent without an `ultracode` key that MOVES the session's level
-   * — `null`, the model's default, included — turns session ultracode OFF, and one naming the level the session already has leaves it.
-   * MuxCode only ever turns ultracode on together with 'xhigh' (syncUltracode, alignSettingsUltracode), so while it is on the level is
-   * xhigh and "moves" is "anything but 'xhigh'". Both pickers send ultracode off first (the ordered pick, §5.8), but `conversations:setEffort`
-   * is a channel of its own (and a REMOTE.md `allow` entry), and a client that plans by Conversation.ultracode, which the owner's
-   * settings never set, sends no ultracode-off step — so a bare call has to let the CLI's truth win here. Whenever ultracode may be on — MuxCode sent it, the
-   * conversation wants it, or the last readback said the CLI has it (the owner's settings turn it on by themselves) — the applied flag is
-   * read back beside the applied level, and an explicit pick (`force`) also clears the stored preference, or the next spawn would quietly
-   * bring ultracode back. A level re-clamped by `setModel` leaves that preference alone (it is the model that cannot run it, not a choice
-   * the owner made). Ultracode from the settings file is the file's: the next start turns it on again (alignSettingsUltracode).
+   * Effort and ultracode are independent in MuxCode (§5.8): **a level never turns ultracode off.** The CLI couples them one way (TF
+   * 5.10): an `effortLevel` sent without an `ultracode` key that MOVES the session's level — `null`, the model's default, included —
+   * turns session ultracode OFF, and one naming the level the session already has leaves it. So whenever ultracode may be on — MuxCode
+   * sent it, the conversation wants it, or the last readback said the CLI runs it (the owner's settings turn it on by themselves) — the
+   * level goes out in ONE request with `ultracode: true` beside it, and the applied flag is read back beside the applied level. On a
+   * session that cannot run ultracode that request only keeps it requested (the CLI answers success and reports it not in effect), so the
+   * preference survives a level picked there.
    *
-   * While this process runs the settings file's ultracode paired with xhigh (`live.settingsUltracode`), a model change re-clamps that
-   * pairing's 'xhigh', not `requested`: the pairing stored no level, so Conversation.effort (null) would otherwise be sent as a bare
-   * `{ effortLevel: null }` that moves the level and turns ultracode off (TF 5.10) — the owner changed only the model. So a model that
-   * still takes xhigh gets nothing (`set_model` keeps the session's level and ultracode flag: TF 5.10's set_model rows), one that does not
-   * gets its clamped level (ultracode off for now, as above), and a later model that takes xhigh again is paired again with `{ ultracode:
-   * true, effortLevel: 'xhigh' }`. An explicit pick (`force`) ends the pairing. The conversation's own ultracode (Conversation.ultracode,
-   * which only an explicit pick sets or clears) is held the same way across a model change: the first model that can run it — get_settings
-   * says `ultracodeAvailable` — gets the pair too, not a bare `{ effortLevel: 'xhigh' }` that moves the level and leaves it off.
-   *
-   * `model`: the model just changed (setModel). Since `set_model` keeps the flag while `applied.ultracode` is the flag AND the new model's
-   * availability (TF 5.10), the model alone can turn the settings file's ultracode on (Haiku to Sonnet 5.5, at the session's own level) or
-   * off (to Haiku) with no level sent. So get_settings is read FIRST, before any level goes out: ultracode the CLI now runs that MuxCode did
-   * not send is paired as a spawn pairs it (alignSettingsUltracode) and nothing else is sent — the conversation's own level, re-clamped and
-   * sent bare, would move the level and turn it off before anything could pair it (a Haiku start with a stored 'high' or 'xhigh'), where a
-   * start on the new model runs xhigh + ultracode. That read is the readback when nothing is sent.
+   * `model`: the model just changed (setModel). `set_model` keeps the session's level and ultracode flag, and `applied.ultracode` is the
+   * flag AND the new model's availability (TF 5.10), so the model alone can turn ultracode on or off with no level sent. get_settings is
+   * read FIRST, before any level goes out; that read is the readback when nothing is sent. The conversation's own ultracode that this
+   * process was never sent (a refusal at the spawn, `ultracodeUnavailable`) goes out once a model can run it (`ultracodeAvailable`).
    */
   private async syncEffort(live: Live, requested: EffortLevel | null | undefined, o: { force?: boolean; model?: boolean } = {}): Promise<void> {
     const conv = this.o.store.getConversation(live.id);
@@ -4522,7 +4510,6 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const account = this.o.accounts().find((a) => a.id === accountId);
     const proc = live.proc;
     const modelChange = o.model === true && !o.force;
-    if (o.force || !proc || proc.exited) live.settingsUltracode = false;
     if (!proc || proc.exited) {
       live.state.effort = { requested: effortForModel(requested, account?.models, live.state.model ?? conv?.model) };
       return;
@@ -4536,50 +4523,35 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         this.setAppliedUltracode(live, r);
         available = !(isObject(r.applied) && r.applied.ultracodeAvailable === false);
       }
-      if (!live.state.ultracode?.requested && live.state.ultracode?.applied === true) {
-        await this.alignSettingsUltracode(live, proc);
-        return;
-      }
     }
-    const paired = live.settingsUltracode === true || (modelChange && available && conv?.ultracode === true);
-    const level = effortForModel(paired ? 'xhigh' : requested, account?.models, live.state.model ?? conv?.model);
-    // Only a model change can be paired (`force` cleared the mark and leaves the conversation's ultracode to the pick), so the state read
-    // just above says whether the CLI runs the pairing already.
-    if (paired && level === 'xhigh' && (level !== (live.state.effort?.requested ?? null) || live.state.ultracode?.applied !== true)) {
-      try {
-        await proc.request('apply_flag_settings', { settings: { ultracode: true, effortLevel: 'xhigh' } }, CONTROL_TIMEOUT_MS);
-        if (live.proc !== proc) return;
-        live.state.ultracode = { ...live.state.ultracode, requested: true };   // the applied state is read again below
-        live.state.effort = { requested: 'xhigh' };
-        await this.readAppliedUltracode(live, proc, { effort: true });
-        return;
-      } catch (e) {
-        // A CLI that refuses ultracode outright ("ultracode is not available", the Remote Control bridge's reply) applied nothing: the
-        // level goes out alone below, as it did before the pair, and the preference waits, as on a spawn (ultracodeUnavailable).
-        if (live.proc !== proc || !(e instanceof ControlRequestError && e.kind === 'error' && isUltracodeUnavailable(errorMessage(e)))) throw e;
-        live.state.ultracode = { ...live.state.ultracode, requested: conv?.ultracode === true, applied: false };
-      }
+    const level = effortForModel(requested, account?.models, live.state.model ?? conv?.model);
+    const moved = o.force === true || level !== (live.state.effort?.requested ?? null);
+    const unsent = modelChange && available && conv?.ultracode === true && live.state.ultracode?.requested !== true;
+    if (!moved && !unsent) {
+      if (!modelChange) await this.readAppliedEffort(live, proc);
+      return;   // a model change: the read above is its readback
     }
-    // Only a request that was actually sent while ultracode was on can have turned it off: otherwise the readback below stays a plain
-    // applied-level read and costs nothing extra.
-    let ultracode = false;
-    if (o.force || level !== (live.state.effort?.requested ?? null)) {
-      ultracode = (live.state.ultracode?.requested ?? false) || conv?.ultracode === true || live.state.ultracode?.applied === true;
+    const keep = unsent || (live.state.ultracode?.requested ?? false) || conv?.ultracode === true || live.state.ultracode?.applied === true;
+    const settings: Record<string, unknown> = moved ? { effortLevel: level } : {};
+    if (keep) settings.ultracode = true;
+    try {
+      await proc.request('apply_flag_settings', { settings }, CONTROL_TIMEOUT_MS);
+    } catch (e) {
+      // A CLI that refuses ultracode outright ("ultracode is not available", the Remote Control bridge's reply) applied nothing: the level
+      // goes out alone, and the preference waits, as on a spawn (ultracodeUnavailable).
+      if (live.proc !== proc || !keep || !(e instanceof ControlRequestError && e.kind === 'error' && isUltracodeUnavailable(errorMessage(e)))) throw e;
+      live.state.ultracode = { ...live.state.ultracode, requested: false, applied: false };
+      if (!moved) return;
       await proc.request('apply_flag_settings', { settings: { effortLevel: level } }, CONTROL_TIMEOUT_MS);
       if (live.proc !== proc) return;
-      live.state.effort = { requested: level };   // the applied level is read again below
-      if (ultracode && level !== 'xhigh') {
-        live.state.ultracode = { ...live.state.ultracode, requested: false };   // the applied flag is read again below
-        // Only an explicit effort pick (`force`) replaces the session's standing ultracode preference. A level re-clamped because the
-        // MODEL changed keeps it: the CLI has turned ultracode off for this process and the readback says so, while the preference
-        // waits for a model that can run it (paired above) or the next start — the same rule a spawn onto an account that cannot run
-        // ultracode already follows (§5.8).
-        if (o.force && conv?.ultracode) this.o.store.updateConversation(live.id, { ultracode: false });
-      }
-    } else if (modelChange) {
-      return;   // nothing sent: the read above is this change's readback
+      live.state.effort = { requested: level };
+      await this.readAppliedEffort(live, proc);
+      return;
     }
-    await this.readAppliedEffort(live, proc, { ultracode: ultracode || modelChange });
+    if (live.proc !== proc) return;
+    if (moved) live.state.effort = { requested: level };   // the applied level is read again below
+    if (keep) live.state.ultracode = { ...live.state.ultracode, requested: true };   // and the applied flag
+    await this.readAppliedEffort(live, proc, { ultracode: keep || modelChange });
   }
 
   /**
@@ -4608,28 +4580,26 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * when the state changes (`force`: always), then get_settings reads back live.ultracode.applied and the level. Without a process only
    * `requested` changes (applied is unknown until the next start). Does not emit.
    *
-   * In MuxCode ultracode is xhigh effort plus workflow orchestration (§5.8), so ON is ONE request carrying both keys, `{ ultracode: true,
-   * effortLevel: 'xhigh' }`, and the stored level moves to 'xhigh' with it. Since 2.1.284 the CLI no longer does that itself: a bare
-   * `{ ultracode: true }` keeps whatever level the session had (TF 5.10), and the both-keys request is what yields xhigh + ultracode on
-   * both CLIs. OFF is `{ ultracode: null }`, which keeps the current effort.
+   * Ultracode runs at whatever level the session has (SDK `Settings.ultracode`, "at any effort level"; TF 5.10), and in MuxCode it is a
+   * switch of its own (§5.8): ON is `{ ultracode: true }`, OFF is `{ ultracode: null }`, and neither touches the level.
    *
-   * Whether ultracode can run here at all is read first: 2.1.284's get_settings reports `applied.ultracodeAvailable` (workflows on and a
-   * model that supports it), and over stream-json the CLI never refuses the request — it answers success and leaves ultracode off. So an
-   * unavailable ON sends nothing: an explicit toggle (`force`) reverts the stored + live requested and warns; re-applying the stored
-   * preference on spawn keeps it (a capable account applies it later) and marks it inactive. A CLI that does refuse ("ultracode is not
-   * available", code ultracode_unavailable; the Remote Control bridge's wording) is handled the same way. Any other error propagates.
+   * Over stream-json the CLI never refuses the request — on a session that cannot run it, it answers success and records it as requested
+   * but not in effect, and a later model that can run it turns it on by itself (`set_model` keeps the flag, TF 5.10). So an explicit
+   * toggle (`force`) reads get_settings `applied.ultracodeAvailable` first (workflows on and a model that supports it): unavailable sends
+   * nothing, reverts the stored + live requested and warns. Re-applying the stored preference on spawn sends it either way. A CLI that does
+   * refuse ("ultracode is not available", code ultracode_unavailable; the Remote Control bridge's wording) is handled as unavailable. Any
+   * other error propagates.
    */
   private async syncUltracode(live: Live, requested: boolean | undefined, o: { force?: boolean } = {}): Promise<void> {
     const on = requested === true;
     const proc = live.proc;
     const prev = live.state.ultracode?.requested ?? false;
-    if (o.force) live.settingsUltracode = false;   // the owner's own pick replaces the settings file's pairing (syncEffort)
     if (!proc || proc.exited) {
       live.state.ultracode = { ...live.state.ultracode, requested: on };
       return;
     }
     if (o.force || on !== prev) {
-      if (on) {
+      if (on && o.force) {
         const before = await this.getSettings(live, proc);
         if (live.proc !== proc) return;
         if (isObject(before?.applied) && before.applied.ultracodeAvailable === false) {
@@ -4638,7 +4608,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         }
       }
       try {
-        await proc.request('apply_flag_settings', { settings: on ? { ultracode: true, effortLevel: 'xhigh' } : { ultracode: null } }, CONTROL_TIMEOUT_MS);
+        await proc.request('apply_flag_settings', { settings: { ultracode: on ? true : null } }, CONTROL_TIMEOUT_MS);
       } catch (e) {
         if (live.proc !== proc) throw e;
         if (e instanceof ControlRequestError && e.kind === 'error' && isUltracodeUnavailable(errorMessage(e))) {
@@ -4649,51 +4619,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
       if (live.proc !== proc) return;
       live.state.ultracode = { ...live.state.ultracode, requested: on };   // the applied state is read again below
-      if (on) {
-        // `conversations:setUltracode` is a channel of its own (and a REMOTE.md `allow` entry), so a bare call is the pick's second half
-        // too: the record names the level the request just set, and the applied one is read back below in the same get_settings.
-        const conv = this.o.store.getConversation(live.id);
-        if (conv && conv.effort !== 'xhigh') this.o.store.updateConversation(live.id, { effort: 'xhigh' });
-        live.state.effort = { ...live.state.effort, requested: 'xhigh' };
-      }
     }
-    await this.readAppliedUltracode(live, proc, { effort: on });
-  }
-
-  /**
-   * Ultracode the CLI turned on by itself, read back after a spawn or a model change: the owner's settings (`"ultracode": true`) start a
-   * 2.1.284 session with it on at whatever level the session has — the model's default, medium on Sonnet 5.5 — where 2.1.280 also raised it
-   * to xhigh (TF 5.10), and a session that started on a model that cannot run it (Haiku) has it turned on by `set_model` alone, at the
-   * session's own level, once the model can (TF 5.10's set_model rows). MuxCode shows ultracode as xhigh + orchestration (§5.8), so the
-   * pill would read "Ultracode" over a session running medium. So the session is brought into MuxCode's pairing, `{ ultracode: true,
-   * effortLevel: 'xhigh' }` — what the same settings gave on 2.1.280 — unless the level is xhigh already. Only when MuxCode sent no
-   * ultracode itself (syncUltracode ran first) and the readback said it is on. Nothing is stored: the preference is the settings file's,
-   * which the CLI applies again at every start, so a level picked later turns it off for this process only (syncEffort reads that back).
-   * The pairing is marked (`live.settingsUltracode`) so a model change keeps it rather than sending the conversation's own level, which
-   * would turn it off — at xhigh already too, where nothing is sent: a model without xhigh (Haiku) then takes it off for now, and the next
-   * one with xhigh gets the pairing, not a bare `{ effortLevel: 'xhigh' }` that moves Haiku's level and leaves it off (TF 5.10). A pairing
-   * the CLI refused is not marked. Does not emit.
-   */
-  private async alignSettingsUltracode(live: Live, proc: ClaudeProcess): Promise<void> {
-    if (live.proc !== proc || proc.exited) return;
-    const current = live.state.ultracode;
-    if (current?.requested || current?.applied !== true) return;
-    if (live.state.effort?.applied === 'xhigh') {
-      live.settingsUltracode = true;   // MuxCode's pairing as it is: nothing to send, but a model change has to keep it all the same
-      return;
-    }
-    await proc.request('apply_flag_settings', { settings: { ultracode: true, effortLevel: 'xhigh' } }, CONTROL_TIMEOUT_MS);
-    if (live.proc !== proc) return;
-    live.settingsUltracode = true;
-    live.state.ultracode = { ...live.state.ultracode, requested: true };   // the applied state is read again below
-    live.state.effort = { ...live.state.effort, requested: 'xhigh' };
-    await this.readAppliedUltracode(live, proc, { effort: true });
+    await this.readAppliedUltracode(live, proc);
   }
 
   /**
    * Ultracode ON that cannot run on this session (syncUltracode). An explicit toggle (`force`) undoes the optimistic store + live requested
-   * and warns (§A3). Re-applying a STORED preference on spawn (resume/continue) onto an account that can't run it keeps the preference (a
-   * capable account applies it later) and only marks it inactive here — no notice: the picker's model gating already explains the state.
+   * and warns (§A3). A CLI that refuses a STORED preference re-applied on spawn (resume/continue) keeps the preference (a capable account
+   * applies it later) and only marks it inactive here — no notice: the switch's model gating already explains the state.
    */
   private ultracodeUnavailable(live: Live, on: boolean, prev: boolean, o: { force?: boolean }): void {
     if (o.force) {
@@ -4734,16 +4667,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     for (const text of settingsSkippedNotes(fresh, this.o.home)) this.pushSystemNote(live, 'warn', text);
   }
 
-  /**
-   * get_settings `applied.ultracode` into live.ultracode.applied; true when it changed. get_settings omitting it = applied is
-   * `requested`. `o.effort`: read `applied.effort` out of the same response too (after turning ultracode ON, whose request set xhigh
-   * beside it), so the pair costs one round-trip and not two.
-   */
-  private async readAppliedUltracode(live: Live, proc: ClaudeProcess, o: { effort?: boolean } = {}): Promise<boolean> {
+  /** get_settings `applied.ultracode` into live.ultracode.applied; true when it changed. get_settings omitting it = applied is `requested`. */
+  private async readAppliedUltracode(live: Live, proc: ClaudeProcess): Promise<boolean> {
     const r = await this.getSettings(live, proc);
     if (live.proc !== proc || !r) return false;
-    const changed = o.effort ? this.setAppliedEffort(live, r) : false;
-    return this.setAppliedUltracode(live, r) || changed;
+    return this.setAppliedUltracode(live, r);
   }
 
   /** The `applied.ultracode` half of a get_settings response (above, and the one readAppliedEffort already made); true when it changed. */

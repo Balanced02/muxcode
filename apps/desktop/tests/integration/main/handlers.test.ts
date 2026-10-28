@@ -318,7 +318,7 @@ describe('handlers', () => {
     // Sonnet 5.5 is the `sonnet` row's content on CLI 2.1.284 (TF 5.6): the probe keeps the id it runs, which names the row a live
     // session's system/init reports (the phone's Model sheet shows it), and the version its description carries.
     expect(accounts.find((a) => a.id === personal.id)?.models?.find((m) => m.value === 'sonnet')).toMatchObject({
-      resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks',
+      resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok',
       supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'],
     });
     // The probe also keeps initialize.commands: the composer's "/" menu before a session process exists.

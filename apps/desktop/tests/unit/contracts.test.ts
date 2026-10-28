@@ -262,16 +262,16 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
     expectTypeOf<typeof Effort.supportedLevels>().toEqualTypeOf<(model: Pick<AccountModel, 'supportsEffort' | 'supportedEffortLevels'> | undefined) => EffortLevel[]>();
     expectTypeOf<typeof Effort.clampEffort>().toEqualTypeOf<(level: EffortLevel | null | undefined, supported: readonly EffortLevel[]) => EffortLevel | null>();
     expectTypeOf<typeof Effort.effortLabel>().toEqualTypeOf<(level: EffortLevel) => string>();
-    // effort choices (§5.8 · DESIGN §6.1): what the effort control offers. 'ultracode' is a UI-side value — never an EffortLevel on the
-    // wire — that maps to the pair the app already stores (Conversation.effort + Conversation.ultracode).
+    // effort choices (§5.8 · DESIGN §6.1): what `/effort` and the palette take. 'ultracode' is a UI-side value — never an EffortLevel on the
+    // wire — that maps to xhigh with ultracode on; the effort dragger offers only levels, and ultracode is a switch beside it.
     expectTypeOf<Effort.EffortChoice>().toEqualTypeOf<EffortLevel | 'ultracode' | null>();
     expectTypeOf<typeof Effort.ULTRACODE_CHOICE>().toEqualTypeOf<'ultracode'>();
     expectTypeOf<typeof Effort.isUltracodeChoice>().toEqualTypeOf<(v: unknown) => v is 'ultracode'>();
     expectTypeOf<typeof Effort.effortChoiceLabel>().toEqualTypeOf<(choice: Effort.EffortChoice) => string>();
     expectTypeOf<typeof Effort.effortChoiceDescription>().toEqualTypeOf<(choice: Effort.EffortChoice) => string>();
-    expectTypeOf<typeof Effort.effortChoiceState>().toEqualTypeOf<(choice: Effort.EffortChoice) => { effort: EffortLevel | null; ultracode: boolean }>();
-    expectTypeOf<typeof Effort.effortChoiceOf>().toEqualTypeOf<
-      (o: { effort: EffortLevel | null; ultracode: boolean; supported: readonly EffortLevel[] }) => Effort.EffortChoice>();
+    expectTypeOf<typeof Effort.effortChoiceState>().toEqualTypeOf<(choice: Effort.EffortChoice) => { effort: EffortLevel | null; ultracode?: true }>();
+    expectTypeOf<typeof Effort.ULTRACODE_LABEL>().toBeString();
+    expectTypeOf<typeof Effort.ULTRACODE_DESCRIPTION>().toBeString();
     expectTypeOf<typeof Effort.effortForModel>().toEqualTypeOf<
       (requested: EffortLevel | null | undefined, models: readonly AccountModel[] | undefined, model: string | undefined) => EffortLevel | null>();
     expectTypeOf<HandoffPackage>().toEqualTypeOf<{
@@ -1077,7 +1077,7 @@ describe('ARCHITECTURE §5.6 accounts', () => {
   });
 });
 
-// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.292). `satisfies` fails the typecheck if they differ
+// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.312). `satisfies` fails the typecheck if they differ
 // from sdk.d.ts.
 const SDK_PREFIXES = [
   "You've hit your", "You've reached your", "You're out of usage credits", 'Your org is out of usage · add funds to continue',

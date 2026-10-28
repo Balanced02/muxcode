@@ -314,7 +314,7 @@
   50% { opacity: 1; }
 }
 /* The `animate-shimmer` family, but moving: a gradient twice the element's width swept by one image width, so it loops seamlessly.
-   Used by the Ultracode choice of the effort dragger (DESIGN §6.1) through the `sheen-fill` / `sheen-text` utilities. */
+   Used by the Ultracode switch and the pill's "Ultracode" (DESIGN §6.1) through the `sheen-fill` / `sheen-text` utilities. */
 @keyframes mux-sheen {
   from { background-position: 200% 50%; }
   to { background-position: 0% 50%; }
@@ -505,8 +505,8 @@
   }
 }
 
-/* Ultracode sheen (DESIGN §6.1): the one effort choice that is more than a level gets a slow gradient sweep, the way Claude Code's own
- * CLI shimmers the word. `sheen-fill` paints a surface (the effort dragger's filled track and its thumb), `sheen-text` a label
+/* Ultracode sheen (DESIGN §6.1): the Ultracode switch (more than a level) gets a slow gradient sweep, the way Claude Code's own
+ * CLI shimmers the word. `sheen-fill` paints a surface (the Ultracode switch's track), `sheen-text` a label
  * (background-clip: text). Both mix the palette's primary with purple (DESIGN §2/§4) in each theme's own tone — the fill tones for a
  * fill, the -text tones for text, which is what keeps an 11 px label at contrast in the light theme. */
 @utility sheen-fill {

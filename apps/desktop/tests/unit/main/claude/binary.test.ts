@@ -166,10 +166,10 @@ describe('real runs against the fake CLI', () => {
 
       // a "system" install inside the temp home: the fake CLI copied to ~/.local/bin/claude
       mkdirSync(h.path('.local/bin'), { recursive: true });
-      writeFileSync(h.path('.local/bin/claude'), `#!/bin/sh\necho "2.1.300 (Claude Code)"\n`);
+      writeFileSync(h.path('.local/bin/claude'), `#!/bin/sh\necho "2.1.330 (Claude Code)"\n`);
       chmodSync(h.path('.local/bin/claude'), 0o755);
       const withSystem = await resolveClaudeBinary(settings());
-      expect(withSystem).toMatchObject({ source: 'env', systemPath: h.path('.local/bin/claude'), systemVersion: '2.1.300' });
+      expect(withSystem).toMatchObject({ source: 'env', systemPath: h.path('.local/bin/claude'), systemVersion: '2.1.330' });
       expect(withSystem.warning).toMatch(/newer/);
       rmSync(h.path('.local'), { recursive: true, force: true });
     });

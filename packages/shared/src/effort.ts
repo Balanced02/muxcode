@@ -43,52 +43,46 @@ export function effortDescription(level: EffortLevel): string {
   return DESCRIPTIONS[level];
 }
 
-// ---- effort choices (what the UI offers) -----------------------------------------------------------------------------
-// The effort control offers ultracode as one more choice beside the levels (DESIGN §6.1). It is a UI-side value only: the CLI has no
-// 'ultracode' effort level, so a pick is stored as the pair the app already carries — `Conversation.effort` + `Conversation.ultracode`
-// (§5.8) — and only a real EffortLevel is ever sent as `--effort` / `apply_flag_settings.effortLevel`.
+// ---- effort choices (what `/effort` and the palette take) ------------------------------------------------------------
+// Effort and ultracode are two independent controls (DESIGN §6.1): the effort dragger offers the model's default and the levels, and
+// Ultracode is a switch beside it that runs at whatever level is picked (SDK `Settings.ultracode`: "standing dynamic-workflow
+// orchestration at any effort level", TF 5.10). A level never turns ultracode off in MuxCode (main sends `ultracode: true` beside any
+// level while it is on, §5.8). `/effort ultracode` is the one pick that sets both, the way the CLI's own `/effort ultracode` does: xhigh
+// with ultracode on. 'ultracode' is a UI-side value only: only a real EffortLevel is ever sent as `--effort` / `effortLevel`.
 
-/** What the effort control offers: the model's default (null), a level, or ultracode (xhigh + workflow orchestration). */
+/** What `/effort` (and the palette) takes: the model's default (null), a level, or ultracode (xhigh with ultracode on). */
 export type EffortChoice = EffortLevel | 'ultracode' | null;
 
-/** The ultracode entry of the effort control (not an `EffortLevel`: never sent to the CLI as one). */
+/** `/effort ultracode` (not an `EffortLevel`: never sent to the CLI as one). */
 export const ULTRACODE_CHOICE = 'ultracode';
 
 export function isUltracodeChoice(v: unknown): v is typeof ULTRACODE_CHOICE {
   return v === ULTRACODE_CHOICE;
 }
 
+/** The Ultracode switch's label and its one-line description (tooltips, the note under the effort control). */
+export const ULTRACODE_LABEL = 'Ultracode';
+export const ULTRACODE_DESCRIPTION = 'Workflow orchestration at any effort level';
+
 /** "Default", "Low", … "Max", "Ultracode". */
 export function effortChoiceLabel(choice: EffortChoice): string {
-  if (isUltracodeChoice(choice)) return 'Ultracode';
+  if (isUltracodeChoice(choice)) return ULTRACODE_LABEL;
   return choice === null ? 'Default' : LABELS[choice];
 }
 
-/** One short line for a tooltip, for any choice (the model's default and ultracode included). */
+/** One short line for a tooltip, for any choice (the model's default and `/effort ultracode` included). */
 export function effortChoiceDescription(choice: EffortChoice): string {
-  if (isUltracodeChoice(choice)) return 'Extra high effort with workflow orchestration';
+  if (isUltracodeChoice(choice)) return 'Extra high effort with ultracode on';
   return choice === null ? "Use the model's default effort" : DESCRIPTIONS[choice];
 }
 
 /**
- * What a pick stores. Ultracode → `{ effort: 'xhigh', ultracode: true }`: MuxCode runs ultracode at xhigh (§5.8 — main sends the level
- * beside the flag, as CLI 2.1.284 no longer raises it itself, TF 5.10), so the stored level agrees with it and turning ultracode off later
- * leaves a sensible one. Anything else → that level (or the model's default) with
- * ultracode off.
+ * What a pick changes. A level (or the model's default) → that level, ultracode untouched (`ultracode` absent): the switch is its own
+ * control. Ultracode → `{ effort: 'xhigh', ultracode: true }`, as the CLI's own `/effort ultracode` (TF 5.10).
  */
-export function effortChoiceState(choice: EffortChoice): { effort: EffortLevel | null; ultracode: boolean } {
+export function effortChoiceState(choice: EffortChoice): { effort: EffortLevel | null; ultracode?: true } {
   if (isUltracodeChoice(choice)) return { effort: 'xhigh', ultracode: true };
-  return { effort: choice ?? null, ultracode: false };
-}
-
-/**
- * What a stored pair shows as: `'ultracode'` only when ultracode is on AND the model can run it (its levels include xhigh —
- * `supportsUltracode`), else the effective level (the stored one clamped to what the model accepts). A stored ultracode preference on
- * an xhigh-incapable model therefore renders as a plain level, never as a checked Ultracode segment.
- */
-export function effortChoiceOf(o: { effort: EffortLevel | null; ultracode: boolean; supported: readonly EffortLevel[] }): EffortChoice {
-  if (o.ultracode && o.supported.includes('xhigh')) return ULTRACODE_CHOICE;
-  return clampEffort(o.effort, o.supported);
+  return { effort: choice ?? null };
 }
 
 export type EffortModelInfo = Pick<AccountModel, 'supportsEffort' | 'supportedEffortLevels'>;
@@ -104,9 +98,10 @@ export function supportedLevels(model: EffortModelInfo | undefined): EffortLevel
 }
 
 /**
- * A model supports **ultracode** iff it supports xhigh effort: ultracode is "xhigh effort + standing dynamic-workflow orchestration"
- * (SDK `Settings.ultracode`; enabling it needs workflows on AND an xhigh-capable model). Pure — this checks only the model side (the
- * levels include `'xhigh'`); the workflow requirement is enforced by the CLI at apply time (the "ultracode is not available" rejection).
+ * A model supports **ultracode** iff it supports xhigh effort: the CLI's own test for "a model that supports ultracode" (TF 5.10; on
+ * 2.1.312 still so — Haiku 4.5 named by id, which has no effort, reports `ultracodeAvailable: false`, while every listed model has xhigh).
+ * Ultracode then runs at any level. Pure — this checks only the model side (the levels include `'xhigh'`); whether workflows are on is
+ * the CLI's, which a live session reports as get_settings `applied.ultracodeAvailable`.
  */
 export function supportsUltracode(model: Pick<AccountModel, 'supportedEffortLevels' | 'supportsEffort'> | undefined): boolean {
   return supportedLevels(model).includes('xhigh');

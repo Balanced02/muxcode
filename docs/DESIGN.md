@@ -324,8 +324,9 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     the session has started". Tab or ↵ completes the name ("/compact "); ↵ on a fully typed name sends it. `/model`, `/effort` and
     `/rename` with an argument change the session through MuxCode's own controls, and so do `/clear`, `/reset` and `/new` — they clear the
     session's Claude context in place (ARCHITECTURE §5.8d), leaving the seam divider above and an empty composer, and are listed in the menu
-    like any other command. `/effort` takes exactly what the control offers, **`ultracode` among them**: `/effort ultracode` is the top stop,
-    `/effort low` turns ultracode off just as dragging to Low does, `default` (or `auto`) is the model's default, and anything else is refused
+    like any other command. `/effort` takes the levels, `default` and **`ultracode`**: a level sets only the level, as dragging does, and leaves the Ultracode
+    switch as it is (`/effort low` with ultracode on runs ultracode at Low); `/effort ultracode` is the one pick that sets both, Extra high
+    and then ultracode on, as the CLI's own `/effort ultracode` does (TF 5.10); `default` (or `auto`) is the model's default. Anything else is refused
     with "Unknown effort level “x”. Use low, medium, high, xhigh, max, ultracode or default."
     `/clear` is a **prefix**: anything typed after it is the next message and is sent into the fresh context, with
     any attached chips, so "/clear now fix the header" is one keystroke rather than two and the clear never costs what was already written.
@@ -402,52 +403,55 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     bypass off in Settings takes effect at once (the running process leaves bypass); it shows pending, with "Bypass permissions turns off
     when …", only when that live switch fails, until the restart without the gate flag.
 - **Model & effort popover** (MuxCode addition, the session-header model pill; ARCHITECTURE §5 header right · §6.1 · §5.8). A Grok
-  session's lists Grok's models and has no Ultracode stop and no "Use a specific model…" row (§6.22):
+  session's lists Grok's models and has no Ultracode switch and no "Use a specific model…" row (§6.22):
   - The header pill reads `<model> · <effort>` ("Opus · High"), or just the model name when the model has no effort setting or
-    nothing is chosen; a chevron opens the popover. While ultracode is on the effort half reads **Ultracode** ("Opus · Ultracode")
-    rather than "Extra high", because that is the choice the owner made. The name is the CLI's row name, which carries no version ("Sonnet"
+    nothing is chosen; a chevron opens the popover. While ultracode is on, **Ultracode** follows the level ("Opus · High · Ultracode"),
+    never replacing it: the word carries the sheen (§4) and the rest of the pill stays `text-3`; it drops off when the session's model cannot
+    run ultracode. The name is the CLI's row name, which carries no version ("Sonnet"
     runs Sonnet 5.5 on CLI 2.1.284): the version is in the row's description in the popover, and the pill's tooltip names the id the session
     runs ("Running claude-sonnet-5-5"). A conversation stored with a model value the list has since renamed — `opus[1m]`, which CLI 2.1.283
     lists as `opus` — reads and checks as that row ("Opus"), never as the raw id.
   - The popover lists the account's CLI models (name + description, the running model marked) and an **Effort control** — a horizontal
-    **dragger**, not a row of pills: effort is a scale, so it gets a scale. Seven stops in order — **Default · Low · Medium · High ·
-    Extra high · Max · Ultracode** — evenly spaced along a 4 px `inset` rail (a 1 px `border` hairline inside it) that fills in `primary`
-    up to the thumb, inside a 20 px press area the full width of the popover body (≈310 px at the 340 px popover, so ≈49 px between stops).
+    **dragger**, not a row of pills: effort is a scale, so it gets a scale. Six stops in order — **Default · Low · Medium · High ·
+    Extra high · Max** — evenly spaced along a 4 px `inset` rail (a 1 px `border` hairline inside it) that fills in `primary`
+    up to the thumb, inside a 20 px press area the full width of the popover body (≈310 px at the 340 px popover, so ≈62 px between stops).
     The thumb is a 14 px `primary` disc with a 2 px `elevated` halo and a soft drop shadow; the stops are 3 px dots, `border-strong` beyond
     the thumb and `on-primary` at 45% inside the fill, so the passed ones read through it. Thumb and fill glide 150 ms ease-out on a click
     or a key, and move with the finger while dragging.
     A **section row above the track** carries the label on the left (`type-section`, so the popover reads "EFFORT"; a caller may pass its own
     — the New session popover passes that field's label, §6.4) and the current choice's **full name** on the right (11.5 px semibold,
-    `text-2`), and only the two **ends** are named under the track — "Default" and "Ultracode", 10.5 px `text-4`, the Ultracode end dimming
-    with its stop on a model that cannot run it.
+    `text-2`), and only the two **ends** are named under the track — "Default" and "Max", 10.5 px `text-4`, the Max end dimming
+    with its stop on a model that lacks it.
     Nothing is abbreviated any more: **Med / X-high / Ultra are gone**, and the full name is what the value row, the tooltips, the pill, the
-    palette and the note all say. Under it all, the same one-line note as before (the level's description, what ultracode does, or a warning
-    when the org caps or the model lowers it).
+    palette and the note all say. Under the control sits the **Ultracode switch** (below), then the one-line note: the level's description, or
+    a warning when the org caps or the model lowers it; while ultracode is on a second line follows it, "Ultracode: Workflow orchestration at
+    any effort level."
     Levels the model does not accept stay **visible as dimmed ticks** the thumb skips — never removed, so the scale keeps its shape — and
     hovering any stop names it over its description or its reason, two lines ("Max" / "Max isn't available for Haiku"). A model with **no**
     effort setting dims the whole track and parks the thumb on Default; it is not a control to drag.
-    It is one **slider**, not seven tab stops: the thumb takes focus (the 2 px focus ring, §7), ←/↓ and →/↑ move one *reachable* stop,
+    It is one **slider**, not six tab stops: the thumb takes focus (the 2 px focus ring, §7), ←/↓ and →/↑ move one *reachable* stop,
     Home/End go to the ends, and a slider's ends are ends — no wrap. Pressing anywhere on the track jumps to the nearest reachable stop and
-    starts a drag that keeps tracking past the popover's edge, parking on Default or Ultracode when it runs past either end.
+    starts a drag that keeps tracking past the popover's edge, parking on Default or Max when it runs past either end.
   - **"Use a specific model…" row** (MuxCode addition, at the bottom of the model list): a row that reveals a small text input (radius 6,
     `surface-2` fill, `input-border` hairline, mono value) with the muted helper "e.g. claude-opus-4-8". A non-empty, trimmed id runs that model
     verbatim (`--model <id>`) — for a model the CLI accepts but does not advertise. The header pill then names that model: its catalog name when
     the list has that exact id ("Opus 4.8"), else the id as typed (`claude-opus-4-8`) — never a same-family entry such as "Opus" —
     and no model row shows the check.
-  - **Ultracode choice** (the **top stop** of the Effort dragger — on the phone, the last row of the Thinking sheet, §6.17 — not a control of
-    its own): picking it runs extra-high effort with workflow orchestration, and stores both; its one-line description, in the tooltip and in
-    the note under the control, is "Extra high effort with workflow orchestration". Picking any level (or Default) turns it off again — there
-    is nothing else to switch.
-    It is the one choice that is **more than a level**, so it is the one choice that says so: while Ultracode is the current choice the filled
-    track, the thumb and the value label carry a slow animated **gradient sheen** — `primary` → `purple` and back (§2; the `-text` tones for
-    the label, clipped to the glyphs, the fill tones for the track and thumb), one image width swept over 3.2 s, linear, looping — the way
-    Claude Code's own CLI shimmers the word. No other state of the control animates, and nothing else in the app uses the sweep. Under
-    `prefers-reduced-motion` the sweep **stops** rather than speeding up: the gradient freezes at one position and stays a legible static
-    primary→purple band, in both themes (§7).
-    The stop is a **dimmed tick** with the tooltip "Ultracode / Needs an xhigh-capable model" when the session's model is not xhigh-capable —
-    the end label under it dims with it — and a stored ultracode preference on such a model renders as its plain level, never as a thumb
-    parked on Ultracode. Picking it is optimistic; if the account lacks workflows or the model can't run it, a `warning` toast explains
-    ("Ultracode needs workflows enabled and an xhigh-capable model on this account") and the choice falls back.
+  - **Ultracode switch** (a switch row under the Effort dragger, in the popover body, and in the New session popover, §6.4 — on the phone
+    the row under the levels of the Thinking sheet, §6.17): ultracode is workflow orchestration that runs at **whatever level is picked**
+    (SDK `Settings.ultracode`, TF 5.10), so it is a switch beside the level rather than a stop on it. The row is the section label
+    **ULTRACODE** (`type-section`) on the left and a 30 × 18 switch on the right (§6.3's switch). Its one-line description, "Workflow
+    orchestration at any effort level", shows in the note under the control while it is on. A level never turns it off and turning it on or off
+    never moves the level; the palette has "Turn ultracode on" / "Turn ultracode off" for it (§6.6).
+    It is more than a level, so it says so: while it is on the switch's track and the label carry a slow animated **gradient sheen** —
+    `primary` → `purple` and back (§2; the `-text` tones for the label, clipped to the glyphs, the fill tones for the track), one image width
+    swept over 3.2 s, linear, looping — the way Claude Code's own CLI shimmers the word; the pill's "Ultracode" carries it too. The effort
+    dragger itself never animates, and nothing else in the app uses the sweep. Under `prefers-reduced-motion` the sweep **stops** rather than
+    speeding up: the gradient freezes at one position and stays a legible static primary→purple band, in both themes (§7).
+    The row is **dimmed and disabled** with the tooltip "Needs an xhigh-capable model" when the session's model cannot do Extra high
+    effort, and a stored ultracode preference on such a model shows off, never on. It is not drawn on a Grok session (§6.22). Switching it
+    is optimistic; if the account lacks workflows or the model can't run it, a `warning` toast explains ("Ultracode needs workflows enabled
+    and an xhigh-capable model on this account") and the switch falls back.
 - **Usage popover** (MuxCode addition, on the composer account chip; ARCHITECTURE §6 · §5.8; like Claude Code `/usage`):
   - The composer account chip (the `● claude-work` AccountLabel) is a button; clicking it opens a popover anchored **above** the chip (fade +
     4 px rise, Esc closes, focus handling like the other popovers).
@@ -1091,11 +1095,12 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     only while the Mac runs Grok sessions (a grok was resolved: `AppInfo.grokBinary`; MuxCode addition, §6.22); otherwise it is listed the
     same way, with "Grok sessions need the grok CLI, which wasn't found on this Mac", and never preselected. The Settings and project default-account selects always
     list it disabled, with "A Grok account can't be the default account yet" (a default is never a Grok account in v1).
-  - **Model**, then **Effort** — the same seven-stop dragger the session picker uses (Default · Low · Medium · High · Extra high · Max ·
-    Ultracode, §4), the field's own label row naming the current choice in full on the right ("Effort" · "Extra high") and only the two ends
-    named under the track. The whole control is dimmed and inert until an account is picked. Under it, the same one-line note: what ultracode
-    does, what the model lacks, or nothing — so the field is a line taller on an Ultracode pick than on a plain level. An Ultracode pick (the
-    top stop, with the same sheen) starts the session with ultracode on; without a pick the session takes `settings.defaultEffort`, which has
+  - **Model**, then **Effort** — the same six-stop dragger the session picker uses (Default · Low · Medium · High · Extra high · Max, §4),
+    the field's own label row naming the current choice in full on the right ("Effort" · "Extra high") and only the two ends named under the
+    track, with the **Ultracode switch** under it (§6.1; off at each open, drawn only for a Claude account). The whole control is dimmed and
+    inert until an account is picked. Under it, the same one-line note: what the model lacks, or nothing, and with the switch on a line
+    "Ultracode: Workflow orchestration at any effort level." — so the field is a line taller with ultracode on. Switching it on (with the same
+    sheen) starts the session with ultracode on, at the level picked; without a pick the session takes `settings.defaultEffort`, which has
     no ultracode counterpart.
   - Info: "Sessions in the same project can run on different accounts. MCP servers come from the account you pick here."
   - Buttons: Cancel and **Create session ⌘↵**.
@@ -1848,17 +1853,18 @@ full-width call to action and 44 pt in a row of them.
   terminal: stop its background work there, with /tasks."
 - **Transcript.** A user turn is a `surface-2` bubble; an assistant turn is bare `transcript` text on the background, and that contrast is the column's
   whole rhythm. Rows sit a uniform 18 apart. An account handoff is a centred caption between two hairlines — a seam, not a message.
-- **The Thinking sheet is one list** — the same seven choices the Mac's effort control offers (§4), in the same order, but a **list and not a
-  dragger**: a bottom sheet is thumb-sized rows, and a 4 px rail dragged with a fingertip is not. The model's default, then the levels that
-  session's model accepts, then **Ultracode** — no switch under it. Ultracode is always drawn: on a model that cannot do extra-high effort the row stays, dimmed, with
-  the lock line "This session's model cannot do extra-high effort, so ultracode is not available for it.", because a control that disappears
-  leaves the owner guessing (REMOTE.md §9). A row whose pick would *change* ultracode — Ultracode itself, and any level while ultracode is on —
-  is greyed with the ultracode channel's own reason when that capability is not armed, so the reason sits on the row rather than in a note
-  underneath. The composer's thinking chip reads "Ultracode" when it is on and the model can run it, else the effective level, else
-  "Default thinking" (a chip is read on its own, without the sheet's title beside it). "On" and "the effective level" are what the Mac
-  reports the CLI applied, else what is stored — for the chip, the checked row and the calls a pick makes alike, as on the Mac — so a
-  tap on Extra high under the settings file's Ultracode turns it off, and a tap on Ultracode after a model change took the owner's off
-  turns it on again.
+- **The Thinking sheet is a list of levels and an Ultracode switch under it** — the Mac's two controls (§4), in the same order, but a **list and
+  not a dragger**: a bottom sheet is thumb-sized rows, and a 4 px rail dragged with a fingertip is not. The rows are the model's default, then the
+  levels that session's model accepts; under them one **Ultracode** switch row (label, the one-line description "Workflow orchestration at any
+  effort level", a native switch on the right). The switch is independent of the level: a level never changes it, and it runs at whatever
+  level is picked. It is drawn only where the agent has ultracode (never on a Grok session). On a model that cannot do extra-high effort the row
+  stays, dimmed and off, with the lock line "This session's model cannot do extra-high effort, so ultracode is not available for it.", because a
+  control that disappears leaves the owner guessing (REMOTE.md §9). The level rows are greyed with the effort channel's reason and the switch with
+  the ultracode channel's own when that capability is not armed, so the reason sits on the row rather than in a note underneath. The composer's
+  thinking chip reads the level ("Default thinking" when none, a chip is read on its own without the sheet's title beside it) and appends
+  " · Ultracode" while it is on and the model can run it ("Low · Ultracode"). "On" and "the level" are what the Mac reports the CLI applied, else
+  what is stored — for the chip, the checked row, the switch and the calls alike, as on the Mac. Flipping the switch leaves the sheet open;
+  tapping a level closes it. A typed `/effort ultracode` is the one pick that sets both: extra high, then ultracode on.
 - **The model chip and the Model sheet name a model the way the Mac's pill does** (`@shared/modelNames`): the chip is the chosen model's
   row name ("Sonnet"), "Default" when nothing is chosen, the id as typed for a model the list lacks — never the raw id a running session
   reports (`claude-sonnet-5-5`). The sheet's rows are the account's models, each with its description and, as a mono meta line, the id the
@@ -2391,13 +2397,13 @@ Grok over ACP does not have is left out, or drawn disabled with its reason; noth
 | Composer | "Ask Grok to change something…", "Grok is working — ↵ queues a message, ⌘↵ sends now", accessible name "Message Grok". **Attach image** stays in the footer, dimmed (40%), not pressable, its tooltip "Attach image — Grok can't read images yet" (`promptCapabilities.image` is false, TF 10.5). A dropped, picked, pasted or "@"-picked image — judged by its extension too, as main judges a mention — is refused with the error toast "Couldn't attach image.png" and that reason; other files still attach as chips. An image chip kept from before (or a file chip whose extension is an image's) is drawn in the `warning` tint (`warning-soft` fill, `warning`/40 border, `warning-text`), and a send with it, or with a typed `@…/shot.png`, is refused: "Grok can't read images yet. Remove the image to send this message." and the draft stays. |
 | "/" menu | Grok's own commands less those MuxCode refuses there: `/always-approve`, `/yolo`, `/auto` and `/auto-review` (the TUI's Auto-review; not in 1.0.62's ACP list), `/login`, `/logout`, `/import-claude`, `/settings` with its aliases `/config`, `/preferences` and `/prefs`, and any whose name says approve, auth, login, logout or permission. Typed anyway, a `warn` toast "MuxCode doesn't run /always-approve on Grok sessions: it would approve every tool while MuxCode shows Ask." and the draft stays. `/effort ultracode` is refused the same way ("Ultracode is Claude Code's workflow orchestration; Grok doesn't have it"): the draft stays and nothing is added to the prompt history. A command queued while a turn runs goes alone when the turn ends, never merged into one prompt with other queued messages. |
 | Permission mode chip | The menu lists the six; only **Ask** and **Bypass** can be picked (Bypass still behind Settings › Permissions), their descriptions ending "Switching restarts Grok." The other four are disabled with "Grok over ACP has no Accept edits mode", "Grok's plan mode is not supported yet", "Grok's auto mode is not supported yet" and "Grok over ACP has no Don't ask mode". ⇧Tab cycles Ask ↔ Bypass (nothing without the opt-in). A mode Grok lacks, stored from a Claude segment, shows as Ask. The bypass confirmation reads "Grok will run tools and edit files without asking." |
-| Model & effort | The pill names the Grok model ("Grok 4.7 · High"); the list is the session's own (Grok's models, the running one checked); with nothing chosen the home's default model is the one checked. No "Use a specific model…" row. The effort dragger has no Ultracode stop: its scale ends at Max, dimmed when the model does not advertise it, and the right-hand end label reads "Max". |
+| Model & effort | The pill names the Grok model ("Grok 4.7 · High"); the list is the session's own (Grok's models, the running one checked); with nothing chosen the home's default model is the one checked. No "Use a specific model…" row. The effort control has no Ultracode switch: its scale ends at Max, dimmed when the model does not advertise it, and the right-hand end label reads "Max". |
 | Toolbar | No Computer chip, no browser or Chrome indicator, no Browser tab, and no browser dock in the right panel, open or collapsed (⌘⇧J does nothing there). The **Agents** tab stays in its place, dimmed (60%, `text-4`), not openable and skipped by the arrow keys, its tooltip "MuxCode can't show Grok's background work yet"; ⌘6 lands on an empty state saying the same ("No Agents view on Grok sessions"). |
 | Header | No "Saved locally" (what Grok uploads is not known, TF 10.11 q11) and no running-agents pill; the inherited-mode chip (below). |
 | Terminal and menus | No "Open in Claude TUI"; "Copy resume command" (the sidebar row menu, the Inbox's "…") greyed with "A Grok session doesn't run in a terminal: a second Grok process on it could not be detected". |
-| Palette | No "Set effort: Ultracode" and no "Show the browser"; the four modes Grok lacks listed disabled with their reason; Stop / Interrupt, with no turn running, is listed disabled with "Grok is not working". "Continue session with another account" may suggest an account on the other provider only when none of the session's own can take it, its meta then "<alias> · summary only". |
+| Palette | No "Turn ultracode on" / "Turn ultracode off" and no "Show the browser"; the four modes Grok lacks listed disabled with their reason; Stop / Interrupt, with no turn running, is listed disabled with "Grok is not working". "Continue session with another account" may suggest an account on the other provider only when none of the session's own can take it, its meta then "<alias> · summary only". |
 | Handoff and `/clear` | Continuing on another account — a Claude one, or another Grok one — takes a summary or a clean start, never the whole history (§6.2 Summary only, §6.3 A Grok side); so does a Claude session continuing on a Grok account. `/clear` works as on Claude: the seam "Context cleared" and a fresh Grok session on the same account; the old one's history stays above the seam. |
-| New session popover (§6.4) | A Grok account is offered while the Mac runs Grok sessions. With it picked, the model list is the account's Grok models (its default checked), the effort scale has no Ultracode, and the Permission mode select disables Accept edits, Plan, Auto and Don't ask with the reasons above; a default mode Grok lacks shows, and starts, as Ask. |
+| New session popover (§6.4) | A Grok account is offered while the Mac runs Grok sessions. With it picked, the model list is the account's Grok models (its default checked), the effort control has no Ultracode switch, and the Permission mode select disables Accept edits, Plan, Auto and Don't ask with the reasons above; a default mode Grok lacks shows, and starts, as Ask. |
 | Transcript notes | Switching to Bypass restarts the session with "Restarting session to enable bypass permissions", and back with "Restarting session to turn off bypass permissions" (while a turn runs, "Bypass permissions will start / turns off when the current task finishes."; entering also waits for background work, "… when the background work finishes.", but leaving never does: a `warn` note "Grok's background work ends with this restart: leaving bypass permissions doesn't wait for it." comes first). A turn that failed with no limit leaves an `error` note "Grok's turn failed: <what Grok said>" — a turn Grok answered normally whose completion named a failure too ("Grok's turn failed: the model sent an empty reply (empty_response)"); an overload a `warn` note with what Grok said, "(this account's weekly credits: 40% used)" and "Send it again in a moment, or continue this session on another account." |
 | Errors | A crash mid-turn rings "Grok stopped unexpectedly" and the session's error reads "Grok exited unexpectedly (code 1)" with Grok's last lines. A session whose folder left its Grok home: "This Grok session is no longer in grok-work's Grok home. Use /clear to start a fresh Grok session here, or continue it on another account." (the same way on for one started under another spelling of its path); one whose folder moved: "The folder this Grok session ran in moved or was renamed (…). Move the folder back to resume it, or continue it on another account." A signed-out home: "grok-work needs to sign in again", as for Claude. An inherited bypass (below) names the way on too: remove the setting, "or run this session in Bypass (turn on Allow bypass permissions in Settings › Permissions first)". |
 | Inbox (§6.8) | The last thing Grok said carries the Grok mark and reads "Grok said:" to a screen reader; the running card is "Grok is working" and the Reply hint "Grok is working: ↵ queues your message, ⌘↵ sends it now"; the main window's card for a Grok session out in a window of its own (§6.20) or in its project's window (§6.21) carries the Grok mark and names Grok: "Allow Grok to use Write?" (whatever title Grok gave the tool call, as on the permission card), "Grok has a plan ready", "Grok asked a question"; the toolbar meter of a Grok account is its weekly credits ("wk 23%"). On the phone the deck card's mark beside Grok's words is the Grok tile, its meta line reads the mode the session runs (a stored Accept edits reads "Ask"), and a session waiting on a reply says "Grok is waiting for an answer". |
@@ -2449,7 +2455,7 @@ with `npm i -g @xai-official/grok`."). Nothing here is settable from a phone.
 - **The named loops** are `animate-shimmer` (`mux-shimmer`, an opacity pulse for placeholder and pending states) and **`mux-sheen`**
   (3.2 s linear infinite): a gradient twice the element's width swept by one image width, so it loops seamlessly. It is offered as two
   utilities, `sheen-fill` for a surface and `sheen-text` for a label (`background-clip: text`), and has exactly one caller: the Ultracode
-  choice of the effort dragger (§4). Nothing else in the app sweeps. The Agents views add two (§6.1): **`mux-live-pulse`** (`mux-shimmer`
+  switch and the pill's "Ultracode" (§4, §6.1). Nothing else in the app sweeps. The Agents views add two (§6.1): **`mux-live-pulse`** (`mux-shimmer`
   at 1.4 s) on a working agent's pill dot and LIVE badge, and **`mux-ghost-breathe`** (2.4 s, opacity 0.72 ↔ 1) on a queued or starting
   agent's ghost monitor.
 - **`prefers-reduced-motion`** turns transitions off entirely and clamps every animation to 1 ms. A 1 ms *infinite* loop would flicker

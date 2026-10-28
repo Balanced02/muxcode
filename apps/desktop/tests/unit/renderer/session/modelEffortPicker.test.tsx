@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
-// Session header Model & effort picker — the Ultracode choice (ULTRA_SPEC A4/A5; DESIGN §6.1). Ultracode is the top stop of the Effort
-// dragger, not a switch beside it: the thumb reaches it only on an xhigh-capable model (ultracode = xhigh effort + workflow
-// orchestration, @shared/effort supportsUltracode) and skips it with a reason otherwise, and landing on it stores both pieces of state
-// (sessionStore.setEffortChoice -> api.conversations.setEffort 'xhigh' + setUltracode true). The header pill then reads "Ultracode".
+// Session header Model & effort picker — the Ultracode switch (DESIGN §6.1). Ultracode is a switch beside the Effort dragger, not a stop on
+// it: it runs at whatever level is picked, is enabled only on an xhigh-capable model (@shared/effort supportsUltracode) and disabled with
+// a reason otherwise. A level never touches it; the pill reads "Opus · High · Ultracode" while it is on.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, AccountModel, Conversation, LiveSessionState } from '@shared/models';
@@ -51,13 +50,13 @@ async function openEffortControl(models: AccountModel[], model: string, conversa
   return screen.findByTestId('effort-control');
 }
 
-/** The stops of the Effort dragger, in order: Default · Low · Medium · High · Extra high · Max · Ultracode. */
-const STOPS = ['default', 'low', 'medium', 'high', 'xhigh', 'max', 'ultracode'] as const;
+/** The stops of the Effort dragger, in order: Default · Low · Medium · High · Extra high · Max. */
+const STOPS = ['default', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 const stop = (group: HTMLElement, choice: string) => group.querySelector<HTMLElement>(`[data-effort="${choice}"]`)!;
 
 /** The popover's 312 px track, which jsdom would otherwise measure as 0 wide; the stops span it minus the 14 px thumb. */
 const TRACK = { left: 100, width: 312 };
-const stopX = (i: number) => TRACK.left + 7 + i * ((TRACK.width - 14) / 6);
+const stopX = (i: number) => TRACK.left + 7 + i * ((TRACK.width - 14) / 5);
 
 /** Drag the thumb onto stop `i` (a pointer press on the track is the same gesture, minus the moves). */
 async function dragTo(group: HTMLElement, choice: (typeof STOPS)[number]): Promise<void> {
@@ -116,47 +115,46 @@ describe('the "specific model…" entry (Feature 2)', () => {
   });
 });
 
-describe('the Ultracode choice', () => {
-  it('is the top stop of the Effort dragger, reachable on an xhigh-capable model', async () => {
+/** The popover's Ultracode switch. */
+const ultraSwitch = () => screen.getByRole('switch', { name: 'Ultracode' });
+
+describe('the Ultracode switch', () => {
+  it('sits beside the Effort dragger, which has no Ultracode stop', async () => {
     const group = await openEffortControl(XHIGH, 'opus');
-    expect(screen.queryByRole('switch', { name: 'Ultracode' })).toBeNull();   // no separate toggle any more
     const track = within(group).getByTestId('effort-track');
     expect([...track.querySelectorAll<HTMLElement>('[data-effort]')].map((s) => s.dataset.effort)).toEqual([...STOPS]);
-    expect(stop(group, 'ultracode').dataset.enabled).toBe('true');
-    // One control, one tab stop: the thumb, which carries the slider's aria.
+    expect(ultraSwitch().getAttribute('aria-checked')).toBe('false');
+    expect((ultraSwitch() as HTMLButtonElement).disabled).toBe(false);
+    // One slider, one tab stop: the thumb, which carries the slider's aria.
     expect(within(group).getByRole('slider', { name: 'Effort' })).toBe(within(group).getByTestId('effort-thumb'));
   });
 
-  it('dragging onto it stores xhigh AND ultracode on, and the pill reads "Ultracode"', async () => {
+  it('turns ultracode on with setUltracode alone: the level is not touched', async () => {
     const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
     const conversation = conversationWith({ effort: 'high' });
     seedSession(conversation);
-    const group = await openEffortControl(XHIGH, 'opus', conversation);
+    await openEffortControl(XHIGH, 'opus', conversation);
 
-    await dragTo(group, 'ultracode');
-    // MuxCode runs ultracode at xhigh (§5.8, TF 5.10): the stored level agrees with it, so turning ultracode off later leaves a sensible one.
-    expect(setEffort).toHaveBeenCalledWith(CONV, 'xhigh');
+    await act(async () => fireEvent.click(ultraSwitch()));
     expect(setUltracode).toHaveBeenCalledWith(CONV, true);
-
-    cleanup();
-    render(<ModelEffortPicker conversationId={CONV} conversation={conversationWith({ effort: 'xhigh', ultracode: true })} account={accountWith(XHIGH)} live={liveWith('opus')} />);
-    expect(screen.getByTestId('session-model').textContent).toContain('· Ultracode');
-    expect(screen.getByTestId('session-model').textContent).not.toContain('Extra high');
+    expect(setEffort).not.toHaveBeenCalled();
   });
 
-  it('parks the thumb on it while it is on, names it above the track and explains it below', async () => {
-    const group = await openEffortControl(XHIGH, 'opus', conversationWith({ effort: 'xhigh', ultracode: true }));
-    const thumb = within(group).getByTestId('effort-thumb');
-    expect(thumb.dataset.value).toBe('ultracode');
-    expect(thumb.getAttribute('aria-valuetext')).toBe('Ultracode');
-    expect(within(group).getByTestId('effort-value').textContent).toBe('Ultracode');
-    // Only then does it shimmer (DESIGN §6.1): the filled track, the thumb and the value label.
-    expect(within(group).getByTestId('effort-fill').className).toContain('sheen-fill');
-    expect(screen.getByTestId('session-effort-note').textContent).toBe('Ultracode runs Extra high effort with workflow orchestration.');
+  it('turns it off the same way', async () => {
+    const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
+    const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
+    const conversation = conversationWith({ effort: 'medium', ultracode: true });
+    seedSession(conversation);
+    await openEffortControl(XHIGH, 'opus', conversation);
+    expect(ultraSwitch().getAttribute('aria-checked')).toBe('true');
+
+    await act(async () => fireEvent.click(ultraSwitch()));
+    expect(setUltracode).toHaveBeenCalledWith(CONV, false);
+    expect(setEffort).not.toHaveBeenCalled();
   });
 
-  it('dragging back to a level turns ultracode off and sets that level', async () => {
+  it('picking a level sets only that level: ultracode stays on', async () => {
     const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
     const conversation = conversationWith({ effort: 'xhigh', ultracode: true });
@@ -164,49 +162,63 @@ describe('the Ultracode choice', () => {
     const group = await openEffortControl(XHIGH, 'opus', conversation);
 
     await dragTo(group, 'medium');
-    expect(setUltracode).toHaveBeenCalledWith(CONV, false);
     expect(setEffort).toHaveBeenCalledWith(CONV, 'medium');
-  });
-
-  it('leaves ultracode alone when it is already off', async () => {
-    const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
-    const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
-    const conversation = conversationWith({ effort: 'high' });
-    seedSession(conversation);
-    const group = await openEffortControl(XHIGH, 'opus', conversation);
-
-    await dragTo(group, 'low');
-    expect(setEffort).toHaveBeenCalledWith(CONV, 'low');
     expect(setUltracode).not.toHaveBeenCalled();
   });
 
-  it('is drawn but skipped on a model without xhigh: the thumb stops at the last level it accepts', async () => {
+  it('keeps the level in the pill and sheens "Ultracode" while it is on', async () => {
+    const group = await openEffortControl(XHIGH, 'opus', conversationWith({ effort: 'high', ultracode: true }));
+    const pill = screen.getByTestId('session-model');
+    expect(pill.textContent).toBe('Opus · High · Ultracode');
+    expect(screen.getByTestId('session-model-ultracode').className).toContain('sheen-text');
+    // The dragger still shows the level, plainly; the switch and its label carry the sheen.
+    expect(within(group).getByTestId('effort-value').textContent).toBe('High');
+    expect(within(group).getByTestId('effort-fill').className).not.toContain('sheen');
+    expect(within(screen.getByTestId('session-effort')).getByTestId('ultracode-label').className).toContain('sheen-text');
+    expect(screen.getByTestId('session-effort-note').textContent).toBe('Deep reasoning for complex work');
+    expect(screen.getByTestId('session-ultracode-note').textContent).toBe('Ultracode: Workflow orchestration at any effort level.');
+  });
+
+  it('shows no sheen or Ultracode in the pill while it is off', async () => {
+    await openEffortControl(XHIGH, 'opus', conversationWith({ effort: 'high' }));
+    expect(screen.getByTestId('session-model').textContent).toBe('Opus · High');
+    expect(screen.queryByTestId('session-ultracode-note')).toBeNull();
+    expect(screen.getByTestId('ultracode-label').className).not.toContain('sheen');
+  });
+
+  it('is disabled with its reason on a model without xhigh, and the dragger still works', async () => {
     const setEffort = vi.spyOn(api.conversations, 'setEffort').mockResolvedValue(undefined);
     const setUltracode = vi.spyOn(api.conversations, 'setUltracode').mockResolvedValue(undefined);
     const group = await openEffortControl(NO_XHIGH, 'base');
-    expect(stop(group, 'ultracode').dataset.enabled).toBe('false');
-    expect(stop(group, 'xhigh').dataset.enabled).toBe('false');
-
-    await dragTo(group, 'ultracode');
-    expect(setUltracode).not.toHaveBeenCalledWith(CONV, true);   // the gesture cannot turn ultracode on here
-    expect(setEffort).toHaveBeenCalledWith(CONV, 'high');   // High is where the thumb can stand, so that is where it lands
-    expect(within(group).getByTestId('effort-thumb').getAttribute('aria-valuemax')).toBe('3');   // four reachable stops, not seven
-  });
-
-  it('exposes the reason on the Ultracode stop it cannot reach', async () => {
-    const group = await openEffortControl(NO_XHIGH, 'base');
-    // The stop stays visible, dimmed, and names itself and its reason on hover (DESIGN §6.1).
+    expect((ultraSwitch() as HTMLButtonElement).disabled).toBe(true);
     await act(async () => {
-      fireEvent.pointerEnter(stop(group, 'ultracode'));
-      fireEvent.focus(stop(group, 'ultracode'));
+      fireEvent.pointerEnter(screen.getByTestId('ultracode-switch-row'));
+      fireEvent.focus(screen.getByTestId('ultracode-switch-row'));
     });
     await waitFor(() => expect(screen.getByText('Needs an xhigh-capable model')).toBeTruthy());
+
+    await act(async () => fireEvent.click(ultraSwitch()));
+    expect(setUltracode).not.toHaveBeenCalled();
+    await dragTo(group, 'max');
+    expect(setEffort).toHaveBeenCalledWith(CONV, 'high');   // the last level the model accepts
+    expect(within(group).getByTestId('effort-thumb').getAttribute('aria-valuemax')).toBe('3');   // four reachable stops, not six
   });
 
-  it('never parks the thumb on a stored ultracode preference on an xhigh-incapable model', async () => {
-    const group = await openEffortControl(NO_XHIGH, 'base', conversationWith({ model: 'base', effort: 'xhigh', ultracode: true }));
-    expect(within(group).getByTestId('effort-thumb').dataset.value).toBe('high');   // xhigh clamped down; Ultracode stays out of reach
-    expect(within(group).getByTestId('effort-fill').className).not.toContain('sheen');
-    expect(screen.getByTestId('session-model').textContent).not.toContain('Ultracode');
+  it('shows a stored ultracode preference on an xhigh-incapable model as off, with no pill suffix', async () => {
+    await openEffortControl(NO_XHIGH, 'base', conversationWith({ model: 'base', effort: 'xhigh', ultracode: true }));
+    expect(ultraSwitch().getAttribute('aria-checked')).toBe('false');
+    expect(screen.getByTestId('session-model').textContent).toBe('Base · High');   // xhigh clamped down to what Base accepts
+    expect(screen.queryByTestId('session-ultracode-note')).toBeNull();
+  });
+
+  it('is not rendered for a Grok session (Claude Code\'s own, PROVIDER_CAPS)', async () => {
+    render(<ModelEffortPicker conversationId={CONV} account={accountWith(XHIGH)} live={liveWith('opus')} provider="grok" />);
+    const trigger = screen.getByTestId('session-model');
+    await act(async () => {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(trigger);
+    });
+    await screen.findByTestId('effort-control');
+    expect(screen.queryByRole('switch', { name: 'Ultracode' })).toBeNull();
   });
 });

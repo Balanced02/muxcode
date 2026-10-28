@@ -1,7 +1,7 @@
 // Structured start-up failures (docs/technical-findings.md TF 5.15, ARCHITECTURE §5.3). buildChildEnv sets
 // CLAUDE_CODE_STARTUP_FAILURE_RESULTS, so a stream-json CLI that cannot start writes one zeroed `result` before it exits — before any
 // `initialize` answer — with `startup_failure_reason` naming why (the SDK's SDKStartupFailureReason: 16 values on 2.1.280 and 2.1.284, 17
-// on 2.1.292, which adds provider_not_allowed).
+// on 2.1.292, which adds provider_not_allowed; 19 on 2.1.312, which adds org_config_required_unavailable and org_config_refused).
 // Without the variable the same failures print stderr and exit 1, and the user saw the last three stderr lines: for the remote kill
 // switch that is "To update, please run: / claude update / …", advice that cannot update the binary MuxCode ships.
 //
@@ -105,6 +105,13 @@ export function startupFailureMessage(f: StartupFailure, env: Record<string, str
       return withDetail("Claude Code couldn't verify this session's worktree, so it didn't start.", firstLine(f, env));
     case 'bypass_root':
       return "Bypass permissions can't run as the root user. Pick another permission mode for this session.";
+    case 'org_config_required_unavailable':
+      // 2.1.312 (TF 5.15): the organisation requires its policy limits and managed settings before a session starts, and they could not be
+      // loaded (network, proxy, or an Anthropic error). Retrying may succeed.
+      return withDetail("Your organisation requires its settings to be loaded before Claude Code starts, and they couldn't be loaded just now. Check your network connection, then try again.", firstLine(f, env));
+    case 'org_config_refused':
+      // 2.1.312 (TF 5.15): Anthropic refused those settings for this sign-in. Retrying does not help.
+      return withDetail('Anthropic refused your organisation\'s settings for this account, so Claude Code didn\'t start. Sign in to this account again, or ask your administrator. Trying again won\'t help.', firstLine(f, env));
     default:
       if (POLICY_REASONS.has(f.reason)) {
         return withDetail("Your organisation's settings for this account stopped Claude Code from starting.", firstLine(f, env));

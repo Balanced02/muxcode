@@ -5,27 +5,30 @@
 This is the implementation reference for a macOS app that manages several Claude subscription accounts for Claude Code and can continue a coding session on another account when one account hits its 5-hour or weekly limit.
 
 - **Date:** 2026-09-16, with a re-verification pass against CLI 2.1.280 on 2026-09-22, an offline one against CLI 2.1.284 on 2026-09-29,
-  the real-account checks on 2.1.284 on 2026-09-30, and an offline pass against CLI 2.1.292 on 2026-10-07 (see "Which CLI a fact was
+  the real-account checks on 2.1.284 on 2026-09-30, an offline pass against CLI 2.1.292 on 2026-10-07, and an offline pass against CLI 2.1.312 on 2026-10-28 (see "Which CLI a fact was
   verified against" below).
 - **Targets:**
-  - claude CLI **2.1.292**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
-    `97a01e5bc74a199e67189435d0331ea3a24eac2e07db4b76d9148c5b0386138f`, 235,017,328 bytes. The SDK's `manifest.json` agrees (`version`
-    2.1.292, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-06T05:43:35Z, `commit`
-    37832d0b7cad7b40bac7c82dff58629313913edf, `manifestSignatureEnforcement` `"flag"`), the `get_binary_version` control request answers
-    `{version:"2.1.292", buildTime:"2026-10-06T05:25:12Z"}`, `--version` prints `2.1.292 (Claude Code)` under a scratch `HOME` and
-    `CLAUDE_CONFIG_DIR`, and `codesign --verify --strict` passes (Developer ID Application: Anthropic PBC (Q6L2SF6YDW), identifier
-    `com.anthropic.claude-code`, hardened runtime, timestamp 2026-10-06). [E]
-  - `@anthropic-ai/claude-agent-sdk` **0.3.292**: ships that same binary byte for byte. Its `package.json` changes only the eight
-    optional platform packages' versions: the peers (`@anthropic-ai/sdk >=0.93.0`, `@modelcontextprotocol/sdk ^1.29.0`, `zod ^4.0.0`) and
-    `engines` (node >=18) are unchanged, and only the `core-*.mjs` chunk names differ in the file list (§5.19).
+  - claude CLI **2.1.312**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+    `6b5ec691195e551b02c41df9f7d723f4ea61eaa03c2df90acefe3736f1aeb620`, 275,988,512 bytes. The SDK's `manifest.json` agrees (`version`
+    2.1.312, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-27T17:16:03Z, `commit`
+    f375cd85d4f70920de17ce3a4ad646e18834e833, `manifestSignatureEnforcement` `"flag"`), `--version` prints `2.1.312 (Claude Code)` under a
+    scratch `HOME` and `CLAUDE_CONFIG_DIR`, and `codesign --verify --strict` passes (identifier `com.anthropic.claude-code`, team
+    Q6L2SF6YDW, signed 2026-10-27). [E] The binary grew by 41 MB (235 to 276 MB). `get_binary_version` was not re-run.
+  - `@anthropic-ai/claude-agent-sdk` **0.3.312**: ships that same binary byte for byte. Its `package.json` changes the eight optional
+    platform packages' versions, `engines.node` (`>=18.0.0` to **`>=18.14.0`**; the Electron app runs a newer Node) and the `core-*.mjs`
+    chunk names in the file list; the peers (`@anthropic-ai/sdk >=0.93.0`, `@modelcontextprotocol/sdk ^1.29.0`, `zod ^4.0.0`) are
+    unchanged (§5.19). In `package-lock.json` only the SDK and its eight platform packages moved. [S][E]
+  - **The previous pin:** claude CLI **2.1.292** (sha256 `97a01e5bc74a199e67189435d0331ea3a24eac2e07db4b76d9148c5b0386138f`, 235,017,328
+    bytes, `buildDate` 2026-10-06T05:43:35Z, `commit` 37832d0b7cad7b40bac7c82dff58629313913edf, `get_binary_version` buildTime
+    2026-10-06T05:25:12Z, the same `codesign` result, timestamp 2026-10-06) with `@anthropic-ai/claude-agent-sdk` **0.3.292**. [E]
   - **Never pin 2.1.288 to 2.1.290.** 2.1.291's changelog fixes "a regression in 2.1.288 where the last messages of a session could be lost
     when quitting" [D]. MuxCode ends every process it stops (stdin closed, then SIGTERM; §5.4), so on those three a session could lose its
-    last messages at every Stop, account switch or quit [I]. 2.1.291 and 2.1.292 carry the fix.
-  - **The previous pin:** claude CLI **2.1.284** (sha256 `50a14c2f50f56668380fdda490167f1d3630d5cc18fb8aed3073c2c7ea7314fe`, 226,563,088
+    last messages at every Stop, account switch or quit [I]. 2.1.291 and everything after it, 2.1.312 included, carry the fix.
+  - **The pin before that:** claude CLI **2.1.284** (sha256 `50a14c2f50f56668380fdda490167f1d3630d5cc18fb8aed3073c2c7ea7314fe`, 226,563,088
     bytes, `buildDate` 2026-09-28T02:36:51Z, `commit` 2b8ce618c24de26410e4bdfc4e1d592accd61f61, `get_binary_version` buildTime
     2026-09-28T02:26:10Z, the same `codesign` result) with `@anthropic-ai/claude-agent-sdk` **0.3.284**, the first release whose CLI knows
     Sonnet 5.5 (`claude-sonnet-5-5`, which the `sonnet` alias resolves to; §5.6). [E]
-  - **The pin before that:** claude CLI **2.1.280** (sha256 `387a5c5dcdbb815085edf0baf79591f9d8894efe922bceaf3d75b1b08055229d`, 217,254,576
+  - **Earlier still:** claude CLI **2.1.280** (sha256 `387a5c5dcdbb815085edf0baf79591f9d8894efe922bceaf3d75b1b08055229d`, 217,254,576
     bytes, `buildDate` 2026-09-21T20:55:27Z, `commit` 80abbfe7d7232280011ff01a21ae3338f4c6e372, `get_binary_version` buildTime
     2026-09-21T20:40:17Z) with `@anthropic-ai/claude-agent-sdk` **0.3.280**. [R]
   - **The pin most of this document was written against:** claude CLI **2.1.273** (native binary
@@ -81,6 +84,14 @@ This is the implementation reference for a macOS app that manages several Claude
   `ok`, and its `result` frame's `modelUsage` named `claude-sonnet-5-5` (its `system/init` model and the full `modelUsage` key list were
   not kept). Still not exercised: the limited path (§4.2); and case f — a Sonnet 5.5 turn, then its full-history fork onto the other
   organisation, recording what that switch does to Sonnet 5.5's thinking (summary item 5, §3.4) — has not run.
+- **Moved to the pin 2.1.312 on 2026-10-28, offline** [E][S]. Checked so far, signed out under `env -i` with a scratch `HOME` and
+  `CLAUDE_CONFIG_DIR` and a fake `security`: the binary against the manifest (the header), `initialize` and `system/init` (§5.3, §5.6), the
+  model lineup (§5.6), ultracode's 13-row coupling and `set_model` (§5.10, identical to 2.1.292), and the SDK's type diff (§5.19, §5.15).
+  What the lab re-verification of §8.4 found is recorded there, not here. **Not run:** real-account behaviour (`npm run test:live`; a
+  subscriber's lineup), and the texts of the two new start-up failures, which are read from the type declaration only.
+  In short: **Changed** — Haiku 5.5 on the `haiku` alias with all five effort levels (§5.6), `initialize.claude_code_version` and a second
+  capability, `system/init` capabilities from nine to fourteen with `original_cwd` and `additional_directories`, and two start-up failure
+  reasons (19, §5.15). **Held** — the ultracode coupling and everything §5.19 lists as unchanged.
 - **Re-verified against the pinned 2.1.292 on 2026-10-07, offline** [E][S]: reads of the binary, the SDK's type declarations (§5.19) and
   its changelog [D], and lab probes that ran 2.1.284 and 2.1.292 side by side under `env -i` with a scratch `HOME`, `CLAUDE_CONFIG_DIR` and
   `TMPDIR`, `USER` set, a fake `security` (and `open`, `osascript`) first on `PATH` — every keychain call hit the fake, which exits 44 —
@@ -109,7 +120,7 @@ This is the implementation reference for a macOS app that manages several Claude
   | §5.10 ultracode | **Held** [E]: §8.4 item 7's 18 steps identical on both binaries |
   | §5.11–§5.13 | Not re-read |
   | §5.14 SDK MCP servers | **Held** [E]: both servers connect from their manifests, now reported `parked`. **Corrected** on both: a second `initialize` or an identical `mcp_set_servers` re-handshakes nothing. **Added**: the negotiation is legacy-only for sdk servers; stdio servers get `server/discover` |
-  | §5.15, §5.18 SDK diffs | Startup-failure enum: **17** values (`provider_not_allowed`). 0.3.292's own diff: **§5.19** |
+  | §5.15, §5.18 SDK diffs | Startup-failure enum: **17** values (`provider_not_allowed`). 0.3.292's own diff: **§5.19** (0.3.312's, with the enum at 19, at its end) |
   | §5.16 transcripts | **Changed** [D]: WebFetch takes an `offset` and says how much was unread (2.1.290) |
   | §5.17 computer control | Not re-run (CLI-independent but for the MCP image limits, unchanged in §5.14) |
 - **Inputs:** six investigations (auth isolation, session portability, limit detection, SDK protocol, prior art, reuse of an earlier menu-bar app). An adversarial verifier re-checked each one. Where a verifier refuted or narrowed a claim, this document uses the corrected version and marks it **Corrected**.
@@ -767,7 +778,9 @@ Prefer not to depend on the slug at all [I]:
   the single match and appends in place; `--session-id` with `--resume` and no `--fork-session` exits 1.
 - **Re-verified on 2.1.292** [E] (2026-10-07, with model turns from a mock API, both binaries): not-found is exit 1, the same stderr line
   and the result `{subtype:"error_during_execution", is_error:true, num_turns:0, startup_failure_reason:null}`; the slug of a cwd with a
-  space and non-ASCII letters is the same on both. **Changed in 2.1.285** [D]: `--resume` of a session another process is running in the
+  space and non-ASCII letters is the same on both. **Re-verified on 2.1.312** [E] (2026-10-28, mock API, both binaries): not-found, the
+  slug, a cross-profile fork with `--session-id` and a resume across versions both ways held; in `-p` mode the not-found result carries
+  no `startup_failure_reason` key at all, on 2.1.292 and 2.1.312 alike. **Changed in 2.1.285** [D]: `--resume` of a session another process is running in the
   background now opens that session instead of refusing (a prompt given with it becomes its next turn). Not exercised; MuxCode's one-writer
   lock (§3.9) keeps it from resuming a session one of its own processes holds.
 
@@ -790,7 +803,7 @@ compaction had just restored, or did not save a turn's last response (2.1.288).
 |---|---|---|
 | Resume by id after copying the file into the target profile | Same `session_id`. Appends to the target copy only; the source sha is unchanged. The model recalled the earlier codeword in both directions. | [R] |
 | Resume by absolute path (no copy) | Appends **in place** to that file, keeps `session_id`, writes no transcript under the current profile. **Only when the basename is `<sessionId>.jsonl`.** Otherwise it creates `dirname/<sessionId>.jsonl` holding the whole re-serialized chain with `cwd` rewritten, and leaves the named file untouched. **Corrected** | [R] |
-| `--fork-session` | New id, new file in the **current** profile's `projects/<cwd-slug>/`. Chain records copied with `sessionId` **and `cwd`** rewritten (`promptId` differs on some; on 2.1.280 and 2.1.284 `version` is rewritten too [E]). Uuids kept, no `forkedFrom`. Metadata records (`queue-operation`, `last-prompt`, `atis-latch`, custom titles) are not copied; fresh `ai-title`/`mode`/`atis-latch` are written. Source untouched. Works with a foreign path. | [R] by id; [E] mock API for foreign path |
+| `--fork-session` | New id, new file in the **current** profile's `projects/<cwd-slug>/`. Chain records copied with `sessionId` **and `cwd`** rewritten (`promptId` differs on some; on 2.1.280 and 2.1.284 `version` is rewritten too [E]; on 2.1.292 and 2.1.312 the copies keep the source records' `version` [E], 2026-10-28). Uuids kept, no `forkedFrom`. Metadata records (`queue-operation`, `last-prompt`, `atis-latch`, custom titles) are not copied; fresh `ai-title`/`mode`/`atis-latch` are written. Source untouched. Works with a foreign path. | [R] by id; [E] mock API for foreign path |
 | `--fork-session --session-id <uuid>` | Caller chooses the fork's id. `--session-id` with `--resume` but without `--fork-session` fails: `Error: --session-id can only be used with --continue or --resume if --fork-session is also specified.` | [E] |
 | Thinking signatures | Not tied to an org. Team accepted Max-signed thinking blocks and vice versa, with exactly one API request. Control: a tampered signature got `400 … Invalid \`signature\` in \`thinking\` block`, then the CLI logged `[thinking] server rejected a thinking block; stripping all thinking blocks and retrying.` and added a `thinking_stripped` attachment. The strip-retry does **not** show in the result JSON. Mid-tool-loop switching is untested. **2.1.284, Sonnet 5.5** [S]: the `claude-sonnet-5-5` catalog entry is the only one whose `capabilities` list `org_locked_thinking` (the server can add a capability to a model too, `servedCapabilityLookup`). On a main-thread turn whose transcript has `thinking` or `redacted_thinking` blocks, when the credential's organisation differs from the last `credential_org` record, the model is org-locked and the gate `tengu_lexical_glade` is on (default off), the CLI adds a `warning` informational whose content is two lines, a title and a body joined by a newline (`\n`, not a dash): "Claude can't use thinking from another organization" and "Claude's earlier thinking was written while you were signed in to another organization, so Claude can't use it now. It isn't deleted: resume this session signed in to that organization to use it again. Claude's next responses may be slower and use more tokens because it has to reread this session and generate new thinking. See docs for more: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking" (telemetry `context_credential_org_change {warned}`; re-read 2026-09-30, both copies in the binary). Match it on the title line, as `tests/live/realSetup.test.ts` does. So the result above may not hold for Sonnet 5.5. Only that file's case f records it (a Sonnet 5.5 turn forked onto the other profile), and case f runs only under `MUXCODE_LIVE_SONNET=1` as well: a plain `npm run test:live` skips it, and it has not run (the header; ARCHITECTURE §9.55). The 2026-09-30 real-account fork across organisations on 2.1.284 ran on haiku, which has no thinking (§3.5). | [R]; [S] for 2.1.284 |
 | Prompt cache | **Corrected**: a per-org prefix cache, `ephemeral_1h`. First turn on Team read 13,607 (shared system/tools prefix) and wrote 9,485. Switching back to Max within the TTL read 22,239 (its earlier conversation prefix) and wrote 4,405. `diagnostics.cache_miss_reason:{type:"previous_message_not_found"}` appears even with 60–96% cache reads, so it is **not** a full-miss indicator. Estimate switch cost from `usage.cache_creation_input_tokens`. | [R] |
@@ -1326,7 +1339,7 @@ The CLI's stdout can also carry `active_goal`, `control_request`, `control_respo
 
 | Frame | Key fields | UI use | Tag |
 |---|---|---|---|
-| `system/init` | `session_id, cwd` (realpath), `model, permissionMode, tools[], mcp_servers[{name,status}], slash_commands, skills, plugins, agents, apiKeySource ("none" for OAuth), claude_code_version, output_style, capabilities` (2.1.280: exactly `interrupt_receipt_v1, interrupt_cancel_queued_v1, msg_lifecycle_v1, mcp_read_resource_v1, mcp_tool_ui_meta_v1` — the last two new, for MCP Apps / SEP-1865; 2.1.273 had the first three; unchanged on 2.1.284 [E]), untyped `memory_paths.auto, messaging_socket_path, fast_mode_state`. **2.1.284 adds** `per_turn_effort_active` (boolean) and `view_mode` (`'default'`, or `'focus'` after `/focus`, §5.6), and 0.3.284 types `plugin_errors?: {plugin, type, message, path?}[]`; the tool list (26 signed out) is unchanged and `terminal_slash_commands` gains `focus` [E]. **2.1.292** [E] keeps the key set and lists nine `capabilities`: `interrupt_receipt_v1, interrupt_cancel_queued_v1, interrupt_send_now_v1, msg_lifecycle_v1, sdk_mcp_tools_list_changed, sdk_mcp_manifests, mcp_read_resource_v1, mcp_tool_ui_meta_v1, ui_surface_v1` (§5.4 send-now, §5.14 manifests); `mcp_servers` entries of in-process servers carry `source:"sdk"` on both | Session header, version gate, slug discovery | [R] |
+| `system/init` | `session_id, cwd` (realpath), `model, permissionMode, tools[], mcp_servers[{name,status}], slash_commands, skills, plugins, agents, apiKeySource ("none" for OAuth), claude_code_version, output_style, capabilities` (2.1.280: exactly `interrupt_receipt_v1, interrupt_cancel_queued_v1, msg_lifecycle_v1, mcp_read_resource_v1, mcp_tool_ui_meta_v1` — the last two new, for MCP Apps / SEP-1865; 2.1.273 had the first three; unchanged on 2.1.284 [E]), untyped `memory_paths.auto, messaging_socket_path, fast_mode_state`. **2.1.284 adds** `per_turn_effort_active` (boolean) and `view_mode` (`'default'`, or `'focus'` after `/focus`, §5.6), and 0.3.284 types `plugin_errors?: {plugin, type, message, path?}[]`; the tool list (26 signed out) is unchanged and `terminal_slash_commands` gains `focus` [E]. **2.1.292** [E] keeps the key set and lists nine `capabilities`: `interrupt_receipt_v1, interrupt_cancel_queued_v1, interrupt_send_now_v1, msg_lifecycle_v1, sdk_mcp_tools_list_changed, sdk_mcp_manifests, mcp_read_resource_v1, mcp_tool_ui_meta_v1, ui_surface_v1` (§5.4 send-now, §5.14 manifests); `mcp_servers` entries of in-process servers carry `source:"sdk"` on both. **2.1.312** [E] lists fourteen `capabilities`: `interrupt_receipt_v1, interrupt_cancel_queued_v1, interrupt_send_now_v1, interrupt_requeue_taken_v1, msg_lifecycle_v1, request_marker_lists_v1, ask_user_question_unanswered_v1, lifecycle_wakeup_source_v1, sdk_mcp_tools_list_changed, sdk_mcp_manifests, mcp_read_resource_v1, mcp_tool_ui_meta_v1, ui_surface_v1, mcp_call_result_not_for_model_v1` (five new; `mcp_call_result_not_for_model_v1` is the SDK's `result_not_for_model` on `mcp_call`, §5.19), and new keys `original_cwd` and `additional_directories` (not in `SDKSystemMessage`); MuxCode reads none of them | Session header, version gate, slug discovery | [R] |
 | `stream_event` | `event`: `message_start`, `content_block_start` (thinking/text/tool_use), `content_block_delta` (`text_delta`, `thinking_delta{thinking, estimated_tokens}`, `signature_delta`, `input_json_delta`), `content_block_stop`, `message_delta{stop_reason, usage}`, `message_stop`; `ttft_ms?`. **2.1.292** [E]: `message_start` carries `thinking_display:'updates'`; a stream the API stops sending (lab: `CLAUDE_BYTE_STREAM_IDLE_TIMEOUT_MS=10000`) is closed at the idle timeout with `content_block_stop` and a `message_stop` carrying `abandoned_blocks {api_message_id, from_block_index}`, then a bare `{event:{type:'ping'}}` every 30 s while the non-streaming fallback runs, then the committed `assistant` frame — where 2.1.284 sent nothing between the last delta and that frame. MuxCode's reducer ignores the pings (no `index`) and the committed frame replaces the partial text in place | Live typing | [R][E] |
 | `assistant` | One frame **per completed content block**, sharing `message.id`; `stop_reason:null` and non-final usage on those frames; `error?` (`authentication_failed, oauth_org_not_allowed, account_on_hold, verification_required, billing_error, rate_limit, overloaded, invalid_request, model_not_found, server_error, unknown, max_output_tokens, cloud_credential_error`); `parent_tool_use_id` (subagent), `request_id` | Committed blocks; error cards | [R][S] |
 | `user` | `tool_result` blocks, `tool_use_result` (structured), `isSynthetic` | Tool result cards | [S] |
@@ -1629,6 +1642,10 @@ cwd = project dir (CLI uses its realpath); env = childEnv(account) (1.5)
   one built-in, `plugin-authoring` (43 → 44 in the lab's cwd); `code-review`'s description now mentions `--max-findings`. MuxCode's
   "/" menu takes the list as it comes. `current_permission_mode` is the mode the session starts in, which with no `--permission-mode` the
   CLI picks itself and can restore from the transcript (§5.2, §5.9); MuxCode always passes the flag, so it reads the flag's mode.
+- **2.1.312 adds a top-level `claude_code_version`** (the CLI's version string; `SDKControlInitializeResponse` types it, §5.19) and a second
+  capability: `capabilities` is `["ui_surface_v1","mcp_call_result_not_for_model_v1"]` [E][S]. MuxCode reads neither; the version it
+  trusts is `--version` (§5.1). Every `models[]` row also gains **`supportsThinkingOff: false`** [E] — not in `sdk.d.ts`, so [E] only,
+  and unread.
 - **A second `initialize` answers success** [E] (2.1.284 and 2.1.292): the same key set again, an in-process server it already has
   reported `already_connected` (§5.14). MuxCode sends one per process.
 - **`apply_flag_settings` answers with no `response` member at all** — `{"type":"control_response","response":{"subtype":"success",
@@ -1748,6 +1765,24 @@ row by the id it runs or by family (`findModelInfo`; `lib/models` tests), and `-
 session header and the picker still name such a stored value by the id itself, since only an `X[1m]` value is renamed to a listed `X`
 (`listedModelValue`). Whether a subscriber's list changes the same way needs `npm run test:live` (the header). A related change since
 2.1.284 [D]: picking Fable in `/model` on a claude.ai login now saves the alias, so a saved default follows the newest Fable (2.1.287).
+
+**The model lineup on 2.1.312** [E] (signed out, 2026-10-28; rows are value, `resolvedModel`, displayName, description):
+
+| value | resolvedModel | displayName | description |
+|---|---|---|---|
+| `default` | `claude-opus-5-5` | Default (recommended) | Use the default model (currently Opus 5.5) · $4/$20 per Mtok |
+| `opus` | `claude-opus-5-5` | Opus | Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok |
+| `fable` | `claude-fable-5-1` | Fable | Fable 5.1 · Most capable for your hardest and longest-running tasks · $10/$50 per Mtok |
+| `sonnet` | `claude-sonnet-5-5` | Sonnet | Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok |
+| `haiku` | **`claude-haiku-5-5`** | Haiku | Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k) |
+
+**The `haiku` alias now runs Haiku 5.5, which takes effort.** On 2.1.292 it was Haiku 4.5 with no effort fields, which the app used as "the
+model without effort" (and without ultracode). Haiku 5.5 lists all five levels (low to max), defaults to medium, and can run ultracode (the
+ultracode/effort coupling of §5.10 is unchanged; a settings-file `{"ultracode":true}` start on it runs medium with ultracode on). Naming
+**`claude-haiku-4-5-20251001`** explicitly still works: a row for it is appended to the list with no effort levels, and ultracode is
+unavailable there. Whether a subscriber's list differs is unmeasured, as before; Haiku 5.5's context window was not measured (the fake CLI
+assumes 200k). A stored `haiku` conversation is run as `--model haiku`, so it moves to Haiku 5.5 silently; one stored as the id of 4.5 stays
+on 4.5. The fake CLI follows all of this (`tests/fixtures/fake-claude.mjs`), with Fable's `[1m]` value as its one deliberate exception.
 
 **MCP provenance on a permission request** (2.1.280; §5.14) [S]. `can_use_tool` now carries `mcp_server?: {name, source}`
 (`McpServerProvenance`), and `mcp_status` entries gained the same `source`. `source: 'sdk'` means an in-process server **the SDK host itself
@@ -2193,14 +2228,19 @@ Written from SDK 0.3.273 (`node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts`
 with a real account [R], then **re-verified against the pinned 2.1.284 on 2026-09-29 — where the coupling with effort changed** [E][S]
 (binary reads, and offline probes of both binaries with a scratch profile, no credentials and no model call), and its `set_model` rows
 on 2026-09-30 [E][S]. **Held on 2.1.292** [E] (2026-10-07, §8.4 item 7, signed out, a `settings.json` of `{"ultracode": true}`): all 18
-steps of the `set_model` rows (groups A–D) give the same `get_settings.applied` on 2.1.284 and 2.1.292. **Cite this subsection as
-TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the control protocol; there is no launch argument for it.
+steps of the `set_model` rows (groups A–D) give the same `get_settings.applied` on 2.1.284 and 2.1.292. **Held on 2.1.312** [E]
+(2026-10-28, signed out, both binaries side by side): the coupling table below gives the same `effort`, `ultracode`, `ultracodeRequested`
+and `ultracodeAvailable` at every step on Fable; 2.1.312's `haiku` is Haiku 5.5, which takes every level and can run ultracode
+(`ultracodeAvailable: true`; it runs the same column as Fable, from its own default, medium), so the model that cannot run it is Haiku 4.5
+named by id (`claude-haiku-4-5-20251001`: no effort, `ultracodeAvailable: false`, the 2.1.292 Haiku column below), and a settings file's
+ultracode starts a Haiku 5.5 session at medium / on, which `{effortLevel:'high'}` then turns off. **Cite this subsection as TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the control protocol; there is no launch argument for it.
 
 - **What it is** [S]. `Settings.ultracode?: boolean` (sdk.d.ts). 0.3.280 described it as "**xhigh effort plus standing dynamic-workflow
   orchestration**"; 0.3.284 as "standing dynamic-workflow orchestration **at any effort level** … Requires workflows to be enabled and a
   model that supports ultracode." It is **session-scoped**: typically provided via `--settings` or the `apply_flag_settings` control
-  request, and interactive toggles never persist it. MuxCode keeps presenting it as xhigh + orchestration (the top stop of the effort
-  control), which since 2.1.284 is MuxCode's own pairing, not the CLI's (below).
+  request, and interactive toggles never persist it. Since 2026-10-28 MuxCode presents it that way too: a switch beside the effort level,
+  running at whatever level is picked (ARCHITECTURE §5.8). Until then it showed ultracode as xhigh + orchestration (the top stop of the
+  effort control), a pairing that since 2.1.284 had been MuxCode's own, not the CLI's (below).
 - **A model can run it** iff it is xhigh-capable: its effort levels include `'xhigh'` (initialize `models[].supportedEffortLevels`;
   `shared/effort.ts supportsUltracode`). On 2.1.284 "a model that supports ultracode" is still that predicate [S] (`ZT(model)` = workflows
   on and `n9e(model)`, the xhigh test), and `get_settings` says so directly (`ultracodeAvailable`, below): Opus 5.5, Sonnet 5.5, Sonnet 5
@@ -2223,10 +2263,10 @@ TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the co
   default), `ultracode: true`, `ultracodeRequested: true`; with `--effort high`, `high` / on. 2.1.280 raised such a start to xhigh. From
   there the coupling below holds: `{ultracode:true, effortLevel:'xhigh'}` gives xhigh / on, a level that moves it (`high`) turns it off,
   `{ultracode:null}` turns it off keeping the level. The CLI's `A3n()` reads it: `settings.ultracode === true || effort === 'ultracode'` [S].
-  MuxCode pairs such a start with xhigh (ARCHITECTURE §5.8 `alignSettingsUltracode`; one already at xhigh counts as paired), stores
-  nothing, keeps the pairing across a model change (a bare `{effortLevel:null}` for the conversation's unset level would move it off xhigh
-  and turn ultracode off, row `{effortLevel:null}` below), and reads `applied.ultracode` back after any level it sends while the last
-  readback had it on, and after every model change, which can turn it on or off with no level sent (the `set_model` rows below).
+  MuxCode shows such a start as it runs (ARCHITECTURE §5.8; until 2026-10-28 it paired it with xhigh), stores nothing, sends any level
+  with `ultracode: true` beside it while it is on (a bare level that moves the session's level would turn it off, the coupling below), and
+  reads `applied.ultracode` back after any level it sends while ultracode may be on, and after every model change, which can turn it on or
+  off with no level sent (the `set_model` rows below).
   **2.1.284 adds two keys** (not in sdk.d.ts): `applied.ultracodeRequested` — the flag, or `/effort ultracode`, whether or not it can take
   effect — and `applied.ultracodeAvailable` — workflows on and a model that supports it ("Hosts should offer an Ultracode control only while
   this is true", the CLI's own schema text). `applied.ultracode` is now `requested && available` (`Dx(ultracode, model)`), independent of
@@ -2282,14 +2322,14 @@ TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the co
   A per-model effort in the settings (`modelSettings.<model>.effortLevel`, what `/effort` and `update_settings` with source
   `userSettings` save) does not replace a session level: a paired session read xhigh / on after `set_model sonnet` with
   `modelSettings.claude-sonnet-5-5.effortLevel: "low"` in the file, and after `set_model opus` with `"low"` saved for Opus through
-  `update_settings`. So a model that still takes xhigh needs nothing sent to keep the pairing, and a host that shows ultracode reads
-  `applied.ultracode` back after every model change (ARCHITECTURE §5.8 `syncEffort`, `alignSettingsUltracode`).
-- **What a host that means "ultracode = xhigh" sends** [E]: ON as **one request with both keys**, `{ ultracode: true, effortLevel: 'xhigh'
-  }` — the only form that yields xhigh + ultracode on both CLIs — after reading `applied.ultracodeAvailable` (an unavailable request would
-  still move the level). OFF as `{ ultracode: null }`, which keeps the level. A level picked while ultracode is on is sent after ultracode
-  off; a bare level sent while it is on turns it off exactly when it moves the level, which — while the host keeps the pair together — is any
-  level but `'xhigh'`, so a host that stores the flag clears its own copy or reads it back (ARCHITECTURE §5.8; `sessionStore.setEffortChoice`
-  and the phone's `effortPickSteps` send the pair in this order, and main's `syncUltracode` / `syncEffort` hold the rest).
+  `update_settings`. So a model change needs nothing sent to keep the session's level and flag, and a host that shows ultracode reads
+  `applied.ultracode` back after every model change (ARCHITECTURE §5.8 `syncEffort`).
+- **What a host that keeps the two independent sends** [E] (MuxCode since 2026-10-28, ARCHITECTURE §5.8): ON as `{ ultracode: true }`
+  and OFF as `{ ultracode: null }`, neither touching the level; a level as `{ effortLevel, ultracode: true }` while ultracode is on — a
+  bare level that moves the session's level would turn it off (the rule above) — and alone otherwise. On a session that cannot run it the
+  flag rides along harmlessly: it stays requested, not in effect, and a later model that can run it turns it on with nothing sent
+  (`set_model` keeps the flag, the rows below). A host that means "ultracode = xhigh" (MuxCode until 2026-10-28) sends ON as one request
+  with both keys, `{ ultracode: true, effortLevel: 'xhigh' }`, the only form that yields xhigh + ultracode on both 2.1.280 and 2.1.284.
 - **Separate from the prompt keyword** [S]. `Options.ultracodeKeyword` (sdk.d.ts) — "the 'ultracode' keyword trigger: including the keyword in
   a prompt opts that turn into the Workflow tool" — is a different, per-prompt mechanism and is NOT the session flag; MuxCode drives only the
   `Settings.ultracode` session flag above.
@@ -2907,7 +2947,14 @@ kind of thing a host either uses or trips over later.
   CLAUDE_CODE_USE_BEDROCK=1 with AWS credentials (https://code.claude.com/docs/en/amazon-bedrock) — then run claude again, or ask your
   administrator." / "Admins: add \"anthropic\" to allowedProviders to permit it." (`KC()` in the binary) [S]. MuxCode counts it with the
   organisation's policy reasons (`startupFailure.ts`): "Your organisation's settings for this account stopped Claude Code from starting.",
-  then the first line. Two cautions
+  then the first line. **19 on
+  2.1.312**, which adds `org_config_required_unavailable` ("the organization requires its policy limits and managed settings before a
+  session starts, and they could not be loaded (network, proxy, or an Anthropic error); retrying may succeed") and `org_config_refused`
+  ("Anthropic refused them for this sign-in (expired or revoked session, or the organization does not allow Claude Code for this account);
+  signing in again or an admin's change is the fix, not a retry") [S]. Their `errors[]` texts were not captured. MuxCode says each in its
+  own sentence (`startupFailure.ts`): the first "…couldn't be loaded just now. Check your network connection, then try again.", the second
+  "Anthropic refused your organisation's settings for this account… Sign in to this account again, or ask your administrator. Trying again
+  won't help.", each followed by the CLI's first line, redacted. The fake CLI emits both by name with synthetic texts. Two cautions
   for a host that sets it: `errors[]` echoes the environment verbatim (a proxy URL's password with it), and the kill switch's text is five
   stderr lines. **MuxCode sets it** (since 2026-09-29, `buildChildEnv`; ARCHITECTURE §5.2, §5.8): the failed start's error is the reason in
   plain words, the proxy named by its variable only, and the result never reaches the transcript. The kill switch's words depend on which
@@ -3781,6 +3828,30 @@ exported was removed or narrowed**. `EffortLevel`, `PermissionMode`, `HOOK_EVENT
 
 ---
 
+**SDK 0.3.312 (type diff 0.3.292 → 0.3.312)** [S], read from both `sdk.d.ts` files (534,637 to 565,350 bytes). **Nothing exported was
+removed or narrowed**, no `SDKMessage` member was added or removed, and `USAGE_LIMIT_ERROR_PREFIXES` (§4.2) is unchanged (the contract test
+passes). What matters to MuxCode:
+- `SDKStartupFailureReason` grows from 17 to **19** values (§5.15). MuxCode handles both by name.
+- `claude_code_version` is typed on `SDKControlInitializeResponse` (§5.6) and `result_not_for_model?: boolean` on `mcp_call` (the
+  `mcp_call_result_not_for_model_v1` capability): the host hands an MCP result to a program, not a model. No MuxCode code sets or reads it.
+- New exports `BUILTIN_TOOL_NAMES` and `LEGACY_TOOL_NAME_ALIASES` (both `@alpha`; tool names for permission rules, hook matchers and
+  `tools`/`disallowedTools`, and the old names they still accept), and `USAGE_TRANSITION_PREFIXES` ("now using usage credits"-style
+  overage-transition texts, toast-only; they never arrive as API errors). MuxCode matches none of them: it keeps its own tool-name handling
+  and classifies limit texts by `USAGE_LIMIT_ERROR_PREFIXES` only.
+- `ModelUsage` gains `cacheCreationEphemeral5mInputTokens` and `cacheCreationEphemeral1hInputTokens` (optional, already counted in
+  `cacheCreationInputTokens`); MuxCode's cost and context figures use the totals.
+- `McpServerToolPolicy` (`tools?` on a server config, also on `initialize` for host-registered sdk servers, where only `always_ask` and
+  `always_deny` take effect) and `autoCompactWindow?` on an agent definition, `liveReply?` on a control field, `property_order?`, `add_plugins`
+  and `addPlugins`/`pluginId`/`pluginDigests` plugin-claim fields: not used.
+- **Ignored on purpose:** the many settings additions (`skipAutoPermissionPrompt`, `useAutoModeDuringPlan`, `autoMode` rules with `allow`,
+  `soft_deny`, `hard_deny` and `environment`, `disableAutoMode`, `attributionProject`/`attributionProjectPolicy`, `sshHostCommands`,
+  `allowNestedUserNamespaces`, `mcpInstructions`, `overageEnabled`) are enterprise policy or SDK-host settings: MuxCode starts the CLI with
+  the profile's own settings (its `--settings` JSON, where it passes one, carries only keys of its own), so none of them is MuxCode's to set. The `@internal` capabilities the
+  binary advertises (§5.3) are not in the types at all.
+- The `claim()` documentation changed (the overlay is written ahead of the claim, so MCP-server and plugin denies decide what the claim
+  starts); MuxCode uses neither `prewarm()` nor `claim()`.
+- `package.json` (header): `engines.node` `>=18.14.0` and renamed `core-*.mjs` chunks, which `electron-builder.yml` already leaves out.
+
 ## 6. Prior art and UX recommendations
 
 ### 6.1 Conductor.app 0.85.0
@@ -4065,8 +4136,9 @@ All without real credentials, using the lab techniques from the research:
 6. **Pin facts.** sha256 and byte size of the installed binary against the SDK's `manifest.json`, and `get_binary_version` against both.
 7. **What a model change keeps.** With a scratch `settings.json` of `{"ultracode": true}`, run §5.10's `set_model` rows (a Haiku start
    switched to Sonnet 5.5 and back; a paired Opus start through Sonnet 5.5, Haiku, a level on Haiku and Sonnet 5.5 again; ultracode off by
-   hand, then two model changes) and compare `get_settings.applied` with the table. MuxCode's model change sends nothing to a model that
-   still takes xhigh and pairs what `set_model` turned on, so both rest on it.
+   hand, then two model changes) and compare `get_settings.applied` with the table. From 2.1.312 `haiku` is Haiku 5.5, which can run
+   ultracode: run the rows with Haiku 4.5 named by id (`claude-haiku-4-5-20251001`) as the model that cannot. MuxCode's model change
+   sends nothing when the level does not move and relies on `set_model` keeping the flag, so it rests on these rows.
 
 **What the 2.1.273 → 2.1.280 pass (2026-09-22) actually ran:** items 3–6 (3 against real profiles rather than the mock API: a cross-profile
 full-history fork, a summary handoff back, and the app's own cleanup) plus §1.3/§1.5/§1.6 end to end through `buildChildEnv()`, and
@@ -4116,6 +4188,35 @@ read from the binary only), and anything on a real account. `npm run test:live` 
 (does 2.1.292 list Fable as `fable` for a subscriber too?), `get_usage` on real profiles and a real cross-account fork; the limited path
 (§4.2) is in no case, and neither the subscriber no-retry rule nor the usage-limit texts on the subscriber path were exercised.
 
+
+**What the 2.1.292 → 2.1.312 pass (2026-10-28) ran**, offline and on both binaries side by side, from throwaway lab scripts (not committed),
+under the same rules as the pass above (`env -i`, scratch `HOME` / `CLAUDE_CONFIG_DIR` / `TMPDIR`, fake `security` / `open` /
+`osascript`, no credentials, model turns only against a mock Messages API on 127.0.0.1; every lab process killed afterwards).
+- Item 1 in full: the sorted `security` argv logs are byte-identical (28 lines) and every sha8 matches (§1.3); `auth status` on a fresh
+  scratch dir unchanged (§1.6). **Held.**
+- Item 2 against the local listener: stdout, the `BROWSER` argument, the wrong-state, no-code and bad-paste texts and the exit codes are
+  identical (§1.8). **Held.**
+- Item 3 with the mock API: not-found, the slug, a cross-profile fork with `--session-id`, a resume across versions both ways (§3.3,
+  §3.4). **Held**, with two notes: a fork keeps the source records' `version` (on 2.1.292 too), and 2.1.312 writes new record types into a
+  session file — `api-request-shape`, `api-request-blob` and `api-request` (the request's parameters, system prompt and message blobs, with
+  hashes) and an early `deferred_tools_delta` — about 5% more bytes over three turns. 2.1.292 carries the writer's strings but wrote none in
+  these runs; what gates it was not found, nor whether a real account's sessions write them. MuxCode's readers skip unknown record types.
+- Item 4 signed out: additive only. `initialize` adds `claude_code_version` and the capability `mcp_call_result_not_for_model_v1`; every
+  model row adds `supportsThinkingOff: false`; `system/init` adds `original_cwd`, `additional_directories`, the tool `Monitor` and the
+  capabilities `interrupt_requeue_taken_v1`, `request_marker_lists_v1`, `ask_user_question_unanswered_v1` (MuxCode uses it, §5.5) and
+  `lifecycle_wakeup_source_v1`; `result` adds `model_usage_since_last_result`; `get_context_usage` rows gain an `id` and the answer an
+  `mcpInstructions` list. Nothing removed; the unknown-subtype error, `get_settings` and the signed-out `get_usage` unchanged. `haiku` is
+  Haiku 5.5 (§5.6).
+- §5.4: closing stdin, then SIGTERM, while a background shell runs: both still run 25 s later with the shell alive, then SIGTERM gives the
+  same three frames and exit 143 (about 0.55 s on both, not the 35 ms measured before; not a 2.1.312 change). **Held.**
+- Item 5: the type diff (§5.19). Item 6: sha256 and size against 0.3.312's `manifest.json`, `codesign --verify --strict`, `--version`.
+- Item 7 (§5.10): with Haiku 4.5 named by id in place of `haiku` (which needs the dummy key and the mock: signed out, `set_model` validates
+  a full id against the API and fails `check_failed`), all 18 steps identical to the table. With the alias, 2.1.312's Haiku 5.5 runs the
+  capable column. The coupling table, on Fable, identical at every step.
+
+**Not run in this pass:** MuxCode's own `initialize` with both in-process servers (§5.14), a successful login, the host-dies case, the E2E
+suite, `npm run build` / `npm run dist` (so the packaged binary's check waits), and anything on a real account — `npm run test:live` is the
+owner's next step, now on Haiku 5.5.
 ---
 
 ## 9. Architecture recommendation
