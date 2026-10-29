@@ -122,7 +122,7 @@ export interface AssistantTurnProps {
 }
 
 /** The agent's name in a turn's label and its typing indicator. */
-const AGENT_NAME: Record<AgentProvider, string> = { claude: 'Claude', grok: 'Grok' };
+const AGENT_NAME: Record<AgentProvider, string> = { claude: 'Claude', grok: 'Grok', copilot: 'Copilot' };
 
 /** The segment a turn's items belong to (its first part's, else its result's): which agent wrote it (SessionChatContext.providerAt). */
 export function assistantSegment(block: AssistantTurnProps['block']): number | undefined {

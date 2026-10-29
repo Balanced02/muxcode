@@ -93,7 +93,7 @@ export interface ModeAvailability {
  * provider does not support (a Grok session cycles Ask ↔ Bypass only, ARCHITECTURE §2e).
  */
 export function availableCycleModes(a: ModeAvailability): PermissionMode[] {
-  const caps = PROVIDER_CAPS[a.provider === 'grok' ? 'grok' : 'claude'].permissionModes;
+  const caps = PROVIDER_CAPS[a.provider ?? 'claude'].permissionModes;
   return CYCLE_ORDER.filter((m) => {
     if (caps[m] === 'unsupported') return false;
     if (m === 'bypassPermissions') return !!a.allowBypass;
@@ -124,7 +124,9 @@ export function modeLabel(m: PermissionMode): string {
  */
 export function modeDescriptionFor(m: PermissionMode, provider?: AgentProvider): string {
   const description = MODE_META[m].description;
-  return provider === 'grok' && PROVIDER_CAPS.grok.permissionModes[m] === 'restart' ? `${description} Switching restarts Grok.` : description;
+  if (provider === 'grok' && PROVIDER_CAPS.grok.permissionModes[m] === 'restart') return `${description} Switching restarts Grok.`;
+  if (provider === 'copilot' && PROVIDER_CAPS.copilot.permissionModes[m] === 'restart') return `${description} Switching restarts Copilot.`;
+  return description;
 }
 
 /**

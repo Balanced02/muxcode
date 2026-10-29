@@ -79,7 +79,7 @@ const KEPT_ATTACHMENTS = [Buffer.from('"structured_output"'), Buffer.from('"queu
  */
 export function agentTranscriptOf(segments: readonly Segment[] | undefined): string | undefined {
   const latest = (segments ?? []).reduce<Segment | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
-  return latest && providerOf(latest) !== 'grok' ? latest.transcriptPath || undefined : undefined;
+  return latest && providerOf(latest) === 'claude' ? latest.transcriptPath || undefined : undefined;
 }
 
 /**

@@ -45,9 +45,10 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
   const from = useAccount(fromAccountId);
   const settings = useAppStore((s) => s.settings);
   const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
+  const copilotSessions = useAppStore((s) => s.appInfo?.copilotBinary !== undefined);
   const navigate = useUiStore((s) => s.navigate);
   const rootRef = useRef<HTMLDivElement>(null);
-  const blockerContext: BlockerContext = { target, source: from, grokSessions, targetUsage, settings, project };
+  const blockerContext: BlockerContext = { target, source: from, grokSessions, copilotSessions, targetUsage, settings, project };
 
   useEffect(() => {
     void useHandoffStore.getState().open(conversationId, toAccountId);
@@ -178,7 +179,7 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
                 targetAlias={target.alias}
                 regenerateBlocked={regenerateBlocker(target, targetUsage, undefined, {
                   crossOrg: requiresCrossOrgAck(preview, settings), acknowledged: draft.acknowledgeCrossOrg, ...(from ? { source: from } : {}),
-                  grokSessions, ...(preview.regenerateUnavailable ? { unavailable: preview.regenerateUnavailable } : {}),
+                  grokSessions, copilotSessions, ...(preview.regenerateUnavailable ? { unavailable: preview.regenerateUnavailable } : {}),
                   crossesProvider: preview.crossesProvider === true,
                 })}
               />

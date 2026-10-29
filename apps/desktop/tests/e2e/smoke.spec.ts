@@ -29,7 +29,7 @@ function scrubbedEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue;
-    if (/^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_|MUXCODE_|FAKE_CLAUDE_|FAKE_GROK_|GIT_)/.test(k)) continue;
+    if (/^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_|COPILOT_|MUXCODE_|FAKE_CLAUDE_|FAKE_GROK_|FAKE_COPILOT_|GIT_)/.test(k)) continue;
     if (['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'CODEX_HOME', 'ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'XDG_CONFIG_HOME'].includes(k)) continue;
     env[k] = v;
   }

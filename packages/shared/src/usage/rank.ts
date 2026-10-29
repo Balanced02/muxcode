@@ -157,12 +157,20 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
   if (a.id === i.currentAccountId) return reject(Category.Current, 'current account');
   // No Grok on either side while the Mac runs no Grok sessions (§2e handoffUnavailable). With them, a move that can't carry the whole
   // conversation (any pair involving Grok) is marked: the owner picks it, with a summary or a clean start, never MuxCode (§0 rule 7).
-  const provider = handoffUnavailable(current, a, i.grokSessions === true);
+  const provider = handoffUnavailable(current, a, i.grokSessions === true, i.copilotSessions !== false);
   if (provider) return reject(Category.Provider, provider);
   if (summaryOnlyHandoff(providerOf(current), providerOf(a))) row.c.summaryOnly = true;
   if (i.allowedAccountIds && !i.allowedAccountIds.includes(a.id)) return reject(Category.NotAllowed, 'not allowed for this workspace');
   // A lost sign-in (§5.6 signInLost) says which: "sign-in was revoked", "sign-in expired", "sign-in failed".
   if (a.status !== 'ready') return reject(Category.Status, signInLossLine(a)?.toLowerCase() ?? STATUS_REASONS[a.status] ?? a.status);
+  // Copilot has no usage snapshot (MuxCode does not invent credit windows). After the provider, workspace and sign-in checks it is
+  // eligible at score 0, so it sorts after a metered account and can still be picked.
+  if (providerOf(a) === 'copilot') {
+    row.c.headroomPct = null;
+    row.c.score = 0;
+    row.c.eligible = true;
+    return row;
+  }
 
   // Blocked: an unexpired block (TF 4.5: cleared once now >= resetsAt) that applies to this session, or a relevant window under the
   // headroom floor. Usage only grows until a reset, so even stale data showing an exhausted window still means "limited".
@@ -193,6 +201,8 @@ type RankInput = {
   accounts: Account[]; states: AccountUsageState[]; currentAccountId: string; sessionModel?: string; now: number; allowedAccountIds?: string[];
   /** The Mac runs Grok sessions (AppInfo.grokBinary present): a Grok account, or any account for a session on one, may be a target. */
   grokSessions?: boolean;
+  /** The Mac runs Copilot sessions (AppInfo.copilotBinary present). Absent or true leaves them on; false refuses a Copilot side. */
+  copilotSessions?: boolean;
 };
 
 const asc = (x: number, y: number) => (x === y ? 0 : x < y ? -1 : 1);

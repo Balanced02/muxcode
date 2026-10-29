@@ -45,7 +45,9 @@ export function AccountMonogram({ account, monogram, color, size = 20, shape = '
   const c = color ?? account?.color ?? NEUTRAL_ACCOUNT_COLOR;
   const text = monogram ?? account?.monogram ?? (account ? accountMonogram(account.alias) : '?');
   const m = MONO_METRICS[size];
-  const grok = providerOf(account) === 'grok';
+  const provider = providerOf(account);
+  const grok = provider === 'grok';
+  const copilot = provider === 'copilot';
   const style: CSSProperties = {
     width: size,
     height: size,
@@ -58,16 +60,17 @@ export function AccountMonogram({ account, monogram, color, size = 20, shape = '
   return (
     <span
       role={decorative ? undefined : 'img'}
-      aria-label={decorative ? undefined : grok ? `${account?.alias ?? text} (Grok)` : (account?.alias ?? text)}
+      aria-label={decorative ? undefined : grok ? `${account?.alias ?? text} (Grok)` : copilot ? `${account?.alias ?? text} (Copilot)` : (account?.alias ?? text)}
       aria-hidden={decorative || undefined}
       title={decorative ? undefined : account?.alias}
       data-monogram={text}
-      data-provider={grok ? 'grok' : undefined}
-      className={cn('inline-flex shrink-0 select-none items-center justify-center leading-none font-bold tracking-[0.01em]', grok && 'relative', className)}
+      data-provider={grok ? 'grok' : copilot ? 'copilot' : undefined}
+      className={cn('inline-flex shrink-0 select-none items-center justify-center leading-none font-bold tracking-[0.01em]', (grok || copilot) && 'relative', className)}
       style={style}
     >
       {text}
       {grok && <ProviderPip size={size} />}
+      {copilot && <CopilotPip size={size} />}
     </span>
   );
 }
@@ -89,6 +92,25 @@ export function ProviderPip({ size }: { size: number }) {
       }}
     >
       {pip >= 10 ? 'G' : null}
+    </span>
+  );
+}
+
+/** A Copilot pip: the same corner tile as Grok's, with a small square instead of a letter or a GitHub mark. */
+export function CopilotPip({ size }: { size: number }) {
+  const pip = Math.max(7, Math.round(size * 0.4));
+  const inner = Math.max(3, Math.round(pip * 0.38));
+  return (
+    <span
+      aria-hidden
+      data-provider-pip="copilot"
+      className="absolute flex items-center justify-center rounded-full bg-surface-3"
+      style={{
+        width: pip, height: pip, right: -Math.round(pip / 3), bottom: -Math.round(pip / 3),
+        boxShadow: '0 0 0 1.5px var(--mux-surface)',
+      }}
+    >
+      <span className="bg-text-2" style={{ width: inner, height: inner, borderRadius: 1 }} />
     </span>
   );
 }

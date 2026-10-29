@@ -123,7 +123,7 @@ describe('settings defaults (§5.1c)', () => {
   it('Grok binary and home prefix (§2e): never defaulted, kept only when valid, cleared by undefined', () => {
     const d = defaultSettings(HOME, () => false);
     // A settings.json without them stays as it was: no key is added, so its bytes do not change.
-    for (const key of ['grokBinary', 'customGrokBinaryPath', 'newGrokAccountDirPrefix']) expect(key in d, key).toBe(false);
+    for (const key of ['grokBinary', 'customGrokBinaryPath', 'newGrokAccountDirPrefix', 'copilotBinary', 'customCopilotBinaryPath', 'newCopilotAccountDirPrefix']) expect(key in d, key).toBe(false);
     expect(migrateSettings({}, d)).toEqual(d);
     const set = migrateSettings({ grokBinary: 'custom', customGrokBinaryPath: '/opt/homebrew/bin/grok', newGrokAccountDirPrefix: '/Volumes/Work/grok-' }, d);
     expect(set).toEqual({ ...d, grokBinary: 'custom', customGrokBinaryPath: '/opt/homebrew/bin/grok', newGrokAccountDirPrefix: '/Volumes/Work/grok-' });

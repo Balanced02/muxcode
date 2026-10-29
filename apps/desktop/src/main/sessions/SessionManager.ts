@@ -52,7 +52,8 @@ import { McpServerSession, type McpTool, type McpToolResult } from '../browser/m
 import { deleteFootprintEntries } from './footprintDelete';
 import { isPermissionMode, modeLabel } from '@shared/permissionModes';
 import {
-  availableHandoffMode, crossProviderModelLine, featureUnavailableReason, GROK_NO_TERMINAL, GROK_SESSIONS_UNAVAILABLE, grokMessageRefusal,
+  availableHandoffMode, COPILOT_NO_TERMINAL, COPILOT_SESSIONS_UNAVAILABLE, copilotMessageRefusal, copilotSessionsUnavailable, copilotSlashMenu,
+  crossProviderModelLine, featureUnavailableReason, GROK_NO_TERMINAL, GROK_SESSIONS_UNAVAILABLE, grokMessageRefusal,
   grokSessionsUnavailable, grokSlashMenu, handoffModeUnavailableReason, permissionModeUnavailableReason, PROVIDER_CAPS, providerOf,
   regenerateUnavailableReason, sessionModelSettings, type AgentProvider, type ProviderFeature, type ProviderTagged,
 } from '@shared/providers';
@@ -67,6 +68,8 @@ import { activeBlockFor, blockAppliesToModel as blockApplies, modelOffered, rank
 import { DEFAULT_CONVERSATION_TITLE, type ConversationStore, type NewSegmentInput } from './ConversationStore';
 import type { AgentDriver, AgentEvent, PromptPart } from '../agent/types';
 import { GrokDriver, GrokStartError, GROK_EFFORT_LEVELS, GROK_FRESH_SESSION_WAY_ON, grokYoloFor } from '../grok/GrokDriver';
+import { CopilotDriver, CopilotStartError, copilotAllowAllFor } from '../copilot/CopilotDriver';
+import { copilotHomeDir, copilotUpdatesPath, isCopilotTranscriptPath } from '../copilot/paths';
 import { newGrokSessionId } from '../grok/ids';
 import { grokAuthFileExists, grokHomeDir, grokSessionsDir, grokUpdatesPath, GROK_UPDATES_FILE } from '../grok/paths';
 import type { Live, QueuedEntry } from './live';
@@ -144,6 +147,11 @@ export interface SessionManagerOptions {
    * GROK_SESSIONS_UNAVAILABLE; `path: ''` when none was found (its `warning` says why, and is the refusal of a start). Read at each start.
    */
   grokBinary?: () => BinaryInfo | undefined;
+  /**
+   * The copilot CLI Copilot sessions run on. undefined when none was resolved at all, when every Copilot session path refuses with
+   * COPILOT_SESSIONS_UNAVAILABLE; `path: ''` when none was found (its `warning` says why). Read at each start.
+   */
+  copilotBinary?: () => BinaryInfo | undefined;
 }
 
 /** What SessionManager needs of the agent browser (§5.19). */
@@ -226,8 +234,13 @@ export const SWITCH_CANCELLED_MESSAGE = 'The account switch was cancelled becaus
 export const GROK_SESSION_FILES_KEPT = 'Grok session files stay in their Grok home; MuxCode does not delete them yet.';
 /** What a Grok start says when no grok binary was found (and its resolve left no warning). */
 export const GROK_BINARY_MISSING = 'The grok CLI was not found on this Mac';
+export const COPILOT_BINARY_MISSING = 'The copilot CLI was not found on this Mac';
 /** The alert a Grok session that ends by itself mid-turn rings (§5.8b), as Claude's "Claude Code stopped unexpectedly". */
 export const GROK_CRASH_ALERT = 'Grok stopped unexpectedly';
+export const COPILOT_CRASH_ALERT = 'Copilot stopped unexpectedly';
+/** Distinct from the bypass notes, so a model or effort restart is not treated as a bypass requeue. */
+export const COPILOT_MODEL_RESTART_NOTE = 'Restarting session to use the Copilot model you picked';
+export const COPILOT_EFFORT_RESTART_NOTE = 'Restarting session to use the Copilot effort you picked';
 /**
  * The note when a Grok session restarts to leave Bypass (grok design §7.3): Grok's always-approve is a launch flag (`_meta.yoloMode`,
  * TF 10.7), so unlike Claude it cannot leave it live. Entering it is BYPASS_RESTART_NOTE, as for Claude.
@@ -558,8 +571,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const project = this.o.store.getProject(projectId);
     if (!project) throw new Error(`Unknown project: ${projectId}`);
     const account = this.requireAccount(opts?.accountId);
-    const grok = providerOf(account) === 'grok';
+    const createdProvider = providerOf(account);
+    const grok = createdProvider === 'grok';
     if (grok) this.assertGrokSessions();   // its first send could not run without them (§5.8 Grok sessions)
+    if (createdProvider === 'copilot') this.assertCopilotSessions();
     if (project.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) {
       throw new Error(`${account.alias} is not allowed in ${project.name}`);
     }
@@ -583,6 +598,16 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const conversation = this.o.store.createConversation({
         projectId, title: opts.title, permissionMode, origin: 'app', initialAccountId: account.id, worktree, routineId: internal?.routineId,
         agentSettings: { grok: { ...(model ? { model } : {}), ...(effort ? { effort } : {}) } },
+      });
+      return this.created(conversation, opts, project, account);
+    }
+    if (createdProvider === 'copilot') {
+      // A Copilot session's model and effort are agentSettings.copilot's. Conversation.model, effort, ultracode, Chrome, the agent
+      // browser and computer control stay Claude's. Nothing chosen = the CLI's home default. An empty catalog does not refuse a model.
+      const copilotEffort = effortForModel(requestedEffort, account.models, model ?? homeDefaultModel(account.models));
+      const conversation = this.o.store.createConversation({
+        projectId, title: opts.title, permissionMode, origin: 'app', initialAccountId: account.id, worktree, routineId: internal?.routineId,
+        agentSettings: { copilot: { ...(model ? { model } : {}), ...(copilotEffort ? { effort: copilotEffort } : {}) } },
       });
       return this.created(conversation, opts, project, account);
     }
@@ -740,6 +765,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // A Grok session only while Grok sessions are on, and never with a command MuxCode refuses there (grok design D12): refused before
     // anything loads or queues. An image is read when the prompt is sent. Claude's checks are startForSend's, after the awaits.
     if (this.providerOfSession(conv) === 'grok') this.assertGrokMessage(text);
+    else if (this.providerOfSession(conv) === 'copilot') this.assertCopilotMessage(text);
     const live = this.getLive(conversationId);
     await this.ensureLoaded(live);
     await this.waitStarting(live);
@@ -903,6 +929,20 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       }
       return;
     }
+    if (this.providerOfSession(conv) === 'copilot') {
+      // Copilot takes a model only as a launch flag. Store it and restart; do not call set_model or the driver's setModel.
+      if (live) await this.waitStarting(live);
+      const driver = live?.agent?.provider === 'copilot' && !live.agent.exited ? live.agent : undefined;
+      const offered = driver && driver.models().length > 0 ? driver.models() : this.accountOf(conv)?.models ?? [];
+      if (offered.length > 0 && !offered.some((m) => m.value === value)) throw new Error(`Copilot doesn't offer ${value} on this account`);
+      this.setCopilotSettings(conversationId, { model: value });
+      if (live) {
+        live.state.model = value;
+        this.emitState(live, { summaries: false });
+        await this.restartCopilotIfNeeded(live);
+      }
+      return;
+    }
     if (live && this.agentAlive(live)) await live.proc!.request('set_model', { model: value }, CONTROL_TIMEOUT_MS);
     this.o.store.updateConversation(conversationId, { model: value });
     if (live) {
@@ -965,7 +1005,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const listed = account && this.o.projectCommands ? await this.o.projectCommands(account, conv.cwd).catch(() => undefined) : undefined;
     const list = listed ?? live?.commands ?? account?.slashCommands ?? [];
     // A Grok session's menu never offers a command MuxCode refuses there (grok design D12), whichever list it came from.
-    return copy(this.providerOfSession(conv) === 'grok' ? grokSlashMenu(list) : list);
+    const menuProvider = this.providerOfSession(conv);
+    const menu = menuProvider === 'grok' ? grokSlashMenu(list) : menuProvider === 'copilot' ? copilotSlashMenu(list) : list;
+    return copy(menu);
   }
 
   /**
@@ -983,6 +1025,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const live = this.lives.get(conversationId);
     if (this.providerOfSession(conv) === 'grok') {
       await this.setGrokEffort(conv, live, effort);
+      return;
+    }
+    if (this.providerOfSession(conv) === 'copilot') {
+      await this.setCopilotEffort(conv, live, effort);
       return;
     }
     if (live) await this.syncEffort(live, effort, { force: true });
@@ -1010,6 +1056,43 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   }
 
   /**
+   * setEffort on a Copilot session: agentSettings.copilot's effort. The running process is not told (the CLI only takes the flag at
+   * launch); a difference restarts it. An empty catalog allows any level, including max. A catalog model that lists levels refuses the rest.
+   */
+  private async setCopilotEffort(conv: Conversation, live: Live | undefined, effort: EffortLevel | null): Promise<void> {
+    if (live) await this.waitStarting(live);
+    const driver = live?.agent?.provider === 'copilot' && !live.agent.exited ? live.agent : undefined;
+    const models = driver && driver.models().length > 0 ? driver.models() : this.accountOf(conv)?.models ?? [];
+    const chosen = sessionModelSettings(conv, 'copilot').model ?? homeDefaultModel(models);
+    const row = chosen ? models.find((m) => m.value === chosen) : undefined;
+    const levels = row?.supportedEffortLevels;
+    if (effort !== null && levels && levels.length > 0 && !levels.includes(effort)) {
+      throw new Error(`Copilot's ${chosen ?? 'model'} offers ${levels.join(', ')} effort, not ${effort}`);
+    }
+    this.setCopilotSettings(conv.id, { effort });
+    if (!live) return;
+    live.state.effort = { requested: effort, ...(live.state.effort?.applied !== undefined ? { applied: live.state.effort.applied } : {}) };
+    this.emitState(live, { summaries: false });
+    await this.restartCopilotIfNeeded(live);
+  }
+
+  /** Stores the choice, then restarts a running Copilot process when its launch flags no longer match. */
+  private async restartCopilotIfNeeded(live: Live): Promise<void> {
+    if (!live.agent || live.agent.provider !== 'copilot') return;
+    const note = this.respawnNeeded(live);
+    if (!note) {
+      this.requeueRespawn(live);
+      return;
+    }
+    if (this.respawnWaits(live)) {
+      live.pendingRespawn = { note };
+      this.emitState(live, { summaries: false });
+      return;
+    }
+    await this.runRespawn(live, note);
+  }
+
+  /**
    * conversations.setUltracode (additive; mirrors setEffort): stores Conversation.ultracode (session ultracode = standing workflow
    * orchestration at the session's own effort level; re-applied on every spawn). A live process is brought in line via
    * `syncUltracode({ force })`: on is `apply_flag_settings { settings: { ultracode: true } }`, off is `{ ultracode: null }`, neither
@@ -1020,8 +1103,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   async setUltracode(conversationId: string, on: boolean): Promise<void> {
     const conv = this.conv(conversationId);
     // Claude Code's own (§2e): a Grok session refuses it, and turning it off there changes nothing (the stored choice is Claude's).
-    if (this.providerOfSession(conv) === 'grok') {
-      if (on === true) throw new Error(featureUnavailableReason('ultracode', 'grok'));
+    const ultracodeProvider = this.providerOfSession(conv);
+    if (ultracodeProvider !== 'claude') {
+      if (on === true) throw new Error(featureUnavailableReason('ultracode', ultracodeProvider));
       return;
     }
     const prev = conv.ultracode === true;
@@ -1431,9 +1515,18 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const conv = this.o.store.getConversation(live.id);
     if (!conv || !this.agentAlive(live)) return undefined;
     if (live.agent) {
-      // A driver restarts for its launch mode only (grok design §7.3): Grok's always-approve (`_meta.yoloMode`, TF 10.7). The agent browser,
-      // computer control and Chrome are Claude's: compared here they would restart it forever.
+      // A driver restarts for its launch flags only. The agent browser, computer control and Chrome are Claude's: compared here they
+      // would restart it forever. Grok restarts only when always-approve changes. Copilot also restarts when the model or effort flag differs.
       const allowBypass = this.o.settings().allowBypassPermissions === true;
+      if (live.agent.provider === 'copilot') {
+        const yolo = copilotAllowAllFor(mode ?? conv.permissionMode, allowBypass);
+        if (yolo !== live.agent.launched.yolo) return yolo ? BYPASS_RESTART_NOTE : allowBypass ? GROK_BYPASS_LEAVE_NOTE : BYPASS_OFF_NOTE;
+        const choice = sessionModelSettings(conv, 'copilot');
+        if ((choice.model ?? null) !== live.agent.launchedModel) return COPILOT_MODEL_RESTART_NOTE;
+        const wantEffort = choice.effort === undefined ? null : choice.effort;
+        if (wantEffort !== live.agent.launchedEffort) return COPILOT_EFFORT_RESTART_NOTE;
+        return undefined;
+      }
       const yolo = grokYoloFor(mode ?? conv.permissionMode, allowBypass);
       if (yolo === live.agent.launched.yolo) return undefined;
       return yolo ? BYPASS_RESTART_NOTE : allowBypass ? GROK_BYPASS_LEAVE_NOTE : BYPASS_OFF_NOTE;
@@ -1584,8 +1677,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       throw new Error("Enable ‘Allow bypass permissions’ in Settings › Permissions first");
     }
     // A Grok session takes Ask and Bypass only (§2e, TF 10.7): the other four are refused with the reason the mode menu shows.
-    const grok = this.providerOfSession(conv) === 'grok';
-    const unavailable = grok ? permissionModeUnavailableReason(mode, 'grok') : undefined;
+    const modeProvider = this.providerOfSession(conv);
+    const grok = modeProvider === 'grok';
+    const copilot = modeProvider === 'copilot';
+    const unavailable = grok || copilot ? permissionModeUnavailableReason(mode, modeProvider) : undefined;
     if (unavailable) throw new Error(unavailable);
 
     // Coalesce behind an in-flight spawn (like stop/continueOn): a mode change during the first send's init window must not tear down
@@ -1601,9 +1696,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       return;
     }
 
-    if (grok) {
-      // Grok's always-approve is a launch flag (`_meta.yoloMode`, TF 10.7; grok design §7.3): Ask ↔ Bypass restarts the engine with the
-      // other one at the next idle boundary (respawnNeeded), never mid-turn, never over background work. Stored either way.
+    if (grok || copilot) {
+      // Always-approve is a launch flag (Grok: `_meta.yoloMode`, TF 10.7; Copilot: `--allow-all`): Ask ↔ Bypass restarts the engine
+      // with the other one at the next idle boundary (respawnNeeded), never mid-turn, never over background work. Stored either way.
       this.o.store.updateConversation(conversationId, { permissionMode: mode });
       if (!live) return;
       live.state.permissionMode = mode;
@@ -2071,7 +2166,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     await this.ensureLoaded(live);
     const list = this.mcpLister();
     const names = (servers: McpServerInfo[]) => servers.map((s) => s.name);
-    // A Grok side has no MCP servers MuxCode reads (its home is no Claude profile, §5.6): both lists stay empty across providers.
+    // A Grok or Copilot side has no MCP servers MuxCode reads (its home is no Claude profile, §5.6): both lists stay empty.
     const [before, after, git] = await Promise.all([
       from && !grokSide ? list(from, conv.cwd).catch(() => []) : Promise.resolve([] as McpServerInfo[]),
       grokSide ? Promise.resolve([] as McpServerInfo[]) : list(to, conv.cwd).catch(() => []),
@@ -2159,16 +2254,22 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // the IPC glue and the phone's stale full_history are refused before the source — chat or Claude TUI — stops.
     const latest = this.o.store.latestSegment(conversationId);
     if (grokSessionsUnavailable(latest, from, to)) this.assertGrokSessions();
-    // A Grok target needs a grok to start (none found, or a custom path gone): refused before the source stops, not by spawnGrok once it
-    // has. A running source proves its own binary; a grok has no such link to it.
+    if (copilotSessionsUnavailable(latest, from, to)) this.assertCopilotSessions();
+    // A Grok or Copilot target needs its CLI (none found, or a custom path gone): refused before the source stops. A running source
+    // proves its own binary; the other CLI has no such link to it.
     const grokBinary = providerOf(to) === 'grok' ? this.o.grokBinary?.() : undefined;
     if (grokBinary && !grokBinary.path) throw new Error(grokBinary.warning ?? GROK_BINARY_MISSING);
+    const copilotBinary = providerOf(to) === 'copilot' ? this.o.copilotBinary?.() : undefined;
+    if (copilotBinary && !copilotBinary.path) throw new Error(copilotBinary.warning ?? COPILOT_BINARY_MISSING);
     const fromProvider = this.providerOfSession(conv);
     const unavailable = handoffModeUnavailableReason(mode, fromProvider, providerOf(to), to.alias);
     if (unavailable) throw new Error(unavailable);
-    // The first prompt a Grok target is sent: a refused command is refused now, not once the source has stopped (D12).
+    // The first prompt a Grok or Copilot target is sent: a refused command is refused now, not once the source has stopped.
     const firstMessage = typeof o.message === 'string' ? o.message.trim() : '';
-    const refusedMessage = providerOf(to) === 'grok' && firstMessage ? grokMessageRefusal(firstMessage) : undefined;
+    const targetProvider = providerOf(to);
+    const refusedMessage = targetProvider === 'grok' && firstMessage ? grokMessageRefusal(firstMessage)
+      : targetProvider === 'copilot' && firstMessage ? copilotMessageRefusal(firstMessage)
+        : undefined;
     if (refusedMessage !== undefined) throw new Error(refusedMessage);
     const project = this.o.store.getProject(conv.projectId);
     if (fromId === to.id) throw new Error(`This session already uses ${to.alias}`);
@@ -2178,7 +2279,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // The model the target would run: the session's for a Claude → Claude move; across providers the target's own (D20), as continueOn. A
     // Claude TUI fork: no model here (account-wide blocks only), since switchAccount checks the fork's own model before the TUI stops.
     const blockModel = check?.terminalFork === true && mode === 'full_history' ? undefined
-      : fromProvider === providerOf(to) ? conv.model ?? live?.state.model : sessionModelSettings(conv, providerOf(to)).model;
+      : fromProvider === providerOf(to) && providerOf(to) !== 'copilot' ? conv.model ?? live?.state.model : sessionModelSettings(conv, providerOf(to)).model;
     this.assertNotBlocked(to, blockModel);
     return { mode, to, fromId };
   }
@@ -2203,7 +2304,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private assertAcknowledged(doing: string, fromProvider: AgentProvider, from: Account | undefined, to: Account, missing: boolean): void {
     if (!missing) return;
     if (fromProvider !== providerOf(to)) {
-      const source: ProviderTagged | undefined = fromProvider === 'grok' ? { provider: 'grok' } : undefined;
+      const source: ProviderTagged | undefined = fromProvider === 'grok' ? { provider: 'grok' } : fromProvider === 'copilot' ? { provider: 'copilot' } : undefined;
       throw new Error(`${doing} sends this conversation to ${orgLabel(to, source)}. Confirm the provider change first.`);
     }
     if (this.o.settings().confirmCrossOrgSwitch !== false && crossesOrgBoundary(from, to)) {
@@ -2250,26 +2351,30 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const source = this.o.store.latestSegment(conversationId);
       const now = this.now();
       // Which engine stops and which starts (§2e): a Grok target runs GrokDriver with MuxCode's UUIDv7 (D19) in the conversation's cwd as
-      // stored, never a realpath (TF 10.4); a Grok source stops through the same stopProcess, and its id is held by the app lock alone.
+      // stored, never a realpath (TF 10.4). A Copilot target runs CopilotDriver the same way, and the server assigns the session id.
+      // A Grok or Copilot source stops through the same stopProcess, and its id is held by the app lock alone.
       const toGrok = providerOf(to) === 'grok';
+      const toCopilot = providerOf(to) === 'copilot';
+      const toClaude = !toGrok && !toCopilot;
       const sourceGrok = !!source && providerOf(source) === 'grok';
+      const sourceCopilot = !!source && providerOf(source) === 'copilot';
       const crossProvider = this.providerOfSession(this.conv(conversationId)) !== providerOf(to);
       const newSid = toGrok ? newGrokSessionId(now) : this.newId();
-      const real = toGrok ? undefined : await realCwd(conv.cwd);
+      const real = toClaude ? await realCwd(conv.cwd) : undefined;
       const sourceTranscript = source ? await this.locateTranscript(live, source) : undefined;
       // Nothing on disk to fork (the session never ran): continue as a clean session.
       const effective: HandoffMode = mode === 'full_history' && !sourceTranscript ? 'clean' : mode;
-      // Across providers no model crosses (D20): a Claude target runs the conversation's own Claude model, kept through a Grok hop, and a
-      // Grok target agentSettings.grok's (spawnGrok reads it). The source engine's model — Grok's, for a Grok source — is never passed on.
-      const sourceModel = toGrok ? undefined : crossProvider ? conv.model : conv.model ?? live.state.model
-        ?? (source && sourceTranscript ? (await readerFor(source).tail({ ...source, transcriptPath: sourceTranscript })).model : undefined);
+      // Across providers no model crosses (D20): a Claude target runs the conversation's own Claude model. A Grok or Copilot target's
+      // model and effort stay in agentSettings (spawnGrok / spawnCopilot read them). The source engine's model is never passed on.
+      const sourceModel = toClaude ? crossProvider ? conv.model : conv.model ?? live.state.model
+        ?? (source && sourceTranscript ? (await readerFor(source).tail({ ...source, transcriptPath: sourceTranscript })).model : undefined) : undefined;
       // A model the target's CLI model list lacks (e.g. Fable on an account that does not list it) is not forced on it: the target's default
       // model runs (SwitchPreview.modelAvailable false, the handoff screen says so).
-      const dropModel = !toGrok && modelOffered(to, sourceModel) === false;
+      const dropModel = toClaude && modelOffered(to, sourceModel) === false;
       const model = dropModel ? undefined : sourceModel;
       // The requested effort, clamped to what the model accepts on the TARGET (SwitchPreview.effort warns when that lowers it). The
-      // conversation keeps its request, so a later switch back to a model that has the level uses it again. A Grok target's is its own.
-      const effort = toGrok ? undefined : effortForModel(conv.effort, to.models, model);
+      // conversation keeps its request, so a later switch back to a model that has the level uses it again. A driver target's is its own.
+      const effort = toClaude ? effortForModel(conv.effort, to.models, model) : undefined;
       // Everything that can fail on input is prepared before the source is stopped. A clean continuation with nothing typed sends
       // nothing at all: §5.8d rule 6 holds across accounts too — a prompt MuxCode wrote would be the first thing inside a context the
       // owner asked to be empty. What that trades away is TF 3.5 step 5's incidental proof that the target account still works, which
@@ -2289,7 +2394,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const { permissionMode, allowBypass } = this.spawnPermissionMode(live);
       let args: string[] = [];
       let newSegment: NewSegmentInput | undefined;
-      if (!toGrok) {
+      if (toClaude) {
         args = effective === 'full_history'
           // TF 3.5 step 4: resume the ABSOLUTE source path, fork into the target profile with an id the app picks, explicit model.
           ? sessionArgs({ permissionMode, allowBypass, model, effort, resume: sourceTranscript, forkSession: true, sessionId: newSid, includePartialMessages: true, chrome: this.chromeFor(live) })
@@ -2301,10 +2406,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         if (effective === 'full_history' && source) newSegment.forkedFromSegmentId = source.id;
       }
 
-      // TF 3.5 step 3: stop the source cleanly, then make sure no process anywhere still holds its session id (§0 rule 6). A Grok source's
-      // stop is its own sequence (cancel, session/close, EOF, D21); grok keeps no process registry, so its id is checked in the lock only.
+      // TF 3.5 step 3: stop the source cleanly, then make sure no process anywhere still holds its session id (§0 rule 6). A Grok or
+      // Copilot source's stop is its own sequence; neither keeps a process registry, so its id is checked in the lock only.
       await this.stopProcess(live, true, STOP_WAIT_MS);
-      if (sourceGrok) await this.assertNoHolders(live, [source!.claudeSessionId], { lockOnly: true });
+      if (sourceGrok || sourceCopilot) await this.assertNoHolders(live, [source!.claudeSessionId], { lockOnly: true });
       else if (source) await this.assertNoHolders(live, [source.claudeSessionId]);
       this.assertSwitchGoesOn(live);   // `stop` (archive, project removal) ran meanwhile: the target never starts
 
@@ -2312,13 +2417,16 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         // A new Grok session on the target's home (§5.8 Grok sessions): the segment, with its handoff mode, once it is open (spawnGrok,
         // which also drops a Claude model from the state, and puts it back if the start fails).
         await this.spawnGrok(live, this.conv(conversationId), undefined, to, { permissionMode, allowBypass }, { sessionId: newSid, handoffMode: effective });
+      } else if (toCopilot) {
+        // A new Copilot session. The server assigns the id (spawnCopilot). The segment records the handoff once it is open.
+        await this.spawnCopilot(live, this.conv(conversationId), undefined, to, { permissionMode, allowBypass }, { handoffMode: effective });
       } else {
         await this.spawnProcess(live, {
           account: to, configDir: to.configDir, cwd: conv.cwd, args, sessionId: newSid,
-          holderIds: source && !sourceGrok ? [source.claudeSessionId, newSid] : [newSid], newSegment, effort,
+          holderIds: source && !sourceGrok && !sourceCopilot ? [source.claudeSessionId, newSid] : [newSid], newSegment, effort,
         });
         if (crossProvider) {
-          // Grok's model is no Claude one: the state shows what this process was started with, until its first turn's init says.
+          // Another provider's model is no Claude one: the state shows what this process was started with, until its first turn's init says.
           if (model) live.state.model = model;
           else delete live.state.model;
         }
@@ -2332,14 +2440,14 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       };
       this.putItem(live, divider);
       this.queueItems(live, [divider], true);
-      // The switch cost is the first Claude result's cache creation (TF 3.5 step 5); a Grok turn reports none.
-      if (!toGrok) live.pendingCost = { segmentId: segment.id };
+      // The switch cost is the first Claude result's cache creation (TF 3.5 step 5); a driver turn reports none.
+      if (toClaude) live.pendingCost = { segmentId: segment.id };
       live.state.limit = undefined;
       live.state.warning = undefined;
       live.state.contextTokens = undefined;
-      // The target account may resolve another window: a Claude one is re-read after its first turn; a Grok target said its own as it
-      // opened (GrokDriver's showConfig, once per start), and nothing would say it again.
-      if (!toGrok) live.state.contextWindow = undefined;
+      // The target account may resolve another window: a Claude one is re-read after its first turn. A driver target says its own as it
+      // opens, and nothing would say it again.
+      if (toClaude) live.state.contextWindow = undefined;
       live.state.autoCompactPct = undefined;
       live.state.costUsd = undefined;
       live.state.accountId = to.id;
@@ -2397,7 +2505,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.assertNotDisposed();
     // The fresh context is a new session of the same engine on the same account: a Grok one only while Grok sessions are on (§5.8d).
     const conv = this.assertNotArchived(conversationId);
-    if (this.providerOfSession(conv) === 'grok') this.assertGrokSessions();
+    const clearProvider = this.providerOfSession(conv);
+    if (clearProvider === 'grok') this.assertGrokSessions();
+    else if (clearProvider === 'copilot') this.assertCopilotSessions();
     else this.assertClaudeSession(conv);
     const live = this.lives.get(conversationId);
     if (live?.switching) throw new Error('This session is switching accounts');
@@ -2431,7 +2541,10 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // Renderer input: a message that is not a string is ignored, like continueOn's.
     const message = typeof o.message === 'string' && o.message.trim() ? o.message.trim() : undefined;
     // What a Grok session refuses to be sent (a refused command) is refused before its engine stops, not after (grok design D12).
-    const refused = message !== undefined && this.providerOfSession(conv) === 'grok' ? grokMessageRefusal(message) : undefined;
+    const clearMessageProvider = this.providerOfSession(conv);
+    const refused = message !== undefined && clearMessageProvider === 'grok' ? grokMessageRefusal(message)
+      : message !== undefined && clearMessageProvider === 'copilot' ? copilotMessageRefusal(message)
+        : undefined;
     if (refused !== undefined) throw new Error(refused);
     const live = this.getLive(conversationId);
     await this.ensureLoaded(live);
@@ -2452,8 +2565,13 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       const source = this.o.store.latestSegment(conversationId);
       const now = this.now();
       const account = this.requireAccount(this.accountIdFor(conv) ?? live.state.accountId);
-      if (providerOf(source ?? account) === 'grok') {
+      const clearEngine = providerOf(source ?? account);
+      if (clearEngine === 'grok') {
         await this.clearGrokContext(live, source, account, message);
+        return;
+      }
+      if (clearEngine === 'copilot') {
+        await this.clearCopilotContext(live, source, account, message);
         return;
       }
       const newSid = this.newId();
@@ -2565,6 +2683,40 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.emitState(live);
     // A Grok session's title is MuxCode's alone (no rename_session, §2e renameInCli): nothing to re-apply. The rest of the line is the
     // owner's own first message, as on Claude.
+    if (message) this.writeUser(live, message, { autoTitle: true, human: true });
+    this.scheduleSummaries();
+  }
+
+  /**
+   * clearContext on a Copilot session: the same seam on the same account. The engine stops, the old id must be free in the app lock,
+   * and a NEW Copilot session starts in the conversation's cwd as stored — `session/new`, never a resume. The server assigns the id.
+   * The old session folder stays the earlier segment's history.
+   */
+  private async clearCopilotContext(live: Live, source: Segment | undefined, account: Account, message: string | undefined): Promise<void> {
+    const conversationId = live.id;
+    const now = this.now();
+    const { permissionMode, allowBypass } = this.spawnPermissionMode(live);
+    await this.stopProcess(live, true, STOP_WAIT_MS);
+    if (source) await this.assertNoHolders(live, [source.claudeSessionId], { lockOnly: true });
+    this.assertSwitchGoesOn(live);
+    await this.spawnCopilot(live, this.conv(conversationId), undefined, account, { permissionMode, allowBypass },
+      { handoffMode: 'clean', cleared: true });
+    const segment = live.segment!;
+    if (source) this.o.store.endSegment(conversationId, source.id, 'manual');
+    const divider: SwitchItem = {
+      kind: 'account_switch', id: switchItemId(segment.id), fromAccountId: account.id, toAccountId: account.id,
+      ts: now, segmentIndex: segment.index, handoffMode: 'clean', cleared: true,
+    };
+    this.putItem(live, divider);
+    this.queueItems(live, [divider], true);
+    live.state.contextTokens = undefined;
+    live.state.autoCompactPct = undefined;
+    live.state.costUsd = undefined;
+    live.state.warning = undefined;
+    live.switching = false;
+    live.switchAborted = false;
+    live.state.phase = 'idle';
+    this.emitState(live);
     if (message) this.writeUser(live, message, { autoTitle: true, human: true });
     this.scheduleSummaries();
   }
@@ -3150,7 +3302,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // recorded dir becomes a root, and only once it passes the same check as any config dir (TF 1.3). Never a Grok segment's: its
     // configDir is a Grok home, and its null is ~/.grok, not ~/.claude (§2e).
     for (const seg of conv.segments) {
-      if (providerOf(seg) === 'grok' || accounts.some((a) => a.id === seg.accountId)) continue;
+      if (providerOf(seg) === 'grok' || providerOf(seg) === 'copilot' || accounts.some((a) => a.id === seg.accountId)) continue;
       const root = this.segmentProfileRoot(seg);
       if (root && !profiles.some((r) => r.root === root)) profiles.push({ root });
     }
@@ -3171,6 +3323,22 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (providerOf(seg) === 'grok') {
         // A Grok session's files are its home's (`sessions/<cwd>/<id>/`, TF 10.4), and MuxCode deletes none of them yet (§5.8 Grok fences).
         if (seg.transcriptPath) out.blocked.push({ what: path.dirname(seg.transcriptPath), kind: 'transcript', reason: GROK_SESSION_FILES_KEPT });
+        continue;
+      }
+      if (providerOf(seg) === 'copilot') {
+        // MuxCode wrote this session's updates.jsonl. Delete that session folder only, never the Copilot home or config.json.
+        const p = seg.transcriptPath;
+        const alias = accounts.find((a) => a.id === seg.accountId)?.alias ?? 'a removed account';
+        if (p && isCopilotTranscriptPath(p)) {
+          const dir = path.dirname(p);
+          const owner = others.get(path.resolve(p)) ?? others.get(`sid:${seg.claudeSessionId}`);
+          if (owner !== undefined) out.blocked.push({ what: dir, kind: 'transcript', reason: `Another session (“${owner}”) uses the same transcript file, so it stays.` });
+          else if (!existsSync(dir)) out.blocked.push({ what: dir, kind: 'transcript', reason: 'Already gone from disk.' });
+          else if (!plannedPaths.has(dir)) {
+            plannedPaths.add(dir);
+            out.entries.push({ path: dir, kind: 'transcript', dir: true, sizeBytes: 0, accountAlias: alias });
+          }
+        }
         continue;
       }
       const alias = accounts.find((a) => a.id === seg.accountId)?.alias ?? 'a removed account';
@@ -3376,7 +3544,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    * home would become CLAUDE_CONFIG_DIR, its session id `claude --resume`'s. Throws GROK_SESSIONS_UNAVAILABLE when any of `tagged` is Grok.
    */
   private assertNoGrok(...tagged: (ProviderTagged | null | undefined)[]): void {
-    const refusal = grokSessionsUnavailable(...tagged);
+    const refusal = grokSessionsUnavailable(...tagged) ?? copilotSessionsUnavailable(...tagged);
     if (refusal) throw new Error(refusal);
   }
 
@@ -3417,18 +3585,47 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.o.store.updateConversation(conversationId, { agentSettings: { ...conv.agentSettings, grok: { ...conv.agentSettings?.grok, ...patch } } });
   }
 
-  /** A Claude-only control on a Grok session (§2e PROVIDER_CAPS): refused with the reason its disabled control shows. */
-  private refuseOnGrok(conv: Conversation, feature: ProviderFeature): void {
-    if (this.providerOfSession(conv) === 'grok') throw new Error(featureUnavailableReason(feature, 'grok'));
+  /** Stores a Copilot pick in agentSettings.copilot, keeping what else is set there (§2e: a patch replaces the whole value). */
+  private setCopilotSettings(conversationId: string, patch: { model?: string; effort?: EffortLevel | null }): void {
+    const conv = this.conv(conversationId);
+    this.o.store.updateConversation(conversationId, { agentSettings: { ...conv.agentSettings, copilot: { ...conv.agentSettings?.copilot, ...patch } } });
   }
 
-  /** assertNoGrok for a session: its latest segment, and the account it runs on (the latest segment's, else accountIdFor's). */
+  /**
+   * Copilot sessions are on: `copilotBinary` was resolved (AppInfo.copilotBinary present). Without it every path that would start or
+   * run one refuses with COPILOT_SESSIONS_UNAVAILABLE. A resolve that found no copilot still counts: a start then refuses with its
+   * `warning` (spawnCopilot), and a Copilot session can still move to a Claude account.
+   */
+  private assertCopilotSessions(): void {
+    if (this.o.copilotBinary?.() === undefined) throw new Error(COPILOT_SESSIONS_UNAVAILABLE);
+  }
+
+  /** A message for a Copilot session: Copilot sessions on, and not a refused command. */
+  private assertCopilotMessage(text: string): void {
+    this.assertCopilotSessions();
+    const refused = copilotMessageRefusal(text);
+    if (refused !== undefined) throw new Error(refused);
+  }
+
+  /** A Claude-only control on a session whose provider does not have it (§2e PROVIDER_CAPS). Grok keeps its own wording. */
+  private refuseOnGrok(conv: Conversation, feature: ProviderFeature): void {
+    const reason = featureUnavailableReason(feature, this.providerOfSession(conv));
+    if (reason) throw new Error(reason);
+  }
+
+  /**
+   * assertNoGrok for a session: its latest segment, and the account it runs on (the latest segment's, else accountIdFor's).
+   * `message` replaces the Grok refusal (the terminal's GROK_NO_TERMINAL). A Copilot session gets COPILOT_NO_TERMINAL for that one
+   * call, and its own refusal otherwise, so a Copilot id is never handed to `claude --resume`.
+   */
   private assertClaudeSession(conv: Conversation, message?: string): void {
     const latest = this.o.store.latestSegment(conv.id);
     const accountId = latest?.accountId ?? this.accountIdFor(conv);
     const account = accountId ? this.o.accounts().find((a) => a.id === accountId) : undefined;
-    const refusal = grokSessionsUnavailable(latest, account);
-    if (refusal) throw new Error(message ?? refusal);
+    const grokRefusal = grokSessionsUnavailable(latest, account);
+    if (grokRefusal) throw new Error(message ?? grokRefusal);
+    const copilotRefusal = copilotSessionsUnavailable(latest, account);
+    if (copilotRefusal) throw new Error(message === GROK_NO_TERMINAL ? COPILOT_NO_TERMINAL : message ?? copilotRefusal);
   }
 
   private requireAccount(id: string | undefined): Account {
@@ -3464,10 +3661,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       conversationId: id, phase: 'closed', mode: 'chat', accountId: this.accountIdFor(conv) ?? '', permissionMode: conv.permissionMode,
       pendingPermissions: [],
     };
-    // §2e: a Grok session says so, and shows its own model (agentSettings.grok); a Claude state carries no tag, as before.
-    if (this.providerOfSession(conv) === 'grok') {
-      state.provider = 'grok';
-      const model = sessionModelSettings(conv, 'grok').model;
+    // §2e: a Grok or Copilot session says so, and shows its own model (agentSettings); a Claude state carries no tag, as before.
+    const sessionProvider = this.providerOfSession(conv);
+    if (sessionProvider === 'grok' || sessionProvider === 'copilot') {
+      state.provider = sessionProvider;
+      const model = sessionModelSettings(conv, sessionProvider).model;
       if (model) state.model = model;
     } else if (conv.model) state.model = conv.model;
     const limit = this.restingLimit(conv);
@@ -3512,9 +3710,15 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     live.state.accountId = accountId;
     live.state.permissionMode = conv.permissionMode;
-    if (this.providerOfSession(conv) === 'grok') {
+    const idleProvider = this.providerOfSession(conv);
+    if (idleProvider === 'grok') {
       live.state.provider = 'grok';
       const model = sessionModelSettings(conv, 'grok').model;
+      if (model) live.state.model = model;
+    } else if (idleProvider === 'copilot') {
+      live.state.provider = 'copilot';
+      delete live.state.inheritedPermissionMode;   // Grok only (§2 LiveSessionState)
+      const model = sessionModelSettings(conv, 'copilot').model;
       if (model) live.state.model = model;
     } else {
       delete live.state.provider;
@@ -3607,7 +3811,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.flushItems(live);
     // Grok: the segments whose history holds a prompt are written (spawnGrok's transcriptWritten); a later read that finds less keeps them.
     for (const seg of conv.segments) {
-      if (providerOf(seg) === 'grok' && items.some((i) => i.kind === 'user' && i.segmentIndex === seg.index)) (live.sentOn ??= new Set()).add(seg.id);
+      if ((providerOf(seg) === 'grok' || providerOf(seg) === 'copilot') && items.some((i) => i.kind === 'user' && i.segmentIndex === seg.index)) (live.sentOn ??= new Set()).add(seg.id);
     }
     // no `internal`: the reducer rebuilds its tool map
     live.tx = { items, index: new Map(items.map((it, i) => [it.id, i])), ...(this.o.toolImages ? { images: this.o.toolImages } : {}) };
@@ -3836,8 +4040,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private sessionDirs(conv: Conversation): string[] {
     const set = new Set<string>();
     for (const seg of conv.segments) {
-      // A Grok segment's background work is not read (its format is unknown, TF 10.9; grok design §5).
-      if (!seg.transcriptPath || providerOf(seg) === 'grok') continue;
+      // A Grok segment's background work is not read (its format is unknown, TF 10.9). A Copilot segment's file is MuxCode's ACP log, not a Claude sidecar.
+      if (!seg.transcriptPath || providerOf(seg) === 'grok' || providerOf(seg) === 'copilot') continue;
       set.add(path.join(path.dirname(seg.transcriptPath), path.basename(seg.transcriptPath, '.jsonl')));
     }
     return [...set];
@@ -4086,16 +4290,22 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       throw new Error(`The session folder ${conv.cwd} no longer exists`);
     }
     const project = this.o.store.getProject(conv.projectId);
-    const real = await realCwd(conv.cwd);
     const latest = this.o.store.latestSegment(live.id);
     const account = this.requireAccount(latest?.accountId ?? this.accountIdFor(conv));
-    const grok = providerOf(latest ?? account) === 'grok';
+    const engine = providerOf(latest ?? account);
+    const grok = engine === 'grok';
+    const copilot = engine === 'copilot';
+    // A Copilot session keeps the cwd it was opened with. realpath is Claude's resume key, and Grok's existing check.
+    const real = copilot ? undefined : await realCwd(conv.cwd);
     if (grok) {
       // A Grok segment runs on its own Grok account, and only while Grok sessions are on (§5.8 Grok sessions).
       this.assertGrokSessions();
       if (providerOf(account) !== 'grok') throw new Error(`${account.alias} is not a Grok account`);
+    } else if (copilot) {
+      this.assertCopilotSessions();
+      if (providerOf(account) !== 'copilot') throw new Error(`${account.alias} is not a Copilot account`);
     } else {
-      this.assertNoGrok(latest, account);   // checked again here, after the awaits: `claude` never spawns for a Grok session (§5.8 Grok fences)
+      this.assertNoGrok(latest, account);   // checked again here, after the awaits: `claude` never spawns for a Grok or Copilot session
     }
     this.assertConnected(account);
     if (project?.allowedAccountIds && !project.allowedAccountIds.includes(account.id)) {
@@ -4107,6 +4317,11 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       await this.spawnGrok(live, conv, latest, account, { permissionMode, allowBypass });
       return;
     }
+    if (copilot) {
+      await this.spawnCopilot(live, conv, latest, account, { permissionMode, allowBypass });
+      return;
+    }
+    if (real === undefined) throw new Error(`The session folder ${conv.cwd} no longer exists`);
     if (!latest) {
       const sid = this.newId();
       const effort = effortForModel(conv.effort, account.models, conv.model);   // clamped to the model on this account (shared/effort.ts)
@@ -4439,6 +4654,141 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         delete live.state.pid;
       }
       // A signed-out home: authFailed has said so and ended the segment (the driver's auth_failed came first): nothing is said twice.
+      if (!signedOut) {
+        if (!live.switching) live.state.phase = 'error';
+        live.state.lastError = message;
+      }
+      this.emitState(live);
+      throw new Error(message);
+    }
+  }
+
+  /**
+   * The Copilot engine for the next send. A new session does not pass a client id: the server assigns one (`session/new`), and the
+   * pre-locked id only stops two starts racing until `session_id` moves the lock. A resume uses the segment's id (`session/resume`,
+   * then `session/load`); neither falling through to `session/new`. The cwd is the conversation's, or the segment's `copilotCwd`,
+   * byte for byte — never a realpath. No auth-file stat and no `config.json` read.
+   *
+   * `fresh` is a new session that continues an earlier segment (a handoff onto Copilot, a Copilot `/clear`): the handoff mode (and
+   * `cleared`) its segment records. The server still assigns the id.
+   */
+  private async spawnCopilot(live: Live, conv: Conversation, segment: Segment | undefined, account: Account,
+    mode: { permissionMode: PermissionMode; allowBypass: boolean },
+    fresh?: { handoffMode: HandoffMode; cleared?: true }): Promise<void> {
+    this.assertNotDisposed();
+    if (this.agentAlive(live)) throw new Error('A Copilot process is already running for this session');
+    const binary = this.o.copilotBinary?.();
+    if (!binary) throw new Error(COPILOT_SESSIONS_UNAVAILABLE);
+    if (!binary.path) throw new Error(binary.warning ?? COPILOT_BINARY_MISSING);
+    const resume = !!segment;
+    const copilotCwd = segment?.copilotCwd ?? conv.cwd;
+    if (!path.isAbsolute(copilotCwd)) throw new Error(`A Copilot session needs an absolute folder, not ${JSON.stringify(copilotCwd)}`);
+    const configDir = segment ? segment.configDir : account.configDir;
+    // Pre-lock so two starts cannot race. A new session's server id replaces it. Resume locks the id the server returned before.
+    const lockId = segment?.claudeSessionId ?? this.newId();
+    await this.assertNoHolders(live, [lockId], { lockOnly: true });
+    this.assertNotDisposed();
+    if (live.switching) this.assertSwitchGoesOn(live);
+    if (this.agentAlive(live)) throw new Error('A Copilot process is already running for this session');
+    const owner = ownerOf(live.id);
+    if (!this.lock.acquire(lockId, owner)) throw new Error('This session is already open in MuxCode.');
+    this.resetProcessState(live, lockId);
+    live.spawnedWithBypassFlag = false;
+    live.launchedPermissionMode = undefined;
+    live.state.chrome = undefined;
+    delete live.state.ultracode;
+    delete live.state.inheritedPermissionMode;
+    if (live.state.backgroundTasks?.running) live.state.backgroundTasks = { ...live.state.backgroundTasks, running: 0 };
+    const choice = sessionModelSettings(conv, 'copilot');
+    const before = {
+      provider: live.state.provider, accountId: live.state.accountId, model: live.state.model, effort: live.state.effort,
+      contextWindow: live.state.contextWindow,
+    };
+    live.state.provider = 'copilot';
+    live.state.accountId = account.id;
+    live.state.effort = { requested: choice.effort ?? null };
+    if (choice.model) live.state.model = choice.model;
+    else if (before.provider !== 'copilot') delete live.state.model;
+    if (fresh && !fresh.cleared) delete live.state.contextWindow;
+    const previous = live.segment;
+    // A new session has no segment yet, so session_id can move the pre-lock without warning. Resume keeps the segment.
+    if (segment) live.segment = segment;
+    else live.segment = undefined;
+    let segmentIndex = segment?.index ?? conv.segments.reduce((max, x) => Math.max(max, x.index), -1) + 1;
+    if (!live.switching) live.state.phase = 'starting';
+    live.state.lastError = undefined;
+    this.emitState(live);
+
+    const driver: CopilotDriver = new CopilotDriver({
+      binary: binary.path, configDir, home: this.o.home, baseEnv: this.o.baseEnv(), accountId: account.id,
+      mode: resume ? 'resume' : 'new', ...(resume ? { sessionId: segment!.claudeSessionId } : {}), copilotCwd,
+      permissionMode: mode.permissionMode, allowBypass: mode.allowBypass,
+      ...(choice.model ? { model: choice.model } : {}), ...(choice.effort !== undefined ? { effort: choice.effort } : {}),
+      transcript: () => live.tx, segmentIndex: () => segmentIndex,
+      onEvent: (e) => this.onAgentEvent(live, driver, e),
+      onExit: (e) => {
+        if (live.agent !== driver) return;
+        this.processGone(live, { exitedCleanly: e.exitedCleanly, crashText: () => e.crashText, crashAlert: COPILOT_CRASH_ALERT });
+      },
+      ...(this.o.cliRegistry ? { registry: this.o.cliRegistry } : {}),
+      now: this.now,
+    });
+    live.agent = driver;
+    this.markActive(live, account.id);
+    try {
+      await driver.start();
+      if (live.agent !== driver || driver.exited) throw new CopilotStartError('failed', live.state.lastError ?? 'Copilot exited as the session opened');
+      if (live.switching) this.assertSwitchGoesOn(live);
+      const transcriptPath = driver.transcriptPath ?? copilotUpdatesPath(copilotHomeDir(configDir, this.o.home), copilotCwd, driver.sessionId);
+      let seg: Segment;
+      if (!segment) {
+        seg = this.o.store.appendSegment(live.id, {
+          provider: 'copilot', accountId: account.id, configDir: account.configDir, claudeSessionId: driver.sessionId, copilotCwd, transcriptPath,
+          startedAt: this.now(), ...(fresh ? { handoffMode: fresh.handoffMode } : {}), ...(fresh?.cleared ? { cleared: true as const } : {}),
+        });
+        live.newSegment = true;
+      } else {
+        const current = live.segment?.id === segment.id ? live.segment : segment;
+        const patch: Partial<NewSegmentInput> = {};
+        if (current.endedAt !== undefined) Object.assign(patch, { endedAt: undefined, endReason: undefined });
+        if (transcriptPath !== current.transcriptPath) patch.transcriptPath = transcriptPath;
+        if (driver.sessionId !== current.claudeSessionId) patch.claudeSessionId = driver.sessionId;
+        seg = Object.keys(patch).length > 0 ? this.o.store.updateSegment(live.id, segment.id, patch) : current;
+      }
+      segmentIndex = seg.index;
+      live.segment = seg;
+      if (driver.pid !== undefined) live.state.pid = driver.pid;
+      const needed = this.respawnNeeded(live);
+      if (needed && !live.pendingRespawn) {
+        live.pendingRespawn = { note: needed };
+        if (needed === BYPASS_RESTART_NOTE || needed === GROK_BYPASS_LEAVE_NOTE || needed === BYPASS_OFF_NOTE) {
+          live.state.permissionModePending = true;
+        }
+      }
+      if (!live.switching) live.state.phase = 'idle';
+      this.emitState(live);
+    } catch (e) {
+      const signedOut = e instanceof CopilotStartError && e.kind === 'signed_out';
+      const message = signedOut ? live.state.lastError ?? e.message : errorMessage(e);
+      if (!driver.exited) {
+        live.stopping = true;
+        await driver.stop({ cancelWaitMs: 0, graceMs: DISPOSE_WAIT_MS }).catch(() => undefined);
+        live.stopping = false;
+      }
+      if (!segment && live.segment === undefined) {
+        live.segment = previous;
+        Object.assign(live.state, before);
+        for (const key of ['provider', 'model', 'effort', 'contextWindow'] as const) if (before[key] === undefined) delete live.state[key];
+      }
+      if (live.agent === driver) {
+        live.agent = undefined;
+        if (live.lockSid) {
+          this.lock.release(live.lockSid, owner);
+          live.lockSid = undefined;
+        }
+        this.unmarkActive(live);
+        delete live.state.pid;
+      }
       if (!signedOut) {
         if (!live.switching) live.state.phase = 'error';
         live.state.lastError = message;
@@ -4825,7 +5175,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   private promptWritten(live: Live, uuid: string, text: string, echoed: ChatItem[], o: { handoffSummary?: boolean; autoTitle?: boolean }): void {
     live.outstanding.add(uuid);
-    if (live.segment && providerOf(live.segment) === 'grok') (live.sentOn ??= new Set()).add(live.segment.id);   // spawnGrok's transcriptWritten
+    if (live.segment && (providerOf(live.segment) === 'grok' || providerOf(live.segment) === 'copilot')) (live.sentOn ??= new Set()).add(live.segment.id);   // a later resume knows a prompt was written
     let changed = echoed;
     if (o.handoffSummary) {
       changed = changed.map((it) => {
@@ -5150,12 +5500,15 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
         if (seg && seg.claudeSessionId === live.lockSid) {
           if (ev.sessionId !== seg.claudeSessionId) this.followSessionId(live, seg, ev.sessionId, ev.transcriptPath, name);
         } else if (live.lockSid !== ev.sessionId) {
-          // A new session's start (spawnGrok records its segment once it is open, under the id the driver took): the lock follows now.
+          // A new session's start (the segment is recorded once it is open, under the id the driver took): the lock follows now.
+          // A new Copilot session's id is the server's, not the id MuxCode pre-locked, so that move is not a warning.
           const owner = ownerOf(live.id);
           const asked = live.lockSid;
           if (asked) this.lock.release(asked, owner);
           live.lockSid = this.lock.acquire(ev.sessionId, owner) ? ev.sessionId : undefined;
-          this.notice('warn', `${name} started session ${ev.sessionId} instead of ${asked ?? 'the one MuxCode asked for'}`, live.id);
+          if (!(driver.provider === 'copilot' && !seg)) {
+            this.notice('warn', `${name} started session ${ev.sessionId} instead of ${asked ?? 'the one MuxCode asked for'}`, live.id);
+          }
         }
         return;
       }
@@ -5718,8 +6071,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       let transcriptPath = seg.transcriptPath;
       if (!existsSync(transcriptPath)) {
         const hinted = live.newSegment && live.memoryProjectDir ? path.join(live.memoryProjectDir, `${seg.claudeSessionId}.jsonl`) : undefined;
-        // A Grok segment is found by its id in its home (`sessions/*/<id>/`, the reader's locate), never in a Claude profile.
-        const found = providerOf(seg) === 'grok' ? await readerFor(seg).locate(seg, this.o.home)
+        // A Grok or Copilot segment is found by its own reader, never in a Claude profile.
+        const found = providerOf(seg) === 'grok' || providerOf(seg) === 'copilot' ? await readerFor(seg).locate(seg, this.o.home)
           : hinted && existsSync(hinted) ? hinted : await findTranscript(seg.configDir, this.o.home, seg.claudeSessionId);
         if (found && live.segment?.id === seg.id && !this.disposed) {
           live.segment = this.o.store.updateSegment(live.id, seg.id, { transcriptPath: found });
@@ -5828,7 +6181,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const crossProvider = fromProvider !== toProvider;
     // A Grok session's own model and effort are agentSettings.grok's, never the Claude fields (§2e sessionModelSettings).
     const own = sessionModelSettings(conv, toProvider);
-    const model = crossProvider ? own.model : live.state.model ?? (toProvider === 'grok' ? own.model : conv.model);
+    const model = crossProvider ? own.model : live.state.model ?? (toProvider === 'grok' || toProvider === 'copilot' ? own.model : conv.model);
     const modelAvailable = crossProvider ? false : modelOffered(to, model);
     // A Claude target across providers runs the conversation's Claude model unless its model list lacks it: then its default, and the
     // stored choice is cleared (continueOn's dropModel, §5.16) — the model line and the effort say so, as continueOn starts it.
@@ -5836,9 +6189,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const contextTokens = await this.contextTokens(live, conv);
     const latest = this.o.store.latestSegment(conversationId);
     const fromDir = latest?.configDir ?? from?.configDir ?? null;
-    // Claude profiles only: a Grok side's configDir is a Grok home, and its null is ~/.grok, not ~/.claude (§5.8 Grok fences).
-    const grokSide = !!grokSessionsUnavailable(latest, from, to);
-    const configDiffs = grokSide
+    // Claude profiles only: a Grok side's configDir is a Grok home, a Copilot side's a Copilot home (§5.8). Neither is diffed or listed as MCP.
+    const driverSide = !!grokSessionsUnavailable(latest, from, to) || !!copilotSessionsUnavailable(latest, from, to);
+    const configDiffs = driverSide
       ? []
       : await diffProfiles({ configDir: fromDir }, { configDir: to.configDir }, this.o.home).catch(() => [] as string[]);
     const targetState = this.o.usage.getAll().find((s) => s.accountId === to.id);
@@ -5869,7 +6222,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // one). A Grok target across providers runs its own effort (§2e sessionModelSettings): no Claude level is clamped onto it; a Claude
     // one the conversation's own, clamped to the model it runs there.
     const switched = crossProvider ? (toProvider === 'claude' ? switchEffort(own.effort, to, claudeModel) : undefined)
-      : switchEffort(toProvider === 'grok' ? own.effort : conv.effort, to, modelAvailable === false ? undefined : model);
+      : switchEffort(toProvider === 'grok' || toProvider === 'copilot' ? own.effort : conv.effort, to, modelAvailable === false ? undefined : model);
     if (switched?.warning) warn('effort', switched.warning);
 
     const preview: SwitchPreview = {
@@ -5889,7 +6242,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const regenerateUnavailable = regenerateUnavailableReason(toProvider, to.alias);
     if (regenerateUnavailable) preview.regenerateUnavailable = regenerateUnavailable;
     if (crossProvider) preview.crossesProvider = true;
-    return { preview, from, to, conv, live, grokSide };
+    return { preview, from, to, conv, live, grokSide: driverSide };
   }
 
   /**

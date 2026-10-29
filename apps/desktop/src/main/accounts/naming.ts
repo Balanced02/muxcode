@@ -147,6 +147,41 @@ export function grokSlugForDir(alias: string, existing: string[]): string {
   }
 }
 
+const COPILOT_PREFIX = 'copilot-';
+
+/**
+ * Copilot's alias style: the default home (`configDir` null, `~/.copilot`) -> 'copilot'; any other home -> 'copilot-<slug>', the slug from
+ * the team name, else the email's domain label (not a public mailbox), else the home's folder name without `.copilot-` / `copilot-`, else
+ * 'personal'; then 'copilot-2', 'copilot-3', … on collision. Matches ALIAS_RE and is not in `taken`.
+ */
+export function proposeCopilotAlias(i: { configDir: string | null; identity: AccountIdentity }, taken: string[]): string {
+  const used = new Set(taken);
+  const base = i.configDir === null ? 'copilot' : `${COPILOT_PREFIX}${identitySlug(i.identity ?? {}, i.configDir, /^\.?copilot[-_]?/i, COPILOT_PREFIX)}`;
+  if (ALIAS_RE.test(base) && !used.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const candidate = `${COPILOT_PREFIX}${n}`;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
+/** slugForDir for a Copilot home (`<newCopilotAccountDirPrefix><slug>`): `copilot-work` -> `work`, `copilot` -> `account`; unique against `.copilot-*`. */
+export function copilotSlugForDir(alias: string, existing: string[]): string {
+  const stripped = /^copilot$/i.test(alias) ? '' : alias.replace(/^copilot[-_]/i, '');
+  const base = kebab(stripped, 40) || 'account';
+  const used = new Set<string>();
+  for (const e of existing) {
+    const name = e.split('/').filter(Boolean).pop() ?? e;
+    used.add(name);
+    const m = /^\.copilot-(.+)$/.exec(name);
+    if (m) used.add(m[1]);
+  }
+  if (!used.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const s = `${base}-${n}`;
+    if (!used.has(s)) return s;
+  }
+}
+
 function tierMultiplier(...tiers: (string | undefined)[]): string | undefined {
   for (const t of tiers) {
     const m = t ? /max_(\d+)x/i.exec(t) : null;

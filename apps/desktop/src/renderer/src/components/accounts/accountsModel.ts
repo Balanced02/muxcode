@@ -31,8 +31,8 @@ export function needsAttention(a: Account, u: AccountUsageState | undefined, now
  * Why a profile's credentials are not (only) in the Keychain (the scanner's flagWarnings wording), or undefined when they are. Shown as
  * the "Plaintext credentials" badge title on the Accounts page.
  */
-export function plaintextCredentialsNote(flags: Pick<Account['flags'], 'plaintextCredentials' | 'keychainItem'>, provider?: 'grok'): string | undefined {
-  if (!flags.plaintextCredentials || provider === 'grok') return undefined;
+export function plaintextCredentialsNote(flags: Pick<Account['flags'], 'plaintextCredentials' | 'keychainItem'>, provider?: 'grok' | 'copilot'): string | undefined {
+  if (!flags.plaintextCredentials || provider === 'grok' || provider === 'copilot') return undefined;
   return flags.keychainItem
     ? 'A stale plaintext .credentials.json is left next to the Keychain login'
     : 'Credentials are stored in plaintext (.credentials.json); sign in again to move them to the Keychain';

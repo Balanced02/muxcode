@@ -9,7 +9,7 @@ import { BYPASS_OFF_MESSAGE } from '@protocol/guards';
 import { capMessage, noCaps } from '@protocol/policy';
 import type { AccountModel, PermissionRequest } from '@shared/models';
 import { ALL_MODES } from '@shared/permissionModes';
-import { GROK_SESSIONS_UNAVAILABLE, grokSlashMenu, grokSlashRefusal, newSessionUnavailable } from '@shared/providers';
+import { COPILOT_SESSIONS_UNAVAILABLE, GROK_SESSIONS_UNAVAILABLE, copilotSlashRefusal, grokSlashMenu, grokSlashRefusal, newSessionUnavailable } from '@shared/providers';
 
 import { PLAIN_DENY_MESSAGE } from '@shared/permissionRequest';
 
@@ -74,6 +74,15 @@ describe('the Thinking list on a Grok session', () => {
     expect(ultracodeRefusal('grok')).toBe("Ultracode is Claude Code's workflow orchestration; Grok doesn't have it");
     expect(ultracodeRefusal('claude')).toBeUndefined();
     expect(ultracodeRefusal(undefined)).toBeUndefined();
+    expect(ultracodeRefusal('copilot')).toBe('Not available on Copilot sessions');
+  });
+
+  it('a Copilot session with nothing chosen reads the home default, and has no Ultracode row', () => {
+    const models: AccountModel[] = [
+      { value: 'gpt-5', displayName: 'GPT-5', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'max'], isDefault: true },
+    ];
+    expect(effortOptions({ models, provider: 'copilot', ...controls }).map((r) => r.choice)).toEqual([null, 'low', 'medium', 'high', 'max']);
+    expect(ultracodeSwitch({ models, provider: 'copilot', ...controls })).toBeNull();
   });
 });
 
@@ -107,6 +116,8 @@ describe('the composer on a Grok session', () => {
     expect(sendRefusal('grok', '/always-approve', [])).toBe(grokSlashRefusal('/always-approve'));
     expect(sendRefusal('grok', 'Fix it', [{ path: 'src/a.ts', kind: 'file' }])).toBeUndefined();
     expect(sendRefusal('claude', 'Use this layout', [{ path: 'docs/screenshot.png', kind: 'file' }])).toBeUndefined();
+    expect(sendRefusal('copilot', '/login', [])).toBe(copilotSlashRefusal('/login'));
+    expect(sendRefusal('copilot', 'Fix the layout', [])).toBeUndefined();
   });
 });
 
@@ -147,5 +158,7 @@ describe('the new-session sheet and a Grok account', () => {
     expect(newSessionUnavailable(grok, false)).toBe(GROK_SESSIONS_UNAVAILABLE);
     expect(newSessionUnavailable(grok, true)).toBeUndefined();
     expect(newSessionUnavailable({}, false)).toBeUndefined();
+    expect(newSessionUnavailable({ provider: 'copilot' }, true, false)).toBe(COPILOT_SESSIONS_UNAVAILABLE);
+    expect(newSessionUnavailable({ provider: 'copilot' }, false, true)).toBeUndefined();
   });
 });

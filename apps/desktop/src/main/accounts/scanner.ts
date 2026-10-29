@@ -12,9 +12,11 @@
 //    when it is a real folder holding an `auth.json`. Stat only, and nothing is spawned (grok design D15: every grok invocation writes
 //    into its home, TF 10.1); identity, plan and status are read when the owner picks Import (AccountService.importCandidates, under the
 //    home's mutex).
+// 7. with `copilot` (a copilot was found to run): the default Copilot home `<home>/.copilot`, and the COPILOT_HOME the login shell
+//    exports, each when lstat says it is a real directory. config.json is not looked at and no session files are counted.
 //
 // A Claude candidate is keyed by its configDir (`<default>` for null); a Grok one by candidateKeyOf (`grok:<default>`, `grok:<dir>`),
-// never a Claude key.
+// a Copilot one the same way (`copilot:<default>`, `copilot:<dir>`), never a Claude key.
 
 import { execFile } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
@@ -28,10 +30,10 @@ import { windowsFromUsageBody } from '@shared/usage/classify';
 import { candidateKeyOf, GROK_DEFAULT_CANDIDATE_KEY, providerOf } from '@shared/providers';
 import type { KeychainProbe } from '../claude/keychain';
 import { CLAUDE_SERVICE_RE, credentialsServiceName } from '../claude/keychain';
-import { assertValidConfigDir, assertValidGrokHome, homesOverlap } from '../env/childEnv';
+import { assertValidConfigDir, assertValidCopilotHome, assertValidGrokHome, homesOverlap } from '../env/childEnv';
 import { runAuthStatus } from './authStatus';
 import { identityFromOauthAccount, profileDir, readGlobalConfig, readProfileFlags, readTextOrNull, type GlobalConfigInfo } from './globalConfig';
-import { accountKind, planLabel, proposeAlias, proposeGrokAlias } from './naming';
+import { accountKind, planLabel, proposeAlias, proposeCopilotAlias, proposeGrokAlias } from './naming';
 import { intendedDir, parseRcContent, RC_FILES } from './rcParser';
 
 export interface ScanDeps { home: string; binary: BinaryInfo; baseEnv: Record<string, string | undefined>; keychain: KeychainProbe;
@@ -43,6 +45,11 @@ export interface ScanDeps { home: string; binary: BinaryInfo; baseEnv: Record<st
    * found (AccountService), which import runs. Default false.
    */
   grok?: boolean;
+  /**
+   * Look for Copilot homes too: the default one and an exported COPILOT_HOME (`baseEnv`), each a real directory (lstat only).
+   * config.json is not touched. Only with a copilot found (AccountService). Default false.
+   */
+  copilot?: boolean;
 }
 
 /** Test seams beyond the contract's ScanDeps. */
@@ -511,6 +518,21 @@ export async function scanSystemWith(d: ScanDeps, x: ScanExtras): Promise<ScanRe
     }
   }
 
+  if (d.copilot) {
+    // An exported COPILOT_HOME is offered beside ~/.copilot when it is a home of its own. One assertValidCopilotHome refuses
+    // (~/.copilot, ~/.claude, ~/.grok, a relative path…) adds nothing. Never a Copilot home in a Claude or Grok folder.
+    const exported = exportedCopilotHome(d.baseEnv.COPILOT_HOME, home);
+    const otherDirs = [
+      ...d.existingAccounts.filter((a) => providerOf(a) !== 'copilot').map((a) => a.configDir ?? path.join(home, providerOf(a) === 'grok' ? '.grok' : '.claude')),
+      ...candidates.filter((c) => providerOf(c) !== 'copilot').map((c) => c.configDir ?? path.join(home, providerOf(c) === 'grok' ? '.grok' : '.claude')),
+    ];
+    const clear = exported !== undefined && !otherDirs.some((dir) => homesOverlap(exported, dir)) ? exported : undefined;
+    for (const configDir of clear === undefined ? [null] : [null, clear]) {
+      const copilot = await copilotHomeCandidate(home, configDir, d.existingAccounts, taken);
+      if (copilot) candidates.push(copilot);
+    }
+  }
+
   const [git, repos] = await Promise.all([gitPromise, reposPromise]);
   const result: ScanResult = {
     candidates, orphanKeychainServices: [...orphans].sort(), binary: d.binary, scannedAt: now(), git, recentRepos: repos.repos ?? [],
@@ -575,6 +597,43 @@ async function grokHomeCandidate(home: string, configDir: string | null, existin
     identity: {}, proposedAlias, kind: 'unknown', status: 'ready',
     flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false },
     sessionCount: await countGrokSessions(dir), warnings: shared ? [GROK_CANDIDATE_WARNING, GROK_SHARED_HOME_WARNING] : [GROK_CANDIDATE_WARNING],
+  };
+  if (existing) candidate.alreadyImportedAccountId = existing.id;
+  return candidate;
+}
+
+/** The COPILOT_HOME the login shell exports, byte for byte, when it is a home of its own; else undefined. */
+function exportedCopilotHome(value: string | undefined, home: string): string | undefined {
+  if (!value) return undefined;
+  try {
+    assertValidCopilotHome(value, home);
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A Copilot home as a candidate, or undefined: `<home>/.copilot` (configDir null, origin default) or an exported COPILOT_HOME (origin
+ * discoveredDir). It must be a real directory (lstat: a symlink is not). config.json is not looked at and session files are not counted.
+ */
+async function copilotHomeCandidate(home: string, configDir: string | null, existingAccounts: Account[], taken: string[]):
+  Promise<ScanCandidate | undefined> {
+  const dir = configDir ?? path.join(home, '.copilot');
+  try {
+    if (!(await fsp.lstat(dir)).isDirectory()) return undefined;
+  } catch {
+    return undefined;
+  }
+  const existing = existingAccounts.find((a) => a.configDir === configDir && providerOf(a) === 'copilot');
+  const proposedAlias = existing?.alias ?? proposeCopilotAlias({ configDir, identity: {} }, taken);
+  if (!existing) taken.push(proposedAlias);
+  const candidate: ScanCandidate = {
+    provider: 'copilot', key: candidateKeyOf({ provider: 'copilot', configDir }), configDir,
+    origins: [configDir === null ? { kind: 'default' } : { kind: 'discoveredDir' }], exists: true, keychainService: '',
+    identity: {}, proposedAlias, kind: 'unknown', status: 'ready',
+    flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false },
+    sessionCount: 0, warnings: [],
   };
   if (existing) candidate.alreadyImportedAccountId = existing.id;
   return candidate;

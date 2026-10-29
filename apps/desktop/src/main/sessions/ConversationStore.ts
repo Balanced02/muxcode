@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import type { AccountId, Conversation, EffortLevel, PermissionMode, Project, Segment, SegmentEndReason, WorktreeInfo } from '@shared/models';
 import { isEffortLevel } from '@shared/effort';
+import { isCopilotTranscriptPath } from '@shared/copilot/paths';
 import { isGrokTranscriptPath } from '@shared/grok/paths';
 import type { ProjectPatch } from '@shared/ipc';
 import { JsonStore } from '../store/jsonStore';
@@ -103,16 +104,24 @@ type AgentSettings = NonNullable<Conversation['agentSettings']>;
  * `grok.effort` a level or null (the model's default). `onlyKnown` (a patch) keeps nothing else; a load keeps a key a newer build added
  * as it found it, the way it keeps any other field it does not know.
  */
+/** `grok` or `copilot` inside agentSettings: a non-empty model and an effort that is a level or null. */
+function cleanProviderChoice(v: unknown): { model?: string; effort?: EffortLevel | null } | undefined {
+  if (!isObject(v)) return undefined;
+  const out: { model?: string; effort?: EffortLevel | null } = {};
+  if (nonEmptyString(v.model)) out.model = v.model;
+  if (v.effort === null || isEffortLevel(v.effort)) out.effort = v.effort;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function cleanAgentSettings(v: unknown, o: { onlyKnown?: boolean } = {}): AgentSettings | undefined {
   if (!isObject(v)) return undefined;
   const out: Record<string, unknown> = {};
-  if (!o.onlyKnown) for (const [k, x] of Object.entries(v)) if (k !== 'grok' && isObject(x)) out[k] = x;
-  if (isObject(v.grok)) {
-    const grok: NonNullable<AgentSettings['grok']> = {};
-    if (nonEmptyString(v.grok.model)) grok.model = v.grok.model;
-    if (v.grok.effort === null || isEffortLevel(v.grok.effort)) grok.effort = v.grok.effort;
-    if (Object.keys(grok).length > 0) out.grok = grok;
-  }
+  // A load keeps a key a newer build added (`codex`, …). A patch keeps only grok and copilot.
+  if (!o.onlyKnown) for (const [k, x] of Object.entries(v)) if (k !== 'grok' && k !== 'copilot' && isObject(x)) out[k] = x;
+  const grok = cleanProviderChoice(v.grok);
+  const copilot = cleanProviderChoice(v.copilot);
+  if (grok) out.grok = grok;
+  if (copilot) out.copilot = copilot;
   return Object.keys(out).length > 0 ? (out as AgentSettings) : undefined;
 }
 
@@ -123,17 +132,28 @@ const isAbsoluteString = (v: unknown): v is string => typeof v === 'string' && p
  * disagrees with (src/shared/grok/paths.ts), a `grokCwd` that is not an absolute path on a Grok segment, or one on a Claude segment.
  * `requireGrokCwd` (a new segment): a Grok segment must name the cwd its session was opened with, which resume repeats byte for byte.
  */
-function segmentProviderError(s: Partial<Segment>, o: { requireGrokCwd: boolean }): string | undefined {
-  if (s.provider !== undefined && s.provider !== 'grok') return `Unknown segment provider ${JSON.stringify(s.provider)}`;
+function segmentProviderError(s: Partial<Segment>, o: { requireGrokCwd: boolean; requireCopilotCwd?: boolean }): string | undefined {
+  if (s.provider !== undefined && s.provider !== 'grok' && s.provider !== 'copilot') return `Unknown segment provider ${JSON.stringify(s.provider)}`;
   const grok = s.provider === 'grok';
-  if (grok !== isGrokTranscriptPath(s.transcriptPath)) {
-    return grok
-      ? `A Grok segment's transcript must be its session's updates.jsonl, not ${JSON.stringify(s.transcriptPath)}`
-      : `A Claude segment's transcript can't be a Grok session's updates.jsonl (${JSON.stringify(s.transcriptPath)})`;
+  const copilot = s.provider === 'copilot';
+  const grokPath = isGrokTranscriptPath(s.transcriptPath);
+  const copilotPath = isCopilotTranscriptPath(s.transcriptPath);
+  if (grok !== grokPath) {
+    if (grok) return `A Grok segment's transcript must be its session's updates.jsonl, not ${JSON.stringify(s.transcriptPath)}`;
+    if (copilot) return `A Copilot segment's transcript can't be a Grok session's updates.jsonl (${JSON.stringify(s.transcriptPath)})`;
+    return `A Claude segment's transcript can't be a Grok session's updates.jsonl (${JSON.stringify(s.transcriptPath)})`;
+  }
+  if (copilot !== copilotPath) {
+    if (copilot) return `A Copilot segment's transcript must be its session's updates.jsonl, not ${JSON.stringify(s.transcriptPath)}`;
+    if (grok) return `A Grok segment's transcript can't be a Copilot session's updates.jsonl (${JSON.stringify(s.transcriptPath)})`;
+    return `A Claude segment's transcript can't be a Copilot session's updates.jsonl (${JSON.stringify(s.transcriptPath)})`;
   }
   if (!grok && s.grokCwd !== undefined) return 'Only a Grok segment has a grokCwd';
   if (grok && s.grokCwd !== undefined && !isAbsoluteString(s.grokCwd)) return `A Grok segment's grokCwd must be an absolute path, not ${JSON.stringify(s.grokCwd)}`;
   if (grok && o.requireGrokCwd && s.grokCwd === undefined) return 'A Grok segment needs the absolute cwd its session was opened with (grokCwd)';
+  if (!copilot && s.copilotCwd !== undefined) return 'Only a Copilot segment has a copilotCwd';
+  if (copilot && s.copilotCwd !== undefined && !isAbsoluteString(s.copilotCwd)) return `A Copilot segment's copilotCwd must be an absolute path, not ${JSON.stringify(s.copilotCwd)}`;
+  if (copilot && o.requireCopilotCwd && s.copilotCwd === undefined) return 'A Copilot segment needs the absolute cwd its session was opened with (copilotCwd)';
   return undefined;
 }
 
@@ -230,7 +250,13 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
       segments: (Array.isArray(c.segments) ? c.segments : [])
         .filter((s): s is Segment => isObject(s) && typeof s.id === 'string' && typeof s.claudeSessionId === 'string' && typeof s.index === 'number')
         .map(migrateSegment)
-        .filter((s) => (s.provider === 'grok') === isGrokTranscriptPath(s.transcriptPath))
+        .filter((s) => {
+          const grokPath = isGrokTranscriptPath(s.transcriptPath);
+          const copilotPath = isCopilotTranscriptPath(s.transcriptPath);
+          if (grokPath) return s.provider === 'grok';
+          if (copilotPath) return s.provider === 'copilot';
+          return s.provider !== 'grok' && s.provider !== 'copilot';
+        })
         .sort((a, b) => a.index - b.index),
     }));
   // §9.4 titleSource: only 'auto' | 'user' survive a load (absent means 'auto').
@@ -264,8 +290,9 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
  * as it drops one without a session id: the readers that go by the path and the code that goes by the provider must never disagree.
  */
 function migrateSegment(s: Segment): Segment {
-  if ('provider' in s && s.provider !== 'grok') delete s.provider;
+  if ('provider' in s && s.provider !== 'grok' && s.provider !== 'copilot') delete s.provider;
   if ('grokCwd' in s && !(s.provider === 'grok' && isAbsoluteString(s.grokCwd))) delete s.grokCwd;
+  if ('copilotCwd' in s && !(s.provider === 'copilot' && isAbsoluteString(s.copilotCwd))) delete s.copilotCwd;
   return s;
 }
 
@@ -589,7 +616,7 @@ export class ConversationStore extends EventEmitter {
     const index = c.segments.reduce((max, s) => Math.max(max, s.index), -1) + 1;
     const s = { ...clone(segment), id: this.newId(), index } as Segment;
     for (const k of Object.keys(s) as (keyof Segment)[]) if (s[k] === undefined) delete s[k];
-    const error = segmentProviderError(s, { requireGrokCwd: true });
+    const error = segmentProviderError(s, { requireGrokCwd: true, requireCopilotCwd: true });
     if (error) throw new Error(error);
     c.segments.push(s);
     this.touch(c);

@@ -101,15 +101,19 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
   // Which agent wrote each segment (a Grok turn carries Grok's mark, DESIGN §6.1): primitives, so streaming leaves the context alone.
   const segments = conversation?.segments;
   const grokSegments = segments?.filter((s) => providerOf(s) === 'grok').map((s) => s.index).join(',') ?? '';
+  const copilotSegments = segments?.filter((s) => providerOf(s) === 'copilot').map((s) => s.index).join(',') ?? '';
   const latestSegment = segments?.reduce<Segment | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
   const latestIndex = latestSegment?.index ?? -1;
   const currentProvider = currentProviderOf(live, latestSegment, account);
   const chatContext = useMemo<SessionChatContext>(
     () => ({
       conversationId, cwd: conversation?.cwd, userInitial: userInitialOf(userName), focusBanner,
-      providerAt: segmentProviders(grokSegments ? grokSegments.split(',').map(Number) : [], latestIndex, currentProvider),
+      providerAt: segmentProviders(
+        grokSegments ? grokSegments.split(',').map(Number) : [], latestIndex, currentProvider,
+        copilotSegments ? copilotSegments.split(',').map(Number) : [],
+      ),
     }),
-    [conversationId, conversation?.cwd, userName, focusBanner, grokSegments, latestIndex, currentProvider],
+    [conversationId, conversation?.cwd, userName, focusBanner, grokSegments, copilotSegments, latestIndex, currentProvider],
   );
 
   if (entry?.status === 'error' && !conversation) {

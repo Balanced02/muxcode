@@ -1,17 +1,17 @@
 # MuxCode
 
-**Run Claude Code and Grok Build across several accounts. When one hits its usage limit, continue the same conversation on another.**
+**Run Claude Code, Grok Build and GitHub Copilot across several accounts. When one hits its usage limit, continue the same conversation on another.**
 
 MuxCode is an open-source macOS app for people who use more than one Claude account, such as a personal Pro plan and a work Team seat,
-and, beside them, xAI's Grok Build. It drives the real `claude` CLI, one config directory per account, and the real `grok` CLI, one Grok
-home per account, and builds a desktop workspace around them: projects, one inbox for everything that needs you, background agents, git,
+and, beside them, xAI's Grok Build and the GitHub Copilot CLI. It drives the real `claude` CLI, one config directory per account, the real `grok` CLI, one Grok
+home per account, and the real `copilot` CLI, one Copilot home per account, and builds a desktop workspace around them: projects, one inbox for everything that needs you, background agents, git,
 a terminal, a browser for agents and a companion phone app.
 
 > **Status:** early. macOS on Apple Silicon only. There are no pre-built releases yet, so you build it from source
 > ([Getting started](#getting-started)).
 >
-> MuxCode is an independent project. It is not affiliated with or endorsed by Anthropic or xAI. "Claude" and "Claude Code" are
-> trademarks of Anthropic PBC, and "Grok" is a trademark of xAI, used here only to say what MuxCode runs.
+> MuxCode is an independent project. It is not affiliated with or endorsed by Anthropic, xAI or GitHub. "Claude" and "Claude Code" are
+> trademarks of Anthropic PBC, "Grok" is a trademark of xAI, and "GitHub Copilot" is a trademark of GitHub, used here only to say what MuxCode runs.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop-session-limit-dark.png">
@@ -45,6 +45,7 @@ a terminal, a browser for agents and a companion phone app.
   conversation to another account with its full history, an editable summary, or a clean start.
 - **[Grok Build beside Claude.](#grok-build-sessions)** Add xAI Grok accounts with a device code and run native Grok sessions in the
   same workspace, with their weekly credits on the Accounts page.
+- **[GitHub Copilot CLI beside them.](#github-copilot-cli)** Add a Copilot account with a GitHub device code and run `copilot` sessions in the same workspace. Copilot has no usage meter here.
 - **[Usage you can see.](#bring-the-accounts-you-already-have)** 5-hour, weekly and per-model usage for every account, kept current
   without spending a model request.
 - **[Mission Control.](#mission-control)** One keyboard-first queue of everything that needs you, across every project and
@@ -128,6 +129,15 @@ version still runs, with a warning there.
   computer control, the Agents view of background work, routines, a Grok account as the default account, and the Grok TUI (no Grok
   TUI, no Claude TUI and no copyable resume command for a Grok session; its Terminal tab's shells export its account's `GROK_HOME`, so a
   `grok` you run there is on that account, and MuxCode can't see it as a second writer on the session).
+
+### GitHub Copilot CLI
+
+MuxCode also runs GitHub's Copilot CLI, the terminal coding agent (`copilot`), not IDE autocomplete and not OpenAI Codex. Install the CLI and MuxCode finds `copilot` on your login shell's `PATH`. Settings can point at a custom path, and `MUXCODE_COPILOT_BIN` overrides both. There is no tested-version warning: MuxCode has not captured a live signed-in `copilot` (see [`docs/technical-findings.md` §12](docs/technical-findings.md#12-github-copilot-cli-documentation-sourced)).
+
+- **Accounts.** Each Copilot account is one Copilot home (`COPILOT_HOME`). The scan can offer `~/.copilot` when a `copilot` binary was resolved. It checks that the directory exists and does not open `config.json`. **Add account › Copilot account** runs `copilot login --device-code` in a new home MuxCode creates. You confirm the device code at `https://github.com/login/device`. There is no code to paste into MuxCode.
+- **Chat.** A session is `copilot --acp --stdio`. It streams, queues, stops and resumes like a Claude one. Ask and Bypass are the permission modes, and Bypass still needs the Settings opt-in. Switching Ask and Bypass, or picking a model or an effort, restarts the process, because those are launch flags (`--allow-all`, `--model`, `--effort`). Images attach the same way as on Claude. Deny does not end the turn.
+- **Across providers.** A move that involves Copilot continues with a summary or a clean start, and asks you to confirm that the conversation goes to GitHub. Full history moves only between Claude accounts. Copilot cannot rewrite the handoff summary.
+- **Not in this version:** a usage meter (MuxCode does not invent credit windows for Copilot), Accept edits, Plan, Auto, Don't ask, ultracode, Claude in Chrome, the agent browser, computer control, the Agents view, routines, a Copilot account as the default account, and a terminal handover. The Terminal tab's shells can still export that account's `COPILOT_HOME`. The Copilot process MuxCode starts does not inherit `GH_TOKEN` or `GITHUB_TOKEN`. The sign-in process does, so `copilot login` can use them.
 
 ### Mission Control
 
@@ -276,11 +286,12 @@ MuxCode is a GUI around the unmodified `claude` binary, not a reimplementation o
   that carries one. Every session starts with an explicit `--permission-mode`. The CLI loads your CLAUDE.md files, settings, hooks,
   skills and MCP servers as usual, and the model list, slash commands and effort levels come from the CLI, not from MuxCode.
 - **One environment recipe.** Every child process gets its environment from `buildChildEnv()`. It starts from your login shell's
-  environment and drops every inherited `CLAUDE*`, `ANTHROPIC_*`, `GROK_*`, `XAI_*` and `GROVE_*` variable. It then sets
-  `CLAUDE_CONFIG_DIR` (or, for a Grok account, `GROK_HOME`) only for non-default accounts, passing the directory byte for byte. The
-  default account leaves it unset, exactly as a plain `claude` or `grok` would.
+  environment and drops every inherited `CLAUDE*`, `ANTHROPIC_*`, `GROK_*`, `XAI_*`, `GROVE_*` and `COPILOT_*` variable. It then sets
+  `CLAUDE_CONFIG_DIR` (or, for a Grok account, `GROK_HOME`, or for a Copilot account, `COPILOT_HOME`) only for non-default accounts, passing the directory byte for byte. The
+  default account leaves it unset, exactly as a plain `claude`, `grok` or `copilot` would.
 - **Grok the same way.** A Grok session is the unmodified `grok agent --no-leader stdio`, driven over ACP (`GrokDriver`): never grok's
   TUI, never a system prompt of MuxCode's, and always an explicit approval mode.
+- **Copilot the same way.** A Copilot session is the unmodified `copilot --acp --stdio`, driven over ACP (`CopilotDriver`): never a system prompt of MuxCode's. Model, effort and allow-all are launch flags.
 - **One writer per session.** A Claude session is never written by two processes at once, across the chat and the terminal.
 - **A narrow bridge.** The Electron main process owns everything that touches the system: CLI processes, accounts, Keychain checks,
   git, files, terminals, the agent browser and remote control. The sandboxed renderer reaches it only through a typed `window.mux`
@@ -302,11 +313,12 @@ Verified facts about the CLI's behaviour that these rules rest on are collected 
   - **Grok:** `grok login --device-auth`, in the sign-in dialog. You confirm the device code at xAI in your browser, and grok keeps
     the credentials in its home's `auth.json`. MuxCode only checks that `auth.json` exists, and never opens it, `mcp_credentials.json`
     or `logs/unified.jsonl` (an agent's Read monitor never shows them either).
+  - **Copilot:** `copilot login --device-code`. You confirm the device code on GitHub. MuxCode does not open the Copilot home's `config.json`, `settings.json`, `session-state/` or `session-store.db`. The session process unsets `GH_TOKEN` and `GITHUB_TOKEN`. The sign-in process does not.
 - **Access to Claude's Keychain items is attribute-only.** MuxCode checks whether they exist and never asks for a secret; a unit
   test fails if that code ever gains a flag that would read one. MuxCode's own remote-control keys are encrypted with Electron
   `safeStorage`.
-- **Your existing profiles are left to the CLI.** MuxCode only logs out of or deletes profiles and Grok homes it created. Removing an
-  imported profile or Grok home just makes MuxCode forget it. The only thing MuxCode deletes from an imported profile is a session you ask it to delete,
+- **Your existing profiles are left to the CLI.** MuxCode only logs out of or deletes profiles, Grok homes and Copilot homes it created. Removing an
+  imported profile or home just makes MuxCode forget it. For a Copilot home that removal does not run `copilot logout` and does not read `config.json`. The only thing MuxCode deletes from an imported profile is a session you ask it to delete,
   from the session menu or from the review in Settings › Storage (which also lists sessions MuxCode never started). It deletes that
   session's own files, lists them before you confirm, and the deletion is permanent.
 - **MCP servers are listed by name and status only.** MuxCode reads their config only to list server names; their environment,

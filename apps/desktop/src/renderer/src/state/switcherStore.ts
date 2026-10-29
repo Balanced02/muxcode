@@ -38,6 +38,8 @@ export interface SwitcherRowsInput {
   allowedAccountIds?: readonly string[];
   /** The Mac runs Grok sessions (AppInfo.grokBinary present): "This session" may move to or from a Grok account (§2e handoffUnavailable). */
   grokSessions?: boolean;
+  /** The Mac runs Copilot sessions (AppInfo.copilotBinary present). Absent leaves them on (`!== false`, the shared default). */
+  copilotSessions?: boolean;
   now?: number;
 }
 
@@ -57,7 +59,7 @@ export function switcherRows(i: SwitcherRowsInput): SwitcherRow[] {
     const availability = accountAvailability(account, i.usage[account.id], i.scope === 'session' ? i.currentAccountId ?? '' : undefined, i.now);
     const disallowed = !!i.allowedAccountIds && !i.allowedAccountIds.includes(account.id);
     let disabledReason: string | undefined;
-    const grok = i.scope === 'session' ? handoffUnavailable(sessionAccount, account, i.grokSessions === true) : defaultAccountUnavailable(account);
+    const grok = i.scope === 'session' ? handoffUnavailable(sessionAccount, account, i.grokSessions === true, i.copilotSessions !== false) : defaultAccountUnavailable(account);
     const summaryOnly = i.scope === 'session' && !isCurrent && !grok && summaryOnlyHandoff(providerOf(sessionAccount), providerOf(account));
     if (isCurrent) disabledReason = i.scope === 'session' ? `${account.alias} already runs this session` : `${account.alias} is already the default`;
     else if (grok) disabledReason = grok;
@@ -100,12 +102,14 @@ export function bestSwitchTarget(i: {
   currentAccountId?: string;
   allowedAccountIds?: readonly string[];
   grokSessions?: boolean;
+  /** Absent leaves Copilot on (`!== false`). A live caller passes AppInfo.copilotBinary !== undefined, so a missing binary is off. */
+  copilotSessions?: boolean;
   now?: number;
 }): Account | undefined {
   const allowed = i.allowedAccountIds;
   const current = i.accounts.find((a) => a.id === i.currentAccountId);
   const candidates = i.accounts
-    .filter((a) => a.id !== i.currentAccountId && (!allowed || allowed.includes(a.id)) && !handoffUnavailable(current, a, i.grokSessions === true))
+    .filter((a) => a.id !== i.currentAccountId && (!allowed || allowed.includes(a.id)) && !handoffUnavailable(current, a, i.grokSessions === true, i.copilotSessions !== false))
     .map((a) => ({ a, av: accountAvailability(a, i.usage[a.id], i.currentAccountId ?? '', i.now), cross: Number(providerOf(a) !== providerOf(current)) }))
     .filter((x) => x.av.kind === 'available' || x.av.kind === 'near_limit');
   const week = (a: Account) => i.usage[a.id]?.snapshot?.windows.find((w) => w.key === 'seven_day')?.usedPct ?? 50;

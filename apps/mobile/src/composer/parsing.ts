@@ -11,7 +11,7 @@
 import { activeMention, basename, composePrompt, formatMention, isImagePath } from '@shared/mentions';
 import { activeSlash, nativeSlashAction, type NativeSlash, type NativeSlashHints } from '@shared/slashCommands';
 import type { PromptAttachment, SlashCommandInfo } from '@shared/models';
-import { featureUnavailableReason, grokMessageRefusal, type AgentProvider } from '@shared/providers';
+import { copilotMessageRefusal, featureUnavailableReason, grokMessageRefusal, type AgentProvider } from '@shared/providers';
 
 export { activeMention, activeSlash };
 
@@ -25,11 +25,14 @@ export function attachRefusal(provider: AgentProvider, path: string): string | u
 }
 
 /**
- * Why a message can't go to this session, else undefined: on Grok, the Mac's own sentence for a refused command (grokMessageRefusal over
- * the text with its chips folded in, as it is sent). An image is not refused. The draft stays.
+ * Why a message can't go to this session, else undefined: on Grok or Copilot, the Mac's own sentence for a refused command
+ * over the text with its chips folded in, as it is sent. An image is not refused. The draft stays.
  */
 export function sendRefusal(provider: AgentProvider, typed: string, chips: readonly PromptAttachment[]): string | undefined {
-  return provider === 'grok' ? grokMessageRefusal(composePrompt(typed, chips.map((a) => a.path))) : undefined;
+  const text = composePrompt(typed, chips.map((a) => a.path));
+  if (provider === 'grok') return grokMessageRefusal(text);
+  if (provider === 'copilot') return copilotMessageRefusal(text);
+  return undefined;
 }
 
 /**

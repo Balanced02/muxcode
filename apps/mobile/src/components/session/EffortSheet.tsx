@@ -40,7 +40,7 @@ export interface EffortSheetProps {
   onPickEffort(level: EffortLevel | null): Promise<void>;
   onSetUltracode(on: boolean): Promise<void>;
   onNotice(message: string): void;
-  /** The agent the session runs on: a Grok session's list has no Ultracode row (ARCHITECTURE §2e). Default Claude. */
+  /** The agent the session runs on: a Grok or Copilot session's list has no Ultracode row (ARCHITECTURE §2e). Default Claude. */
   provider?: AgentProvider;
 }
 
@@ -54,7 +54,7 @@ export function EffortSheet({
   };
   const options = effortOptions(state);
   const switchRow = ultracodeSwitch(state);
-  const noLevels = supportedLevelsFor(models, model ?? (provider === 'grok' ? homeDefaultModel(models) : undefined)).length === 0;
+  const noLevels = supportedLevelsFor(models, model ?? (provider === 'grok' || provider === 'copilot' ? homeDefaultModel(models) : undefined)).length === 0;
 
   // The sheet closes on the press, so the calls run behind it — and a refusal from the Mac (a channel it made unreachable, a call it failed) comes
   // back as a notice on the session screen rather than as a row that quietly stayed where it was.

@@ -4,6 +4,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatItem } from '@shared/chat';
+import type { AgentProvider } from '@shared/providers';
 import type { LiveSessionState } from '@shared/models';
 import { SessionChatProvider, currentProviderOf, segmentProviders } from '../../../../src/renderer/src/components/session/chat/SessionContext';
 import { Transcript } from '../../../../src/renderer/src/components/session/chat/Transcript';
@@ -25,7 +26,7 @@ const items: ChatItem[] = [
   text('a1', 'Wrote probe.txt.', { segmentIndex: 1 }),
 ];
 
-const withProviders = (ui: React.ReactElement, providerAt?: (i?: number) => 'claude' | 'grok') => (
+const withProviders = (ui: React.ReactElement, providerAt?: (i?: number) => AgentProvider) => (
   <SessionChatProvider value={{ conversationId: 'conv-1', cwd: HARBOR, userInitial: 'A', focusBanner: () => true, ...(providerAt ? { providerAt } : {}) }}>{ui}</SessionChatProvider>
 );
 
@@ -77,6 +78,8 @@ describe('segmentProviders', () => {
     expect(at(4)).toBe('grok');
     expect(at()).toBe('grok');
     expect(segmentProviders([], -1, 'claude')(0)).toBe('claude');
+    const mixed = segmentProviders([1], 2, 'copilot', [2]);
+    expect([0, 1, 2, 3].map((i) => mixed(i))).toEqual(['claude', 'grok', 'copilot', 'copilot']);
   });
 });
 

@@ -178,8 +178,8 @@ export interface ProjectDrag { projectId: string }
 
 export interface SwitcherOverlay { conversationId?: string }
 /** `reloginAccountId`: reconnect that account. `namingAccountId`: open straight at Name this account for a connected, unnamed account. */
-/** The sign-in dialog's target; `provider: 'grok'` opens its Grok variant (device code, DESIGN §6.5) for a new Grok account. */
-export interface SignInOverlay { reloginAccountId?: string; namingAccountId?: string; provider?: 'grok' }
+/** The sign-in dialog's target; `provider: 'grok' | 'copilot'` opens that device-code variant (DESIGN §6.5). */
+export interface SignInOverlay { reloginAccountId?: string; namingAccountId?: string; provider?: 'grok' | 'copilot' }
 export interface NewSessionOverlay { projectId?: string }
 /**
  * showAgentsTask(): the Agents tab's List of `conversationId` brings one task's row into view, once per `seq` — Finished opened for an

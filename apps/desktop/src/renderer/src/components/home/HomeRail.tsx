@@ -11,6 +11,7 @@ import { accountAvailability, signInLossLine } from '@shared/accounts';
 import { cn } from '../../lib/cn';
 import { timeAgo } from '../../lib/format';
 import { useAccountsStore } from '../../state/accountsStore';
+import { useAppStore } from '../../state/appStore';
 import { useProjectsStore } from '../../state/projectsStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsageStore } from '../../state/usageStore';
@@ -63,6 +64,7 @@ function AccountsSection({ now }: { now: number }) {
   const navigate = useUiStore((s) => s.navigate);
   const openSignIn = useUiStore((s) => s.openSignIn);
   const grokBinary = useGrokAccountsOffered();
+  const copilotReady = useAppStore((s) => !!s.appInfo?.copilotBinary?.path);
 
   return (
     <section aria-labelledby="home-accounts-title" className="flex shrink-0 flex-col">
@@ -70,14 +72,15 @@ function AccountsSection({ now }: { now: number }) {
         <h2 id="home-accounts-title" className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-text">
           Accounts
         </h2>
-        {grokBinary ? (
+        {grokBinary || copilotReady ? (
           // With a grok resolved, the same choice as Accounts' Add account: Claude, Grok, or an existing Grok home (DESIGN §6.6).
+          // A copilot path alone opens the same menu so Add Copilot account is reachable.
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <IconButton icon={Plus} size="sm" label="Connect another account" data-testid="home-add-account-menu" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-[300px]">
-              <AddAccountMenuItems grokBinary={grokBinary} />
+              <AddAccountMenuItems {...(grokBinary ? { grokBinary } : {})} />
             </DropdownMenuContent>
           </DropdownMenu>
         ) : (

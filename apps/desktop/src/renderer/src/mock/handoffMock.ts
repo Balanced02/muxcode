@@ -134,7 +134,7 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
   /** What main refuses before anything stops (SessionManager.assertCanContinueOn): Grok without Grok sessions, a mode the pair can't take, the acknowledgement. */
   const refusal = (c: Conversation, to: Account, check: SwitchPreview, doing: string, mode: HandoffMode | undefined, acknowledged: boolean): string | undefined => {
     const from = ctx.accountById(check.fromAccountId);
-    const off = handoffUnavailable(c.segments.at(-1) ?? from, to, !!data.grokBinary);
+    const off = handoffUnavailable(c.segments.at(-1) ?? from, to, !!data.grokBinary, data.copilotBinary !== undefined);
     if (off) return off;
     if (mode && check.unavailableModes?.[mode]) return check.unavailableModes[mode];
     if (check.crossesProvider && !acknowledged) return `${doing} sends this conversation to ${orgLabel(to, from)}. Confirm the provider change first.`;
@@ -235,6 +235,7 @@ export function createHandoffMock(ctx: MockContext, send: MuxApi['conversations'
       const ranked: RankedCandidate[] = rankAccounts({
         accounts: data.accounts, states: data.usage, currentAccountId: ctx.currentAccountId(c), sessionModel: c.model ?? data.live.get(c.id)?.model,
         now: ctx.now(), allowedAccountIds: ctx.projectOf(c.projectId)?.allowedAccountIds, ...(data.grokBinary ? { grokSessions: true } : {}),
+        copilotSessions: data.copilotBinary !== undefined,
       });
       return ctx.reply(ranked);
     },

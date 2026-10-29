@@ -16,9 +16,9 @@ export function providerOfSession(
   return sessionProvider(live, latestSegmentOf(conversation?.segments), account);
 }
 
-/** What a session's own records say: 'grok' or 'claude' when they decide it, undefined when only the account can (no segment yet). */
+/** What a session's own records say, undefined when only the account can (no segment yet). */
 function recordedProvider(live: Pick<LiveSessionState, 'provider'> | undefined, conversation: Pick<Conversation, 'segments'> | undefined): AgentProvider | undefined {
-  if (live?.provider === 'grok') return 'grok';
+  if (live?.provider === 'grok' || live?.provider === 'copilot') return live.provider;
   const latest = latestSegmentOf(conversation?.segments);
   return latest ? providerOf(latest) : undefined;
 }

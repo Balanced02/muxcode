@@ -62,6 +62,11 @@ export interface RemoteCatalogue {
    * the new-session sheet offers a Grok account then. Read with the settings, for the same reason: it gates a control.
    */
   grokSessions?: boolean;
+  /**
+   * The Mac runs Copilot sessions (`app.getInfo().copilotBinary` is there, including an empty path). Same gate as grokSessions.
+   * Kept when getInfo fails. Absent before that call has said: a sheet treats Copilot as off.
+   */
+  copilotSessions?: boolean;
   /** When the cold sync last completed. Undefined before the first one: the phone has never seen this Mac's sessions. */
   syncedAt?: number;
 }

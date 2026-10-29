@@ -19,6 +19,9 @@
 // disk (stat) and a probe that finds the sign-in. removeAppOwned runs `grok logout` (GROK_HOME set) for an app-owned home only, then
 // deletes it; an imported home is never logged out, deleted or written by MuxCode (§0 rule 4). The entry points (a new Grok sign-in, the
 // scan candidate, import) need a grok resolved with a path to run (§5.3b); Grok accounts that exist always load.
+// Copilot accounts persist apart too, in <userData>/copilot-accounts.json, for the same reason: an older build must not turn a Copilot
+// home into a Claude profile. `null` is ~/.copilot, never ~/.claude or ~/.grok. A Copilot sign-in is `copilot login --device-code`
+// (CopilotLoginRunner); success is the runner's exit 0. Nothing here probes Copilot, reads config.json, or runs `copilot logout`.
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -32,13 +35,16 @@ import type {
 import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
 import { ALIAS_RE, accountMonogram, signInLossLine } from '@shared/accounts';
 import {
-  GROK_NO_CODE_TO_PASTE, GROK_NO_DEFAULT, GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS, providerOf, type AgentProvider,
+  COPILOT_NO_CODE_TO_PASTE, COPILOT_NO_DEFAULT, COPILOT_SIGN_IN_UNAVAILABLE, GROK_NO_CODE_TO_PASTE, GROK_NO_DEFAULT, GROK_SIGN_IN_UNAVAILABLE,
+  PROVIDER_CAPS, providerOf, type AgentProvider,
 } from '@shared/providers';
 import { JsonStore } from '../store/jsonStore';
 import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
 import { commandsFromList, probeAccount, type ProbeResult } from '../claude/probe';
 import { MAX_TIMER_MS } from '../claude/ClaudeProcess';
-import { assertValidConfigDir, assertValidGrokHome, buildChildEnv, homesOverlap } from '../env/childEnv';
+import { assertValidConfigDir, assertValidCopilotHome, assertValidGrokHome, buildChildEnv, homesOverlap } from '../env/childEnv';
+import { isCopilotDeviceUrl, type CopilotLoginRunner } from '../copilot/CopilotLoginRunner';
+import { copilotConfigFileHeld } from '../copilot/paths';
 import { isGrokVerificationUrl, type GrokLoginRunner } from '../grok/GrokLoginRunner';
 import { homeMutex, type HomeMutex } from '../grok/homeMutex';
 import { GROK_AUTH_FILE } from '../grok/paths';
@@ -48,11 +54,11 @@ import { parseGlobalConfig, readGlobalConfig, readProfileFlags, readTextOrNull }
 import { deriveAccountStatus, mergeIdentity, scanSystem } from './scanner';
 import { isValidEmailHint, type LoginRunner } from './LoginRunner';
 import { listMcpServers } from './mcp';
-import { accountKind, colorForIndex, grokSlugForDir, planLabel, proposeAlias, proposeGrokAlias, slugForDir } from './naming';
+import { accountKind, colorForIndex, copilotSlugForDir, grokSlugForDir, planLabel, proposeAlias, proposeCopilotAlias, proposeGrokAlias, slugForDir } from './naming';
 import { APP_ALIAS_MARKER, findAliasLines, installShellAlias, previewShellAlias, rcFileFor, renameShellAlias, shellKind } from './shellAlias';
 import type { ActivityLog } from '../activity/ActivityLog';
 
-/** On-disk shape of accounts.json (Claude accounts) and of grok-accounts.json (Grok accounts, each with `provider: 'grok'`). */
+/** On-disk shape of accounts.json (Claude accounts), grok-accounts.json (Grok, each `provider: 'grok'`) and copilot-accounts.json. */
 export interface AccountsFile {
   version: 1;
   accounts: Account[];
@@ -60,11 +66,12 @@ export interface AccountsFile {
 
 export interface AccountPatch { alias?: string; color?: string; tierWeight?: number }
 
-export interface BeginLoginOptions { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' }
+export interface BeginLoginOptions { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' }
 
 export interface AccountServiceOptions {
   store: JsonStore<AccountsFile>;                       // <userData>/accounts.json: Claude accounts only
   grokStore?: JsonStore<AccountsFile>;                  // <userData>/grok-accounts.json: Grok accounts only; default: beside `store`
+  copilotStore?: JsonStore<AccountsFile>;               // <userData>/copilot-accounts.json: Copilot accounts only; default: beside `store`
   home: string;                                         // paths.homeDir()
   user: string;                                         // paths.osUser() (keychain account attribute)
   probeCwd: string;                                     // paths.probeDir()
@@ -108,6 +115,11 @@ export interface AccountServiceOptions {
    * auth.json, TF 10.3).
    */
   onGrokProbe?: (accountId: AccountId, result: GrokProbeResult) => void;
+  // ---- Copilot (§2e). No probe: a check only stamps lastCheckedAt, and a sign-in is the runner's exit 0. ----
+  /** The copilot CLI: `path: ''` when none was found; undefined when none was resolved at all. Copilot accounts that exist load either way. */
+  copilotBinary?: () => BinaryInfo | undefined;
+  /** Runs `copilot login --device-code`. Without it no Copilot sign-in starts. Not Grok's runner, and not Grok's home mutex. */
+  copilotLogin?: CopilotLoginRunner;
 }
 
 /** `claude auth logout` gets this long (it POSTs a token revoke, TF 1.9). */
@@ -115,10 +127,16 @@ export const LOGOUT_TIMEOUT_MS = 30_000;
 
 /** The file Grok accounts persist in, beside accounts.json (§5.6). An older build never opens it. */
 export const GROK_ACCOUNTS_FILE = 'grok-accounts.json';
+/** The file Copilot accounts persist in, beside accounts.json. An older build never opens it. */
+export const COPILOT_ACCOUNTS_FILE = 'copilot-accounts.json';
 /** Why a Grok account cannot be checked, signed in again or removed when no grok was resolved at all (`grokBinary` undefined). */
 export const GROK_NOT_ENABLED = "There's no grok CLI to run";
+/** Why a Copilot account cannot be signed in when no copilot was resolved at all (`copilotBinary` undefined). */
+export const COPILOT_NOT_ENABLED = "There's no copilot CLI to run";
 /** The Grok sign-in has nothing to paste: the code is typed at xAI (ipc.ts submitLoginCode); @shared/providers' constant. */
 export { GROK_NO_CODE_TO_PASTE };
+/** The Copilot sign-in has nothing to paste: the code is typed at GitHub; @shared/providers' constant. */
+export { COPILOT_NO_CODE_TO_PASTE };
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const STATUSES: ReadonlySet<AccountStatus> = new Set<AccountStatus>(['ready', 'needs_signin', 'plaintext_credentials', 'subscription_overridden', 'duplicate', 'error']);
@@ -127,8 +145,8 @@ const SIGN_IN_LOSSES: ReadonlySet<string> = new Set<SignInLoss>(['revoked', 'exp
 
 interface LoginContext {
   attemptId: string;
-  /** 'grok': a `grok login --device-auth` attempt (GrokLoginRunner); absent: Claude's `auth login` (LoginRunner). */
-  provider?: 'grok';
+  /** 'grok': `grok login --device-auth`; 'copilot': `copilot login --device-code`; absent: Claude's `auth login`. */
+  provider?: 'grok' | 'copilot';
   configDir: string | null;
   alias?: string;
   emailHint?: string;
@@ -148,17 +166,27 @@ function isObject(v: unknown): v is Record<string, unknown> {
 }
 
 /**
- * Who an account is signed in as, for duplicate detection. Claude: `accountUuid|organizationUuid`. Grok: `grok:principalId|teamId` (the
- * same two fields, TF 10.3), so a Grok identity can never collide with a Claude one.
+ * Who an account is signed in as, for duplicate detection. Claude: `accountUuid|organizationUuid` (no prefix). Grok: `grok:principalId|teamId`
+ * (the same two fields, TF 10.3). Copilot: `copilot:accountUuid|organizationUuid`. A prefix keeps one provider's identity from colliding
+ * with another's. No accountUuid: undefined.
  */
 function identityKey(a: Pick<Account, 'identity' | 'provider'>): string | undefined {
   const { identity } = a;
   if (!identity.accountUuid) return undefined;
   const key = `${identity.accountUuid}|${identity.organizationUuid ?? ''}`;
-  return providerOf(a) === 'grok' ? `grok:${key}` : key;
+  const provider = providerOf(a);
+  if (provider === 'grok') return `grok:${key}`;
+  if (provider === 'copilot') return `copilot:${key}`;
+  return key;
 }
 
-/** The same home of the same provider: an exact configDir AND the provider, since `null` is ~/.claude for Claude and ~/.grok for Grok. */
+/** Claude 0, Grok 1, Copilot 2. A list with no Copilot account stays Claude then Grok, the same order as before Copilot. */
+function providerRank(a: Pick<Account, 'provider'>): number {
+  const p = providerOf(a);
+  return p === 'claude' ? 0 : p === 'grok' ? 1 : 2;
+}
+
+/** The same home of the same provider: an exact configDir AND the provider, since `null` is ~/.claude, ~/.grok or ~/.copilot. */
 function sameHome(a: Pick<Account, 'configDir' | 'provider'>, configDir: string | null, provider: AgentProvider): boolean {
   return a.configDir === configDir && providerOf(a) === provider;
 }
@@ -168,8 +196,28 @@ export function grokHomeBusyText(alias: string, doing: string): string {
   return `A Grok session is running on ${alias}. Stop its Grok sessions first: ${alias} ${doing} only while none runs.`;
 }
 
+const HOME_NAME: Record<AgentProvider, string> = { claude: 'Claude Code', grok: 'Grok', copilot: 'Copilot' };
+
+/**
+ * Two accounts of different providers named one folder. A Grok home against a Claude account, and the reverse, keep their original
+ * sentences. Any pair that includes Copilot names both providers instead.
+ */
+function homeOverlapMessage(dir: string, provider: AgentProvider, otherAlias: string, other: AgentProvider): string {
+  if (provider === 'grok' && other === 'claude') {
+    return `${dir} is also ${otherAlias}'s Claude Code folder: a Grok home can't share a Claude account's folder`;
+  }
+  if (provider === 'claude' && other === 'grok') {
+    return `${dir} is also ${otherAlias}'s Grok home: a Claude account can't share a Grok home's folder`;
+  }
+  const thisName = HOME_NAME[provider];
+  const otherName = HOME_NAME[other];
+  return `${dir} is also ${otherAlias}'s ${otherName} home: a ${thisName} account can't share a ${otherName} home's folder`;
+}
+
 /** A Grok account's flags: all false (no keychain item, no plaintext Claude credentials, no API key override, TF 10.3). */
 const GROK_FLAGS: AccountFlags = Object.freeze({ plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false });
+/** A Copilot account's flags: all false. Copilot has no Claude keychain item and MuxCode does not read config.json. */
+const COPILOT_FLAGS: AccountFlags = Object.freeze({ plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false });
 
 /** A probe run before its account existed (an import, a new sign-in), its snapshot given the new account's id. */
 function stampedFor(r: GrokProbeResult, accountId: AccountId): GrokProbeResult {
@@ -250,6 +298,13 @@ function normalizeGrokAccount(raw: unknown, index: number, now: number): Account
   return a;
 }
 
+/** A copilot-accounts.json entry: normalizeAccount, then `provider: 'copilot'` whatever the entry said (the file is the provider). */
+function normalizeCopilotAccount(raw: unknown, index: number, now: number): Account | undefined {
+  const a = normalizeAccount(raw, index, now);
+  if (a) a.provider = 'copilot';
+  return a;
+}
+
 /**
  * What every read of an account returns: a copy, with a lost sign-in shown over the status a refresh derived (§5.6). `error` (an invalid
  * dir, a re-login as someone else) keeps its own wording; accounts.json keeps the derived status, so clearing the mark restores it.
@@ -268,19 +323,24 @@ export class AccountService extends EventEmitter {
   // emits 'login'   (LoginAttemptInfo)     -> MuxEvent login.changed
   private readonly o: AccountServiceOptions;
   private readonly grokStore: JsonStore<AccountsFile>;
+  private readonly copilotStore: JsonStore<AccountsFile>;
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly logins = new Map<string, LoginContext>();
   private lastScan?: ScanResult;
-  /** Every account, Claude ones first, then Grok ones (`add` keeps that order). Persisted partitioned by provider (`persist`). */
+  /** Every account, Claude then Grok then Copilot (`add` keeps that order). Persisted partitioned by provider (`persist`). */
   private all: Account[] = [];
   /** grok-accounts.json as last loaded or handed to its store: the file is written only when the Grok accounts really changed. */
   private grokJson = JSON.stringify({ version: 1, accounts: [] });
+  /** copilot-accounts.json as last loaded or handed to its store: written only when the Copilot accounts really changed. */
+  private copilotJson = JSON.stringify({ version: 1, accounts: [] });
   /**
    * Hand-edited accounts.json entries `load` moved to grok-accounts.json while that file could not be written: accounts.json keeps them,
    * raw, until a write of grok-accounts.json succeeds (`confirmMoves`), so an account is always in at least one file on disk.
    */
   private pendingMoves: unknown[] = [];
+  /** The same for `provider: 'copilot'` entries moved to copilot-accounts.json (`confirmCopilotMoves`). Not mixed into `pendingMoves`. */
+  private pendingCopilotMoves: unknown[] = [];
 
   constructor(o: AccountServiceOptions) {
     super();
@@ -288,36 +348,50 @@ export class AccountService extends EventEmitter {
     this.grokStore = o.grokStore ?? new JsonStore<AccountsFile>({
       path: path.join(path.dirname(o.store.path), GROK_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }),
     });
+    this.copilotStore = o.copilotStore ?? new JsonStore<AccountsFile>({
+      path: path.join(path.dirname(o.store.path), COPILOT_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }),
+    });
     this.now = o.now ?? Date.now;
     this.newId = o.newId ?? randomUUID;
     o.login.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
     o.grokLogin?.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
+    o.copilotLogin?.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
   }
 
   private get accounts(): Account[] {
     return this.all;
   }
 
-  /** Adds a new account at the end of its provider's part of the list: Claude accounts stay ahead of Grok ones. */
+  /** Adds a new account at the end of its provider's part: Claude, then Grok, then Copilot. */
   private add(a: Account): void {
-    const firstGrok = providerOf(a) === 'grok' ? -1 : this.all.findIndex((x) => providerOf(x) === 'grok');
-    if (firstGrok === -1) this.all.push(a);
-    else this.all.splice(firstGrok, 0, a);
+    const rank = providerRank(a);
+    const at = this.all.findIndex((x) => providerRank(x) > rank);
+    if (at === -1) this.all.push(a);
+    else this.all.splice(at, 0, a);
   }
 
   /**
    * Hands each file its own accounts: accounts.json gets the Claude ones exactly as before (so its bytes are what an older build wrote
-   * and reads back), grok-accounts.json the Grok ones, and only when they changed — a Claude-only install never gets the file. Until
-   * grok-accounts.json is on disk, accounts.json also keeps the raw entries `load` moved out of it (`pendingMoves`).
+   * and reads back), plus raw entries still waiting on grok-accounts.json or copilot-accounts.json. Each of those files is written only
+   * when its accounts changed — a Claude-only install never gets either file. Until a file is on disk, accounts.json keeps the raw
+   * entries `load` moved toward it.
    */
   private persist(): void {
     const grok: AccountsFile = { version: 1, accounts: this.all.filter((a) => providerOf(a) === 'grok') };
+    const copilot: AccountsFile = { version: 1, accounts: this.all.filter((a) => providerOf(a) === 'copilot') };
     if (this.pendingMoves.length > 0) {
       // A moved account forgotten since is not kept: the next load would bring it back.
       const ids = new Set(grok.accounts.map((a) => a.id));
       this.pendingMoves = this.pendingMoves.filter((e) => isObject(e) && ids.has(e.id as string));
     }
-    this.o.store.set({ version: 1, accounts: [...this.all.filter((a) => providerOf(a) === 'claude'), ...this.pendingMoves as Account[]] });
+    if (this.pendingCopilotMoves.length > 0) {
+      const ids = new Set(copilot.accounts.map((a) => a.id));
+      this.pendingCopilotMoves = this.pendingCopilotMoves.filter((e) => isObject(e) && ids.has(e.id as string));
+    }
+    this.o.store.set({
+      version: 1,
+      accounts: [...this.all.filter((a) => providerOf(a) === 'claude'), ...this.pendingMoves as Account[], ...this.pendingCopilotMoves as Account[]],
+    });
     const json = JSON.stringify(grok);
     if (json !== this.grokJson) {
       this.grokJson = json;
@@ -326,7 +400,15 @@ export class AccountService extends EventEmitter {
       // A failed write leaves the store dirty with no save scheduled (JsonStore.flush): retry it with this change, as accounts.json is.
       this.grokStore.scheduleSave();
     }
+    const copilotJson = JSON.stringify(copilot);
+    if (copilotJson !== this.copilotJson) {
+      this.copilotJson = copilotJson;
+      this.copilotStore.set(copilot);
+    } else if (this.copilotStore.isDirty) {
+      this.copilotStore.scheduleSave();
+    }
     if (this.pendingMoves.length > 0) void this.confirmMoves();
+    if (this.pendingCopilotMoves.length > 0) void this.confirmCopilotMoves();
   }
 
   /** Writes grok-accounts.json now; once it is on disk, accounts.json is rewritten without the entries `load` moved there. */
@@ -336,9 +418,17 @@ export class AccountService extends EventEmitter {
     this.persist();
   }
 
-  /** Refuses a Grok account on a path that runs `claude` or reads a Claude profile and has no Grok branch (shell aliases, §2e). */
+  /** Writes copilot-accounts.json now; once it is on disk, accounts.json is rewritten without the entries `load` moved there. */
+  private async confirmCopilotMoves(): Promise<void> {
+    if (!(await this.copilotStore.flush().then(() => true, () => false)) || this.pendingCopilotMoves.length === 0) return;
+    this.pendingCopilotMoves = [];
+    this.persist();
+  }
+
+  /** Refuses a Grok or Copilot account on a path that runs `claude` or reads a Claude profile and has no branch for it (shell aliases). */
   private claudeOnly(a: Account, what: string): void {
     if (providerOf(a) === 'grok') throw new Error(`${a.alias} is a Grok account, and this build can't ${what} a Grok account yet`);
+    if (providerOf(a) === 'copilot') throw new Error(`${a.alias} is a Copilot account, and this build can't ${what} a Copilot account yet`);
   }
 
   private get home(): string {
@@ -357,20 +447,28 @@ export class AccountService extends EventEmitter {
   }
 
   /**
-   * Loads accounts.json and grok-accounts.json into one list. Call once before anything else. Claude entries go through normalizeAccount
-   * exactly as before; Grok entries get `provider: 'grok'` from the file they are in. An accounts.json entry that says `provider: 'grok'`
-   * (hand-edited) is moved to grok-accounts.json. A repeated id keeps its first entry, Claude first.
+   * Loads accounts.json, grok-accounts.json and copilot-accounts.json into one list. Call once before anything else. Claude entries go
+   * through normalizeAccount exactly as before; Grok and Copilot entries get their provider from the file they are in. An accounts.json
+   * entry that says `provider: 'grok'` or `provider: 'copilot'` (hand-edited) is moved to that provider's file. A repeated id keeps its
+   * first entry: Claude, then Grok, then Copilot.
    */
   async load(): Promise<void> {
-    const [raw, grokRaw] = (await Promise.all([this.o.store.load(), this.grokStore.load()])) as unknown[];
+    const [raw, grokRaw, copilotRaw] = (await Promise.all([
+      this.o.store.load(), this.grokStore.load(), this.copilotStore.load(),
+    ])) as unknown[];
     const entries = (file: unknown): unknown[] => (isObject(file) && Array.isArray(file.accounts) ? file.accounts : []);
     const now = this.now();
     const seen = new Set<string>();
     const accounts: Account[] = [];
     const moved: unknown[] = [];
+    const movedCopilot: unknown[] = [];
     for (const entry of entries(raw)) {
       if (isObject(entry) && entry.provider === 'grok') {
         moved.push(entry);
+        continue;
+      }
+      if (isObject(entry) && entry.provider === 'copilot') {
+        movedCopilot.push(entry);
         continue;
       }
       const a = normalizeAccount(entry, accounts.length, now);
@@ -385,22 +483,34 @@ export class AccountService extends EventEmitter {
       seen.add(a.id);
       grok.push(a);
     }
-    this.all = [...accounts, ...grok];
+    const copilot: Account[] = [];
+    for (const entry of [...entries(copilotRaw), ...movedCopilot]) {
+      const a = normalizeCopilotAccount(entry, accounts.length + grok.length + copilot.length, now);
+      if (!a || seen.has(a.id)) continue;
+      seen.add(a.id);
+      copilot.push(a);
+    }
+    this.all = [...accounts, ...grok, ...copilot];
     const nextGrok: AccountsFile = { version: 1, accounts: grok };
     this.grokJson = JSON.stringify(nextGrok);
     // A missing grok-accounts.json loads as its default, which equals an empty list: nothing is written for a Claude-only install.
     if (this.grokJson !== JSON.stringify(grokRaw)) this.grokStore.set(nextGrok);
+    const nextCopilot: AccountsFile = { version: 1, accounts: copilot };
+    this.copilotJson = JSON.stringify(nextCopilot);
+    // The same rule: a missing copilot-accounts.json is not created until a Copilot account exists.
+    if (this.copilotJson !== JSON.stringify(copilotRaw)) this.copilotStore.set(nextCopilot);
     // A moved entry must be on disk in its new file before accounts.json is rewritten without it. If the write fails, accounts.json keeps
-    // it (pendingMoves) through every later persist, until a retry of grok-accounts.json succeeds.
-    if (moved.length > 0 && !(await this.grokStore.flush().then(() => true, () => false))) {
-      this.pendingMoves = moved;
-      return;
-    }
+    // it (pendingMoves / pendingCopilotMoves) through every later persist, until a retry of that file succeeds.
+    const grokHeld = moved.length > 0 && !(await this.grokStore.flush().then(() => true, () => false));
+    if (grokHeld) this.pendingMoves = moved;
+    const copilotHeld = movedCopilot.length > 0 && !(await this.copilotStore.flush().then(() => true, () => false));
+    if (copilotHeld) this.pendingCopilotMoves = movedCopilot;
+    if (grokHeld || copilotHeld) return;
     const next: AccountsFile = { version: 1, accounts };
     if (JSON.stringify(next) !== JSON.stringify(raw)) this.o.store.set(next);
   }
 
-  /** Every account: the Claude ones first, then the Grok ones. */
+  /** Every account: the Claude ones first, then the Grok ones, then the Copilot ones. */
   list(): Account[] {
     return this.accounts.map(view);
   }
@@ -410,7 +520,7 @@ export class AccountService extends EventEmitter {
     return a ? view(a) : undefined;
   }
 
-  /** Exact byte-for-byte configDir match of that provider's accounts; null = the provider's default home (~/.claude, ~/.grok). */
+  /** Exact byte-for-byte configDir match of that provider's accounts; null = the provider's default home (~/.claude, ~/.grok, ~/.copilot). */
   findByConfigDir(configDir: string | null, provider: AgentProvider = 'claude'): Account | undefined {
     const a = this.accounts.find((x) => sameHome(x, configDir, provider));
     return a ? view(a) : undefined;
@@ -422,6 +532,7 @@ export class AccountService extends EventEmitter {
   async scan(): Promise<ScanResult> {
     const scan = this.o.scan ?? scanSystem;
     const grokBinary = this.o.grokBinary?.();
+    const copilotBinary = this.o.copilotBinary?.();
     const result = await scan({
       home: this.home, binary: this.o.binary(), baseEnv: this.o.baseEnv(), keychain: this.o.keychain, user: this.o.user,
       probeCwd: this.o.probeCwd, existingAccounts: this.list(), runAuthStatus: this.o.runAuthStatus, gitInfo: this.o.gitInfo,
@@ -429,8 +540,11 @@ export class AccountService extends EventEmitter {
       // D15: the stat-only Grok candidates only with a grok found, as importing one runs it (a candidate with no grok to run would fail
       // the whole selection); nothing runs grok during a scan. The CLI row says what is missing.
       ...(grokBinary?.path ? { grok: true } : {}),
+      // Copilot candidates only with a copilot found. The scan itself only lstats the home directory; nothing runs copilot.
+      ...(copilotBinary?.path ? { copilot: true } : {}),
     });
     if (grokBinary) result.grokBinary = grokBinary;
+    if (copilotBinary) result.copilotBinary = copilotBinary;
     this.lastScan = result;
     return result;
   }
@@ -457,7 +571,7 @@ export class AccountService extends EventEmitter {
         // Only a scan that found a grok offers the candidate; import runs grok there (D15), so it needs one to run.
         this.grokBinaryPath('import a Grok account');
         if (c.configDir !== null) assertValidGrokHome(c.configDir, this.home);
-      } else if (c.configDir !== null) assertValidConfigDir(c.configDir, this.home);
+      } else if (providerOf(c) !== 'copilot' && c.configDir !== null) assertValidConfigDir(c.configDir, this.home);
       const existing = this.accounts.find((a) => sameHome(a, c.configDir, providerOf(c)));
       if (existing) finalAliases.set(existing.id, s.alias);
       else newAliases.push(s.alias);
@@ -466,19 +580,16 @@ export class AccountService extends EventEmitter {
     const all = [...finalAliases.values(), ...newAliases];
     const dup = all.find((alias, i) => all.indexOf(alias) !== i);
     if (dup !== undefined) throw new Error(`Alias ${dup} is already used by another account`);
-    // A Grok home and a Claude account's config dir never share a folder, either way round (§5.2): grok would write its home tree into a
-    // Claude profile the app did not create (§0 rule 4, TF 10.2), and two accounts would name one directory. Checked against the
-    // accounts and the rest of this import, before anything runs.
+    // Two providers never share a folder (§5.2): grok would write its home tree into a Claude profile the app did not create (§0 rule 4,
+    // TF 10.2), and two accounts would name one directory. Checked against the accounts and the rest of this import, before anything runs.
     for (const { c } of plan) {
       const provider = providerOf(c);
       const dir = this.homeDirOf(provider, c.configDir);
       const clash = this.accounts.find((a) => providerOf(a) !== provider && homesOverlap(dir, this.homeDirOf(providerOf(a), a.configDir)))
         ?? plan.find((x) => providerOf(x.c) !== provider && homesOverlap(dir, this.homeDirOf(providerOf(x.c), x.c.configDir)));
       if (clash) {
-        const other = 'alias' in clash ? clash.alias : clash.s.alias;
-        throw new Error(provider === 'grok'
-          ? `${dir} is also ${other}'s Claude Code folder: a Grok home can't share a Claude account's folder`
-          : `${dir} is also ${other}'s Grok home: a Claude account can't share a Grok home's folder`);
+        const other = 'c' in clash ? { alias: clash.s.alias, provider: providerOf(clash.c) } : { alias: clash.alias, provider: providerOf(clash) };
+        throw new Error(homeOverlapMessage(dir, provider, other.alias, other.provider));
       }
     }
 
@@ -487,6 +598,10 @@ export class AccountService extends EventEmitter {
     for (const { s, c, existing } of plan) {
       if (providerOf(c) === 'grok') {
         probed.push(await this.importGrok(c, s, existing));
+        continue;
+      }
+      if (providerOf(c) === 'copilot') {
+        await this.importCopilot(c, s, existing, scan.scannedAt);
         continue;
       }
       if (existing) {
@@ -515,9 +630,10 @@ export class AccountService extends EventEmitter {
     return this.list();
   }
 
-  /** The folder an account's home is: its configDir, else the provider's default (`<home>/.claude`, `<home>/.grok`, §0 rule 2). */
+  /** The folder an account's home is: its configDir, else the provider's default (`<home>/.claude`, `<home>/.grok`, `<home>/.copilot`). */
   private homeDirOf(provider: AgentProvider, configDir: string | null): string {
-    return configDir ?? path.join(this.home, provider === 'grok' ? '.grok' : '.claude');
+    const name = provider === 'grok' ? '.grok' : provider === 'copilot' ? '.copilot' : '.claude';
+    return configDir ?? path.join(this.home, name);
   }
 
   /**
@@ -547,6 +663,34 @@ export class AccountService extends EventEmitter {
     this.add(account);
     this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
     return { account, result: stampedFor(result, account.id) };
+  }
+
+  /**
+   * One Copilot candidate of an import: the directory is the account. No probe, no config.json read, no shell alias copied from the
+   * candidate. `appOwned` stays false (an imported home is never deleted). Status is the candidate's (ready when the directory exists).
+   */
+  private async importCopilot(c: ScanCandidate, s: { alias: string; color?: string }, existing: Account | undefined, checkedAt: number): Promise<void> {
+    const status = c.status === 'duplicate' ? 'ready' : c.status;
+    if (existing) {
+      await this.applyAlias(existing, s.alias);
+      delete existing.needsNaming;
+      if (s.color !== undefined) existing.color = s.color;
+      for (const o of c.origins) if (!existing.origins.some((x) => sameOrigin(x, o))) existing.origins.push({ ...o });
+      existing.flags = { ...COPILOT_FLAGS };
+      existing.status = status;
+      if (status !== 'ready' && c.warnings[0]) existing.statusDetail = c.warnings[0];
+      else delete existing.statusDetail;
+      existing.lastCheckedAt = checkedAt;
+      return;
+    }
+    const account: Account = {
+      id: this.newId(), alias: s.alias, color: s.color ?? colorForIndex(this.accounts.length), configDir: c.configDir,
+      origins: c.origins.map((o) => ({ ...o })), appOwned: false, identity: {}, kind: 'unknown', status, flags: { ...COPILOT_FLAGS },
+      tierWeight: 1, addedAt: this.now(), monogram: accountMonogram(s.alias), provider: 'copilot', lastCheckedAt: checkedAt,
+    };
+    if (status !== 'ready' && c.warnings[0]) account.statusDetail = c.warnings[0];
+    this.add(account);
+    this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
   }
 
   private applyCandidate(a: Account, c: ScanCandidate, checkedAt: number): void {
@@ -711,9 +855,14 @@ export class AccountService extends EventEmitter {
     }
   }
 
-  /** accounts.refresh: auth status + initialize probe (identity, models, flags, status); a Grok account: probeGrokAccount. */
+  /** accounts.refresh: auth status + initialize probe; a Grok account: probeGrokAccount. A Copilot account only stamps lastCheckedAt. */
   async refresh(id: AccountId): Promise<Account> {
     const a = this.find(id);
+    if (providerOf(a) === 'copilot') {
+      a.lastCheckedAt = this.now();
+      this.changed();
+      return view(a);
+    }
     if (providerOf(a) === 'grok') return this.refreshGrok(a);
     const inspection = await this.inspect(a.configDir);
     const probe = inspection.status === 'needs_signin' || inspection.status === 'error' ? undefined : await this.runProbe(a.configDir);
@@ -852,6 +1001,8 @@ export class AccountService extends EventEmitter {
   applyProbeResult(id: AccountId, result: ProbeResult): void {
     const a = this.accounts.find((x) => x.id === id);
     if (!a || !result) return;
+    // A Copilot account has no probe. Ignore whatever was handed in so Claude models are never stamped onto it.
+    if (providerOf(a) === 'copilot') return;
     if (providerOf(a) === 'grok') {
       // Only a Grok probe speaks for a Grok home; one that could not tell (a timeout) leaves the account as it was.
       if (!isGrokProbe(result)) return;
@@ -899,11 +1050,12 @@ export class AccountService extends EventEmitter {
 
   /**
    * accounts.removeAppOwned: appOwned only. `claude auth logout` with childEnv, then rm -rf the dir and its `.lock` sibling; a Grok home:
-   * `grok logout` with GROK_HOME set, then rm -rf the home (removeGrokHome).
+   * `grok logout` with GROK_HOME set, then rm -rf the home (removeGrokHome). A Copilot home is removed with no logout and no config.json read.
    */
   async removeAppOwned(id: AccountId): Promise<void> {
     const a = this.find(id);
     if (providerOf(a) === 'grok') return this.removeGrokHome(a);
+    if (providerOf(a) === 'copilot') return this.removeCopilotHome(a);
     if (!a.appOwned || a.configDir === null) {
       throw new Error(`${a.alias} was not created by MuxCode, so MuxCode will not log it out or delete it. Use Forget to remove it from the app.`);
     }
@@ -952,6 +1104,28 @@ export class AccountService extends EventEmitter {
     const logout = await mutex.withHome(dir, () => this.runCli(binary, () => buildChildEnv(this.o.baseEnv(), { configDir: dir, provider: 'grok' }, { home }),
       ['logout'], LOGOUT_TIMEOUT_MS));
     if (logout.code !== 0) throw new Error(`grok logout failed for ${a.alias}${logout.error ? `: ${logout.error}` : ''}; the home was kept`);
+    await fsp.rm(dir, { recursive: true, force: true });
+    const current = this.accounts.find((x) => x.id === a.id);
+    if (current) this.removeAccount(current, `Disconnected ${current.alias}`);
+    await this.clearDefaultIf(a.id);
+  }
+
+  /**
+   * A Copilot account's removal: an app-owned home only, under the same guards as a Claude profile (inside HOME, not HOME, not now a
+   * symlink, no sign-in running), then rm -rf the home. No `copilot logout` and no config.json read. An imported home is never deleted.
+   */
+  private async removeCopilotHome(a: Account): Promise<void> {
+    if (!a.appOwned || a.configDir === null) {
+      throw new Error(`${a.alias} was not created by MuxCode, so MuxCode will not log it out or delete it. Use Forget to remove it from the app.`);
+    }
+    const dir = a.configDir;
+    assertValidCopilotHome(dir, this.home);
+    const home = this.home;
+    if (dir === '/' || dir === home || home.startsWith(`${dir}/`)) throw new Error(`Refusing to delete ${dir}: it contains the home directory`);
+    if (this.signInRunning(dir, 'copilot')) throw new Error(`A sign-in is running for ${a.alias}; cancel it first`);
+    if ((await fsp.lstat(dir).catch(() => undefined))?.isSymbolicLink()) {
+      throw new Error(`Refusing to remove ${dir}: it is now a symbolic link, not the directory MuxCode created`);
+    }
     await fsp.rm(dir, { recursive: true, force: true });
     const current = this.accounts.find((x) => x.id === a.id);
     if (current) this.removeAccount(current, `Disconnected ${current.alias}`);
@@ -1037,6 +1211,17 @@ export class AccountService extends EventEmitter {
     });
   }
 
+  /**
+   * A new Copilot home `<newCopilotAccountDirPrefix><slug>` (default `<home>/.copilot-`), mode 0700, checked by assertValidCopilotHome
+   * (absolute, not ~/.copilot, not ~/.claude, not ~/.grok). Never an existing dir.
+   */
+  private async createCopilotHomeDir(alias: string | undefined): Promise<string> {
+    return this.createHomeDir(alias, {
+      prefix: this.o.settings().newCopilotAccountDirPrefix ?? `${this.home}/.copilot-`, setting: 'newCopilotAccountDirPrefix',
+      slug: (a, used) => copilotSlugForDir(a ?? 'copilot', used), validate: (dir) => assertValidCopilotHome(dir, this.home),
+    });
+  }
+
   private async createHomeDir(alias: string | undefined, o: { prefix: string; setting: string; slug: (alias: string | undefined, used: string[]) => string;
     validate: (dir: string) => void }): Promise<string> {
     const prefix = o.prefix;
@@ -1071,14 +1256,23 @@ export class AccountService extends EventEmitter {
 
   /**
    * accounts.beginLogin: new account (creates dir 0700) or re-login of `reloginAccountId` in its existing dir. `provider: 'grok'`, or a
-   * re-login of a Grok account: beginGrokLogin.
+   * re-login of a Grok account: beginGrokLogin. `provider: 'copilot'`, or a re-login of a Copilot account: beginCopilotLogin, before any
+   * Claude path. A Copilot account is never handed to beginGrokLogin.
    */
   async beginLogin(opts: BeginLoginOptions): Promise<LoginAttemptInfo> {
     const o = opts ?? {};
-    if (o.provider !== undefined && o.provider !== 'grok') throw new Error(`Unknown provider ${JSON.stringify(o.provider)}`);
-    if (o.provider === 'grok') return this.beginGrokLogin(o, o.reloginAccountId !== undefined ? this.find(o.reloginAccountId) : undefined);
-    const relogin = o.reloginAccountId !== undefined ? this.accounts.find((x) => x.id === o.reloginAccountId) : undefined;
-    if (relogin && providerOf(relogin) === 'grok') return this.beginGrokLogin(o, relogin);
+    if (o.provider !== undefined && o.provider !== 'grok' && o.provider !== 'copilot') {
+      throw new Error(`Unknown provider ${JSON.stringify(o.provider)}`);
+    }
+    const relogin = o.reloginAccountId !== undefined ? this.find(o.reloginAccountId) : undefined;
+    if (o.provider === 'copilot' || (o.provider !== 'grok' && relogin !== undefined && providerOf(relogin) === 'copilot')) {
+      return this.beginCopilotLogin(o, relogin);
+    }
+    if (o.provider === 'grok' || (relogin !== undefined && providerOf(relogin) === 'grok')) {
+      // Explicit `provider: 'grok'` on a Copilot account must not reach beginGrokLogin (that refusal says "Claude").
+      if (relogin && providerOf(relogin) === 'copilot') throw new Error(`${relogin.alias} is a Copilot account, not a Grok one`);
+      return this.beginGrokLogin(o, relogin);
+    }
     if (o.emailHint !== undefined && o.emailHint !== '' && !isValidEmailHint(o.emailHint)) {
       throw new Error(`${JSON.stringify(o.emailHint)} is not a usable email address`);
     }
@@ -1119,7 +1313,44 @@ export class AccountService extends EventEmitter {
       if (!this.o.grokLogin) throw new Error(GROK_NOT_ENABLED);
       return this.o.grokLogin;
     }
+    if (ctx?.provider === 'copilot') {
+      if (!this.o.copilotLogin) throw new Error(COPILOT_NOT_ENABLED);
+      return this.o.copilotLogin;
+    }
     return this.o.login;
+  }
+
+  /** The copilot to run, or a refusal: none resolved at all, or none found (BinaryInfo.warning says why). `what` names the action. */
+  private copilotBinaryPath(what?: string): string {
+    const info = this.o.copilotBinary?.();
+    if (!info) throw new Error(what ? `${COPILOT_NOT_ENABLED}, so MuxCode can't ${what}` : COPILOT_NOT_ENABLED);
+    if (!info.path) throw new Error(info.warning ?? 'No copilot binary was found.');
+    return info.path;
+  }
+
+  /**
+   * A Copilot sign-in: `copilot login --device-code` in a new app-owned home `<newCopilotAccountDirPrefix><slug>` (0700), or in a Copilot
+   * account's own home for a re-login. Either needs a copilot to run. The device code is confirmed at GitHub; nothing here probes.
+   */
+  private async beginCopilotLogin(o: BeginLoginOptions, relogin: Account | undefined): Promise<LoginAttemptInfo> {
+    const runner = this.o.copilotLogin;
+    if (relogin && providerOf(relogin) !== 'copilot') {
+      throw new Error(`${relogin.alias} is a ${providerOf(relogin) === 'grok' ? 'Grok' : 'Claude'} account, not a Copilot one`);
+    }
+    if (!runner || !this.o.copilotBinary?.()) {
+      if (relogin) throw new Error(`${COPILOT_NOT_ENABLED}, so MuxCode can't sign ${relogin.alias} in again`);
+      throw new Error(COPILOT_SIGN_IN_UNAVAILABLE);
+    }
+    this.copilotBinaryPath();
+    if (relogin) {
+      if (this.signInRunning(relogin.configDir, 'copilot')) throw new Error(`A sign-in is already running for ${relogin.alias}`);
+      if (relogin.configDir !== null) assertValidCopilotHome(relogin.configDir, this.home);
+      return this.track({ provider: 'copilot', configDir: relogin.configDir, reloginAccountId: relogin.id, createdDir: false },
+        runner.start({ configDir: relogin.configDir }));
+    }
+    if (o.alias !== undefined) this.assertAliasFree(o.alias);
+    const configDir = await this.createCopilotHomeDir(o.alias);
+    return this.track({ provider: 'copilot', configDir, alias: o.alias, createdDir: true }, runner.start({ configDir }));
   }
 
   /**
@@ -1157,7 +1388,9 @@ export class AccountService extends EventEmitter {
       ctx.info = { ...info, state: 'verifying' };
       delete ctx.info.error;
       this.emitLogin(ctx);
-      ctx.completing = (ctx.provider === 'grok' ? this.completeGrokLogin(ctx) : this.completeLogin(ctx)).catch((e: unknown) => {
+      ctx.completing = (ctx.provider === 'grok' ? this.completeGrokLogin(ctx)
+        : ctx.provider === 'copilot' ? this.completeCopilotLogin(ctx)
+        : this.completeLogin(ctx)).catch((e: unknown) => {
         ctx.info = { ...ctx.info, state: 'error', error: errorMessage(e) };
         this.emitLogin(ctx);
         return this.cleanupLogin(ctx);
@@ -1277,6 +1510,41 @@ export class AccountService extends EventEmitter {
     this.emitLogin(ctx);
   }
 
+  /**
+   * After `copilot login` exited 0: the account is created (`appOwned`, `needsNaming`, identity empty, flags all false) or, for a
+   * re-login, marked ready. No probe, no config.json stat, no principal comparison — success is the runner's exit 0.
+   */
+  private async completeCopilotLogin(ctx: LoginContext): Promise<void> {
+    let account: Account;
+    if (ctx.reloginAccountId !== undefined) {
+      const a = this.accounts.find((x) => x.id === ctx.reloginAccountId);
+      if (!a) throw new Error('The account was removed while signing in');
+      delete a.signInLost;
+      a.status = 'ready';
+      delete a.statusDetail;
+      a.lastCheckedAt = this.now();
+      account = a;
+    } else {
+      const taken = this.accounts.map((a) => a.alias);
+      const alias = ctx.alias !== undefined && !taken.includes(ctx.alias)
+        ? ctx.alias
+        : proposeCopilotAlias({ configDir: ctx.configDir, identity: {} }, taken);
+      account = {
+        id: this.newId(), alias, color: colorForIndex(this.accounts.length), configDir: ctx.configDir, origins: [{ kind: 'createdByApp' }],
+        appOwned: ctx.createdDir, identity: {}, kind: 'unknown', status: 'ready', flags: { ...COPILOT_FLAGS }, tierWeight: 1, addedAt: this.now(),
+        monogram: accountMonogram(alias), provider: 'copilot',
+        needsNaming: true,
+      };
+      this.add(account);
+    }
+    this.recomputeDuplicates();
+    this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
+    this.changed();
+    ctx.info = { ...ctx.info, state: 'success', accountId: account.id };
+    delete ctx.info.error;
+    this.emitLogin(ctx);
+  }
+
   /** Removes a dir created for a failed/cancelled attempt once the CLI has exited, if it still holds no credentials. */
   private cleanupLogin(ctx: LoginContext): Promise<void> {
     ctx.cleanup ??= (async () => {
@@ -1289,29 +1557,41 @@ export class AccountService extends EventEmitter {
       if (!st?.isDirectory()) return;
       const real = await fsp.realpath(dir).catch(() => dir);
       await fsp.rm(dir, { recursive: true, force: true });
-      // A Claude profile may have left a legacy `<dir>.lock` beside it; a Grok home keeps its locks inside (TF 10.2).
-      if (ctx.provider !== 'grok') await fsp.rm(`${real}.lock`, { recursive: true, force: true });
+      // A Claude profile may have left a legacy `<dir>.lock` beside it; a Grok or Copilot home keeps its locks inside.
+      if (ctx.provider !== 'grok' && ctx.provider !== 'copilot') await fsp.rm(`${real}.lock`, { recursive: true, force: true });
     })().catch(() => undefined);
     return ctx.cleanup;
   }
 
   /**
-   * Whether a dir holds a sign-in. Grok: `<dir>/auth.json` is there in any form (lstat only, never opened, §0 rule 1); an error other than
-   * "not there" counts as held, so a failed attempt's home is only removed when it surely holds none.
+   * Whether a dir holds a sign-in. Grok: `<dir>/auth.json` is there in any form (lstat only, never opened, §0 rule 1). Copilot:
+   * `<dir>/config.json` the same way (copilotConfigFileHeld; the file is never opened). An error other than "not there" counts as held,
+   * so a failed attempt's home is only removed when it surely holds none.
    */
-  private async holdsCredentials(dir: string, provider?: 'grok'): Promise<boolean> {
+  private async holdsCredentials(dir: string, provider?: 'grok' | 'copilot'): Promise<boolean> {
     if (provider === 'grok') {
       return fsp.lstat(path.join(dir, GROK_AUTH_FILE)).then(() => true, (e: NodeJS.ErrnoException) => e?.code !== 'ENOENT');
     }
+    if (provider === 'copilot') return copilotConfigFileHeld(dir);
     const gc = parseGlobalConfig(await readTextOrNull(path.join(dir, '.claude.json')));
     if (gc && isObject(gc.oauthAccount)) return true;
     if (await fsp.access(path.join(dir, '.credentials.json')).then(() => true, () => false)) return true;
     return this.o.keychain.itemExists(credentialsServiceName(dir), this.o.user).catch(() => true);
   }
 
-  /** accounts.openLoginUrl: opens the captured sign-in URL with openExternal (a Grok attempt: its verification page on x.ai only). */
+  /** accounts.openLoginUrl: opens the captured sign-in URL with openExternal (Grok: x.ai only; Copilot: the GitHub device page only). */
   async openLoginUrl(attemptId: string): Promise<void> {
     const ctx = this.logins.get(attemptId);
+    if (ctx?.provider === 'copilot') {
+      const runner = this.runnerOf(ctx);
+      const attempt = runner.get(attemptId);
+      if (attempt && FINAL_LOGIN_STATES.has(attempt.state)) throw new Error('This sign-in attempt has already ended');
+      const url = runner.urlToOpen(attemptId);
+      if (!url) throw new Error('The verification page is not known yet');
+      if (!isCopilotDeviceUrl(url)) throw new Error('Refusing to open a verification page that is not the GitHub device page');
+      await this.o.openExternal(url);
+      return;
+    }
     if (ctx?.provider === 'grok') {
       const runner = this.runnerOf(ctx);
       const attempt = runner.get(attemptId);
@@ -1330,9 +1610,11 @@ export class AccountService extends EventEmitter {
     await this.o.openExternal(url);
   }
 
-  /** accounts.submitLoginCode: manual paste fallback (`code#state`). A Grok attempt has none: its code is typed at xAI. */
+  /** accounts.submitLoginCode: manual paste fallback (`code#state`). A Grok attempt has none (typed at xAI); a Copilot attempt neither (typed at GitHub). */
   async submitLoginCode(attemptId: string, code: string): Promise<void> {
-    if (this.logins.get(attemptId)?.provider === 'grok') throw new Error(GROK_NO_CODE_TO_PASTE);
+    const provider = this.logins.get(attemptId)?.provider;
+    if (provider === 'grok') throw new Error(GROK_NO_CODE_TO_PASTE);
+    if (provider === 'copilot') throw new Error(COPILOT_NO_CODE_TO_PASTE);
     this.o.login.submitCode(attemptId, code);
   }
 
@@ -1355,6 +1637,7 @@ export class AccountService extends EventEmitter {
     if (accountId === null) return this.o.updateSettings({ defaultAccountId: undefined });
     const a = this.find(accountId);
     if (providerOf(a) === 'grok') throw new Error(GROK_NO_DEFAULT);   // the words its greyed choice shows (defaultAccountUnavailable)
+    if (providerOf(a) === 'copilot') throw new Error(COPILOT_NO_DEFAULT);
     return this.o.updateSettings({ defaultAccountId: accountId });
   }
 
@@ -1387,8 +1670,8 @@ export class AccountService extends EventEmitter {
   /** accounts.mcpServers: listMcpServers for the account's profile (+ cwd); caches the cwd-less list in Account.mcpServers. */
   async mcpServers(accountId: AccountId, cwd?: string): Promise<McpServerInfo[]> {
     const a = this.find(accountId);
-    // listMcpServers reads a Claude profile, and a Grok `null` would read ~/.claude's. A Grok home's own servers are not listed yet.
-    if (providerOf(a) === 'grok') return [];
+    // listMcpServers reads a Claude profile. A Grok or Copilot `null` would read ~/.claude's. Those homes' own servers are not listed yet.
+    if (providerOf(a) === 'grok' || providerOf(a) === 'copilot') return [];
     const list = this.o.listMcpServers ?? listMcpServers;
     const servers = await list({ configDir: a.configDir, home: this.home, cwd });
     if (cwd === undefined) {
@@ -1401,10 +1684,11 @@ export class AccountService extends EventEmitter {
     return servers;
   }
 
-  /** Writes pending changes of both files; grok-accounts.json first while accounts.json still holds entries moved to it. */
+  /** Writes pending changes of each file; a provider file first while accounts.json still holds entries moved to it. */
   async flush(): Promise<void> {
     if (this.pendingMoves.length > 0) await this.confirmMoves();
-    await Promise.all([this.o.store.flush(), this.grokStore.flush()]);
+    if (this.pendingCopilotMoves.length > 0) await this.confirmCopilotMoves();
+    await Promise.all([this.o.store.flush(), this.grokStore.flush(), this.copilotStore.flush()]);
   }
 
   /** Cancels running logins and flushes. */

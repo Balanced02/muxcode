@@ -73,6 +73,12 @@ export interface Harness {
    * Read at each start.
    */
   grokBinary?: BinaryInfo;
+  /**
+   * The copilot the manager's Copilot sessions run; default: none (a Mac whose copilot resolve failed), so every Copilot path
+   * refuses with COPILOT_SESSIONS_UNAVAILABLE and no test reaches a copilot it did not choose. Copilot tests set it to fake-copilot.
+   * Read at each start.
+   */
+  copilotBinary?: BinaryInfo;
   store: ConversationStore;
   activity: ActivityLog;
   usage: UsageMonitor;
@@ -210,6 +216,7 @@ export async function makeHarness(o: HarnessOptions = {}): Promise<Harness> {
       },
       get cliRegistry() { return harness.cliRegistry; },
       grokBinary: () => harness.grokBinary,
+      copilotBinary: () => harness.copilotBinary,
     });
     sm.on('event', (e: MuxEvent) => events.push(e));
     sm.notifications = notifier;

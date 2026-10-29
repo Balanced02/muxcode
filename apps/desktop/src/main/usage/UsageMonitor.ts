@@ -564,8 +564,9 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
       identicalCount: 0, cacheRequested: false, addedAtRuntime: this.running };
   }
 
-  /** Whether this monitor probes the account at all: every Claude account, a Grok one only with `grokProbes()` (header). */
+  /** Whether this monitor probes the account at all: every Claude account, a Grok one only with `grokProbes()` (header). Copilot is never probed. */
   private probed(e: Entry): boolean {
+    if (providerOf(e.account) === 'copilot') return false;
     if (!isGrok(e)) return true;
     try {
       return this.o.grokProbes?.() === true;

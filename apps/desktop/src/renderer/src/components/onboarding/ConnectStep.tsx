@@ -29,6 +29,7 @@ export function ConnectStep() {
   const navigate = useUiStore((s) => s.navigate);
   const openSignIn = useUiStore((s) => s.openSignIn);
   const grokReady = useAppStore((s) => !!s.appInfo?.grokBinary?.path);
+  const copilotReady = useAppStore((s) => !!s.appInfo?.copilotBinary?.path);
   const headingRef = useFocusOnMount<HTMLHeadingElement>();
 
   const onFinish = async () => {
@@ -77,6 +78,7 @@ export function ConnectStep() {
               <span className="flex items-center gap-2.5">
                 <Button variant="primary" icon={Plus} onClick={() => openSignIn()}>Add account</Button>
                 {grokReady && <Button variant="secondary" icon={Plus} onClick={() => openSignIn({ provider: 'grok' })}>Add Grok account</Button>}
+                {copilotReady && <Button variant="secondary" icon={Plus} onClick={() => openSignIn({ provider: 'copilot' })}>Add Copilot account</Button>}
               </span>
             }
           >
@@ -104,6 +106,16 @@ export function ConnectStep() {
             >
               <Plus size={15} strokeWidth={2} aria-hidden />
               Connect a Grok account
+            </button>
+          )}
+          {copilotReady && (
+            <button
+              type="button"
+              onClick={() => openSignIn({ provider: 'copilot' })}
+              className="-mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-modal border border-border text-[13px] font-semibold text-text-2 transition-colors duration-150 hover:border-border-strong hover:bg-surface hover:text-text"
+            >
+              <Plus size={15} strokeWidth={2} aria-hidden />
+              Connect a Copilot account
             </button>
           )}
           {accounts.length === 1 && (

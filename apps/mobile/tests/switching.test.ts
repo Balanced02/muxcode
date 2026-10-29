@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { Account, AccountUsageState, HandoffPackage, HandoffPreview, SwitchPreview } from '@shared/models';
 
-import { GROK_SESSIONS_UNAVAILABLE, handoffModeUnavailableReason } from '@shared/providers';
+import { COPILOT_SESSIONS_UNAVAILABLE, GROK_SESSIONS_UNAVAILABLE, handoffModeUnavailableReason } from '@shared/providers';
 
 import {
   ackLabel, continueBlocker, defaultMode, handoffIntro, handoffTitle, modeOptions, requiresCrossOrgAck, summaryMeta, summaryPreview,
@@ -287,5 +287,23 @@ describe('a handoff to or from Grok (ARCHITECTURE §2e, DESIGN §6.17)', () => {
       .toEqual({ reason: SUMMARY_ONLY_ROW });
     expect(switchRowReason(CLAUDE_WORK, { from: CLAUDE, current: false, grokSessions: true })).toEqual({});
     expect(switchRowReason(GROK, { from: GROK, current: true, grokSessions: false })).toEqual({});
+  });
+});
+
+describe('a handoff to or from Copilot', () => {
+  const COPILOT: Account = { ...CLAUDE_WORK, id: 'acc-copilot', alias: 'copilot', provider: 'copilot', configDir: '/Users/alex/.copilot-work' };
+  const ctx = { target: COPILOT, from: CLAUDE, grokSessions: true, copilotSessions: true, now: NOW, acknowledged: true };
+
+  it('refuses a Copilot side while the Mac has no copilot, and offers a summary once it does', () => {
+    expect(continueBlocker(handoff({ toAccountId: COPILOT.id, crossesProvider: true, recommendedMode: 'summary' }), { ...ctx, copilotSessions: false }, 'summary'))
+      .toBe(COPILOT_SESSIONS_UNAVAILABLE);
+    expect(continueBlocker(handoff({ toAccountId: CLAUDE_WORK.id }), { ...ctx, target: CLAUDE_WORK, from: COPILOT, copilotSessions: false }, 'summary'))
+      .toBe(COPILOT_SESSIONS_UNAVAILABLE);
+    expect(continueBlocker(handoff({ toAccountId: COPILOT.id, crossesProvider: true, recommendedMode: 'summary' }), ctx, 'summary')).toBeNull();
+    expect(switchRowReason(COPILOT, { from: CLAUDE, current: false, grokSessions: true, copilotSessions: false }))
+      .toEqual({ reason: COPILOT_SESSIONS_UNAVAILABLE, unavailable: true });
+    expect(switchRowReason(COPILOT, { from: CLAUDE, current: false, grokSessions: true, copilotSessions: true })).toEqual({ reason: SUMMARY_ONLY_ROW });
+    expect(switchView(handoff({ toAccountId: COPILOT.id, crossesProvider: true, recommendedMode: 'summary' }), ctx, 'summary').ackLabel)
+      .toBe('I understand the handoff summary is sent to GitHub');
   });
 });

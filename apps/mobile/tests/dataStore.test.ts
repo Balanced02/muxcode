@@ -85,18 +85,26 @@ describe('the cold sync', () => {
     expect(catalogue.summaries).toHaveLength(1);
     expect(catalogue.syncedAt).toBe(5_000);
     expect(catalogue.grokSessions).toBe(false);   // app.getInfo carries no grokBinary: the Mac runs no Grok sessions
+    expect(catalogue.copilotSessions).toBe(false);
   });
 
-  it('reads whether the Mac runs Grok sessions from app.getInfo().grokBinary, and keeps it when that call fails', async () => {
+  it('reads whether the Mac runs Grok and Copilot sessions from app.getInfo, and keeps each when that call fails', async () => {
     const h = harness();
     (h.api.app.getInfo as unknown as { mockResolvedValue(v: unknown): void })
       .mockResolvedValue({ settings: {}, grokBinary: { path: '/opt/grok-native', version: '1.0.62', source: 'system' } });
     h.send({ type: 'welcome' });
     await flush();
     expect(h.store.catalogue().grokSessions).toBe(true);
+    expect(h.store.catalogue().copilotSessions).toBe(false);   // a grok binary does not invent a copilot one
+    (h.api.app.getInfo as unknown as { mockResolvedValue(v: unknown): void })
+      .mockResolvedValue({ settings: {}, copilotBinary: { path: '', source: 'missing' } });
+    await h.store.refresh();
+    expect(h.store.catalogue().grokSessions).toBe(false);
+    expect(h.store.catalogue().copilotSessions).toBe(true);   // path: '' was resolved and not found; sessions stay on
     (h.api.app.getInfo as unknown as { mockRejectedValue(e: unknown): void }).mockRejectedValue(new Error('nope'));
     await h.store.refresh();
-    expect(h.store.catalogue().grokSessions).toBe(true);
+    expect(h.store.catalogue().grokSessions).toBe(false);
+    expect(h.store.catalogue().copilotSessions).toBe(true);
   });
 
   it('keeps what it already had when one call fails, and does not claim a sync that did not happen', async () => {

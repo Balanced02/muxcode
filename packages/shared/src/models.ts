@@ -64,7 +64,8 @@ export interface AccountFlags {
 
 /**
  * One connected account of a provider (§2e). `provider` absent = Claude; a Grok account carries `provider: 'grok'` and lives in
- * `grok-accounts.json`, never in `accounts.json` (§5.6). Its identity maps from xAI's own fields: `accountUuid` = principalId,
+ * `grok-accounts.json`, never in `accounts.json` (§5.6); a Copilot account carries `provider: 'copilot'` and lives in
+ * `copilot-accounts.json`. Its identity maps from xAI's own fields: `accountUuid` = principalId,
  * `organizationUuid` = teamId, `organizationName` = team_name, `subscriptionType` = subscription_tier (TF 10.3); its flags are all
  * false and it has no keychain item.
  */
@@ -73,8 +74,9 @@ export interface Account extends ProviderTagged {
   alias: string;
   color: string;                   // hex
   /**
-   * The provider's home, byte for byte: Claude → CLAUDE_CONFIG_DIR, Grok → GROK_HOME. null = that provider's default home (~/.claude,
-   * ~/.grok) with the variable UNSET, so a lookup by configDir always names the provider too (AccountService.findByConfigDir).
+   * The provider's home, byte for byte: Claude → CLAUDE_CONFIG_DIR, Grok → GROK_HOME, Copilot → COPILOT_HOME. null = that provider's
+   * default home (~/.claude, ~/.grok, ~/.copilot) with the variable UNSET, so a lookup by configDir always names the provider too
+   * (AccountService.findByConfigDir).
    */
   configDir: string | null;
   origins: AccountOrigin[];
@@ -144,7 +146,7 @@ export interface ScanCandidate extends ProviderTagged {
   configDir: string | null;
   origins: AccountOrigin[];
   exists: boolean;
-  keychainService: string;        // '' for a Grok candidate (no keychain item, TF 10.3)
+  keychainService: string;        // '' for a Grok or Copilot candidate (no Claude keychain item)
   identity: AccountIdentity;
   authStatus?: AuthStatus;
   proposedAlias: string;
@@ -172,6 +174,7 @@ export interface ScanResult {
   recentRepos: RecentRepo[];       // RecentRepos.discover() (top 20)
   reposRoot?: string;              // the settings.reposRoots entry holding the most repos ("14 in ~/Projects")
   grokBinary?: BinaryInfo;         // the grok CLI (§2e, §5.3b): `path: ''` when none was found; absent only when resolving it failed
+  copilotBinary?: BinaryInfo;      // the copilot CLI (§2e): `path: ''` when none was found; absent only when resolving it failed
 }
 
 // ---- usage ----
@@ -179,7 +182,7 @@ export type WindowKey =
   | 'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' | 'seven_day_overage_included' | `model:${string}`;
 export interface UsageWindow { key: WindowKey; label: string; usedPct: number | null; resetsAt: number | null; }
 export type UsageSource = 'live' | 'probe' | 'cache' | 'transcript';
-/** `provider: 'grok'` tags a Grok account's snapshot (weekly credits as the `seven_day` window, §2e); absent = Claude. */
+/** `provider: 'grok'` tags a Grok account's snapshot (weekly credits as the `seven_day` window, §2e); absent = Claude. Copilot is not tagged. */
 export interface UsageSnapshot extends ProviderTagged {
   accountId: AccountId; windows: UsageWindow[]; observedAt: number; source: UsageSource;
   extraUsageEnabled?: boolean; subscriptionType?: string; error?: string;
@@ -403,19 +406,22 @@ export type HandoffMode = 'full_history' | 'summary' | 'clean';
 
 export type SegmentEndReason = 'limit_5h' | 'limit_week' | 'limit_model' | 'manual' | 'auth' | 'closed';
 /**
- * One run of the conversation on one account. `provider: 'grok'` marks a Grok segment, and ConversationStore holds
- * `(provider === 'grok') === isGrokTranscriptPath(transcriptPath)` (src/shared/grok/paths.ts), so the readers that go by the path and the
- * code that goes by the provider can never disagree (§2e).
+ * One run of the conversation on one account. `provider: 'grok'` marks a Grok segment and `provider: 'copilot'` a Copilot one.
+ * ConversationStore holds `(provider === 'grok') === isGrokTranscriptPath(transcriptPath)` and
+ * `(provider === 'copilot') === isCopilotTranscriptPath(transcriptPath)`, so the readers that go by the path and the code that goes by
+ * the provider can never disagree (§2e). Absent provider is Claude, and a Claude path matches neither test.
  */
 export interface Segment extends ProviderTagged {
   id: string; index: number;
   accountId: AccountId; configDir: string | null;
-  /** The agent CLI's session id, Claude's or Grok's (the name is kept: an older build drops a segment without it). */
+  /** The agent CLI's session id, Claude's, Grok's or Copilot's (the name is kept: an older build drops a segment without it). */
   claudeSessionId: string;
-  /** Absolute. claude: <profile>/projects/<slug>/<sid>.jsonl · grok: <GROK_HOME|~/.grok>/sessions/<encodeURIComponent(grokCwd)>/<sid>/updates.jsonl (TF 10.4) */
+  /** Absolute. claude: <profile>/projects/<slug>/<sid>.jsonl · grok: <home>/sessions/…/updates.jsonl · copilot: <home>/muxcode-sessions/…/updates.jsonl */
   transcriptPath: string;
   /** Grok only: the exact cwd string given to session/new; resume and load repeat it byte for byte (TF 10.4). Absolute. */
   grokCwd?: string;
+  /** Copilot only: the exact cwd string given to session/new; resume repeats it. Absolute. Not grokCwd. */
+  copilotCwd?: string;
   startedAt: number; endedAt?: number; endReason?: SegmentEndReason;
   forkedFromSegmentId?: string;
   firstTurnCacheCreationTokens?: number;
@@ -449,9 +455,12 @@ export interface Conversation {
   routineId?: string;              // the routine whose run created it (§5.17); set only in main (RoutineService, and the startup backfill, which gives a gone routine's runs `removed:<name>`). Listed on the Routines page's Runs tab, not in its project's groups
   /**
    * Other providers' choices (§2e): `model`, `effort`, `ultracode`, `chrome`, `browserProfileId` and `computer` above stay Claude's, so a
-   * Claude → Grok → Claude round trip keeps the Claude model. Only set keys are stored.
+   * round trip through Grok or Copilot keeps the Claude model. Only set keys are stored.
    */
-  agentSettings?: { grok?: { model?: string; effort?: EffortLevel | null } };
+  agentSettings?: {
+    grok?: { model?: string; effort?: EffortLevel | null };
+    copilot?: { model?: string; effort?: EffortLevel | null };
+  };
 }
 
 export interface DiscoveredSession {
@@ -483,7 +492,7 @@ export interface PermissionRequest {
    */
   fromSubagent?: true;
 }
-/** `provider: 'grok'` when the session runs on Grok: from the latest segment, else the account (§2e); absent = Claude. */
+/** `provider: 'grok'` or `'copilot'` when the session runs on that agent: from the live tag, else the latest segment, else the account (§2e); absent = Claude. */
 export interface LiveSessionState extends ProviderTagged {
   conversationId: string; phase: SessionPhase; mode: 'chat' | 'terminal';
   accountId: AccountId; pid?: number; model?: string; permissionMode: PermissionMode;
@@ -795,6 +804,9 @@ export interface AppSettings {
   grokBinary?: 'system' | 'custom';   // default 'system' (undefined reads as 'system'): which grok runs Grok sessions (§2e)
   customGrokBinaryPath?: string;      // absolute; used when grokBinary is 'custom'
   newGrokAccountDirPrefix?: string;   // default "<home>/.grok-" (undefined: resolved at use): where Add Grok account creates a GROK_HOME
+  copilotBinary?: 'system' | 'custom';   // default 'system' (undefined reads as 'system'): which copilot runs Copilot sessions (§2e)
+  customCopilotBinaryPath?: string;      // absolute; used when copilotBinary is 'custom'
+  newCopilotAccountDirPrefix?: string;   // default "<home>/.copilot-" (undefined: resolved at use): where Add Copilot account creates a COPILOT_HOME
 }
 
 /** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */
@@ -892,4 +904,5 @@ export interface AppInfo {
   home: string; userDataDir: string; binary: BinaryInfo; settings: AppSettings;
   git?: GitInstallInfo;            // GitService.info(), cached
   grokBinary?: BinaryInfo;         // the grok CLI (§2e, §5.3b): `path: ''` when none was found; absent only when resolving it failed (or an older Mac)
+  copilotBinary?: BinaryInfo;      // the copilot CLI (§2e): `path: ''` when none was found; absent only when resolving it failed (or an older Mac)
 }

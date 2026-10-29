@@ -2,8 +2,8 @@
 // Claude Code. Main-only types, no code.
 //
 // Claude stays `Live.proc` (a ClaudeProcess, byte for byte): every Claude-only control request reads it, and it is never set for another
-// provider, so those requests fail closed there. Any other provider runs on `Live.agent`, an AgentDriver: a closed union with one member
-// today, Grok's (TF 10.5). A new provider adds a member, and tsc lists every place that has to handle it. A driver never hands
+// provider, so those requests fail closed there. Any other provider runs on `Live.agent`, an AgentDriver: a closed union, Grok's and
+// Copilot's. A new provider adds a member, and tsc lists every place that has to handle it. A driver never hands
 // SessionManager a provider's raw frames: it reduces them itself and reports AgentEvents, which SessionManager routes to the same tails
 // Claude's frames reach (onAgentEvent).
 
@@ -51,8 +51,19 @@ export interface GrokDriverApi extends AgentDriverCore {
   billing(timeoutMs: number): Promise<GrokBillingInfo | undefined>;
 }
 
+/**
+ * Copilot's driver (main/copilot/CopilotDriver.ts). Model and effort are launch flags, so setModel and setEffort throw.
+ * `launchedModel` / `launchedEffort` are null when the flag was omitted. `launched.yolo` is whether `--allow-all` was passed;
+ * `launched.auto` is always false.
+ */
+export interface CopilotDriverApi extends AgentDriverCore {
+  readonly provider: 'copilot';
+  readonly launchedModel: string | null;
+  readonly launchedEffort: EffortLevel | null;
+}
+
 /** A closed union: a provider adds a member. */
-export type AgentDriver = GrokDriverApi;
+export type AgentDriver = GrokDriverApi | CopilotDriverApi;
 
 /**
  * How a driver's process ended once its session was open (the driver's `onExit`, beside its events: SessionManager.processGone's input,

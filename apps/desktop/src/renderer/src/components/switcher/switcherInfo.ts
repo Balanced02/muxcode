@@ -4,7 +4,7 @@
 import { GROK_NO_DEFAULT, GROK_SESSIONS_UNAVAILABLE, PROVIDER_CAPS, providerOf } from '@shared/providers';
 import type { SwitchScope, SwitcherRow } from '../../state/switcherStore';
 
-export type SwitcherActionId = 'connect' | 'connectGrok' | 'rename' | 'projectDefault';
+export type SwitcherActionId = 'connect' | 'connectGrok' | 'connectCopilot' | 'rename' | 'projectDefault';
 
 export interface SwitcherInfo {
   title: string;
@@ -105,6 +105,12 @@ export function actionInfo(action: SwitcherActionId, c: SwitcherInfoContext): Sw
       return {
         title: 'Connect a Grok account',
         detail: 'Confirm a device code at xAI; MuxCode runs grok login in a Grok home of its own. Grok keeps the sign-in there, in a file MuxCode never opens.',
+        tone: 'neutral',
+      };
+    case 'connectCopilot':
+      return {
+        title: 'Connect a Copilot account',
+        detail: 'Confirm a device code on GitHub; MuxCode runs copilot login in a Copilot home of its own.',
         tone: 'neutral',
       };
     case 'rename':

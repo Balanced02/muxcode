@@ -271,12 +271,26 @@ export function ClaudeMark({ size = 20, className }: { size?: MarkSize; classNam
  * `surface-3` holding a bold "G" in `text-2` at half its side — the account pip's glyph (DESIGN §2), an in-house mark, never xAI's logo.
  */
 export function ProviderMark({ provider, size = 20, className }: { provider: AgentProvider; size?: MarkSize; className?: string }) {
-  if (provider !== 'grok') return <ClaudeMark size={size} className={className} />;
+  if (provider === 'claude') return <ClaudeMark size={size} className={className} />;
+  const tile = 'inline-flex shrink-0 select-none items-center justify-center bg-surface-3 font-sans font-bold text-text-2';
+  if (provider === 'copilot') {
+    const inner = Math.max(4, Math.round(size * 0.38));
+    return (
+      <span
+        aria-hidden
+        data-provider-mark="copilot"
+        className={cn(tile, size >= 44 && 'ring-1 ring-inset ring-border', className)}
+        style={{ width: size, height: size, borderRadius: markRadius(size) }}
+      >
+        <span className="bg-text-2" style={{ width: inner, height: inner, borderRadius: 2 }} />
+      </span>
+    );
+  }
   return (
     <span
       aria-hidden
       data-provider-mark="grok"
-      className={cn('inline-flex shrink-0 select-none items-center justify-center bg-surface-3 font-sans font-bold text-text-2', size >= 44 && 'ring-1 ring-inset ring-border', className)}
+      className={cn(tile, size >= 44 && 'ring-1 ring-inset ring-border', className)}
       style={{ width: size, height: size, borderRadius: markRadius(size), fontSize: Math.round(size * 0.5), lineHeight: 1 }}
     >
       G

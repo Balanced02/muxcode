@@ -36,7 +36,7 @@ import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react
 import type { MuxHandlers } from '@protocol/channels';
 import { basename, composePrompt } from '@shared/mentions';
 import { rankSlashCommands, type NativeSlash } from '@shared/slashCommands';
-import { PROVIDER_CAPS, grokSlashMenu, type AgentProvider } from '@shared/providers';
+import { PROVIDER_CAPS, copilotSlashMenu, grokSlashMenu, type AgentProvider } from '@shared/providers';
 import type { FileEntry, LiveSessionState, PromptAttachment, PromptHistoryEntry, QueuedMessage, SlashCommandInfo } from '@shared/models';
 import type { SendOptions } from '@shared/ipc';
 
@@ -190,9 +190,9 @@ export function Composer({
     };
   }, [slashOpen, api, conversationId]);
 
-  // A Grok session never offers a command MuxCode refuses there (the Mac filters what it sends; this is the phone's own line).
+  // A Grok or Copilot session never offers a command MuxCode refuses there (the Mac filters what it sends; this is the phone's own line).
   const slashResults = useMemo(
-    () => (slash ? rankSlashCommands(provider === 'grok' ? grokSlashMenu(commands ?? []) : commands ?? [], slash.query) : []),
+    () => (slash ? rankSlashCommands(provider === 'grok' ? grokSlashMenu(commands ?? []) : provider === 'copilot' ? copilotSlashMenu(commands ?? []) : commands ?? [], slash.query) : []),
     [slash, commands, provider],
   );
 

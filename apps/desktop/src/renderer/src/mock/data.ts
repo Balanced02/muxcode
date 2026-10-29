@@ -106,6 +106,8 @@ export interface MockData {
   binary: BinaryInfo;
   /** The grok CLI, only in the `grok` scenario; the others are a Mac whose grok resolve failed (no AppInfo.grokBinary: Grok off). */
   grokBinary?: BinaryInfo;
+  /** The copilot CLI when a caller set one. Absent means the resolve failed (no AppInfo.copilotBinary). */
+  copilotBinary?: BinaryInfo;
   git: GitInstallInfo;
   models: NonNullable<Account['models']>;
   /** Imported accounts (accounts.list). */
@@ -423,6 +425,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   const workSnapshot = (fiveHour: number, week: number) => ({ ...usageSnapshot(A.work, fiveHour, week, t0 + 72 * MIN, t0 + 4 * DAY, observedAt), source: 'live' as const });
   const backgroundCounts = new Map<string, { running: number; total: number }>();
   let grokBinary: BinaryInfo | undefined;
+  let copilotBinary: BinaryInfo | undefined;
 
   switch (scenario) {
     case 'default':
@@ -646,7 +649,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   };
 
   return {
-    scenario, settings, binary, ...(grokBinary ? { grokBinary } : {}), git, models, accounts, machineProfiles, usage, projects, conversations, items,
+    scenario, settings, binary, ...(grokBinary ? { grokBinary } : {}), ...(copilotBinary ? { copilotBinary } : {}), git, models, accounts, machineProfiles, usage, projects, conversations, items,
     discovered, live, changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts, browserProfiles, browserStatuses, remote, computer,
   };
 }

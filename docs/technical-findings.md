@@ -5621,3 +5621,23 @@ prompts took the run past the suite's cap of six, so the cap is nine.
   MuxCode drew the card from whatever tool it got. A failing step 3 alone is worth re-running before it is read as a regression.
 
 Re-run the suite on every Grok CLI bump.
+
+---
+
+## 12. GitHub Copilot CLI (documentation-sourced)
+
+This section is not a MuxCode capture. No signed-in `copilot` was spawned, and no Copilot `config.json`, token or session store was opened. The launch line, the initialize body, the session/new body, the home variable and the permission-mode names are GitHub's published description of `copilot --acp`. Where that description does not settle a field, MuxCode's driver and `tests/fixtures/fake-copilot.mjs` fail with a named error instead of guessing. A later live capture should replace the rows it confirms and leave this warning in place until it does.
+
+**What the docs say, and what the code does with it.**
+
+- The process is `copilot --acp --stdio`. MuxCode adds `--model` and `--effort` when the owner has chosen them, and `--allow-all` only for a Bypass session whose Settings opt-in is on. Whether `--allow-all` is accepted together with `--acp` was not measured. A refusal comes back as the driver's start error.
+- `initialize` is sent as `{ protocolVersion: 1, clientCapabilities: {} }`. A protocol version other than 1 fails the start.
+- `session/new` is `{ cwd, mcpServers: [] }` and carries no `_meta`. The server's session id is stored. MuxCode does not send a client-chosen id on a new session.
+- Resume is `session/resume`, then `session/load`, with that id. If both say the method does not exist, the session stops with "Copilot could not resume this session". It does not fall through to `session/new`.
+- The advertised `promptCapabilities.image: false` is ignored. Image blocks are sent beside the original text, the same way Grok's ACP client was later measured to accept them (TF 10.5). That measurement was not repeated against `copilot`.
+- Slash commands are ordinary prompt text. MuxCode refuses the ones that would change approvals or the sign-in before they are sent.
+- Permission mode names in the docs are manual, assisted and allow-all. MuxCode maps Ask to a launch without `--allow-all` and Bypass to a launch with it. It does not send an assisted mode.
+- The home is `~/.copilot`. `COPILOT_HOME` overrides it. MuxCode never reads `config.json`, `settings.json`, `session-state/` or `session-store.db`.
+- Sign-in in MuxCode is `copilot login --device-code`. The dialog keeps a URL only when it is `https://github.com/login/device` (or a path under that). Success is exit code 0. The fake prints a device line and does not write `config.json`. The real CLI's stdout shape was not captured.
+
+**Not settled, and failed closed in the driver.** The auth JSON-RPC code, the permission-request option ids, whether deny ends the turn (MuxCode's card does not claim that it does), where the CLI persists session ids, and the model-catalog shape. An empty catalog accepts any model id and any effort MuxCode knows, including `max`. A catalog that lists models or effort levels refuses a value it does not list.

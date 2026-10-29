@@ -224,6 +224,7 @@ export function createSessionStore(feed: SessionFeed): RemoteStore {
         usage: usage ?? catalogue.usage,
         ...(info?.settings ? { settings: info.settings } : catalogue.settings ? { settings: catalogue.settings } : {}),
         ...(info ? { grokSessions: info.grokBinary !== undefined } : catalogue.grokSessions !== undefined ? { grokSessions: catalogue.grokSessions } : {}),
+        ...(info ? { copilotSessions: info.copilotBinary !== undefined } : catalogue.copilotSessions !== undefined ? { copilotSessions: catalogue.copilotSessions } : {}),
         // Only a sync that actually brought something back counts as a sync; otherwise "last synced" would advance while the
         // screen showed nothing, which is the one lie this line exists to prevent.
         ...(summaries ? { syncedAt: now() } : catalogue.syncedAt !== undefined ? { syncedAt: catalogue.syncedAt } : {}),

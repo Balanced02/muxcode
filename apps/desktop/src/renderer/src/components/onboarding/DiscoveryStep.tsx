@@ -98,6 +98,7 @@ function buildRows(scan: ScanResult, home: string | undefined, projectsOpts?: { 
   }
 
   if (scan.grokBinary) rows.push(...grokRows(scan, home));
+  if (scan.copilotBinary) rows.push(...copilotRows(scan, home));
 
   const g = scan.git;
   const identity = [g.userName, g.userEmail].filter(Boolean).join(' · ');
@@ -169,6 +170,40 @@ function grokRows(scan: ScanResult, home: string | undefined): Row[] {
       id: `account:${c.key}`,
       icon: UserRound,
       title: 'Grok account',
+      detail: `${originLabel(c, home)} · checked when imported`,
+      meta: candidateMeta(c) || undefined,
+      badge: <CheckStatusBadge status="found" />,
+    });
+  }
+  return rows;
+}
+
+/** The GitHub Copilot CLI and any Copilot homes the scan already attached (only with ScanResult.copilotBinary). */
+function copilotRows(scan: ScanResult, home: string | undefined): Row[] {
+  const b = scan.copilotBinary!;
+  const rows: Row[] = [{
+    id: 'copilot-cli',
+    icon: SquareTerminal,
+    title: 'GitHub Copilot CLI',
+    detail: b.path ? middleEllipsis(tildify(b.path, home), 56) : 'Not found. Install GitHub Copilot CLI to add Copilot accounts.',
+    meta: b.version ? `v${b.version}` : undefined,
+    badge: !b.path
+      ? <CheckStatusBadge status="missing" />
+      : b.warning
+        ? <Badge variant="found" tone="warning" icon={AlertTriangle}>Check details</Badge>
+        : <CheckStatusBadge status="found" />,
+  }];
+  const copilot = scan.candidates.filter((c) => providerOf(c) === 'copilot');
+  // No CLI and no homes the scan attached: the CLI row says what to install. Do not read a home's files from here.
+  if (!b.path && copilot.length === 0) return rows;
+  if (copilot.length === 0) {
+    rows.push({ id: 'copilot-accounts', icon: UserRound, title: 'Copilot accounts', detail: 'No signed-in Copilot home found.', badge: <CheckStatusBadge status="missing" /> });
+  }
+  for (const c of copilot) {
+    rows.push({
+      id: `account:${c.key}`,
+      icon: UserRound,
+      title: 'Copilot home',
       detail: `${originLabel(c, home)} · checked when imported`,
       meta: candidateMeta(c) || undefined,
       badge: <CheckStatusBadge status="found" />,

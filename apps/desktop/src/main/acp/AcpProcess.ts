@@ -49,6 +49,12 @@ export interface AcpProcessOptions {
   onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
   /** The crash registry (chat sessions only, §5.4): the agent is recorded once it runs and forgotten when it exits. */
   registry?: CliRegistrar;
+  /**
+   * What `session/new|load|resume` must carry. `'grok'` (the default) requires boolean `_meta.yoloMode` and `_meta.autoMode` (TF 10.7).
+   * `'plain'` does not: Copilot's open is `{cwd, mcpServers}` and must not be given Grok's meta. Auth methods and system-prompt keys are
+   * refused either way.
+   */
+  sessionMeta?: 'grok' | 'plain';
 }
 
 export type AcpRequestFailure = 'error' | 'timeout' | 'exit' | 'not_sent';
@@ -79,15 +85,18 @@ export const ACP_SESSION_OPEN_METHODS: ReadonlySet<string> = new Set(['session/n
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const hasOwn = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
 
-/** Why AcpProcess refuses to send `method` with `params` (D11), else undefined. Pure; the key's presence is enough, whatever its value. */
-export function acpRefusal(method: string, params: unknown): string | undefined {
+/**
+ * Why AcpProcess refuses to send `method` with `params` (D11), else undefined. Pure; the key's presence is enough, whatever its value.
+ * `sessionMeta` defaults to `'grok'`, so a caller that does not pass it still requires yolo and auto meta on a session open.
+ */
+export function acpRefusal(method: string, params: unknown, sessionMeta: 'grok' | 'plain' = 'grok'): string | undefined {
   if (ACP_REFUSED_METHODS.has(method)) return `${method} is never sent: Grok signs in only through a visible grok login (TF 10.3)`;
   const meta = isObject(params) && isObject(params._meta) ? params._meta : undefined;
   if (meta) {
     const key = ACP_REFUSED_META_KEYS.find((k) => hasOwn(meta, k));
     if (key) return `${method} must not carry _meta.${key} (TF 10.5)`;
   }
-  if (ACP_SESSION_OPEN_METHODS.has(method) && (typeof meta?.yoloMode !== 'boolean' || typeof meta.autoMode !== 'boolean')) {
+  if (sessionMeta !== 'plain' && ACP_SESSION_OPEN_METHODS.has(method) && (typeof meta?.yoloMode !== 'boolean' || typeof meta.autoMode !== 'boolean')) {
     return `${method} must carry boolean _meta.yoloMode and _meta.autoMode (TF 10.7)`;
   }
   return undefined;
@@ -171,10 +180,14 @@ export class AcpProcess {
   private registry?: CliRegistrar;
 
   /** Prefer AcpProcess.spawn(). Public so tests can wrap a child-like object with piped stdio. */
+  /** `'plain'` skips the Grok yolo/auto requirement on session opens. Default `'grok'`. Stored here: `request` does not see the spawn options. */
+  private readonly sessionMeta: 'grok' | 'plain';
+
   constructor(private readonly child: ChildProcess,
-    private readonly o: Pick<AcpProcessOptions, 'onNotification' | 'onRequest' | 'onStderr' | 'onExit' | 'name'> & { cwd?: string }) {
+    private readonly o: Pick<AcpProcessOptions, 'onNotification' | 'onRequest' | 'onStderr' | 'onExit' | 'name' | 'sessionMeta'> & { cwd?: string }) {
     this.pid = child.pid;
     this.name = o.name ?? 'agent';
+    this.sessionMeta = o.sessionMeta ?? 'grok';
     this.decoder = new NdjsonDecoder((m) => this.route(m),
       (line) => this.stderrText(`[stdout, ${isJson(line) ? 'not JSON-RPC' : 'not JSON'}] ${shown(line)}\n`));
 
@@ -226,7 +239,7 @@ export class AcpProcess {
    * gone, and 'not_sent' — nothing written — for a D11 refusal, closed input or params that cannot be serialised.
    */
   request<T = unknown>(method: string, params: object = {}, timeoutMs: number = ACP_DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
-    const refusal = acpRefusal(method, params);
+    const refusal = acpRefusal(method, params, this.sessionMeta);
     if (refusal) {
       console.error(`[AcpProcess] refused to send ${method}: ${refusal}`);
       return Promise.reject(new AcpRequestError(refusal, method, 'not_sent'));
@@ -266,7 +279,7 @@ export class AcpProcess {
 
   /** Sends a notification. False, and nothing written, for a D11 refusal, after exit or closeInput, or for params that cannot be serialised. */
   notify(method: string, params: object = {}): boolean {
-    const refusal = acpRefusal(method, params);
+    const refusal = acpRefusal(method, params, this.sessionMeta);
     if (refusal) {
       console.error(`[AcpProcess] refused to send ${method}: ${refusal}`);
       return false;

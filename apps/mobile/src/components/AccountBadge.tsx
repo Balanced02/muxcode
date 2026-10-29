@@ -15,7 +15,7 @@ import { ACCOUNT_COLORS, accountMonogram } from '@shared/accounts';
 import type { Account } from '@shared/models';
 
 import { useTheme } from '../theme/ThemeProvider';
-import { hasProviderPip, providerPipMetrics } from './providerPip';
+import { providerPipKind, providerPipMetrics } from './providerPip';
 import { Text } from './Text';
 
 /** `sm` an approval card header · `md` a session row · `lg` an account sheet row · `xl` the handoff screen. */
@@ -54,11 +54,13 @@ export function AccountBadge({ account, fallback = '··', size = 'md' }: Accoun
   const index = account ? ACCOUNT_COLORS.indexOf(account.color) : -1;
   const badge = theme.accountBadge(index);
   const label = account ? account.monogram || accountMonogram(account.alias) : fallback;
-  const pip = hasProviderPip(account) ? providerPipMetrics(side) : undefined;
+  const kind = providerPipKind(account);
+  const pip = kind ? providerPipMetrics(side) : undefined;
+  const inner = pip ? Math.max(3, Math.round(pip.side * 0.38)) : 0;
   return (
     <View
       accessible
-      accessibilityLabel={account ? `Account ${account.alias}${pip ? ' (Grok)' : ''}` : 'Account unknown'}
+      accessibilityLabel={account ? `Account ${account.alias}${kind === 'grok' ? ' (Grok)' : kind === 'copilot' ? ' (Copilot)' : ''}` : 'Account unknown'}
       style={[
         styles.badge,
         {
@@ -75,7 +77,7 @@ export function AccountBadge({ account, fallback = '··', size = 'md' }: Accoun
       </Text>
       {pip && (
         <View
-          testID="provider-pip"
+          testID={kind === 'copilot' ? 'provider-pip-copilot' : 'provider-pip'}
           style={[
             styles.pip,
             {
@@ -84,8 +86,11 @@ export function AccountBadge({ account, fallback = '··', size = 'md' }: Accoun
             },
           ]}
         >
-          {pip.glyph > 0 && (
+          {kind === 'grok' && pip.glyph > 0 && (
             <Text style={{ color: theme.colours.text2, fontFamily: theme.fonts.sans.semibold, fontSize: pip.glyph, lineHeight: pip.glyph + 1 }}>G</Text>
+          )}
+          {kind === 'copilot' && (
+            <View style={{ width: inner, height: inner, borderRadius: 1, backgroundColor: theme.colours.text2 }} />
           )}
         </View>
       )}

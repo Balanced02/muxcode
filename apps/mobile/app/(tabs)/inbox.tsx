@@ -174,8 +174,9 @@ function InboxView() {
   const queue = useMemo(
     () => queueModel(deck, currentId, {
       projects: catalogue.projects, accounts: catalogue.accounts, usage: catalogue.usage, now, grokSessions: catalogue.grokSessions === true,
+      copilotSessions: catalogue.copilotSessions === true,
     }),
-    [deck, currentId, catalogue.projects, catalogue.accounts, catalogue.usage, catalogue.grokSessions, now],
+    [deck, currentId, catalogue.projects, catalogue.accounts, catalogue.usage, catalogue.grokSessions, catalogue.copilotSessions, now],
   );
 
   const strip = stripSegments(today.length, deck, currentId);
@@ -252,6 +253,7 @@ function InboxView() {
         {...(switchFor?.accountId ? { fromAccountId: switchFor.accountId } : {})}
         {...(catalogue.settings?.confirmCrossOrgSwitch !== undefined ? { confirmCrossOrgSwitch: catalogue.settings.confirmCrossOrgSwitch } : {})}
         grokSessions={catalogue.grokSessions === true}
+        copilotSessions={catalogue.copilotSessions === true}
         control={controlFor('conversations:continueOn', control)}
         onDone={() => {
           const card = switchFor;
@@ -307,7 +309,7 @@ function Card({ item, deck, conv, control, now, onAnswered, onSettle, onSwitch, 
   const next = nextCard(deck, item.conversationId);
   const account = catalogue.accounts.find((a) => a.id === item.accountId);
   const best = item.kind === 'limit' || item.kind === 'error'
-    ? bestAccount(item, catalogue.accounts, catalogue.usage, catalogue.projects, now, catalogue.grokSessions === true)
+    ? bestAccount(item, catalogue.accounts, catalogue.usage, catalogue.projects, now, catalogue.grokSessions === true, catalogue.copilotSessions === true)
     : undefined;
 
   const [busy, setBusy] = useState(false);

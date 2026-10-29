@@ -14,27 +14,39 @@ export function useGrokAccountsOffered(): BinaryInfo | undefined {
   return useAppStore((s) => s.appInfo?.grokBinary);
 }
 
-/** The menu's items; the Grok ones are disabled, with why, when no grok was found. */
-export function AddAccountMenuItems({ grokBinary }: { grokBinary: BinaryInfo }) {
+/** The menu's items; the Grok ones are disabled, with why, when no grok was found. Copilot is offered only when its CLI path is set. */
+export function AddAccountMenuItems({ grokBinary }: { grokBinary?: BinaryInfo }) {
   const openSignIn = useUiStore((s) => s.openSignIn);
   const navigate = useUiStore((s) => s.navigate);
-  const noGrok = grokBinary.path ? undefined : grokBinary.warning ?? 'No grok was found on this Mac';
+  const copilotReady = useAppStore((s) => !!s.appInfo?.copilotBinary?.path);
+  const noGrok = grokBinary ? (grokBinary.path ? undefined : grokBinary.warning ?? 'No grok was found on this Mac') : undefined;
   return (
     <>
       <DropdownMenuItem icon={UserPlus} description="Sign in on claude.ai in your browser" onSelect={() => openSignIn()}>
         Claude account
       </DropdownMenuItem>
-      <DropdownMenuItem
-        icon={KeyRound}
-        disabled={!!noGrok}
-        description={noGrok ?? 'Confirm a device code at xAI; MuxCode runs grok login'}
-        onSelect={() => openSignIn({ provider: 'grok' })}
-      >
-        Grok account
-      </DropdownMenuItem>
-      {!noGrok && (
+      {grokBinary && (
+        <DropdownMenuItem
+          icon={KeyRound}
+          disabled={!!noGrok}
+          description={noGrok ?? 'Confirm a device code at xAI; MuxCode runs grok login'}
+          onSelect={() => openSignIn({ provider: 'grok' })}
+        >
+          Grok account
+        </DropdownMenuItem>
+      )}
+      {grokBinary && !noGrok && (
         <DropdownMenuItem icon={FolderInput} description="Check this Mac for a Grok home grok already signed in to" onSelect={() => navigate({ name: 'onboarding' })}>
           Import an existing Grok home…
+        </DropdownMenuItem>
+      )}
+      {copilotReady && (
+        <DropdownMenuItem
+          icon={KeyRound}
+          description="Confirm a device code on GitHub; MuxCode runs copilot login"
+          onSelect={() => openSignIn({ provider: 'copilot' })}
+        >
+          Add Copilot account
         </DropdownMenuItem>
       )}
     </>

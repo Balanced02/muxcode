@@ -347,8 +347,8 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       const e = get().sessions[conversationId];
       const prev = { conversation: e?.conversation, live: e?.live };
       // A Grok session's model is agentSettings.grok's (§2e): the Claude model it keeps for a later Claude segment stays as it is.
-      const grok = entryProvider(e) === 'grok';
-      if (e) patch(conversationId, (x) => ({ conversation: x.conversation && (grok ? withGrokSettings(x.conversation, { model }) : { ...x.conversation, model }), live: x.live && { ...x.live, model } }));
+      const modelProvider = entryProvider(e);
+      if (e) patch(conversationId, (x) => ({ conversation: x.conversation && (modelProvider === 'grok' || modelProvider === 'copilot' ? withAgentSettings(x.conversation, modelProvider, { model }) : { ...x.conversation, model }), live: x.live && { ...x.live, model } }));
       try {
         await api.conversations.setModel(conversationId, model);
       } catch (err) {
@@ -360,9 +360,9 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
     async setEffort(conversationId, effort) {
       const e = get().sessions[conversationId];
       const prev = e?.conversation;
-      const grok = entryProvider(e) === 'grok';
+      const effortProvider = entryProvider(e);
       const withEffort = (c: Conversation): Conversation => {
-        if (grok) return withGrokSettings(c, { effort });
+        if (effortProvider === 'grok' || effortProvider === 'copilot') return withAgentSettings(c, effortProvider, { effort });
         const { effort: _drop, ...rest } = c;
         void _drop;
         return effort ? { ...rest, effort } : rest;
@@ -402,9 +402,10 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       const e = get().sessions[conversationId];
       // A Grok session has levels only: ultracode is Claude Code's (PROVIDER_CAPS), so a level is the one call, and Ultracode is refused here
       // as main refuses setUltracode there (`/effort ultracode` typed into a Grok session's composer lands here).
-      if (entryProvider(e) === 'grok') {
+      const choiceProvider = entryProvider(e);
+      if (choiceProvider !== 'claude') {
         if (isUltracodeChoice(choice)) {
-          useAppStore.getState().pushNotice({ level: 'warn', message: featureUnavailableReason('ultracode', 'grok')! });
+          useAppStore.getState().pushNotice({ level: 'warn', message: featureUnavailableReason('ultracode', choiceProvider)! });
           return;
         }
         await get().setEffort(conversationId, effort);
@@ -439,15 +440,15 @@ function entryProvider(e: SessionEntry | undefined): AgentProvider {
   return sessionProvider(e.live, latest, useAccountsStore.getState().accounts.find((a) => a.id === accountId));
 }
 
-/** `c` with Grok's own model or effort changed (Conversation.agentSettings.grok, §2e); a null effort is the model's default, so no key. */
-function withGrokSettings(c: Conversation, change: { model?: string; effort?: EffortLevel | null }): Conversation {
-  const grok = { ...c.agentSettings?.grok };
-  if (change.model !== undefined) grok.model = change.model;
+/** `c` with that provider's own model or effort changed (agentSettings, §2e); a null effort is the model's default, so no key. */
+function withAgentSettings(c: Conversation, provider: 'grok' | 'copilot', change: { model?: string; effort?: EffortLevel | null }): Conversation {
+  const own = { ...(provider === 'grok' ? c.agentSettings?.grok : c.agentSettings?.copilot) };
+  if (change.model !== undefined) own.model = change.model;
   if ('effort' in change) {
-    if (change.effort) grok.effort = change.effort;
-    else delete grok.effort;
+    if (change.effort) own.effort = change.effort;
+    else delete own.effort;
   }
-  return { ...c, agentSettings: { ...c.agentSettings, grok } };
+  return { ...c, agentSettings: { ...c.agentSettings, [provider]: own } };
 }
 
 /** Route one MuxEvent into the session store. */

@@ -262,9 +262,9 @@ export function ultracodeNow(o: { ultracode?: boolean; appliedUltracode?: boolea
   return o.appliedUltracode !== undefined ? o.appliedUltracode : o.ultracode === true;
 }
 
-/** The model the Thinking choices are read for: the session's, else (a Grok session with nothing chosen) its home's default. */
+/** The model the Thinking choices are read for: the session's, else (a Grok or Copilot session with nothing chosen) its home's default. */
 function choiceModel(o: EffortChoiceState): string | undefined {
-  return o.model ?? (o.provider === 'grok' ? homeDefaultModel(o.models) : undefined);
+  return o.model ?? (o.provider === 'grok' || o.provider === 'copilot' ? homeDefaultModel(o.models) : undefined);
 }
 
 /**

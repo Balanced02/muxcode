@@ -85,6 +85,10 @@ export interface PaletteContext {
   grokSessions?: boolean;
   /** A grok was found (AppInfo.grokBinary.path): "Add Grok account" is offered (device-code sign-in, D16). */
   grokSignIn?: boolean;
+  /** The Mac runs Copilot sessions (AppInfo.copilotBinary present, including an empty path). Absent leaves them on. */
+  copilotSessions?: boolean;
+  /** A copilot was found (AppInfo.copilotBinary.path): "Add Copilot account" is offered (device-code sign-in). */
+  copilotSignIn?: boolean;
 }
 
 /** A turn runs (§5.8 phases): what Stop / Interrupt can stop. */
@@ -100,11 +104,12 @@ export function sessionAccountId(summary: SessionSummary | undefined): string | 
  * or outside the project policy), the session's own provider first, available before near-limit, then the lowest weekly usage.
  * usage.rankFor refines it when run.
  */
-export function suggestAccount(c: Pick<PaletteContext, 'accounts' | 'usage' | 'project' | 'now' | 'grokSessions'>, currentId: string | undefined): Account | undefined {
+export function suggestAccount(c: Pick<PaletteContext, 'accounts' | 'usage' | 'project' | 'now' | 'grokSessions' | 'copilotSessions'>, currentId: string | undefined): Account | undefined {
   // The same rule as the switcher's initial highlight, so the palette meta, ⌘⇧A and the banner's Switch account agree.
   return bestSwitchTarget({
     accounts: c.accounts, usage: c.usage, currentAccountId: currentId, allowedAccountIds: c.project?.allowedAccountIds, now: c.now,
     ...(c.grokSessions ? { grokSessions: true } : {}),
+    ...(c.copilotSessions !== undefined ? { copilotSessions: c.copilotSessions } : {}),
   });
 }
 
@@ -161,13 +166,13 @@ async function continueOnBestAccount(c: PaletteContext, conversationId: string, 
  */
 function effortCommands(summary: SessionSummary, current: Account | undefined, provider: AgentProvider): PaletteCommand[] {
   const conversationId = summary.conversation.id;
-  const grok = provider === 'grok';
+  const ownModel = provider === 'grok' || provider === 'copilot';
   const settings = sessionModelSettings(summary.conversation, provider);
   const chosen = settings.model;
   const running = summary.live?.model;
-  const model = chosen ?? running ?? (grok ? homeDefaultModel(current?.models) : undefined);
+  const model = chosen ?? running ?? (ownModel ? homeDefaultModel(current?.models) : undefined);
   const view = effortView({ models: current?.models, model, requested: settings.effort, live: summary.live });
-  const ultra = grok
+  const ultra = ownModel
     ? { supported: false, requested: false, on: false }
     : ultracodeView({ models: current?.models, model: chosen ?? running, requested: summary.conversation.ultracode, live: summary.live });
   if (view.supported.length === 0) return []; // the session's model takes no effort level
@@ -314,6 +319,17 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
         meta: 'device code',
         icon: UserRoundPlus,
         run: () => ui().openSignIn({ provider: 'grok' }),
+      });
+    }
+    if (c.copilotSignIn) {
+      out.push({
+        id: 'add-copilot-account',
+        section: 'accounts',
+        label: 'Add Copilot account',
+        keywords: ['connect', 'sign in', 'login', 'github', 'copilot'],
+        meta: 'device code',
+        icon: UserRoundPlus,
+        run: () => ui().openSignIn({ provider: 'copilot' }),
       });
     }
   }

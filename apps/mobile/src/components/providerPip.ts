@@ -1,6 +1,7 @@
 // The provider pip on an account badge (DESIGN §2, §6.17; ARCHITECTURE §2e): a Grok account's badge carries a small round mark on its
 // bottom-right corner, the desktop's own rule — 40 % of the badge, never under 7 points, `surface3` with a `surface` ring, and a neutral
-// "G" from 10 points up. An in-house mark, not xAI's logo. A Claude account's badge has none. Pure, so the phone's tests can read it.
+// "G" from 10 points up. Copilot uses the same tile with a small square and no letter. An in-house mark, never a vendor logo.
+// A Claude account's badge has none. Pure, so the phone's tests can read it.
 
 import { providerOf, type ProviderTagged } from '@shared/providers';
 
@@ -13,9 +14,16 @@ export interface ProviderPipMetrics {
   glyph: number;
 }
 
-/** Whether this account's badge carries the Grok pip. */
+/** Whether this account's badge carries a provider pip: Grok's "G", or Copilot's square. A Claude account's badge has none. */
 export function hasProviderPip(account: ProviderTagged | null | undefined): boolean {
-  return providerOf(account) === 'grok';
+  const provider = providerOf(account);
+  return provider === 'grok' || provider === 'copilot';
+}
+
+/** Which pip the badge draws. Undefined for Claude. */
+export function providerPipKind(account: ProviderTagged | null | undefined): 'grok' | 'copilot' | undefined {
+  const provider = providerOf(account);
+  return provider === 'grok' || provider === 'copilot' ? provider : undefined;
 }
 
 /** The pip for a badge of `badgeSide` points. */

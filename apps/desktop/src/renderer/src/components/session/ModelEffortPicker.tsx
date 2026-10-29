@@ -4,10 +4,11 @@
 // disabled, with a tooltip): Default and the levels, and under it the Ultracode switch, which runs at whatever level is picked. When the
 // running CLI applies another level than the one sent (an organisation cap), it says "Applied: High (capped)".
 //
-// A Grok session (ARCHITECTURE §2e, DESIGN §6.22) reads and sets its own pair, `agentSettings.grok` (sessionModelSettings), so the
-// Claude model survives a trip through Grok. Its list is the session's (conversations.listModels: the running Grok's configOptions, else
-// the account's probed list), fetched when the popover opens; with nothing chosen it runs the home's default (`isDefault`). Its effort
-// control has no Ultracode switch, and there is no "Use a specific model…" row: Grok takes only the models it lists (TF 10.5).
+// A Grok or Copilot session (ARCHITECTURE §2e) reads and sets its own pair, `agentSettings.grok` or `agentSettings.copilot`
+// (sessionModelSettings), so the Claude model survives the trip. Its list is the session's (conversations.listModels), fetched when the
+// popover opens; with nothing chosen it runs the home's default (`isDefault`). Its effort control has no Ultracode switch. Grok has no
+// "Use a specific model…" row: it takes only the models it lists (TF 10.5). Copilot keeps that row, because an empty catalog accepts a
+// launch-flag model id.
 
 import { Check, ChevronDown, Plus, RotateCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -36,6 +37,7 @@ export interface ModelEffortPickerProps {
 
 export function ModelEffortPicker({ conversationId, conversation, live, account, provider = 'claude' }: ModelEffortPickerProps) {
   const grok = provider === 'grok';
+  const ownModel = provider === 'grok' || provider === 'copilot';
   const setModel = useSessionStore((s) => s.setModel);
   const setEffort = useSessionStore((s) => s.setEffort);
   const setUltracode = useSessionStore((s) => s.setUltracode);
@@ -55,7 +57,7 @@ export function ModelEffortPicker({ conversationId, conversation, live, account,
   const [open, setOpen] = useState(false);
   const [sessionModels, setSessionModels] = useState<{ conversationId: string; list: AccountModel[] }>();
   useEffect(() => {
-    if (!grok || !open) return;
+    if (!ownModel || !open) return;
     let current = true;
     api.conversations.listModels(conversationId).then(
       (list) => {
@@ -66,9 +68,9 @@ export function ModelEffortPicker({ conversationId, conversation, live, account,
     return () => {
       current = false;
     };
-  }, [grok, open, conversationId]);
+  }, [ownModel, open, conversationId]);
   // Models come only from the session account's CLI initialize response; the running model from system/init (live.model).
-  const accountModels = (grok && sessionModels?.conversationId === conversationId ? sessionModels.list : undefined) ?? account?.models;
+  const accountModels = (ownModel && sessionModels?.conversationId === conversationId ? sessionModels.list : undefined) ?? account?.models;
   const models = accountModels ?? [];
   const settings = sessionModelSettings(conversation, provider);
   const chosen = settings.model;
@@ -76,9 +78,9 @@ export function ModelEffortPicker({ conversationId, conversation, live, account,
   const name = modelLabel(chosen, running, models);
   const selected = selectedModelValue(chosen, models);
   // The model the levels are read for: a Grok session with nothing chosen runs its home's default model, not a `default` row.
-  const effortModel = chosen ?? running ?? (grok ? homeDefaultModel(models) : undefined);
+  const effortModel = chosen ?? running ?? (ownModel ? homeDefaultModel(models) : undefined);
   const effort = effortView({ models: accountModels, model: effortModel, requested: settings.effort, live });
-  const ultra = grok
+  const ultra = ownModel
     ? { supported: false, requested: false, on: false }
     : ultracodeView({ models: accountModels, model: chosen ?? running, requested: conversation?.ultracode, live });
   // Ultracode only counts on a model that can run it: a stored preference on an xhigh-incapable model shows off (the switch is disabled
@@ -94,7 +96,11 @@ export function ModelEffortPicker({ conversationId, conversation, live, account,
       : effort.capped
         ? {
             tone: 'warning' as const, text: `Applied: ${effort.applied ? effortLabel(effort.applied) : 'none'} (capped)`,
-            title: grok ? 'Grok runs a lower level than the one MuxCode set for this model.' : "Claude Code runs a lower level: the organisation's effort limit for this model.",
+            title: grok
+              ? 'Grok runs a lower level than the one MuxCode set for this model.'
+              : provider === 'copilot'
+                ? 'Copilot runs a lower level than the one MuxCode set for this model.'
+                : "Claude Code runs a lower level: the organisation's effort limit for this model.",
           }
         : effort.loweredForModel && effort.requested && effort.effective
           ? { tone: 'warning' as const, text: `${effortLabel(effort.requested)} isn't available for ${modelName}; ${effortLabel(effort.effective)} is used.` }

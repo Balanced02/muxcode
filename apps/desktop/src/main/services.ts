@@ -14,7 +14,7 @@ import type { BrowserActivity, BrowserCursor } from '@shared/browser';
 import type { FuseState } from '@shared/computer';
 import type { SessionCarry, WindowsList } from '@shared/sessionWindows';
 import { providerOf } from '@shared/providers';
-import { AccountService, GROK_ACCOUNTS_FILE, type AccountsFile } from './accounts/AccountService';
+import { AccountService, COPILOT_ACCOUNTS_FILE, GROK_ACCOUNTS_FILE, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
 import { ActivityLog, type ActivityFile } from './activity/ActivityLog';
@@ -26,6 +26,9 @@ import { systemKeychain, type KeychainProbe } from './claude/keychain';
 import { accountFromInitialize, modelsForInitialize, probeAccount, probeCommands, ProbeTracker } from './claude/probe';
 import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
+import { resolveCopilotBinary } from './copilot/binary';
+import { CopilotLoginRunner } from './copilot/CopilotLoginRunner';
+import { copilotHomeMutex } from './copilot/homeMutex';
 import { resolveGrokBinary } from './grok/binary';
 import { GrokLoginRunner } from './grok/GrokLoginRunner';
 import { homeMutex } from './grok/homeMutex';
@@ -199,6 +202,11 @@ export interface CreateServicesOptions {
    * at start the first capture's, and once more the background retry's when the first fell back.
    */
   resolveGrokBinary?: (settings: AppSettings, baseEnv: Env) => Promise<BinaryInfo>;
+  /**
+   * The copilot CLI; default copilot/binary.ts resolveCopilotBinary. A test's temp home gets a copilot only from MUXCODE_COPILOT_BIN,
+   * a custom path, or this. `baseEnv` is the env to search: at start the first capture's, and once more the background retry's.
+   */
+  resolveCopilotBinary?: (settings: AppSettings, baseEnv: Env) => Promise<BinaryInfo>;
   /** Absolute git binary. Default: resolveGitBinary(baseEnv.PATH) (first git that is not Apple's /usr/bin/git stub). */
   gitBinary?: string;
   /**
@@ -265,6 +273,8 @@ export interface Services {
   binary(): BinaryInfo;
   /** The grok CLI found (§5.3b): `path: ''` when there is none to run (its `warning` says why); undefined only when resolving threw. */
   grokBinary(): BinaryInfo | undefined;
+  /** The copilot CLI found: `path: ''` when there is none to run (its `warning` says why); undefined only when resolving threw. */
+  copilotBinary(): BinaryInfo | undefined;
   readonly gitBinary: string;
   readonly git: GitService;
   readonly files: FileService;
@@ -503,11 +513,27 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     console.error('[muxcode] resolving the grok binary failed', err);
     return undefined;
   });
+  const resolveCopilot = o.resolveCopilotBinary
+    ?? ((s: AppSettings, env: Env) => resolveCopilotBinary(s, { baseEnv: env, home, scratchHome: path.join(userData, 'copilot-version-home') }));
+  let copilotBinaryInfo: BinaryInfo | undefined;
+  let copilotResolves = 0;
+  /** Resolves copilot against the current baseEnv and keeps the answer, unless a later resolve started meanwhile. */
+  const resolveCopilotNow = async (s: AppSettings, onError: (err: unknown) => BinaryInfo | undefined): Promise<void> => {
+    const seq = ++copilotResolves;
+    const info = await resolveCopilot(s, baseEnvFn()).catch(onError);
+    if (seq === copilotResolves) copilotBinaryInfo = info;
+  };
+  const copilotResolving = resolveCopilotNow(settings(), (err) => {
+    console.error('[muxcode] resolving the copilot binary failed', err);
+    return undefined;
+  });
   const resolveBinary = o.resolveBinary ?? resolveClaudeBinary;
   let binaryInfo = await resolveBinary(settings());
   const binary = () => binaryInfo;
   await grokResolving;
+  await copilotResolving;
   const grokBinary = () => grokBinaryInfo;
+  const copilotBinary = () => copilotBinaryInfo;
   let binaryNoticeText: string | undefined;
   const binaryNotice = (info: BinaryInfo) => {
     // A notice about an earlier binary no longer applies once a binary resolves (e.g. after a Settings change).
@@ -529,6 +555,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   void shellEnvRetried?.then(async (retried) => {
     if (!retried || disposed) return;
     await resolveGrokNow(settings(), () => grokBinaryInfo);
+    await resolveCopilotNow(settings(), () => copilotBinaryInfo);
     if (!disposed) usage?.syncAccounts();
   }).catch((err: unknown) => console.error('[muxcode] resolving the grok binary again failed', err));
   // §5.8f: built after the settings (they read them); updateSettings reaches them through these late-bound refs.
@@ -556,6 +583,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     }
     if (next.grokBinary !== current.grokBinary || next.customGrokBinaryPath !== current.customGrokBinaryPath) {
       await resolveGrokNow(next, () => grokBinaryInfo);
+    }
+    if (next.copilotBinary !== current.copilotBinary || next.customCopilotBinaryPath !== current.customCopilotBinaryPath) {
+      await resolveCopilotNow(next, () => copilotBinaryInfo);
     }
     usage?.syncAccounts();
     computerRef?.settingsChanged(current, next);   // §5.21: the state again; turning it off stops every session using the Mac
@@ -597,6 +627,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const grokLogin = new GrokLoginRunner({
     binary: () => grokBinaryInfo?.path ?? '', baseEnv: baseEnvFn, home, cwd: probeCwd, spawn: o.ptySpawn,
   });
+  const copilotLogin = new CopilotLoginRunner({
+    binary: () => copilotBinaryInfo?.path ?? '', baseEnv: baseEnvFn, home, cwd: probeCwd, spawn: o.ptySpawn, mutex: copilotHomeMutex,
+  });
 
   // 8. accounts
   // Late-bound: SessionManager is built after the accounts and the monitor (its usage), and also serves ComputerService below (Stop
@@ -606,12 +639,14 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     store: new JsonStore<AccountsFile>({ path: path.join(userData, 'accounts.json'), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
     // Grok accounts persist apart (§2e, §5.6): an older build rebuilds accounts.json from the fields it knows and never opens this file.
     grokStore: new JsonStore<AccountsFile>({ path: path.join(userData, GROK_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
+    copilotStore: new JsonStore<AccountsFile>({ path: path.join(userData, COPILOT_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
     home, user: o.user ?? osUser(), probeCwd, binary, baseEnv: baseEnvFn, settings, keychain: o.keychain ?? systemKeychain, login,
     openExternal: (url) => o.electron.openExternal(url), updateSettings, activity,
     gitInfo: () => git.info(), discoverRepos: () => repos.discover(),
     probe: (p) => probeAccount({ ...p, tracker: probes }),
     // Grok (§5.6): its entry points (a new sign-in, the scan candidate, import) need a grok with a path to run.
     grokBinary, grokLogin, homeMutex,
+    copilotBinary, copilotLogin,
     // A refresh never starts a probe beside a running Grok session's engine (D14).
     homeBusy: (a) => sessionsRef?.grokHomeBusy(a) === true,
     grokProbe: (p) => probeGrokAccount({ ...p, tracker: probes }),
@@ -629,6 +664,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     // A sign-in, a probe or an engine starting holds the home's mutex; a running Grok session's engine is busy with it too (D14).
     homeBusy: (a) => homeMutex.held(a.configDir) || sessionsRef?.grokHomeBusy(a) === true,
     probe: async (a) => {
+      // Copilot has no usage probe. Do not start claude or grok, and do not stamp models onto the account.
+      if (providerOf(a) === 'copilot') return { ok: true, durationMs: 0 };
       const r = providerOf(a) === 'grok'
         ? await probeGrokAccount({ binary: grokBinaryInfo?.path ?? '', configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, home, cwd: probeCwd, accountId: a.id, tracker: probes })
         : await probeAccount({ binary: binaryInfo.path, binarySource: binaryInfo.source, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true, tracker: probes });
@@ -640,7 +677,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       return r;
     },
     readCached: async (a) => {
-      if (providerOf(a) === 'grok') return undefined;   // a Grok `null` is ~/.grok, not ~/.claude's global config
+      if (providerOf(a) === 'grok' || providerOf(a) === 'copilot') return undefined;   // a Grok `null` is ~/.grok, a Copilot `null` is ~/.copilot, not ~/.claude's global config
       const g = await readGlobalConfig(a.configDir, home);
       const uuid = typeof g.oauthAccount?.accountUuid === 'string' ? g.oauthAccount.accountUuid : undefined;
       return uuid && (!a.identity.accountUuid || a.identity.accountUuid === uuid) ? snapshotFromCachedUsage(a.id, g.cachedUsageUtilization, uuid) : undefined;
@@ -744,6 +781,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     store, accounts: () => accounts.list(), binary, baseEnv: baseEnvFn, usage: monitor, index, home, git, activity, settings,
     // Grok sessions (§5.8): on while a grok was resolved; with none found (`path: ''`) a start refuses with its warning.
     grokBinary,
+    // Copilot sessions: on while a copilot was resolved. Absent (the resolve threw) refuses every Copilot path. `path: ''` still
+    // counts as on and a start refuses with the binary's warning.
+    copilotBinary,
     toolImages: (image) => toolImages.put(image),
     forgetToolImages: (paths) => toolImages.forgetFrom(paths),
     browser: {
@@ -937,7 +977,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     return entry.scope === parking.scope ? null : entry.scope.owner;
   };
   const handlerDeps: HandlerDeps = {
-    home, userData, electron: o.electron, settings, updateSettings, binary, grokBinary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
+    home, userData, electron: o.electron, settings, updateSettings, binary, grokBinary, copilotBinary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
     sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
     parking, windowsList, browserWatchers,
   };
@@ -989,7 +1029,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
 
   let disposing: Promise<void> | undefined;
   const services: Services = {
-    home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, grokBinary, gitBinary, git, files, repos, activity, login,
+    home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, grokBinary, copilotBinary, gitBinary, git, files, repos, activity, login,
     accounts, usage: monitor, store, index, stale, sessions, agentActivity, toolImages, attachments, browserProfiles, agentBrowser, terminals, routines,
     prompts, remote, computer, ...(notifications ? { notifications } : {}), ...(pageSnapshots ? { pageSnapshots } : {}),
     electron: o.electron,
@@ -1048,6 +1088,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);
         await grokLogin.dispose().catch(() => undefined);
+        await copilotLogin.dispose().catch(() => undefined);
         git.dispose();
         const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(), browserProfiles.flush(),
           computerRules.flush(), cliRegistry.flush()]);

@@ -28,10 +28,10 @@ export type { AdoptedTerminal, CarriedTerminalTab, HandoffDraftCarry, PopOutOpti
 
 export interface LoginAttemptInfo {
   attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string;
-  /** A Grok sign-in (`grok login --device-auth`, §2e); absent = Claude. A Grok attempt has no code to paste (submitLoginCode refuses it). */
-  provider?: 'grok';
-  userCode?: string;      // Grok: the device code the owner types at xAI, shown large in Geist Mono
-  outputTail?: string;    // Grok: the last ≤ 4 KB of the visible `grok login` pty output, ANSI stripped (the sign-in is visible, TF 10.3)
+  /** A device-code sign-in (`grok login --device-auth` or `copilot login --device-code`, §2e); absent = Claude. Neither has a code to paste. */
+  provider?: 'grok' | 'copilot';
+  userCode?: string;      // the device code the owner types at xAI or GitHub, shown large in Geist Mono
+  outputTail?: string;    // the last ≤ 4 KB of the visible login pty output, ANSI stripped (the sign-in is visible)
 }
 
 /** accounts.previewShellAlias result. `line` is exactly what installShellAlias appends. */
@@ -124,7 +124,7 @@ export interface MuxApi {
     refresh(id: AccountId): Promise<Account>;                          // auth status + probe identity/models
     forget(id: AccountId): Promise<void>;                              // remove from app only
     removeAppOwned(id: AccountId): Promise<void>;                      // logout + delete dir (appOwned only)
-    beginLogin(opts: { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' }): Promise<LoginAttemptInfo>;   // provider 'grok': device code (§2e)
+    beginLogin(opts: { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' }): Promise<LoginAttemptInfo>;   // 'grok' | 'copilot': device code (§2e)
     openLoginUrl(attemptId: string): Promise<void>;
     submitLoginCode(attemptId: string, code: string): Promise<void>;
     cancelLogin(attemptId: string): Promise<void>;

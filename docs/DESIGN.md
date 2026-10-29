@@ -2449,6 +2449,21 @@ binary": the warn-and-run notice for a version other than the tested one ("MuxCo
 Sessions still run, but what it sends may differ."), or why there is none ("No grok-native was found on the login-shell PATH. Install it
 with `npm i -g @xai-official/grok`."). Nothing here is settable from a phone.
 
+### 6.23 Copilot sessions (MuxCode addition; ARCHITECTURE §2f, TF §12)
+
+A session on a Copilot account is drawn by the same screens. The mark is a neutral tile of the Grok mark's size and radius with a small square and no letter, never a GitHub mark. The account pip is the same square in the corner badge. "Saved locally" stays Claude-only. There is no inherited-mode chip: that warning is Grok's reading of `~/.claude`.
+
+| Where | On a Copilot session |
+|---|---|
+| Composer | Names Copilot. Images attach as on Claude. A refused command (`/login`, `/logout`, `/permissions`, `/allow-all`, `/yolo`, `/settings`, and any name that says approve, yolo, auth, login, logout, permission or allow-all) stays in the draft with "MuxCode doesn't run /… on Copilot sessions: …". `/effort ultracode` is "Not available on Copilot sessions". |
+| Permission mode | Ask and Bypass only. Bypass still needs Settings › Permissions. The other four are disabled with "Copilot has no … mode". Ask ↔ Bypass restarts the process. |
+| Model & effort | The session's own list when the account has one. With an empty catalog, "Use a specific model…" stays, because the id is a launch flag. Nothing chosen checks the home's default model. Effort includes Max when the model lists it, or when the catalog is empty. No Ultracode switch. |
+| Permission card | "Allow Copilot to use …?". Allow once, reject once, and Allow for this session only for an option id that ends in `-session`. Deny does not end the turn, and the card does not say that it does. |
+| Handoff | Summary or a clean start. The tick names GitHub. While the Mac has no `copilot`, the row and Continue say "Copilot sessions need the copilot CLI, which wasn't found on this Mac". |
+| New session | A Copilot account is offered only while `AppInfo.copilotBinary` is present, including an empty path. |
+| Accounts | "Connect a Copilot account…" opens the device-code dialog (GitHub, no paste field, no shell alias). The row for the default home reads "Default Copilot home". No usage mini and no credits reset. |
+| Phone | The same gates. The catalogue stores `copilotSessions` from `app.getInfo().copilotBinary` and keeps it when that call fails. The deck card's mark is the Copilot tile. |
+
 ## 7. Motion & interaction
 - Transitions are 120–160 ms ease-out, applied to hover fills, popovers (fade + 4 px rise) and modals (fade + scale 0.98 → 1). No bouncy motion.
 - Streaming text appears without layout jumps. Tool rows show a small spinner while running.

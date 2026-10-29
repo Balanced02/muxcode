@@ -222,8 +222,8 @@ export interface CardMeta {
   account?: { id: string; alias: string; monogram: string; account?: Account };
   /** The permission mode's short name ("Ask", "Edits", "Plan"), on the cards that ask because of it. */
   mode?: string;
-  /** 'grok' for a session on Grok: the mark beside what it said is Grok's (DESIGN §6.22). Absent for Claude. */
-  provider?: 'grok';
+  /** 'grok' or 'copilot' for a session on that provider: the mark beside what it said. Absent for Claude. */
+  provider?: 'grok' | 'copilot';
 }
 
 /** Harbor · feature/carer-home · CW claude-work · Ask. */
@@ -242,6 +242,7 @@ export function cardMeta(item: InboxItem, projects: readonly Project[], accounts
   }
   const provider = sessionProvider(item.live, latestSegmentOf(c.segments), accounts.find((a) => a.id === item.accountId));
   if (provider === 'grok') out.provider = 'grok';
+  if (provider === 'copilot') out.provider = 'copilot';
   if (item.kind === 'permission' || item.kind === 'plan') {
     // The mode the session runs (DESIGN §6.1, §6.22): a Plan or Accept edits stored from a Claude segment runs, and reads, as Ask on Grok.
     const mode: PermissionMode = effectiveModeFor(provider, item.live?.permissionMode ?? c.permissionMode);
@@ -341,6 +342,7 @@ export function cardContext(items: readonly ChatItem[], o: { cwd?: string; exclu
  */
 export function bestAccount(
   item: InboxItem, accounts: readonly Account[], usage: readonly AccountUsageState[], projects: readonly Project[], now: number, grokSessions = false,
+  copilotSessions = false,
 ): Account | undefined {
   const c = item.summary.conversation;
   const allowed = projects.find((p) => p.id === c.projectId)?.allowedAccountIds;
@@ -350,6 +352,7 @@ export function bestAccount(
   const ranked = rankAccounts({
     accounts: [...accounts], states: [...usage], currentAccountId: item.accountId ?? '', now,
     ...(model ? { sessionModel: model } : {}), ...(allowed ? { allowedAccountIds: allowed } : {}), ...(grokSessions ? { grokSessions } : {}),
+    ...(copilotSessions ? {} : { copilotSessions: false }),
   });
   const best = ranked.find((r) => r.eligible);
   return best ? accounts.find((a) => a.id === best.accountId) : undefined;
@@ -561,10 +564,12 @@ export interface QueueModel {
 
 export function queueModel(deck: Deck, currentId: string | undefined, o: {
   projects: readonly Project[]; accounts: readonly Account[]; usage: readonly AccountUsageState[]; now: number; grokSessions?: boolean;
+  /** Absent is off, as grokSessions is. A live caller passes the catalogue flag (`app.getInfo().copilotBinary` present). */
+  copilotSessions?: boolean;
 }): QueueModel {
   const row = (item: InboxItem): QueueRow => {
     const current = item.conversationId === currentId;
-    const best = item.kind === 'limit' ? bestAccount(item, o.accounts, o.usage, o.projects, o.now, o.grokSessions === true) : undefined;
+    const best = item.kind === 'limit' ? bestAccount(item, o.accounts, o.usage, o.projects, o.now, o.grokSessions === true, o.copilotSessions === true) : undefined;
     const alias = o.accounts.find((a) => a.id === item.accountId)?.alias;
     const project = o.projects.find((p) => p.id === item.summary.conversation.projectId)?.name;
     return {

@@ -2,12 +2,16 @@
 // from 10 points up — the desktop's rule (AccountMonogram).
 import { describe, expect, it } from 'vitest';
 
-import { hasProviderPip, providerPipMetrics } from '../src/components/providerPip';
+import { hasProviderPip, providerPipKind, providerPipMetrics } from '../src/components/providerPip';
 
 describe('provider pip', () => {
-  it('marks a Grok account only', () => {
+  it('marks a Grok account with a G and a Copilot account with a square; a Claude account has none', () => {
     expect(hasProviderPip({ provider: 'grok' })).toBe(true);
+    expect(providerPipKind({ provider: 'grok' })).toBe('grok');
+    expect(hasProviderPip({ provider: 'copilot' })).toBe(true);
+    expect(providerPipKind({ provider: 'copilot' })).toBe('copilot');
     expect(hasProviderPip({})).toBe(false);
+    expect(providerPipKind({})).toBeUndefined();
     expect(hasProviderPip(undefined)).toBe(false);
     expect(hasProviderPip({ provider: 'codex' as never })).toBe(false);
   });

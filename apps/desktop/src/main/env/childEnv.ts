@@ -1,10 +1,10 @@
 // buildChildEnv(): the env for every process MuxCode spawns — `claude`, `grok`, git, the helper, a terminal's shell (docs/ARCHITECTURE.md
 // §0 rules 2-3, §5.2, TF 1.5, TF 10.2).
 //
-// Recipe (TF 1.5): start from the captured login-shell env, drop every ^CLAUDE / ^ANTHROPIC_ key, every ^GROK_ / ^XAI_ / ^GROVE_ key
-// (TF 10.2: Grok's credential fallback, auth and home overrides, Grove's token) plus AI_AGENT, NODE_OPTIONS, DEBUG and CODEX_HOME (and
-// the OSC-8 hyperlink triggers for `auth login`, TF 1.8), keep the normal user vars, guarantee HOME and USER, put /usr/bin first on PATH
-// (the CLI runs `security` through PATH), then per provider:
+// Recipe (TF 1.5): start from the captured login-shell env, drop every ^CLAUDE / ^ANTHROPIC_ key, every ^GROK_ / ^XAI_ / ^GROVE_ /
+// ^COPILOT_ key (TF 10.2: Grok's credential fallback, auth and home overrides, Grove's token; Copilot's COPILOT_HOME and
+// COPILOT_GITHUB_TOKEN) plus AI_AGENT, NODE_OPTIONS, DEBUG and CODEX_HOME (and the OSC-8 hyperlink triggers for `auth login`, TF 1.8),
+// keep the normal user vars, guarantee HOME and USER, put /usr/bin first on PATH (the CLI runs `security` through PATH), then per provider:
 //   - claude: CLAUDE_CONFIG_DIR only for non-default accounts (exact string, validated), then CLAUDE_CODE_ENTRYPOINT /
 //     CLAUDE_AGENT_SDK_CLIENT_APP / CLAUDE_CODE_STARTUP_FAILURE_RESULTS;
 //   - grok (TF 10.2): OTEL_* dropped too (the owner's DISABLE_TELEMETRY / DISABLE_ERROR_REPORTING opt-outs stay); GROK_HOME only for
@@ -21,9 +21,10 @@ import { version as APP_VERSION } from '../../../package.json';
 /**
  * Keys matching this are never inherited, by any child (TF 1.5: auth overrides, parent-session leakage, behaviour breakers; TF 10.2:
  * `XAI_API_KEY` is Grok's credential fallback, `GROK_AUTH*` / `GROK_HOME` / `GROK_CONFIG*` / `GROK_LEADER_SOCKET` re-point its sign-in,
- * home and leader, `GROVE_AUTH_TOKEN` is Grove's token). A Claude child, a shell and git lose them too: one rule for every child.
+ * home and leader, `GROVE_AUTH_TOKEN` is Grove's token, `COPILOT_*` is Copilot's home and token override). A Claude child, a shell and
+ * git lose them too: one rule for every child.
  */
-export const DROPPED_KEY_RE = /^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_)/;
+export const DROPPED_KEY_RE = /^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_|COPILOT_)/;
 /** Dropped for every child (ARCHITECTURE §0 rule 3). CODEX_HOME: grok's foreign-session scanners read it (TF 10.2). */
 export const DROPPED_KEYS: readonly string[] = ['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'CODEX_HOME'];
 /**
@@ -164,6 +165,41 @@ export function assertValidGrokHome(dir: string, home: string): void {
 }
 
 /**
+ * Throws unless `dir` is a usable exact COPILOT_HOME: non-empty, no NUL, no `~` segment, absolute, no trailing slash; not `<home>/.copilot`
+ * (that is the default home, configDir null); not HOME; not `<home>/.claude` or inside it; not `<home>/.grok` or inside it, and not a
+ * directory whose name is a Grok home (`.grok` or `.grok-*`). No socket-length rule: Copilot has no leader socket MuxCode knows about.
+ */
+export function assertValidCopilotHome(dir: string, home: string): void {
+  const show = JSON.stringify(dir);
+  if (typeof dir !== 'string' || dir === '') {
+    throw new Error('COPILOT_HOME must not be empty: use configDir null for the default Copilot home');
+  }
+  if (dir.includes('\0')) throw new Error(`COPILOT_HOME ${show} contains a NUL byte`);
+  if (dir.split('/').some((seg) => seg.startsWith('~'))) {
+    throw new Error(`COPILOT_HOME ${show} contains '~': pass the expanded absolute path, byte for byte`);
+  }
+  if (!dir.startsWith('/')) throw new Error(`COPILOT_HOME ${show} must be an absolute path`);
+  if (dir.length > 1 && dir.endsWith('/')) throw new Error(`COPILOT_HOME ${show} must not end with '/'`);
+  const canonical = (p: string) => path.posix.normalize(p.normalize('NFC')).replace(/(.)\/+$/, '$1').toLowerCase();
+  const homeDir = home.replace(/(.)\/+$/, '$1');
+  if (canonical(dir) === canonical(`${homeDir}/.copilot`)) {
+    throw new Error(`COPILOT_HOME ${show} is <home>/.copilot: use configDir null for the default Copilot home`);
+  }
+  if (canonical(dir) === canonical(homeDir)) throw new Error(`COPILOT_HOME ${show} is HOME itself`);
+  const banned = [`${homeDir}/.claude`, `${homeDir}/.grok`];
+  for (const root of banned) {
+    for (const c of new Set([canonical(root), canonical(realPathOf(root) ?? root)])) {
+      if (canonical(dir) === c || canonical(dir).startsWith(`${c}/`)) {
+        throw new Error(`COPILOT_HOME ${show} is ${root === banned[0] ? '<home>/.claude' : 'a Grok home'} or inside it`);
+      }
+    }
+  }
+  if (path.posix.basename(canonical(dir)).startsWith('.grok')) {
+    throw new Error(`COPILOT_HOME ${show} is a Grok home`);
+  }
+}
+
+/**
  * Whether two absolute home folders are one, or one is inside the other, in any spelling: NFC, `//`, `/./`, a trailing slash and case (an
  * APFS volume is case-insensitive by default), by name and by real path. A Grok home and a Claude account's config dir must never overlap
  * (§5.2): grok writes its home tree into its GROK_HOME (TF 10.2), which would be a Claude profile the app did not create (§0 rule 4).
@@ -222,18 +258,21 @@ export function sanitizePath(path: string | undefined): string {   // ensure /us
 }
 
 /**
- * The env of one child. `account.provider` 'grok' builds a Grok child's (TF 10.2); anything else a Claude child's, which is also the base
- * of every child that is neither (git, the helper, a terminal's shell drop CLI_ONLY_KEYS after it).
+ * The env of one child. `account.provider` 'grok' builds a Grok child's (TF 10.2); 'copilot' a Copilot child's; anything else a Claude
+ * child's, which is also the base of every child that is neither (git, the helper, a terminal's shell drop CLI_ONLY_KEYS after it).
+ * `dropGithubTokens` unsets `GH_TOKEN` and `GITHUB_TOKEN` and is only for the Copilot ACP child: git, `gh` and the owner's shell keep them.
  */
 export function buildChildEnv(base: Record<string, string | undefined>, account: { configDir: string | null; provider?: AgentProvider },
-  opts?: { forLogin?: boolean; browserHelper?: string; extra?: Record<string, string>; home?: string; user?: string }): Record<string, string> {
+  opts?: { forLogin?: boolean; browserHelper?: string; extra?: Record<string, string>; home?: string; user?: string; dropGithubTokens?: boolean }): Record<string, string> {
   const o = opts ?? {};
   const grok = account.provider === 'grok';
+  const copilot = account.provider === 'copilot';
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {
     if (typeof value !== 'string') continue;
     if (DROPPED_KEY_RE.test(key) || DROPPED_KEYS.includes(key)) continue;
     if (grok && GROK_ONLY_DROPPED_RE.test(key)) continue;
+    if (o.dropGithubTokens && (key === 'GH_TOKEN' || key === 'GITHUB_TOKEN')) continue;
     if (o.forLogin && LOGIN_DROPPED_KEYS.includes(key)) continue;
     env[key] = value;
   }
@@ -255,6 +294,12 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
       const v = base[key];
       if (typeof v === 'string' && OPT_OUT_VALUE_RE.test(v.trim())) env[key] = 'false';
     }
+  } else if (copilot) {
+    // COPILOT_HOME only for a non-default home (unset = ~/.copilot). Never CLAUDE_CONFIG_DIR, and none of Grok's compat cells.
+    if (account.configDir !== null) {
+      assertValidCopilotHome(account.configDir, home);
+      env.COPILOT_HOME = account.configDir;
+    }
   } else {
     if (account.configDir !== null) {
       assertValidConfigDir(account.configDir, home);
@@ -267,7 +312,7 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
   if (o.browserHelper !== undefined) env.BROWSER = o.browserHelper;
 
   if (o.extra) {
-    for (const key of ['CLAUDE_CONFIG_DIR', 'GROK_HOME']) {
+    for (const key of ['CLAUDE_CONFIG_DIR', 'GROK_HOME', 'COPILOT_HOME']) {
       if (Object.prototype.hasOwnProperty.call(o.extra, key)) {
         throw new Error(`buildChildEnv: set ${key} through account.configDir, not extra (ARCHITECTURE §0 rule 2)`);
       }

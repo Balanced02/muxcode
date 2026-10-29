@@ -9,6 +9,7 @@ import { itemsFromRecords, recordUuid, type ToolImageSink } from '@shared/transc
 import { classifyTranscriptRecord } from '@shared/usage/classify';
 import { projectSlug, readHeadTail, readJsonlRecords } from './jsonl';
 import { crossesOrgBoundary } from '@shared/accounts';
+import { isCopilotTranscriptPath } from '@shared/copilot/paths';
 import { isGrokTranscriptPath } from '@shared/grok/paths';
 import type { SegmentReader } from '../agent/types';
 
@@ -266,7 +267,7 @@ function recordTs(record: any, fallback: number): number {
  * `.meta.json` `toolUseId`, so the reducer nests them under their Task/Agent tool card (§3). Files without that id are skipped.
  */
 export async function readSubagentRecords(transcriptPath: string): Promise<any[]> {
-  if (isGrokTranscriptPath(transcriptPath)) return [];   // a Grok session has no Claude sidecar (grok design §5)
+  if (isGrokTranscriptPath(transcriptPath) || isCopilotTranscriptPath(transcriptPath)) return [];   // neither ACP stream has a Claude sidecar
   const sidecar = sidecarDirFor(transcriptPath);
   if (!sidecar) return [];
   const dir = path.join(sidecar, 'subagents');
@@ -315,7 +316,7 @@ export function mergeByTimestamp(main: any[], side: any[]): any[] {
  * JSONL: only the Grok reader parses it, grok design §5).
  */
 export async function readSegmentRecords(transcriptPath: string): Promise<any[]> {
-  if (!transcriptPath || isGrokTranscriptPath(transcriptPath) || !existsSync(transcriptPath)) return [];
+  if (!transcriptPath || isGrokTranscriptPath(transcriptPath) || isCopilotTranscriptPath(transcriptPath) || !existsSync(transcriptPath)) return [];
   try {
     return await readJsonlRecords(transcriptPath);
   } catch {
@@ -467,7 +468,7 @@ export interface TailInfo {
  * the Grok reader's, grok design §5): `{ records: [] }`.
  */
 export async function readTailInfo(transcriptPath: string, tailBytes: number = TAIL_BYTES): Promise<TailInfo> {
-  if (isGrokTranscriptPath(transcriptPath)) return { records: [] };
+  if (isGrokTranscriptPath(transcriptPath) || isCopilotTranscriptPath(transcriptPath)) return { records: [] };
   let records: any[] = [];
   try {
     records = (await readHeadTail(transcriptPath, 0, tailBytes)).tail;

@@ -21,7 +21,7 @@ const MUXCODE_GROK_KEYS = new Set(['MUXCODE_GROK_BIN']);
 export function scrubEnv(env: NodeJS.ProcessEnv): void {
   for (const key of Object.keys(env)) {
     if (
-      /^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_|FAKE_GROK_)/.test(key) || key === 'AI_AGENT' || key === 'CODEX_HOME' || MUXCODE_GROK_KEYS.has(key)
+      /^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_|COPILOT_|FAKE_GROK_|FAKE_COPILOT_)/.test(key) || key === 'AI_AGENT' || key === 'CODEX_HOME' || MUXCODE_GROK_KEYS.has(key) || key === 'MUXCODE_COPILOT_BIN'
       || GIT_REPO_KEYS.has(key)
     ) {
       delete env[key];

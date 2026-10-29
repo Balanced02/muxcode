@@ -44,7 +44,7 @@ afterEach(() => {
 
 describe('every child: the Grok, xAI and Grove drops (TF 10.2)', () => {
   it('drops ^GROK_, ^XAI_, ^GROVE_ and CODEX_HOME beside the Claude keys; OTEL_* only for a Grok child', () => {
-    expect(DROPPED_KEY_RE.source).toBe('^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_)');
+    expect(DROPPED_KEY_RE.source).toBe('^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_|COPILOT_)');
     expect(DROPPED_KEYS).toEqual(['AI_AGENT', 'NODE_OPTIONS', 'DEBUG', 'CODEX_HOME']);
     expect(GROK_ONLY_DROPPED_RE.source).toBe('^OTEL_');
     expect(GROK_TELEMETRY_OPT_OUTS).toEqual(['GROK_TELEMETRY_ENABLED', 'GROK_TELEMETRY_TRACE_UPLOAD']);

@@ -114,5 +114,9 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (r.grokBinary === 'system' || r.grokBinary === 'custom') out.grokBinary = r.grokBinary;
   if (absPath(r.customGrokBinaryPath)) out.customGrokBinaryPath = r.customGrokBinaryPath;
   if (absPath(r.newGrokAccountDirPrefix)) out.newGrokAccountDirPrefix = r.newGrokAccountDirPrefix;
+  // Copilot (§2e): never defaulted, so a settings.json without them stays as it was; each kept only when valid.
+  if (r.copilotBinary === 'system' || r.copilotBinary === 'custom') out.copilotBinary = r.copilotBinary;
+  if (absPath(r.customCopilotBinaryPath)) out.customCopilotBinaryPath = r.customCopilotBinaryPath;
+  if (absPath(r.newCopilotAccountDirPrefix)) out.newCopilotAccountDirPrefix = r.newCopilotAccountDirPrefix;
   return out;
 }

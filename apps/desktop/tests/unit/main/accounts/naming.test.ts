@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import type { AccountIdentity } from '@shared/models';
 import { ACCOUNT_COLORS, ALIAS_RE } from '@shared/accounts';
 import {
-  ACCOUNT_PALETTE, accountKind, colorForIndex, emailDomainLabel, isPublicMailDomain, kebab, orgSlug, planLabel, proposeAlias, registrableLabel, slugForDir,
+  ACCOUNT_PALETTE, accountKind, colorForIndex, copilotSlugForDir, emailDomainLabel, isPublicMailDomain, kebab, orgSlug, planLabel, proposeAlias,
+  proposeCopilotAlias, registrableLabel, slugForDir,
 } from '../../../../src/main/accounts/naming';
 
 const MAX20: AccountIdentity = { email: 'alex@example.com', organizationName: "alex@example.com's Organization", organizationType: 'claude_max',
@@ -73,6 +74,32 @@ describe('proposeAlias', () => {
       expect(alias).toMatch(ALIAS_RE);
     }
     expect(proposeAlias({ aliasName: '---', configDir: '/x/.c', identity: {} }, [])).toMatch(ALIAS_RE);
+  });
+});
+
+describe('proposeCopilotAlias', () => {
+  it('default home -> copilot; another home -> copilot-<slug>', () => {
+    expect(proposeCopilotAlias({ configDir: null, identity: {} }, [])).toBe('copilot');
+    expect(proposeCopilotAlias({ configDir: '/Users/alex/.copilot-acme', identity: { organizationName: 'Acme Ltd', organizationType: 'claude_team' } }, []))
+      .toBe('copilot-acme');
+    expect(proposeCopilotAlias({ configDir: '/Users/alex/.copilot-client', identity: {} }, [])).toBe('copilot-client');
+    expect(proposeCopilotAlias({ configDir: '/Users/alex/copilot-client', identity: {} }, [])).toBe('copilot-client');
+  });
+
+  it('collisions -> copilot-2, copilot-3', () => {
+    expect(proposeCopilotAlias({ configDir: null, identity: {} }, ['copilot'])).toBe('copilot-2');
+    expect(proposeCopilotAlias({ configDir: '/x/.copilot-acme', identity: { organizationName: 'Acme Ltd', organizationType: 'claude_team' } }, ['copilot-acme', 'copilot-2']))
+      .toBe('copilot-3');
+  });
+});
+
+describe('copilotSlugForDir', () => {
+  it('copilot -> account; strips copilot-; unique against .copilot-*', () => {
+    expect(copilotSlugForDir('copilot', [])).toBe('account');
+    expect(copilotSlugForDir('copilot-work', [])).toBe('work');
+    expect(copilotSlugForDir('copilot_work', [])).toBe('work');
+    expect(copilotSlugForDir('copilot-work', ['.copilot-work'])).toBe('work-2');
+    expect(copilotSlugForDir('work', ['/Users/alex/.copilot-work', 'work-2'])).toBe('work-3');
   });
 });
 

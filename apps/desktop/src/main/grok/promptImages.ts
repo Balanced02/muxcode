@@ -29,7 +29,7 @@ function readImageBlock(mention: string, cwd: string): GrokPromptBlock {
   const label = basename(mention) || mention;
   const abs = path.isAbsolute(mention) ? mention : path.resolve(cwd, mention);
   const mimeType = IMAGE_MIME[path.extname(mention).slice(1).toLowerCase()];
-  if (!mimeType) attachError(label, "MuxCode doesn't know that image type.");
+  if (!mimeType) return attachError(label, "MuxCode doesn't know that image type.");
   let fd: number | undefined;
   try {
     fd = openSync(abs, 'r');
@@ -48,8 +48,8 @@ function readImageBlock(mention: string, cwd: string): GrokPromptBlock {
     return { type: 'image', mimeType, data: buf.toString('base64') };
   } catch (e) {
     if (e instanceof Error && e.message.startsWith("Couldn't attach ")) throw e;
-    if (errnoOf(e) === 'ENOENT') attachError(label, 'the file is not there.');
-    attachError(label, "MuxCode can't read it.");
+    if (errnoOf(e) === 'ENOENT') return attachError(label, 'the file is not there.');
+    return attachError(label, "MuxCode can't read it.");
   } finally {
     if (fd !== undefined) {
       try { closeSync(fd); } catch { /* the read's error is the one to report */ }

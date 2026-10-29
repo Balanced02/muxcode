@@ -31,8 +31,8 @@ export function ClaudeSaid({ text, loading, provider = 'claude' }: { text: strin
   if (!text) return null;
   return (
     <div className="mt-5 flex gap-3" data-testid="inbox-claude-said">
-      {provider === 'grok' ? (
-        <ProviderMark provider="grok" size={20} className="mt-px" />
+      {provider === 'grok' || provider === 'copilot' ? (
+        <ProviderMark provider={provider} size={20} className="mt-px" />
       ) : (
         <span aria-hidden className="mt-px flex size-5 shrink-0 items-center justify-center rounded-[6px] bg-primary-soft text-primary">
           <Asterisk size={12} strokeWidth={2.4} />

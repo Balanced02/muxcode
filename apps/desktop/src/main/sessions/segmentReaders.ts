@@ -9,6 +9,7 @@ import { existsSync, promises as fsp, statSync } from 'node:fs';
 import path from 'node:path';
 import { providerOf, type ProviderTagged } from '@shared/providers';
 import type { SegmentReader } from '../agent/types';
+import { copilotSegmentReader } from '../copilot/history';
 import { grokSegmentReader } from '../grok/history';
 import { claudeSegmentItems, findTranscript, readTailInfo, segmentItems } from './history';
 
@@ -60,5 +61,8 @@ export const claudeSegmentReader: SegmentReader = {
 
 /** The reader for a segment's transcript: its provider's (`providerOf`: absent = Claude). */
 export function readerFor(seg: ProviderTagged): SegmentReader {
-  return providerOf(seg) === 'grok' ? grokSegmentReader : claudeSegmentReader;
+  const provider = providerOf(seg);
+  if (provider === 'grok') return grokSegmentReader;
+  if (provider === 'copilot') return copilotSegmentReader;
+  return claudeSegmentReader;
 }

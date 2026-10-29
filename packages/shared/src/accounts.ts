@@ -100,6 +100,10 @@ export function orgLabel(a: Pick<Account, 'kind' | 'alias' | 'identity' | 'provi
     const team = a.identity?.organizationName;
     return team ? `${PROVIDER_COMPANY.grok} (${team})` : PROVIDER_COMPANY.grok;
   }
+  if (providerOf(a) === 'copilot') {
+    const org = a.identity?.organizationName;
+    return org ? `${PROVIDER_COMPANY.copilot} (${org})` : PROVIDER_COMPANY.copilot;
+  }
   if (from && providerOf(from) !== 'claude') {
     const org = a.kind === 'organization' ? a.identity?.organizationName ?? `${a.alias}'s organisation`
       : `${a.alias}, ${a.kind === 'personal' ? 'personal account' : 'organisation unknown'}`;

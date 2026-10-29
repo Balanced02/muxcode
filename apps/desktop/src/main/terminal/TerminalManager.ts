@@ -25,8 +25,8 @@ import type { LiveLock } from '../sessions/liveLock';
 import type { TranscriptIndex } from '../sessions/TranscriptIndex';
 import { projectSlug } from '../sessions/jsonl';
 import { readerFor } from '../sessions/segmentReaders';
-import { assertValidGrokHome, buildChildEnv, CLI_ONLY_KEYS } from '../env/childEnv';
-import { GROK_NO_TERMINAL, providerOf, type ProviderTagged } from '@shared/providers';
+import { assertValidCopilotHome, assertValidGrokHome, buildChildEnv, CLI_ONLY_KEYS } from '../env/childEnv';
+import { COPILOT_NO_TERMINAL, GROK_NO_TERMINAL, providerOf, type ProviderTagged } from '@shared/providers';
 import { terminalArgs } from '../claude/args';
 import { TranscriptTail } from './transcriptTail';
 import { nodePtySpawn } from './ptyFactory';
@@ -136,19 +136,24 @@ export const TERMINAL_DROPPED_KEY_RE = /^(ELECTRON_|ITERM_|KITTY_|WEZTERM_|ALACR
  * TERM=xterm-256color, COLORTERM=truecolor, LANG=en_US.UTF-8 when no locale is set (a Finder-launched app has none), and
  * MUXCODE_SESSION_ID. CLAUDE_CONFIG_DIR is set exactly for non-default accounts only (buildChildEnv, TF 1.3).
  * A Grok account's shell (it never gets a claude terminal) is the same shell with GROK_HOME as its account instead: exactly for a
- * non-default home (validated, TF 10.2), never CLAUDE_CONFIG_DIR, so a `grok` typed there runs on that account. The rest of a Grok
- * child's env (the compat cells, the updater, the telemetry drops) is MuxCode's own ACP child's, not the owner's shell's.
+ * non-default home (validated, TF 10.2), never CLAUDE_CONFIG_DIR, so a `grok` typed there runs on that account. A Copilot account's
+ * shell sets COPILOT_HOME the same way. The rest of a driver's child env is MuxCode's own ACP child's, not the owner's shell's.
+ * GitHub tokens stay: the shell is not the Copilot ACP child.
  */
 export function buildTerminalEnv(base: Record<string, string | undefined>, account: { configDir: string | null } & ProviderTagged,
   conversationId: string): Record<string, string> {
-  const grok = providerOf(account) === 'grok';
-  const env = buildChildEnv(base, grok ? { configDir: null } : { configDir: account.configDir });
+  const provider = providerOf(account);
+  const env = buildChildEnv(base, provider === 'claude' ? { configDir: account.configDir } : { configDir: null });
   for (const key of Object.keys(env)) {
     if (TERMINAL_DROPPED_KEYS.includes(key) || TERMINAL_DROPPED_KEY_RE.test(key)) delete env[key];
   }
-  if (grok && account.configDir !== null) {
+  if (provider === 'grok' && account.configDir !== null) {
     assertValidGrokHome(account.configDir, env.HOME!);
     env.GROK_HOME = account.configDir;
+  }
+  if (provider === 'copilot' && account.configDir !== null) {
+    assertValidCopilotHome(account.configDir, env.HOME!);
+    env.COPILOT_HOME = account.configDir;
   }
   env.TERM = TERMINAL_NAME;
   env.COLORTERM = 'truecolor';
@@ -474,7 +479,10 @@ export class TerminalManager extends EventEmitter {
     if (!target) throw new Error(`Unknown account: ${toAccountId}`);
     // A fork of a Claude transcript runs `claude` in the target's profile: never a Grok home (§5.9, grok design D17). The IPC glue refuses
     // first (assertCanContinueOn), and this holds for every other caller.
-    if (providerOf(target) !== 'claude') throw new Error(`Only a Claude account can continue a Claude terminal session, and ${target.alias} is a Grok account`);
+    if (providerOf(target) !== 'claude') {
+      const name = providerOf(target) === 'copilot' ? 'Copilot' : 'Grok';
+      throw new Error(`Only a Claude account can continue a Claude terminal session, and ${target.alias} is a ${name} account`);
+    }
     if (target.id === t.accountId) throw new Error(`This session already runs on ${target.alias}`);
     const project = this.o.store.getProject(conversation.projectId);
     if (project?.allowedAccountIds && !project.allowedAccountIds.includes(target.id)) {
@@ -488,6 +496,7 @@ export class TerminalManager extends EventEmitter {
     }
     const sourceSegment = conversation.segments.find((s) => s.id === t.segmentId) ?? this.o.store.latestSegment(t.conversationId);
     if (!sourceSegment) throw new Error('This session has no segment to continue');
+    if (providerOf(sourceSegment) === 'copilot' || providerOf(source) === 'copilot') throw new Error(COPILOT_NO_TERMINAL);
     if (providerOf(sourceSegment) !== 'claude' || providerOf(source) !== 'claude') throw new Error(GROK_NO_TERMINAL);   // defence in depth: never forked
     const cwd = this.checkCwd(conversation.cwd);
     const binary = this.binaryPath();
@@ -758,10 +767,14 @@ export class TerminalManager extends EventEmitter {
    */
   private prepareClaude(conversationId: string) {
     const conversation = this.conversation(conversationId);
-    if (providerOf(this.o.store.latestSegment(conversationId)) !== 'claude') throw new Error(GROK_NO_TERMINAL);
+    const segmentProvider = providerOf(this.o.store.latestSegment(conversationId));
+    if (segmentProvider === 'copilot') throw new Error(COPILOT_NO_TERMINAL);
+    if (segmentProvider !== 'claude') throw new Error(GROK_NO_TERMINAL);
     const cwd = this.checkCwd(conversation.cwd);
     const account = this.accountFor(conversationId);
-    if (providerOf(account) !== 'claude') throw new Error(GROK_NO_TERMINAL);
+    const accountProvider = providerOf(account);
+    if (accountProvider === 'copilot') throw new Error(COPILOT_NO_TERMINAL);
+    if (accountProvider !== 'claude') throw new Error(GROK_NO_TERMINAL);
     // Same rules as a chat send (SessionManager.startForSend): the project policy (§0 rule 7) and a connected account.
     this.assertAllowed(conversation, account);
     if (account.status === 'needs_signin' || account.status === 'error') throw new Error(needsSignInText(account));

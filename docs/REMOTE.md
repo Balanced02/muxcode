@@ -496,9 +496,10 @@ discriminate by argument:
 - **`settingsPatch`** (`app:updateSettings`) — a field allowlist. Free: `theme`, `uiScale`, `warnThresholdPct`, `idlePollMinutes`,
   `defaultPermissionMode`, `defaultEffort`, `claudeInChrome`, `defaultBrowserProfileId`, `rightPanelOpen`, `offerShellAliases`,
   `defaultAccountId`, `agentsView`, `graphMouseWheel` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:
-  `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (sixteen fields): `claudeBinary`,
-  `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete`, and Grok's `grokBinary`,
-  `customGrokBinaryPath` and `newGrokAccountDirPrefix` (ARCHITECTURE §2e) — those decide which binary runs and where files land; `computerControl`, `computerNewSessions` and `computerSetupDone`, because computer control is switched on and set up
+  `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (nineteen fields): `claudeBinary`,
+  `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete`, Grok's `grokBinary`,
+  `customGrokBinaryPath` and `newGrokAccountDirPrefix`, and Copilot's `copilotBinary`, `customCopilotBinaryPath` and
+  `newCopilotAccountDirPrefix` (ARCHITECTURE §2e, §2f) — those decide which binary runs and where files land; `computerControl`, `computerNewSessions` and `computerSetupDone`, because computer control is switched on and set up
   only at the Mac (ARCHITECTURE §5.21); `notifications`, because notifications are how the Mac gets the owner's attention while they are away from it, and a
   phone that could silence them — or turn them all on at 3 a.m. — would be deciding what the owner hears in a room it is not in;
   `agentPageSnapshots`, because it decides whether the Mac loads web pages on its own (ARCHITECTURE §5.8f), and a phone never shows the

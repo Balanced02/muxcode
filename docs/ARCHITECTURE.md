@@ -1111,9 +1111,9 @@ export function parseProjectCarries(v: unknown): Record<string, SessionCarry> | 
 
 ### 2e. Providers (`src/shared/providers.ts`, `src/shared/grok/paths.ts`, pure)
 
-MuxCode runs sessions on more than one agent CLI: Claude Code over its stream-json control protocol (§5.4), and the Grok Build CLI over
-ACP (`grok agent --no-leader stdio`, TF 10.5). The provider is a tag on the records that differ, never a parallel set of types: absent
-means Claude, and only `'grok'` is ever stored, so every Claude record and payload stays byte-identical. Clients gate on
+MuxCode runs sessions on more than one agent CLI: Claude Code over its stream-json control protocol (§5.4), the Grok Build CLI over
+ACP (`grok agent --no-leader stdio`, TF 10.5), and the GitHub Copilot CLI over ACP (`copilot --acp --stdio`, §2f, TF §12). The provider is a tag on the records that differ, never a parallel set of types: absent
+means Claude, and only the literals `'grok'` and `'copilot'` are ever stored, so every Claude record and payload stays byte-identical. Clients gate on
 `PROVIDER_CAPS[providerOf(state ?? latestSegment ?? account)]`; main refuses whatever a stale client still offers. Grok is on whenever a
 grok resolves (§5.3b: `MUXCODE_GROK_BIN`, Settings › Grok Build's custom path, or the login-shell `PATH`'s grok-native): `AppInfo.grokBinary`
 is present then (with `path: ''` when none was found, its `warning` saying why), and every entry point that runs grok needs a path. Grok
@@ -1151,13 +1151,13 @@ Claude path:
   new session popover and the phone's new-session sheet offer it only while the Mac runs Grok sessions (`newSessionUnavailable`,
   below), and say why otherwise.
 ```ts
-export type AgentProvider = 'claude' | 'grok';
-export interface ProviderTagged { provider?: 'grok' }   // Account, ScanCandidate, UsageSnapshot, Segment, LiveSessionState
-export const providerOf: (x: ProviderTagged | null | undefined) => AgentProvider;   // 'grok' only for a literal 'grok'; anything else is Claude
+export type AgentProvider = 'claude' | 'grok' | 'copilot';
+export interface ProviderTagged { provider?: 'grok' | 'copilot' }   // Account, ScanCandidate, UsageSnapshot, Segment, LiveSessionState. MuxCode does not write provider: 'copilot' on a usage snapshot.
+export const providerOf: (x: ProviderTagged | null | undefined) => AgentProvider;   // 'grok' or 'copilot' only for those literals; anything else is Claude
 export const GROK_BYPASS_VERIFIED = true;   // TF 10.12: yoloMode honoured on session/new, resume and load, both ways, and read back in _x.ai/sessions/changed
 export type ModeSupport = 'live' | 'restart' | 'unsupported';
 export interface ProviderCaps {
-  name: 'Claude' | 'Grok';
+  name: 'Claude' | 'Grok' | 'Copilot';
   permissionModes: Readonly<Record<PermissionMode, ModeSupport>>;
   sendNow: boolean;            // grok false: ⌘↵ queues at the front and cancels the turn
   images: boolean;             // grok true: image blocks are sent though initialize advertises promptCapabilities.image:false (TF 10.5)
@@ -1174,6 +1174,7 @@ export interface ProviderCaps {
 export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>>;
 // claude: every mode 'live' but bypassPermissions 'restart'; every boolean true but denyEndsTurn.
 // grok: default and bypassPermissions 'restart'; acceptEdits, plan, auto, dontAsk 'unsupported'; images and denyEndsTurn true, every other boolean false.
+// copilot: the same modes as grok; images true, denyEndsTurn false, every other boolean false (§2f).
 export function permissionModeUnavailableReason(mode: PermissionMode, provider: AgentProvider): string | undefined;
 export function effectiveModeFor(provider: AgentProvider, stored: PermissionMode): PermissionMode;   // the stored mode, or 'default' when unsupported; never persisted
 export function handoffModes(from: AgentProvider | undefined, to: AgentProvider): readonly HandoffMode[];
@@ -1314,6 +1315,22 @@ export function isGrokTranscriptPath(p: unknown): p is string;
     the inherited-mode chip when `LiveSessionState.inheritedPermissionMode` is set: `inheritedModeWarning` in short, and
     `inheritedModeSentence` as its tooltip and accessible name, the mode menu's line and the phone's (its banner: the warning, then
     `inheritedModeRemedy`).
+
+### 2f. GitHub Copilot CLI (`copilot/`, `@shared/copilot/paths`)
+
+A third agent, the GitHub Copilot CLI, on the same tag. `beginLogin({ provider: 'codex' })` stays refused: that is OpenAI Codex, not this CLI. Protocol shapes below that name GitHub's ACP example are from GitHub's published docs (TF §12), not a MuxCode capture of a signed-in `copilot`. The driver fails clearly where those docs do not settle a field.
+
+**Launch.** `copilot --acp --stdio`, plus `--model`, `--effort` and, only when the session is Bypass and Settings allow it, `--allow-all`. `initialize` is `{ protocolVersion: 1, clientCapabilities: {} }`. `session/new` is `{ cwd, mcpServers: [] }` with no `_meta`; the server returns the session id. Resume tries `session/resume`, then `session/load`. Both answering method-not-found is `COPILOT_RESUME_UNAVAILABLE`, never a silent `session/new` over an existing transcript. `AcpProcess` runs this child with `sessionMeta: 'plain'`: it does not require Grok's yolo or auto keys, and it still refuses `authenticate` and `_meta.systemPromptOverride`, `rules`, `agentProfile` or `pluginDirs`.
+
+**Homes and accounts.** One Copilot account is one `COPILOT_HOME`. `configDir: null` is `~/.copilot` with the variable unset. `assertValidCopilotHome` refuses an empty path, a relative path, a `~`, a trailing slash, NUL, `<home>/.copilot`, `HOME`, anything inside `<home>/.claude` or `<home>/.grok`, and a directory whose name starts with `.grok`. Accounts live in `<userData>/copilot-accounts.json`, ranked after Claude and Grok. A Copilot home has its own mutex, keyed so a null home is `'<copilot-default>'` and never shares Grok's. MuxCode does not read `config.json`, `settings.json`, `session-state/` or `session-store.db`. Sign-in is `copilot login --device-code`. Success is exit code 0 and no signal. The dialog accepts only an `https://github.com/login/device` URL. There is no code to paste (`COPILOT_NO_CODE_TO_PASTE`). The login child does not drop `GH_TOKEN` or `GITHUB_TOKEN`. The ACP session child does.
+
+**Child env.** Every child drops `COPILOT_*` along with the Claude, Anthropic, Grok, xAI and Grove keys. `COPILOT_HOME` is set only for a non-default Copilot home, on the ACP child and on a Terminal shell for that account, after `assertValidCopilotHome`. A Terminal shell does not drop GitHub tokens and does not pass `provider: 'copilot'` into `buildChildEnv`.
+
+**Transcript.** MuxCode's own folder, `<COPILOT_HOME|~/.copilot>/muxcode-sessions/<cwd segment>/<session id>/updates.jsonl`, plus an optional sibling `summary.json`. It does not match a Grok transcript path. The history sidecar returns nothing for it. A Copilot segment is deleted as that directory only.
+
+**Sessions.** On whenever `AppInfo.copilotBinary` is present (`path: ''` still counts; absent means the resolve failed). `newSessionUnavailable` and `handoffUnavailable` take `copilotSessions` and default it to on, so a caller that omits it offers a Copilot account. The desktop and the phone pass the real flag (`copilotBinary !== undefined`). Without it, create, send, and a handoff to or from Copilot refuse with `COPILOT_SESSIONS_UNAVAILABLE`. A Copilot account cannot be the default (`COPILOT_NO_DEFAULT`) and cannot run a routine (`COPILOT_NO_ROUTINES`). Terminal handover, the Claude TUI and a copyable resume command refuse with `COPILOT_NO_TERMINAL`. Usage probes skip Copilot, and a usage snapshot is never tagged `copilot`.
+
+**Chat.** Model and effort are launch flags. Changing either stores `agentSettings.copilot` and restarts the process ("Restarting session to use the Copilot model you picked" / "… effort you picked"). `setModel` and `setEffort` on the driver throw. An empty model catalog accepts any id, including effort `max`. A catalog that lists models refuses one it does not offer, and a model row that lists effort levels refuses one it does not list. Images are sent as ACP image blocks beside the original text even when initialize advertises `promptCapabilities.image: false` (the same measured behaviour as Grok; not re-captured live here). Deny does not end the turn (`denyEndsTurn` is false). The permission card offers `allow_once`, `reject_once`, and an `allow_always` whose option id ends in `-session`. A lasting allow-always is not selected. Slash commands that would change approval or the sign-in are refused with `copilotSlashRefusal` before they are sent. A handoff that involves Copilot is summary or clean, never full history, and the acknowledgement names GitHub. The regenerate turn does not run on a Copilot target. A Copilot source with a Claude target may still regenerate.
 
 ## 3. Chat items (`src/shared/chat.ts`)
 

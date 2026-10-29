@@ -27,7 +27,7 @@ export const KEEP_PLANNING_MESSAGE = 'Keep planning — refine the plan first.';
  * PermissionRequest.fromSubagent): its own title is the tool call's ("Execute `npm test`"), which the target row already says.
  */
 export function requestTitle(r: PermissionRequest, provider: AgentProvider = 'claude'): string {
-  if (provider === 'grok') return `Allow ${requestAsker(r, 'Grok')} to use ${requestVerb(r)}?`;
+  if (provider === 'grok' || provider === 'copilot') return `Allow ${requestAsker(r, provider === 'copilot' ? 'Copilot' : 'Grok')} to use ${requestVerb(r)}?`;
   return r.title?.trim() || `Allow Claude to use ${requestVerb(r)}?`;
 }
 

@@ -34,6 +34,8 @@ export interface NewSessionSheetProps {
   defaultAccountId?: string;
   /** The Mac runs Grok sessions (RemoteCatalogue.grokSessions): a Grok account is a choice then; otherwise listed with why. */
   grokSessions?: boolean;
+  /** The Mac runs Copilot sessions (RemoteCatalogue.copilotSessions). Absent is off, as grokSessions is. */
+  copilotSessions?: boolean;
   control: ControlState;
   onCreate(projectId: string, accountId: string): Promise<void>;
   onNotice(message: string): void;
@@ -41,7 +43,7 @@ export interface NewSessionSheetProps {
 }
 
 export function NewSessionSheet({
-  open, onClose, projects, accounts, usage, defaultAccountId, grokSessions = false, control, onCreate, onNotice, now,
+  open, onClose, projects, accounts, usage, defaultAccountId, grokSessions = false, copilotSessions = false, control, onCreate, onNotice, now,
 }: NewSessionSheetProps) {
   const theme = useTheme();
   const [projectId, setProjectId] = useState<string | undefined>(undefined);
@@ -55,9 +57,9 @@ export function NewSessionSheet({
     const recent = [...projects].sort((a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt))[0];
     setProjectId(recent?.id);
     const project = recent;
-    setAccountId(startable(accounts, project?.defaultAccountId, grokSessions) ?? startable(accounts, defaultAccountId, grokSessions)
-      ?? accounts.find((a) => a.status === 'ready' && !newSessionUnavailable(a, grokSessions))?.id);
-  }, [open, projects, accounts, defaultAccountId, grokSessions]);
+    setAccountId(startable(accounts, project?.defaultAccountId, grokSessions, copilotSessions) ?? startable(accounts, defaultAccountId, grokSessions, copilotSessions)
+      ?? accounts.find((a) => a.status === 'ready' && !newSessionUnavailable(a, grokSessions, copilotSessions))?.id);
+  }, [open, projects, accounts, defaultAccountId, grokSessions, copilotSessions]);
 
   const project = projects.find((p) => p.id === projectId);
   const allowed = project?.allowedAccountIds;
@@ -111,7 +113,7 @@ export function NewSessionSheet({
             onPress={() => {
               setProjectId(p.id);
               // A project may restrict its accounts; the current pick can become invalid the moment the project changes.
-              setAccountId(startable(accounts, p.defaultAccountId ?? accountId, grokSessions) ?? startable(accounts, defaultAccountId, grokSessions));
+              setAccountId(startable(accounts, p.defaultAccountId ?? accountId, grokSessions, copilotSessions) ?? startable(accounts, defaultAccountId, grokSessions, copilotSessions));
             }}
           />
         ))
@@ -122,7 +124,7 @@ export function NewSessionSheet({
       </Text>
       {candidates.map((a) => {
         // Listed, with why, but no choice while the Mac does not run Grok sessions (ARCHITECTURE §2e).
-        const grok = newSessionUnavailable(a, grokSessions);
+        const grok = newSessionUnavailable(a, grokSessions, copilotSessions);
         return (
           <OptionRow
             key={a.id}
@@ -144,9 +146,9 @@ export function NewSessionSheet({
 }
 
 /** `id` when it names an account a session can start on from here (a Grok one only with `grokSessions`, ARCHITECTURE §2e), else undefined. */
-function startable(accounts: readonly Account[], id: string | undefined, grokSessions: boolean): string | undefined {
+function startable(accounts: readonly Account[], id: string | undefined, grokSessions: boolean, copilotSessions: boolean): string | undefined {
   const a = id ? accounts.find((x) => x.id === id) : undefined;
-  return a && !newSessionUnavailable(a, grokSessions) ? a.id : undefined;
+  return a && !newSessionUnavailable(a, grokSessions, copilotSessions) ? a.id : undefined;
 }
 
 const styles = StyleSheet.create({

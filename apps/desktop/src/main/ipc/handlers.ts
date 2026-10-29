@@ -44,6 +44,8 @@ export interface HandlerDeps {
   binary: () => BinaryInfo;
   /** The grok CLI (§5.3b): undefined only when resolving it threw, so app.getInfo carries it otherwise (`path: ''` when none was found). */
   grokBinary?: () => BinaryInfo | undefined;
+  /** The copilot CLI: undefined only when resolving it threw. `path: ''` still counts as resolved (Copilot sessions stay on). */
+  copilotBinary?: () => BinaryInfo | undefined;
   git: GitService;
   files: FileService;
   repos: RecentRepos;
@@ -249,9 +251,10 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     app: {
       async getInfo() {
         const grokBinary = d.grokBinary?.();
+        const copilotBinary = d.copilotBinary?.();
         return {
           name: 'MuxCode' as const, version: d.electron.appVersion, platform: d.electron.platform, home: d.home, userDataDir: d.userData,
-          binary: d.binary(), ...(grokBinary ? { grokBinary } : {}), settings: d.settings(), git: await git.info(),
+          binary: d.binary(), ...(grokBinary ? { grokBinary } : {}), ...(copilotBinary ? { copilotBinary } : {}), settings: d.settings(), git: await git.info(),
         };
       },
       async updateSettings(patch) {
@@ -325,6 +328,8 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
           sessionModel: onGrok ? conversation.model : live?.model ?? conversation.model, now: Date.now(),
           ...(project?.allowedAccountIds ? { allowedAccountIds: project.allowedAccountIds } : {}),
           ...(d.grokBinary?.() !== undefined ? { grokSessions: true } : {}),
+          // Absent means off. `path: ''` is still a resolved binary, so Copilot sessions stay on (handoffUnavailable's default is on).
+          copilotSessions: d.copilotBinary?.() !== undefined,
         });
       },
     },
@@ -714,7 +719,6 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       remove: (id) => routines.remove(id),
       runNow: (id) => routines.runNow(id),
     },
-
     terminal: {
       async open(conversationId, opts) {
         const w = d.electron.windows;

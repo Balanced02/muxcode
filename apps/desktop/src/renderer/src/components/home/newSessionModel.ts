@@ -60,8 +60,9 @@ export function branchNameError(branch: string, existing: readonly string[] = []
  */
 export function accountSelectable(
   a: Account, usage: AccountUsageState | undefined, project: Pick<Project, 'id' | 'allowedAccountIds'> | undefined, grokSessions = false,
+  copilotSessions = true,
 ): { ok: boolean; reason?: string } {
-  const grok = newSessionUnavailable(a, grokSessions);
+  const grok = newSessionUnavailable(a, grokSessions, copilotSessions);
   if (grok) return { ok: false, reason: grok };
   if (project?.allowedAccountIds && !project.allowedAccountIds.includes(a.id)) return { ok: false, reason: 'Not allowed in this project' };
   // A lost sign-in says which (§5.6): "Disconnected · Sign-in was revoked".
@@ -75,7 +76,7 @@ export function accountSelectable(
  */
 export function defaultAccountFor(
   accounts: Account[], usage: Record<string, AccountUsageState>, project: Project | undefined, settings: Pick<AppSettings, 'defaultAccountId'> | undefined,
-  now?: number, grokSessions = false,
+  now?: number, grokSessions = false, copilotSessions = true,
 ): string | undefined {
   const pick = (ok: (a: Account) => boolean) => {
     const usable = (id: string | undefined) => {
@@ -84,7 +85,7 @@ export function defaultAccountFor(
     };
     return usable(project?.defaultAccountId) ?? usable(settings?.defaultAccountId) ?? accounts.find(ok)?.id;
   };
-  const selectable = (a: Account) => accountSelectable(a, usage[a.id], project, grokSessions).ok;
+  const selectable = (a: Account) => accountSelectable(a, usage[a.id], project, grokSessions, copilotSessions).ok;
   return pick((a) => selectable(a) && accountAvailability(a, usage[a.id], undefined, now).kind !== 'limited') ?? pick(selectable);
 }
 
