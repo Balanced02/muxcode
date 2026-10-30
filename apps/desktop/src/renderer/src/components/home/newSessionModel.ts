@@ -60,7 +60,7 @@ export function branchNameError(branch: string, existing: readonly string[] = []
  */
 export function accountSelectable(
   a: Account, usage: AccountUsageState | undefined, project: Pick<Project, 'id' | 'allowedAccountIds'> | undefined, grokSessions = false,
-  copilotSessions = true,
+  copilotSessions = false,
 ): { ok: boolean; reason?: string } {
   const grok = newSessionUnavailable(a, grokSessions, copilotSessions);
   if (grok) return { ok: false, reason: grok };
@@ -76,7 +76,7 @@ export function accountSelectable(
  */
 export function defaultAccountFor(
   accounts: Account[], usage: Record<string, AccountUsageState>, project: Project | undefined, settings: Pick<AppSettings, 'defaultAccountId'> | undefined,
-  now?: number, grokSessions = false, copilotSessions = true,
+  now?: number, grokSessions = false, copilotSessions = false,
 ): string | undefined {
   const pick = (ok: (a: Account) => boolean) => {
     const usable = (id: string | undefined) => {

@@ -3,7 +3,7 @@
 // "G" from 10 points up. Copilot uses the same tile with a small square and no letter. An in-house mark, never a vendor logo.
 // A Claude account's badge has none. Pure, so the phone's tests can read it.
 
-import { providerOf, type ProviderTagged } from '@shared/providers';
+import { runsOnAcp, providerOf, type ProviderTagged } from '@shared/providers';
 
 export interface ProviderPipMetrics {
   /** Side of the round pip, in points. */
@@ -17,13 +17,13 @@ export interface ProviderPipMetrics {
 /** Whether this account's badge carries a provider pip: Grok's "G", or Copilot's square. A Claude account's badge has none. */
 export function hasProviderPip(account: ProviderTagged | null | undefined): boolean {
   const provider = providerOf(account);
-  return provider === 'grok' || provider === 'copilot';
+  return runsOnAcp(provider);
 }
 
 /** Which pip the badge draws. Undefined for Claude. */
 export function providerPipKind(account: ProviderTagged | null | undefined): 'grok' | 'copilot' | undefined {
   const provider = providerOf(account);
-  return provider === 'grok' || provider === 'copilot' ? provider : undefined;
+  return runsOnAcp(provider) ? provider : undefined;
 }
 
 /** The pip for a badge of `badgeSide` points. */

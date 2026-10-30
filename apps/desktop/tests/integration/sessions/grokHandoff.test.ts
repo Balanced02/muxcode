@@ -199,11 +199,11 @@ describe('Claude → Grok', () => {
     expect(ofKind(other, 'user').filter((u) => u.segmentIndex === 1).map((u) => [u.text, u.handoffSummary])).toEqual([['Start on the footer.', undefined]]);
   });
 
-  it('a refused command or an image as the first message is refused before the source stops', async () => {
+  it('a refused command or an unreadable image as the first message is refused before the source stops', async () => {
     const id = await claudeSession();
     const pid = H.log()[0]!.pid;
     await expect(H.sm.continueOn(id, grok.id, { mode: 'clean', acknowledgeCrossOrg: true, message: '/always-approve' })).rejects.toThrow(grokSlashRefusal('/always-approve')!);
-    await expect(H.sm.continueOn(id, grok.id, { mode: 'summary', acknowledgeCrossOrg: true, message: 'look\n\n@/Users/alex/shot.png' })).rejects.toThrow(/images/);
+    await expect(H.sm.continueOn(id, grok.id, { mode: 'summary', acknowledgeCrossOrg: true, message: 'look\n\n@/Users/alex/shot.png' })).rejects.toThrow(/Couldn't attach shot\.png/);
     expect(alive(pid)).toBe(true);
     expect(grokStarts()).toEqual([]);
   });

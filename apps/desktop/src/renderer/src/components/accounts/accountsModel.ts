@@ -5,7 +5,7 @@
 
 import type { Account, AccountAvailability, AccountUsageState } from '@shared/models';
 import { ALIAS_RE, accountAvailability } from '@shared/accounts';
-import { providerOf } from '@shared/providers';
+import { runsOnAcp, providerOf } from '@shared/providers';
 import type { Tone } from '../ui/Badge';
 
 export function statusTone(kind: AccountAvailability): Tone {
@@ -32,7 +32,7 @@ export function needsAttention(a: Account, u: AccountUsageState | undefined, now
  * the "Plaintext credentials" badge title on the Accounts page.
  */
 export function plaintextCredentialsNote(flags: Pick<Account['flags'], 'plaintextCredentials' | 'keychainItem'>, provider?: 'grok' | 'copilot'): string | undefined {
-  if (!flags.plaintextCredentials || provider === 'grok' || provider === 'copilot') return undefined;
+  if (!flags.plaintextCredentials || runsOnAcp(provider)) return undefined;
   return flags.keychainItem
     ? 'A stale plaintext .credentials.json is left next to the Keychain login'
     : 'Credentials are stored in plaintext (.credentials.json); sign in again to move them to the Keychain';

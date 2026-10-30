@@ -17,6 +17,7 @@ import { isCopilotTranscriptPath } from '@shared/copilot/paths';
 import { isGrokTranscriptPath } from '@shared/grok/paths';
 import type { ProjectPatch } from '@shared/ipc';
 import { JsonStore } from '../store/jsonStore';
+import { runsOnAcp } from '@shared/providers';
 
 export type { ProjectPatch };
 
@@ -117,7 +118,7 @@ function cleanAgentSettings(v: unknown, o: { onlyKnown?: boolean } = {}): AgentS
   if (!isObject(v)) return undefined;
   const out: Record<string, unknown> = {};
   // A load keeps a key a newer build added (`codex`, …). A patch keeps only grok and copilot.
-  if (!o.onlyKnown) for (const [k, x] of Object.entries(v)) if (k !== 'grok' && k !== 'copilot' && isObject(x)) out[k] = x;
+  if (!o.onlyKnown) for (const [k, x] of Object.entries(v)) if (!runsOnAcp(k) && isObject(x)) out[k] = x;
   const grok = cleanProviderChoice(v.grok);
   const copilot = cleanProviderChoice(v.copilot);
   if (grok) out.grok = grok;
@@ -133,7 +134,7 @@ const isAbsoluteString = (v: unknown): v is string => typeof v === 'string' && p
  * `requireGrokCwd` (a new segment): a Grok segment must name the cwd its session was opened with, which resume repeats byte for byte.
  */
 function segmentProviderError(s: Partial<Segment>, o: { requireGrokCwd: boolean; requireCopilotCwd?: boolean }): string | undefined {
-  if (s.provider !== undefined && s.provider !== 'grok' && s.provider !== 'copilot') return `Unknown segment provider ${JSON.stringify(s.provider)}`;
+  if (s.provider !== undefined && !runsOnAcp(s.provider)) return `Unknown segment provider ${JSON.stringify(s.provider)}`;
   const grok = s.provider === 'grok';
   const copilot = s.provider === 'copilot';
   const grokPath = isGrokTranscriptPath(s.transcriptPath);
@@ -255,7 +256,7 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
           const copilotPath = isCopilotTranscriptPath(s.transcriptPath);
           if (grokPath) return s.provider === 'grok';
           if (copilotPath) return s.provider === 'copilot';
-          return s.provider !== 'grok' && s.provider !== 'copilot';
+          return !runsOnAcp(s.provider);
         })
         .sort((a, b) => a.index - b.index),
     }));
@@ -290,7 +291,7 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
  * as it drops one without a session id: the readers that go by the path and the code that goes by the provider must never disagree.
  */
 function migrateSegment(s: Segment): Segment {
-  if ('provider' in s && s.provider !== 'grok' && s.provider !== 'copilot') delete s.provider;
+  if ('provider' in s && !runsOnAcp(s.provider)) delete s.provider;
   if ('grokCwd' in s && !(s.provider === 'grok' && isAbsoluteString(s.grokCwd))) delete s.grokCwd;
   if ('copilotCwd' in s && !(s.provider === 'copilot' && isAbsoluteString(s.copilotCwd))) delete s.copilotCwd;
   return s;

@@ -54,7 +54,9 @@ export const COPILOT_INITIALIZE_PARAMS = Object.freeze({
   clientCapabilities: {},
 });
 
-const AUTH_TEXT_RE = /auth|sign-?in|log-?in|unauthorized|token/i;
+// Only wording that names a missing or rejected sign-in. A bare "token" or "auth" also matches "prompt is too long: 210000 tokens" or
+// "author", which would show a healthy account as signed out.
+const AUTH_TEXT_RE = /\bunauthori[sz]ed\b|\bnot (?:signed|logged) in\b|\b(?:sign|log)-?in (?:is )?required\b|\bauthentication (?:is )?(?:required|failed)\b|\bre-?authenticate\b|\b(?:sign|log) ?in again\b|\bcopilot login\b/i;
 const STOP_REASONS: ReadonlySet<string> = new Set(['end_turn', 'cancelled', 'max_tokens', 'max_turn_requests', 'refusal']);
 const EFFORTS: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
 
@@ -145,7 +147,7 @@ function methodNotFound(e: unknown): boolean {
   return e instanceof AcpRequestError && e.kind === 'error' && e.code === JSONRPC_METHOD_NOT_FOUND;
 }
 
-/** A JSON-RPC error whose code is -32000, or whose message names auth, sign-in, login, unauthorized or token. */
+/** A JSON-RPC error whose code is ACP's auth_required (-32000), or whose message or data says the sign-in is missing or rejected. */
 export function copilotAuthError(e: AcpRequestError): boolean {
   if (e.kind !== 'error') return false;
   if (e.code === ACP_AUTH_REQUIRED) return true;
@@ -250,6 +252,8 @@ export class CopilotDriver implements CopilotDriverApi {
   private dead = false;
   private stopRequested = false;
   private authReported = false;
+  /** True while session/load runs: its history replay is not live output. */
+  private loading = false;
   private turn?: TurnState;
   private readonly turnWaiters: (() => void)[] = [];
   private readonly asks = new Map<string, Ask>();
@@ -388,11 +392,16 @@ export class CopilotDriver implements CopilotDriverApi {
           result = await proc.request('session/resume', resumeParams, COPILOT_OPEN_TIMEOUT_MS);
         } catch (e) {
           if (!methodNotFound(e)) throw e;
+          // ACP's session/load replays the whole history as plain session/update frames before it answers, with no isReplay tag.
+          // The history already comes from updates.jsonl, so every update until the answer is dropped (onUpdate).
+          this.loading = true;
           try {
             result = await proc.request('session/load', resumeParams, COPILOT_OPEN_TIMEOUT_MS);
           } catch (e2) {
             if (methodNotFound(e2)) throw new CopilotStartError('resume', COPILOT_RESUME_UNAVAILABLE);
             throw e2;
+          } finally {
+            this.loading = false;
           }
         }
       }
@@ -416,12 +425,8 @@ export class CopilotDriver implements CopilotDriverApi {
 
   /** Creates the session folder and the append log. The path is a Copilot transcript path. */
   private async ownTranscript(): Promise<void> {
-    const dir = copilotSessionDir(this.copilotHome, this.o.copilotCwd, this.sid);
-    await fsp.mkdir(dir, { recursive: true });
-    this.updatesPath = path.join(dir, 'updates.jsonl');
-    if (this.updatesPath !== copilotUpdatesPath(this.copilotHome, this.o.copilotCwd, this.sid)) {
-      this.updatesPath = copilotUpdatesPath(this.copilotHome, this.o.copilotCwd, this.sid);
-    }
+    await fsp.mkdir(copilotSessionDir(this.copilotHome, this.o.copilotCwd, this.sid), { recursive: true });
+    this.updatesPath = copilotUpdatesPath(this.copilotHome, this.o.copilotCwd, this.sid);
     this.log = new UpdateLog(this.updatesPath);
   }
 
@@ -593,7 +598,7 @@ export class CopilotDriver implements CopilotDriverApi {
   private onUpdate(method: string, params: unknown): void {
     const sid = sessionIdOf(params);
     if (sid !== undefined && sid !== this.sid) return;
-    if (isReplay(params)) return;
+    if (this.loading || isReplay(params)) return;
     const update = updateOf(params);
     if (!update) return;
     const kind = update.sessionUpdate;

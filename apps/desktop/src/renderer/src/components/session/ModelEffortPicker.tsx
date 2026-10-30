@@ -14,7 +14,7 @@ import { Check, ChevronDown, Plus, RotateCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Account, AccountModel, Conversation, LiveSessionState } from '@shared/models';
 import { homeDefaultModel } from '@shared/modelNames';
-import { PROVIDER_CAPS, sessionModelSettings, type AgentProvider } from '@shared/providers';
+import { runsOnAcp, PROVIDER_CAPS, sessionModelSettings, type AgentProvider } from '@shared/providers';
 import { api } from '../../lib/api';
 import { ULTRACODE_DESCRIPTION, ULTRACODE_LABEL, effortChoiceDescription, effortLabel } from '@shared/effort';
 import { cn } from '../../lib/cn';
@@ -37,7 +37,7 @@ export interface ModelEffortPickerProps {
 
 export function ModelEffortPicker({ conversationId, conversation, live, account, provider = 'claude' }: ModelEffortPickerProps) {
   const grok = provider === 'grok';
-  const ownModel = provider === 'grok' || provider === 'copilot';
+  const ownModel = runsOnAcp(provider);
   const setModel = useSessionStore((s) => s.setModel);
   const setEffort = useSessionStore((s) => s.setEffort);
   const setUltracode = useSessionStore((s) => s.setUltracode);

@@ -35,7 +35,7 @@ import type {
 import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
 import { ALIAS_RE, accountMonogram, signInLossLine } from '@shared/accounts';
 import {
-  COPILOT_NO_CODE_TO_PASTE, COPILOT_NO_DEFAULT, COPILOT_SIGN_IN_UNAVAILABLE, GROK_NO_CODE_TO_PASTE, GROK_NO_DEFAULT, GROK_SIGN_IN_UNAVAILABLE,
+  runsOnAcp, COPILOT_NO_CODE_TO_PASTE, COPILOT_NO_DEFAULT, COPILOT_SIGN_IN_UNAVAILABLE, GROK_NO_CODE_TO_PASTE, GROK_NO_DEFAULT, GROK_SIGN_IN_UNAVAILABLE,
   PROVIDER_CAPS, providerOf, type AgentProvider,
 } from '@shared/providers';
 import { JsonStore } from '../store/jsonStore';
@@ -571,7 +571,10 @@ export class AccountService extends EventEmitter {
         // Only a scan that found a grok offers the candidate; import runs grok there (D15), so it needs one to run.
         this.grokBinaryPath('import a Grok account');
         if (c.configDir !== null) assertValidGrokHome(c.configDir, this.home);
-      } else if (providerOf(c) !== 'copilot' && c.configDir !== null) assertValidConfigDir(c.configDir, this.home);
+      } else if (c.configDir !== null) {
+        if (providerOf(c) === 'copilot') assertValidCopilotHome(c.configDir, this.home);
+        else assertValidConfigDir(c.configDir, this.home);
+      }
       const existing = this.accounts.find((a) => sameHome(a, c.configDir, providerOf(c)));
       if (existing) finalAliases.set(existing.id, s.alias);
       else newAliases.push(s.alias);
@@ -1261,7 +1264,7 @@ export class AccountService extends EventEmitter {
    */
   async beginLogin(opts: BeginLoginOptions): Promise<LoginAttemptInfo> {
     const o = opts ?? {};
-    if (o.provider !== undefined && o.provider !== 'grok' && o.provider !== 'copilot') {
+    if (o.provider !== undefined && !runsOnAcp(o.provider)) {
       throw new Error(`Unknown provider ${JSON.stringify(o.provider)}`);
     }
     const relogin = o.reloginAccountId !== undefined ? this.find(o.reloginAccountId) : undefined;
@@ -1558,7 +1561,7 @@ export class AccountService extends EventEmitter {
       const real = await fsp.realpath(dir).catch(() => dir);
       await fsp.rm(dir, { recursive: true, force: true });
       // A Claude profile may have left a legacy `<dir>.lock` beside it; a Grok or Copilot home keeps its locks inside.
-      if (ctx.provider !== 'grok' && ctx.provider !== 'copilot') await fsp.rm(`${real}.lock`, { recursive: true, force: true });
+      if (!runsOnAcp(ctx.provider)) await fsp.rm(`${real}.lock`, { recursive: true, force: true });
     })().catch(() => undefined);
     return ctx.cleanup;
   }
@@ -1671,7 +1674,7 @@ export class AccountService extends EventEmitter {
   async mcpServers(accountId: AccountId, cwd?: string): Promise<McpServerInfo[]> {
     const a = this.find(accountId);
     // listMcpServers reads a Claude profile. A Grok or Copilot `null` would read ~/.claude's. Those homes' own servers are not listed yet.
-    if (providerOf(a) === 'grok' || providerOf(a) === 'copilot') return [];
+    if (runsOnAcp(providerOf(a))) return [];
     const list = this.o.listMcpServers ?? listMcpServers;
     const servers = await list({ configDir: a.configDir, home: this.home, cwd });
     if (cwd === undefined) {

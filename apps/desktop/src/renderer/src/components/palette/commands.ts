@@ -17,7 +17,7 @@ import { accountAvailability } from '@shared/accounts';
 import { EFFORT_LEVELS, ULTRACODE_DESCRIPTION, effortChoiceDescription, effortChoiceLabel } from '@shared/effort';
 import { ALL_MODES, MODE_META, modeDescriptionFor, modeLabel, nextMode } from '@shared/permissionModes';
 import {
-  PROVIDER_CAPS, effectiveModeFor, permissionModeUnavailableReason, providerOf, sessionModelSettings, summaryOnlyHandoff, type AgentProvider,
+  runsOnAcp, PROVIDER_CAPS, effectiveModeFor, permissionModeUnavailableReason, providerOf, sessionModelSettings, summaryOnlyHandoff, type AgentProvider,
 } from '@shared/providers';
 import { homeDefaultModel } from '@shared/modelNames';
 import { providerOfSession } from '../../lib/provider';
@@ -166,7 +166,7 @@ async function continueOnBestAccount(c: PaletteContext, conversationId: string, 
  */
 function effortCommands(summary: SessionSummary, current: Account | undefined, provider: AgentProvider): PaletteCommand[] {
   const conversationId = summary.conversation.id;
-  const ownModel = provider === 'grok' || provider === 'copilot';
+  const ownModel = runsOnAcp(provider);
   const settings = sessionModelSettings(summary.conversation, provider);
   const chosen = settings.model;
   const running = summary.live?.model;

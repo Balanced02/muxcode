@@ -19,7 +19,7 @@
 import type { Account, ScanCandidate, ScanResult } from '@shared/models';
 import type { LoginAttemptInfo, MuxApi } from '@shared/ipc';
 import { ACCOUNT_COLORS, ALIAS_RE, accountMonogram } from '@shared/accounts';
-import { COPILOT_NO_CODE_TO_PASTE, COPILOT_SIGN_IN_UNAVAILABLE, GROK_NO_CODE_TO_PASTE, GROK_SIGN_IN_UNAVAILABLE, providerOf } from '@shared/providers';
+import { runsOnAcp, COPILOT_NO_CODE_TO_PASTE, COPILOT_SIGN_IN_UNAVAILABLE, GROK_NO_CODE_TO_PASTE, GROK_SIGN_IN_UNAVAILABLE, providerOf } from '@shared/providers';
 import { parseHash } from '../lib/router';
 import type { MockContext } from './context';
 import { DAY, MIN, MOCK_GROK_MODELS, accountFlags, usageSnapshot } from './data';
@@ -214,7 +214,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
       relogin.status = 'ready';
       relogin.statusDetail = undefined;
       relogin.lastCheckedAt = ctx.now();
-      relogin.flags = { ...relogin.flags, keychainItem: providerOf(relogin) !== 'grok' && providerOf(relogin) !== 'copilot' };   // a Grok home has no keychain item (TF 10.3)
+      relogin.flags = { ...relogin.flags, keychainItem: !runsOnAcp(providerOf(relogin)) };   // a Grok home has no keychain item (TF 10.3)
       attempt.accountId = relogin.id;
     } else {
       const alias = attempt.alias!;
@@ -293,7 +293,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
 
     accounts: {
       beginLogin: (opts) => {
-        if (opts.provider !== undefined && opts.provider !== 'grok' && opts.provider !== 'copilot') return ctx.fail(`Unknown provider ${JSON.stringify(opts.provider)}`);
+        if (opts.provider !== undefined && !runsOnAcp(opts.provider)) return ctx.fail(`Unknown provider ${JSON.stringify(opts.provider)}`);
         // Copilot before Grok: an omitted provider plus a Copilot account must not fall into Claude or Grok. Explicit 'grok' stays Grok.
         if (opts.provider === 'copilot' || (opts.provider !== 'grok' && opts.reloginAccountId !== undefined && providerOf(ctx.findAccount(opts.reloginAccountId)) === 'copilot')) {
           if (!data.copilotBinary) return ctx.fail(COPILOT_SIGN_IN_UNAVAILABLE);

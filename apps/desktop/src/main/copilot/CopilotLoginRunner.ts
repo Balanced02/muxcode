@@ -132,8 +132,9 @@ export class CopilotLoginRunner extends EventEmitter {
 
   /**
    * Starts `copilot login --device-code`. `configDir` null is the default `~/.copilot` (COPILOT_HOME unset). The displayed
-   * configDir is then `<home>/.copilot`. The run waits for the Copilot home's mutex. It never throws. GitHub tokens are left in
-   * the environment: the device flow may use `gh`. The ACP child is what drops them.
+   * configDir is then `<home>/.copilot`. The run waits for the Copilot home's mutex. It never throws. GH_TOKEN and GITHUB_TOKEN are
+   * dropped, as the ACP child drops them: the device flow is GitHub's in the browser, and a login that passed on the shell's token alone
+   * would leave this home signed out for every session.
    */
   start(o: { configDir: string | null }): LoginAttemptInfo {
     const attemptId = randomUUID();
@@ -201,7 +202,9 @@ export class CopilotLoginRunner extends EventEmitter {
     try {
       const binary = this.o.binary();
       if (!binary) throw new Error('No copilot binary was found, so the sign-in cannot start');
-      a.env = buildChildEnv(this.o.baseEnv(), { configDir: a.configDir, provider: 'copilot' }, { forLogin: true, home: this.o.home });
+      // Without GH_TOKEN / GITHUB_TOKEN, as the ACP child runs: a login that only succeeded through the shell's token would store nothing in
+      // this home, and every session on it would then start signed out.
+      a.env = buildChildEnv(this.o.baseEnv(), { configDir: a.configDir, provider: 'copilot' }, { forLogin: true, home: this.o.home, dropGithubTokens: true });
       const spawn = this.o.spawn ?? nodePtySpawn;
       a.pty = spawn(binary, [...COPILOT_LOGIN_ARGS], { name: 'xterm-256color', cols: PTY_COLS, rows: PTY_ROWS, cwd: this.o.cwd, env: a.env });
     } catch (e) {

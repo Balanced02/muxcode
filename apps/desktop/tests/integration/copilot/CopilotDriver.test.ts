@@ -225,6 +225,14 @@ describe('resume', () => {
     expect(methods().filter((m) => m === 'session/load')).toEqual(['session/load']);
   });
 
+  it("session/load's history replay is not live output: no items, nothing appended to updates.jsonl", async () => {
+    const r = await started({ mode: 'resume', sessionId: 'kept-id', extra: { FAKE_COPILOT_RESUME: 'load-only' } });
+    expect(methods()).toEqual(['initialize', 'session/resume', 'session/load']);
+    expect(of(r.events, 'items')).toEqual([]);
+    expect(r.tx.items).toEqual([]);
+    expect(readJsonl(copilotUpdatesPath(path.join(h.home, '.copilot'), cwd, 'kept-id'))).toEqual([]);
+  });
+
   it('a resume with no id fails before anything is spawned', async () => {
     const r = make({ mode: 'resume', sessionId: '' });
     await expect(r.d.start()).rejects.toThrow(COPILOT_RESUME_UNAVAILABLE);

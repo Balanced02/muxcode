@@ -144,7 +144,7 @@ export function continueBlocker(d: Pick<HandoffDraft, 'status' | 'preview' | 'ac
   if (!o.target) return 'This account is no longer connected to MuxCode';
   if (d.submit === 'done') return `This session already continues on ${alias}`;
   if (p.fromAccountId === p.toAccountId) return `This session already runs on ${alias}`;
-  const grok = handoffUnavailable(o.source, o.target, o.grokSessions === true, o.copilotSessions !== false);
+  const grok = handoffUnavailable(o.source, o.target, o.grokSessions === true, o.copilotSessions === true);
   if (grok) return grok;
   const mode = modeUnavailable(d.mode, p, o);
   if (mode) return mode;
@@ -216,7 +216,7 @@ export function regenerateBlocker(
   o?: { crossOrg?: boolean; acknowledged?: boolean; source?: Account; grokSessions?: boolean; copilotSessions?: boolean; unavailable?: string; crossesProvider?: boolean },
 ): string | null {
   if (!target) return 'This account is no longer connected to MuxCode';
-  const grok = handoffUnavailable(o?.source, target, o?.grokSessions === true, o?.copilotSessions !== false);
+  const grok = handoffUnavailable(o?.source, target, o?.grokSessions === true, o?.copilotSessions === true);
   if (grok) return grok;
   const refused = o?.unavailable ?? regenerateUnavailableReason(providerOf(target), target.alias);
   if (refused) return refused;

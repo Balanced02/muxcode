@@ -260,7 +260,8 @@ export function sanitizePath(path: string | undefined): string {   // ensure /us
 /**
  * The env of one child. `account.provider` 'grok' builds a Grok child's (TF 10.2); 'copilot' a Copilot child's; anything else a Claude
  * child's, which is also the base of every child that is neither (git, the helper, a terminal's shell drop CLI_ONLY_KEYS after it).
- * `dropGithubTokens` unsets `GH_TOKEN` and `GITHUB_TOKEN` and is only for the Copilot ACP child: git, `gh` and the owner's shell keep them.
+ * `dropGithubTokens` unsets `GH_TOKEN` and `GITHUB_TOKEN` and is only for the Copilot children (ACP and `copilot login`): git, `gh` and
+ * the owner's shell keep them.
  */
 export function buildChildEnv(base: Record<string, string | undefined>, account: { configDir: string | null; provider?: AgentProvider },
   opts?: { forLogin?: boolean; browserHelper?: string; extra?: Record<string, string>; home?: string; user?: string; dropGithubTokens?: boolean }): Record<string, string> {

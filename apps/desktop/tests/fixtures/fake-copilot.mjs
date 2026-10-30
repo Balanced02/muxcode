@@ -12,8 +12,10 @@
 // FAKE_COPILOT_RECORD_ENV=1 adds `env` to that line: booleans for GitHub tokens and the home vars, never the token values.
 // FAKE_COPILOT_WIRE_LOG, when set, receives every stdin line verbatim.
 // FAKE_COPILOT_RESUME=missing makes session/resume and session/load answer -32601.
+// FAKE_COPILOT_RESUME=load-only makes session/resume answer -32601; session/load then replays one agent message, untagged as ACP does,
+// before it answers.
 // FAKE_COPILOT_AUTH=required makes session/new answer -32000 "unauthorized".
-// FAKE_COPILOT_AUTH=message makes session/new answer -32603 "please login".
+// FAKE_COPILOT_AUTH=message makes session/new answer -32603 "Not logged in. Run copilot login".
 // FAKE_COPILOT_PROTOCOL_VERSION overrides initialize's protocolVersion (default 1).
 // FAKE_COPILOT_SESSION_ID overrides the id session/new returns.
 // FAKE_COPILOT_MODELS is a JSON array of {modelId,name?} or strings, returned as models.availableModels.
@@ -216,7 +218,7 @@ function onRequest(msg) {
       return;
     }
     if (process.env.FAKE_COPILOT_AUTH === 'message') {
-      failure(id, -32603, 'please login');
+      failure(id, -32603, 'Not logged in. Run copilot login');
       return;
     }
     if (!params || typeof params.cwd !== 'string' || !Array.isArray(params.mcpServers)) {
@@ -246,7 +248,12 @@ function onRequest(msg) {
       failure(id, -32602, `${method} needs sessionId and cwd`);
       return;
     }
+    if (process.env.FAKE_COPILOT_RESUME === 'load-only' && method === 'session/resume') {
+      failure(id, -32601, `method not found: ${method}`);
+      return;
+    }
     currentSession = params.sessionId;
+    if (method === 'session/load') update('agent_message_chunk', { content: { type: 'text', text: 'replayed history' } });
     result(id, { sessionId: currentSession });
     return;
   }

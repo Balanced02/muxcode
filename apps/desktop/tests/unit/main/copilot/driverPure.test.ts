@@ -28,9 +28,15 @@ describe('copilotAuthError', () => {
   const err = (code: number, message: string, data?: unknown) => new AcpRequestError(message, 'session/new', 'error', code, data);
   it('is -32000, or a message or data string that names a sign-in', () => {
     expect(copilotAuthError(err(-32000, 'no'))).toBe(true);
-    expect(copilotAuthError(err(-32603, 'please login'))).toBe(true);
+    expect(copilotAuthError(err(-32603, 'Not logged in. Run copilot login'))).toBe(true);
     expect(copilotAuthError(err(-32603, 'failed', 'unauthorized'))).toBe(true);
     expect(copilotAuthError(err(-32603, 'folder missing'))).toBe(false);
+  });
+  it('is not a turn error that only mentions tokens, auth or a login word', () => {
+    expect(copilotAuthError(err(-32603, 'prompt is too long: 210000 tokens > 200000 maximum'))).toBe(false);
+    expect(copilotAuthError(err(-32603, 'failed', 'max_tokens reached'))).toBe(false);
+    expect(copilotAuthError(err(-32603, 'cannot write to the author field'))).toBe(false);
+    expect(copilotAuthError(err(-32603, 'the login form in the page did not load'))).toBe(false);
     expect(copilotAuthError(new AcpRequestError('login', 'session/new', 'exit'))).toBe(false);
   });
 });

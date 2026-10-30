@@ -318,17 +318,17 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         const project = store.getProject(conversation.projectId);
         const currentAccountId = store.currentAccountId(conversationId) ?? '';
         const live = sessions.liveState(conversationId);
-        // The model a target would run: on a Grok session the conversation's own Claude model (D20, kept through the Grok hop), which a
-        // Claude target runs and continueOn checks its blocks against — never the Grok engine's, which no Claude window or block names.
-        // Grok's credit windows are not model-scoped, so a Grok candidate ranks the same either way.
-        const onGrok = sessionProvider(live, store.latestSegment(conversationId), accounts.get(currentAccountId)) === 'grok';
+        // The model a target would run: on a Grok or Copilot session the conversation's own Claude model (D20, kept through the hop),
+        // which a Claude target runs and continueOn checks its blocks against — never the other engine's, which no Claude window or block
+        // names. Grok's and Copilot's windows are not model-scoped, so their candidates rank the same either way.
+        const offClaude = sessionProvider(live, store.latestSegment(conversationId), accounts.get(currentAccountId)) !== 'claude';
         // A Grok account is a candidate only while the Mac runs Grok sessions, marked summaryOnly and after every same-provider one (§5.7).
         return rankAccounts({
           accounts: accounts.list(), states: usage.getAll(), currentAccountId,
-          sessionModel: onGrok ? conversation.model : live?.model ?? conversation.model, now: Date.now(),
+          sessionModel: offClaude ? conversation.model : live?.model ?? conversation.model, now: Date.now(),
           ...(project?.allowedAccountIds ? { allowedAccountIds: project.allowedAccountIds } : {}),
           ...(d.grokBinary?.() !== undefined ? { grokSessions: true } : {}),
-          // Absent means off. `path: ''` is still a resolved binary, so Copilot sessions stay on (handoffUnavailable's default is on).
+          // Absent means off. `path: ''` is still a resolved binary, so Copilot sessions stay on.
           copilotSessions: d.copilotBinary?.() !== undefined,
         });
       },

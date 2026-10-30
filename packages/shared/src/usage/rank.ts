@@ -157,7 +157,7 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
   if (a.id === i.currentAccountId) return reject(Category.Current, 'current account');
   // No Grok on either side while the Mac runs no Grok sessions (§2e handoffUnavailable). With them, a move that can't carry the whole
   // conversation (any pair involving Grok) is marked: the owner picks it, with a summary or a clean start, never MuxCode (§0 rule 7).
-  const provider = handoffUnavailable(current, a, i.grokSessions === true, i.copilotSessions !== false);
+  const provider = handoffUnavailable(current, a, i.grokSessions === true, i.copilotSessions === true);
   if (provider) return reject(Category.Provider, provider);
   if (summaryOnlyHandoff(providerOf(current), providerOf(a))) row.c.summaryOnly = true;
   if (i.allowedAccountIds && !i.allowedAccountIds.includes(a.id)) return reject(Category.NotAllowed, 'not allowed for this workspace');

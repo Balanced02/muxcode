@@ -1,7 +1,10 @@
 // What `copilot login --device-code` is allowed to show. The stdout shape was not captured live: the parser accepts the
 // documented GitHub device page and a short code, and refuses every other URL.
-import { describe, expect, it } from 'vitest';
-import { COPILOT_LOGIN_ARGS, applyCarriageReturns, isCopilotDeviceUrl, parseCopilotLoginOutput } from '../../../../src/main/copilot/CopilotLoginRunner';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  COPILOT_LOGIN_ARGS, CopilotLoginRunner, applyCarriageReturns, isCopilotDeviceUrl, parseCopilotLoginOutput,
+} from '../../../../src/main/copilot/CopilotLoginRunner';
+import { HomeMutex } from '../../../../src/main/grok/homeMutex';
 
 describe('the login argv', () => {
   it('is exactly login --device-code', () => {
@@ -50,5 +53,25 @@ describe('parseCopilotLoginOutput', () => {
 
   it('applies carriage returns before a caller would parse a spinner', () => {
     expect(applyCarriageReturns('wait\rOpen https://github.com/login/device\r\n')).toBe('Open https://github.com/login/device\n');
+  });
+});
+
+describe('the login env', () => {
+  it('drops GH_TOKEN and GITHUB_TOKEN, as the ACP child does', async () => {
+    const envs: Record<string, string>[] = [];
+    const runner = new CopilotLoginRunner({
+      binary: () => '/usr/local/bin/copilot', home: '/Users/alex', cwd: '/tmp', mutex: new HomeMutex(),
+      baseEnv: () => ({ HOME: '/Users/alex', PATH: '/usr/bin', GH_TOKEN: 'bait-not-a-token', GITHUB_TOKEN: 'bait-not-a-token' }),
+      spawn: (_file, _args, o) => {
+        envs.push(o.env);
+        return { pid: 1, onData: () => ({ dispose() {} }), onExit: () => ({ dispose() {} }), write() {}, resize() {}, kill() {} };
+      },
+    });
+    const info = runner.start({ configDir: '/Users/alex/.muxcode/copilot-homes/work' });
+    await vi.waitFor(() => expect(envs).toHaveLength(1));
+    expect(envs[0]).not.toHaveProperty('GH_TOKEN');
+    expect(envs[0]).not.toHaveProperty('GITHUB_TOKEN');
+    expect(envs[0]!.COPILOT_HOME).toBe('/Users/alex/.muxcode/copilot-homes/work');
+    runner.cancel(info.attemptId);
   });
 });

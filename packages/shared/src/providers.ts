@@ -18,6 +18,12 @@ export const providerOf = (x: ProviderTagged | null | undefined): AgentProvider 
   x?.provider === 'grok' ? 'grok' : x?.provider === 'copilot' ? 'copilot' : 'claude';
 
 /**
+ * Grok and Copilot: the providers MuxCode drives over ACP (GrokDriver, CopilotDriver), not claude's stream-json. Each keeps its own model,
+ * effort and transcript, has no keychain item and no Claude TUI. Test this rather than naming the providers, so a new one lands everywhere.
+ */
+export const runsOnAcp = (p: unknown): p is 'grok' | 'copilot' => p === 'grok' || p === 'copilot';
+
+/**
  * Grok's always-approve (`_meta.yoloMode`) round trip is proven: the Phase 0 capture (TF 10.12) saw it honoured on `session/new`,
  * `session/resume` and `session/load`, in both directions, and read back in `_x.ai/sessions/changed.yolo`. So a Grok session may run
  * Bypass — still only behind the Settings opt-in (`allowBypassPermissions`), exactly as a Claude session.
@@ -128,11 +134,12 @@ export function routineAccountUnavailable(account: ProviderTagged | null | undef
 
 /**
  * Why a client's new-session picker can't start a session on `account`, else undefined: a Grok account only while the Mac runs Grok
- * sessions (`grokSessions`: `AppInfo.grokBinary` present). Main refuses `conversations.create` the same way. A handoff to or from Grok
- * has the same gate (handoffUnavailable).
+ * sessions (`grokSessions`: `AppInfo.grokBinary` present), a Copilot account only while it runs Copilot sessions (`copilotSessions`:
+ * `AppInfo.copilotBinary` present; absent means off, as for Grok). Main refuses `conversations.create` the same way. A handoff to or from
+ * either has the same gate (handoffUnavailable).
  */
 export function newSessionUnavailable(
-  account: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions = true,
+  account: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions = false,
 ): string | undefined {
   if (providerOf(account) === 'grok' && !grokSessions) return GROK_SESSIONS_UNAVAILABLE;
   if (providerOf(account) === 'copilot' && !copilotSessions) return COPILOT_SESSIONS_UNAVAILABLE;
@@ -141,11 +148,12 @@ export function newSessionUnavailable(
 
 /**
  * Why a handoff (or its summary's regenerate) from a session on `from` to `to` can't run at all, else undefined: GROK_SESSIONS_UNAVAILABLE
- * when either side is Grok and the Mac runs no Grok sessions (`grokSessions`, as newSessionUnavailable's). Main refuses it the same way
+ * when either side is Grok and the Mac runs no Grok sessions (`grokSessions`, as newSessionUnavailable's); COPILOT_SESSIONS_UNAVAILABLE the
+ * same way for Copilot (`copilotSessions`, absent means off). Main refuses it the same way
  * (SessionManager.assertCanContinueOn), before anything stops; with Grok sessions on, the modes are handoffModes'.
  */
 export function handoffUnavailable(
-  from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions = true,
+  from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions = false,
 ): string | undefined {
   const grok = grokSessions ? undefined : grokSessionsUnavailable(from, to);
   if (grok) return grok;
@@ -230,7 +238,7 @@ export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
 export function sessionProvider(
   live: ProviderTagged | null | undefined, latestSegment: ProviderTagged | null | undefined, account: ProviderTagged | null | undefined,
 ): AgentProvider {
-  if (live?.provider === 'grok' || live?.provider === 'copilot') return live.provider;
+  if (runsOnAcp(live?.provider)) return live.provider;
   return providerOf(latestSegment ?? account);
 }
 
@@ -268,7 +276,7 @@ export function featureUnavailableReason(feature: ProviderFeature, provider: Age
 export function sessionModelSettings(
   c: Pick<Conversation, 'model' | 'effort' | 'ultracode' | 'agentSettings'> | null | undefined, provider: AgentProvider,
 ): { model?: string; effort?: EffortLevel | null; ultracode: boolean } {
-  if (provider === 'grok' || provider === 'copilot') {
+  if (runsOnAcp(provider)) {
     const own = provider === 'grok' ? c?.agentSettings?.grok : c?.agentSettings?.copilot;
     return { ...(own?.model ? { model: own.model } : {}), ...(own?.effort !== undefined ? { effort: own.effort } : {}), ultracode: false };
   }

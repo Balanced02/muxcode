@@ -13,7 +13,7 @@ import type { Routine } from '@shared/routines';
 import type { BrowserActivity, BrowserCursor } from '@shared/browser';
 import type { FuseState } from '@shared/computer';
 import type { SessionCarry, WindowsList } from '@shared/sessionWindows';
-import { providerOf } from '@shared/providers';
+import { runsOnAcp, providerOf } from '@shared/providers';
 import { AccountService, COPILOT_ACCOUNTS_FILE, GROK_ACCOUNTS_FILE, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
@@ -677,7 +677,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       return r;
     },
     readCached: async (a) => {
-      if (providerOf(a) === 'grok' || providerOf(a) === 'copilot') return undefined;   // a Grok `null` is ~/.grok, a Copilot `null` is ~/.copilot, not ~/.claude's global config
+      if (runsOnAcp(providerOf(a))) return undefined;   // a Grok `null` is ~/.grok, a Copilot `null` is ~/.copilot, not ~/.claude's global config
       const g = await readGlobalConfig(a.configDir, home);
       const uuid = typeof g.oauthAccount?.accountUuid === 'string' ? g.oauthAccount.accountUuid : undefined;
       return uuid && (!a.identity.accountUuid || a.identity.accountUuid === uuid) ? snapshotFromCachedUsage(a.id, g.cachedUsageUtilization, uuid) : undefined;

@@ -288,7 +288,7 @@ describe('the palette', () => {
     for (const gone of ['add-account', 'rename-alias', 'default-account', 'new-project', 'add-project']) expect(ids).not.toContain(gone);
     expect(ids).toEqual(expect.arrayContaining(['switch-account', 'continue-other-account', 'new-session', 'show-git-changes', 'toggle-theme', 'zoom-in', 'zoom-out', 'zoom-reset']));
     const goTo = commands.filter((c) => c.section === 'goto');
-    expect(goTo.map((c) => c.label)).toEqual(['Settings', 'MuxCode Mission Control', 'Accounts', 'Routines']);
+    expect(goTo.map((c) => c.label)).toEqual(['Settings', 'MuxCode Mission Control', 'Accounts', 'Routines', 'Office']);
     await goTo[1]!.run();
     expect(showMain).toHaveBeenLastCalledWith({ hash: '#/mission' });
     await goTo[0]!.run();

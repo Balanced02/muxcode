@@ -52,7 +52,7 @@ import { McpServerSession, type McpTool, type McpToolResult } from '../browser/m
 import { deleteFootprintEntries } from './footprintDelete';
 import { isPermissionMode, modeLabel } from '@shared/permissionModes';
 import {
-  availableHandoffMode, COPILOT_NO_TERMINAL, COPILOT_SESSIONS_UNAVAILABLE, copilotMessageRefusal, copilotSessionsUnavailable, copilotSlashMenu,
+  runsOnAcp, availableHandoffMode, COPILOT_NO_TERMINAL, COPILOT_SESSIONS_UNAVAILABLE, copilotMessageRefusal, copilotSessionsUnavailable, copilotSlashMenu,
   crossProviderModelLine, featureUnavailableReason, GROK_NO_TERMINAL, GROK_SESSIONS_UNAVAILABLE, grokMessageRefusal,
   grokSessionsUnavailable, grokSlashMenu, handoffModeUnavailableReason, permissionModeUnavailableReason, PROVIDER_CAPS, providerOf,
   regenerateUnavailableReason, sessionModelSettings, type AgentProvider, type ProviderFeature, type ProviderTagged,
@@ -67,6 +67,7 @@ import { formatResetsIn } from '@shared/usage/format';
 import { activeBlockFor, blockAppliesToModel as blockApplies, modelOffered, rankAccounts } from '@shared/usage/rank';
 import { DEFAULT_CONVERSATION_TITLE, type ConversationStore, type NewSegmentInput } from './ConversationStore';
 import type { AgentDriver, AgentEvent, PromptPart } from '../agent/types';
+import { grokPromptBlocks } from '../grok/promptImages';
 import { GrokDriver, GrokStartError, GROK_EFFORT_LEVELS, GROK_FRESH_SESSION_WAY_ON, grokYoloFor } from '../grok/GrokDriver';
 import { CopilotDriver, CopilotStartError, copilotAllowAllFor } from '../copilot/CopilotDriver';
 import { copilotHomeDir, copilotUpdatesPath, isCopilotTranscriptPath } from '../copilot/paths';
@@ -2233,7 +2234,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   /**
    * Every check continueOn makes before it stops anything, without side effects (no live entry is created, nothing loads): a handoff mode,
    * a known session and target, no switch in flight, a target other than the current account, connected, allowed by the project,
-   * the cross-organization acknowledgement (§0 rule 7) and not limited for the session's model; for a Grok target, a grok to start.
+   * the cross-organization acknowledgement (§0 rule 7) and not limited for the session's model; for a Grok or Copilot target, its CLI to start
+   * and a first message it takes (no refused command, every image readable).
    * The IPC glue calls it — and `assertTargetSignedIn` — before it closes a Claude terminal for a summary or clean handoff (§5.10), so a
    * refused handoff never kills running work. `check.terminalFork`: the IPC glue's Claude TUI `full_history` fork, judged against
    * account-wide blocks only — TerminalManager.switchAccount judges a model-scoped one against the model the fork runs (the conversation's,
@@ -2271,6 +2273,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       : targetProvider === 'copilot' && firstMessage ? copilotMessageRefusal(firstMessage)
         : undefined;
     if (refusedMessage !== undefined) throw new Error(refusedMessage);
+    // Its image @mentions are read now, as the driver will read them (and the bytes dropped): one it can't read is refused here too.
+    // A handoff always opens a new session, in the conversation's cwd.
+    if (runsOnAcp(targetProvider) && firstMessage) grokPromptBlocks(firstMessage, conv.cwd);
     const project = this.o.store.getProject(conv.projectId);
     if (fromId === to.id) throw new Error(`This session already uses ${to.alias}`);
     this.assertConnected(to);
@@ -3302,7 +3307,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // recorded dir becomes a root, and only once it passes the same check as any config dir (TF 1.3). Never a Grok segment's: its
     // configDir is a Grok home, and its null is ~/.grok, not ~/.claude (§2e).
     for (const seg of conv.segments) {
-      if (providerOf(seg) === 'grok' || providerOf(seg) === 'copilot' || accounts.some((a) => a.id === seg.accountId)) continue;
+      if (runsOnAcp(providerOf(seg)) || accounts.some((a) => a.id === seg.accountId)) continue;
       const root = this.segmentProfileRoot(seg);
       if (root && !profiles.some((r) => r.root === root)) profiles.push({ root });
     }
@@ -3663,7 +3668,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     };
     // §2e: a Grok or Copilot session says so, and shows its own model (agentSettings); a Claude state carries no tag, as before.
     const sessionProvider = this.providerOfSession(conv);
-    if (sessionProvider === 'grok' || sessionProvider === 'copilot') {
+    if (runsOnAcp(sessionProvider)) {
       state.provider = sessionProvider;
       const model = sessionModelSettings(conv, sessionProvider).model;
       if (model) state.model = model;
@@ -3811,7 +3816,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.flushItems(live);
     // Grok: the segments whose history holds a prompt are written (spawnGrok's transcriptWritten); a later read that finds less keeps them.
     for (const seg of conv.segments) {
-      if ((providerOf(seg) === 'grok' || providerOf(seg) === 'copilot') && items.some((i) => i.kind === 'user' && i.segmentIndex === seg.index)) (live.sentOn ??= new Set()).add(seg.id);
+      if ((runsOnAcp(providerOf(seg))) && items.some((i) => i.kind === 'user' && i.segmentIndex === seg.index)) (live.sentOn ??= new Set()).add(seg.id);
     }
     // no `internal`: the reducer rebuilds its tool map
     live.tx = { items, index: new Map(items.map((it, i) => [it.id, i])), ...(this.o.toolImages ? { images: this.o.toolImages } : {}) };
@@ -4041,7 +4046,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const set = new Set<string>();
     for (const seg of conv.segments) {
       // A Grok segment's background work is not read (its format is unknown, TF 10.9). A Copilot segment's file is MuxCode's ACP log, not a Claude sidecar.
-      if (!seg.transcriptPath || providerOf(seg) === 'grok' || providerOf(seg) === 'copilot') continue;
+      if (!seg.transcriptPath || runsOnAcp(providerOf(seg))) continue;
       set.add(path.join(path.dirname(seg.transcriptPath), path.basename(seg.transcriptPath, '.jsonl')));
     }
     return [...set];
@@ -5175,7 +5180,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
    */
   private promptWritten(live: Live, uuid: string, text: string, echoed: ChatItem[], o: { handoffSummary?: boolean; autoTitle?: boolean }): void {
     live.outstanding.add(uuid);
-    if (live.segment && (providerOf(live.segment) === 'grok' || providerOf(live.segment) === 'copilot')) (live.sentOn ??= new Set()).add(live.segment.id);   // a later resume knows a prompt was written
+    if (live.segment && (runsOnAcp(providerOf(live.segment)))) (live.sentOn ??= new Set()).add(live.segment.id);   // a later resume knows a prompt was written
     let changed = echoed;
     if (o.handoffSummary) {
       changed = changed.map((it) => {
@@ -6072,7 +6077,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (!existsSync(transcriptPath)) {
         const hinted = live.newSegment && live.memoryProjectDir ? path.join(live.memoryProjectDir, `${seg.claudeSessionId}.jsonl`) : undefined;
         // A Grok or Copilot segment is found by its own reader, never in a Claude profile.
-        const found = providerOf(seg) === 'grok' || providerOf(seg) === 'copilot' ? await readerFor(seg).locate(seg, this.o.home)
+        const found = runsOnAcp(providerOf(seg)) ? await readerFor(seg).locate(seg, this.o.home)
           : hinted && existsSync(hinted) ? hinted : await findTranscript(seg.configDir, this.o.home, seg.claudeSessionId);
         if (found && live.segment?.id === seg.id && !this.disposed) {
           live.segment = this.o.store.updateSegment(live.id, seg.id, { transcriptPath: found });
@@ -6181,7 +6186,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const crossProvider = fromProvider !== toProvider;
     // A Grok session's own model and effort are agentSettings.grok's, never the Claude fields (§2e sessionModelSettings).
     const own = sessionModelSettings(conv, toProvider);
-    const model = crossProvider ? own.model : live.state.model ?? (toProvider === 'grok' || toProvider === 'copilot' ? own.model : conv.model);
+    const model = crossProvider ? own.model : live.state.model ?? (runsOnAcp(toProvider) ? own.model : conv.model);
     const modelAvailable = crossProvider ? false : modelOffered(to, model);
     // A Claude target across providers runs the conversation's Claude model unless its model list lacks it: then its default, and the
     // stored choice is cleared (continueOn's dropModel, §5.16) — the model line and the effort say so, as continueOn starts it.
@@ -6222,7 +6227,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     // one). A Grok target across providers runs its own effort (§2e sessionModelSettings): no Claude level is clamped onto it; a Claude
     // one the conversation's own, clamped to the model it runs there.
     const switched = crossProvider ? (toProvider === 'claude' ? switchEffort(own.effort, to, claudeModel) : undefined)
-      : switchEffort(toProvider === 'grok' || toProvider === 'copilot' ? own.effort : conv.effort, to, modelAvailable === false ? undefined : model);
+      : switchEffort(runsOnAcp(toProvider) ? own.effort : conv.effort, to, modelAvailable === false ? undefined : model);
     if (switched?.warning) warn('effort', switched.warning);
 
     const preview: SwitchPreview = {
