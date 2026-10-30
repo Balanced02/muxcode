@@ -1227,7 +1227,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<Sessions.PermissionDecision>().toEqualTypeOf<Parameters<MuxApi['conversations']['respondPermission']>[2]>();
     expectTypeOf<Sessions.SessionManagerOptions>().toEqualTypeOf<{
       store: Conversations.ConversationStore; accounts: () => Account[]; binary: () => BinaryInfo; baseEnv: () => Env;
-      usage: Usage.UsageMonitor; index: Index.TranscriptIndex; home: string;
+      usage: Usage.UsageMonitor; index: Index.TranscriptIndex; home: string; copilotSessionsRoot: string;
       git: Git.GitService; activity: Activity.ActivityLog; settings: () => AppSettings;
       now?: () => number; newId?: () => string;
       mcpServers?: (account: Account, cwd: string) => Promise<McpServerInfo[]>;

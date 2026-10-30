@@ -9,7 +9,7 @@ import {
   COPILOT_RESUME_UNAVAILABLE, COPILOT_SIGNED_OUT_TEXT, CopilotDriver, CopilotStartError, type CopilotDriverOptions,
 } from '../../../src/main/copilot/CopilotDriver';
 import { HomeMutex } from '../../../src/main/grok/homeMutex';
-import { copilotUpdatesPath, isCopilotTranscriptPath } from '../../../src/main/copilot/paths';
+import { copilotLegacySessionDir, copilotUpdatesPath, isCopilotTranscriptPath } from '../../../src/main/copilot/paths';
 import { FAKE_GROK_BIN, makeTempHome, type TempHome } from '../../fixtures/home.mjs';
 
 const FAKE_COPILOT_BIN = path.join(path.dirname(FAKE_GROK_BIN), 'fake-copilot.mjs');
@@ -59,7 +59,7 @@ function make(o: Partial<CopilotDriverOptions> & { extra?: Record<string, string
       GH_TOKEN: 'bait-not-a-token', GITHUB_TOKEN: 'bait-not-a-token', CLAUDE_CONFIG_DIR: '/tmp/claude',
       GROK_HOME: '/tmp/grok', COPILOT_HOME: '/tmp/bait', COPILOT_GITHUB_TOKEN: 'bait-not-a-token', ...extra,
     },
-    accountId: 'c1', mode: 'new', copilotCwd: cwd, permissionMode: 'default', allowBypass: false,
+    accountId: 'c1', mode: 'new', copilotCwd: cwd, sessionsRoot: h.path('userData/copilot-sessions'), permissionMode: 'default', allowBypass: false,
     transcript: () => tx, segmentIndex: () => 0, onEvent: (e) => events.push(e), onExit: (e) => exits.push(e),
     mutex: new HomeMutex(), ...rest,
   });
@@ -102,9 +102,11 @@ describe('start', () => {
     expect(r.d.launchedEffort).toBeNull();
     expect(r.d.models()).toEqual([{ value: 'gpt-5', displayName: 'GPT-5' }]);
     const sid = of(r.events, 'session_id')[0]!;
-    expect(sid.transcriptPath).toBe(copilotUpdatesPath(path.join(h.home, '.copilot'), cwd, 'srv-1'));
+    expect(sid.transcriptPath).toBe(copilotUpdatesPath(h.path('userData/copilot-sessions'), path.join(h.home, '.copilot'), cwd, 'srv-1'));
     expect(isCopilotTranscriptPath(sid.transcriptPath)).toBe(true);
     expect(existsSync(path.join(h.home, '.copilot', 'config.json'))).toBe(false);
+    // MuxCode wrote nothing into the Copilot home it did not create.
+    expect(existsSync(path.join(h.home, '.copilot'))).toBe(false);
     const names = of(r.events, 'commands').flatMap((e) => e.commands.map((c) => c.name));
     expect(names).toContain('compact');
     expect(names).not.toContain('login');
@@ -230,7 +232,27 @@ describe('resume', () => {
     expect(methods()).toEqual(['initialize', 'session/resume', 'session/load']);
     expect(of(r.events, 'items')).toEqual([]);
     expect(r.tx.items).toEqual([]);
-    expect(readJsonl(copilotUpdatesPath(path.join(h.home, '.copilot'), cwd, 'kept-id'))).toEqual([]);
+    expect(readJsonl(copilotUpdatesPath(h.path('userData/copilot-sessions'), path.join(h.home, '.copilot'), cwd, 'kept-id'))).toEqual([]);
+  });
+
+  it("a resume copies the first build's transcript out of the Copilot home once, and leaves the old copy as it is", async () => {
+    const legacyDir = copilotLegacySessionDir(path.join(h.home, '.copilot'), cwd, 'kept-id');
+    mkdirSync(legacyDir, { recursive: true });
+    const line = `${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'kept-id', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'before' } } } })}\n`;
+    writeFileSync(path.join(legacyDir, 'updates.jsonl'), line);
+    writeFileSync(path.join(legacyDir, 'summary.json'), '{"generated_title":"Footer"}');
+    const r = await started({ mode: 'resume', sessionId: 'kept-id' });
+    const now = copilotUpdatesPath(h.path('userData/copilot-sessions'), path.join(h.home, '.copilot'), cwd, 'kept-id');
+    expect(r.d.transcriptPath).toBe(now);
+    expect(readFileSync(now, 'utf8')).toBe(line);
+    expect(readFileSync(path.join(path.dirname(now), 'summary.json'), 'utf8')).toBe('{"generated_title":"Footer"}');
+    expect(readFileSync(path.join(legacyDir, 'updates.jsonl'), 'utf8')).toBe(line);
+    await r.d.stop({ cancelWaitMs: 0, graceMs: 0 });
+
+    // The new folder is the record from then on: a second resume copies nothing over it.
+    writeFileSync(path.join(legacyDir, 'updates.jsonl'), 'stale\n');
+    await started({ mode: 'resume', sessionId: 'kept-id' });
+    expect(readFileSync(now, 'utf8')).toBe(line);
   });
 
   it('a resume with no id fails before anything is spawned', async () => {

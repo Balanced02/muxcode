@@ -112,6 +112,8 @@ export interface SessionManagerOptions {
   usage: UsageMonitor;
   index: TranscriptIndex;
   home: string;
+  /** `<userData>/copilot-sessions`: where a Copilot session's updates.jsonl is kept (never in the Copilot home). */
+  copilotSessionsRoot: string;
   git: GitService;
   activity: ActivityLog;
   settings: () => AppSettings;                       // worktreesRoot, defaultPermissionMode, confirmCrossOrgSwitch, defaultAccountId
@@ -4276,7 +4278,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private async locateTranscript(live: Live, seg: Segment): Promise<string | undefined> {
     if (existsSync(seg.transcriptPath)) return seg.transcriptPath;
     // Claude: `<profile>/projects/*/<sid>.jsonl`; Grok: `<home>/sessions/*/<sid>/updates.jsonl` (the segment's reader, §5.8).
-    const found = await readerFor(seg).locate(seg, this.o.home);
+    const found = await readerFor(seg).locate(seg, this.o.home, { copilotSessionsRoot: this.o.copilotSessionsRoot });
     if (found && this.o.store.getConversation(live.id)?.segments.some((x) => x.id === seg.id)) {
       const updated = this.o.store.updateSegment(live.id, seg.id, { transcriptPath: found });
       if (live.segment?.id === seg.id) live.segment = updated;
@@ -4727,6 +4729,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const driver: CopilotDriver = new CopilotDriver({
       binary: binary.path, configDir, home: this.o.home, baseEnv: this.o.baseEnv(), accountId: account.id,
       mode: resume ? 'resume' : 'new', ...(resume ? { sessionId: segment!.claudeSessionId } : {}), copilotCwd,
+      sessionsRoot: this.o.copilotSessionsRoot,
       permissionMode: mode.permissionMode, allowBypass: mode.allowBypass,
       ...(choice.model ? { model: choice.model } : {}), ...(choice.effort !== undefined ? { effort: choice.effort } : {}),
       transcript: () => live.tx, segmentIndex: () => segmentIndex,
@@ -4744,7 +4747,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       await driver.start();
       if (live.agent !== driver || driver.exited) throw new CopilotStartError('failed', live.state.lastError ?? 'Copilot exited as the session opened');
       if (live.switching) this.assertSwitchGoesOn(live);
-      const transcriptPath = driver.transcriptPath ?? copilotUpdatesPath(copilotHomeDir(configDir, this.o.home), copilotCwd, driver.sessionId);
+      const transcriptPath = driver.transcriptPath ?? copilotUpdatesPath(this.o.copilotSessionsRoot, copilotHomeDir(configDir, this.o.home), copilotCwd, driver.sessionId);
       let seg: Segment;
       if (!segment) {
         seg = this.o.store.appendSegment(live.id, {
@@ -6077,7 +6080,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
       if (!existsSync(transcriptPath)) {
         const hinted = live.newSegment && live.memoryProjectDir ? path.join(live.memoryProjectDir, `${seg.claudeSessionId}.jsonl`) : undefined;
         // A Grok or Copilot segment is found by its own reader, never in a Claude profile.
-        const found = runsOnAcp(providerOf(seg)) ? await readerFor(seg).locate(seg, this.o.home)
+        const found = runsOnAcp(providerOf(seg)) ? await readerFor(seg).locate(seg, this.o.home, { copilotSessionsRoot: this.o.copilotSessionsRoot })
           : hinted && existsSync(hinted) ? hinted : await findTranscript(seg.configDir, this.o.home, seg.claudeSessionId);
         if (found && live.segment?.id === seg.id && !this.disposed) {
           live.segment = this.o.store.updateSegment(live.id, seg.id, { transcriptPath: found });

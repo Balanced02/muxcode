@@ -15,7 +15,7 @@
 // Whether `--allow-all` is accepted together with `--acp`, whether session/resume and session/load exist, the permission
 // option ids, and the auth JSON-RPC code were read as a contract to fail clearly on, not captured from a live CLI.
 
-import { promises as fsp } from 'node:fs';
+import { constants as fsConstants, promises as fsp } from 'node:fs';
 import path from 'node:path';
 import type { ChatItem } from '@shared/chat';
 import { ACP_AUTH_REQUIRED, JSONRPC_METHOD_NOT_FOUND, permissionOptionsOf, sessionIdOf, type AcpPermissionOption, type JsonRpcId } from '@shared/acp/types';
@@ -35,7 +35,9 @@ import { grokPromptBlocks } from '../grok/promptImages';
 import type { HomeMutex } from '../grok/homeMutex';
 import { COPILOT_AGENT_ARGS } from './binary';
 import { copilotHomeKey, copilotHomeMutex } from './homeMutex';
-import { COPILOT_SUMMARY_FILE, copilotHomeDir, copilotSessionDir, copilotUpdatesPath } from './paths';
+import {
+  COPILOT_SUMMARY_FILE, COPILOT_UPDATES_FILE, copilotHomeDir, copilotLegacySessionDir, copilotSessionDir, copilotUpdatesPath,
+} from './paths';
 
 /** session/new, resume and load. */
 export const COPILOT_OPEN_TIMEOUT_MS = 60_000;
@@ -82,6 +84,8 @@ export interface CopilotDriverOptions {
   sessionId?: string;
   /** The exact cwd string. Never a realpath. */
   copilotCwd: string;
+  /** `<userData>/copilot-sessions`: where the session's updates.jsonl is kept. Never inside the Copilot home. */
+  sessionsRoot: string;
   permissionMode: PermissionMode;
   /** Settings › allowBypassPermissions. Bypass passes `--allow-all` only when this is on. */
   allowBypass: boolean;
@@ -423,11 +427,30 @@ export class CopilotDriver implements CopilotDriverApi {
     this.checkStop();
   }
 
-  /** Creates the session folder and the append log. The path is a Copilot transcript path. */
+  /**
+   * Creates the session folder in MuxCode's data and the append log. The path is a Copilot transcript path. A resumed session the first
+   * build kept in the Copilot home (`muxcode-sessions/`) is copied here once; the old copy is left as it is.
+   */
   private async ownTranscript(): Promise<void> {
-    await fsp.mkdir(copilotSessionDir(this.copilotHome, this.o.copilotCwd, this.sid), { recursive: true });
-    this.updatesPath = copilotUpdatesPath(this.copilotHome, this.o.copilotCwd, this.sid);
+    const dir = copilotSessionDir(this.o.sessionsRoot, this.copilotHome, this.o.copilotCwd, this.sid);
+    await fsp.mkdir(dir, { recursive: true });
+    this.updatesPath = copilotUpdatesPath(this.o.sessionsRoot, this.copilotHome, this.o.copilotCwd, this.sid);
+    if (this.o.mode === 'resume') await this.adoptLegacy(dir);
     this.log = new UpdateLog(this.updatesPath);
+  }
+
+  /** Copies the first build's updates.jsonl and summary.json into `dir` when `dir` has none. Regular files only; never a symlink. */
+  private async adoptLegacy(dir: string): Promise<void> {
+    const legacy = copilotLegacySessionDir(this.copilotHome, this.o.copilotCwd, this.sid);
+    for (const name of [COPILOT_UPDATES_FILE, COPILOT_SUMMARY_FILE]) {
+      const from = path.join(legacy, name);
+      try {
+        if (!(await fsp.lstat(legacy)).isDirectory() || !(await fsp.lstat(from)).isFile()) continue;
+        await fsp.copyFile(from, path.join(dir, name), fsConstants.COPYFILE_EXCL);
+      } catch {
+        // Not there, or already copied: the new folder is the record.
+      }
+    }
   }
 
   /** Model and effort are process flags. A change restarts the CLI; this process cannot apply one. */

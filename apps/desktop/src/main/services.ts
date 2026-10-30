@@ -29,6 +29,7 @@ import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from '.
 import { resolveCopilotBinary } from './copilot/binary';
 import { CopilotLoginRunner } from './copilot/CopilotLoginRunner';
 import { copilotHomeMutex } from './copilot/homeMutex';
+import { COPILOT_SESSIONS_DIR } from './copilot/paths';
 import { resolveGrokBinary } from './grok/binary';
 import { GrokLoginRunner } from './grok/GrokLoginRunner';
 import { homeMutex } from './grok/homeMutex';
@@ -784,6 +785,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     // Copilot sessions: on while a copilot was resolved. Absent (the resolve threw) refuses every Copilot path. `path: ''` still
     // counts as on and a start refuses with the binary's warning.
     copilotBinary,
+    // A Copilot session's updates.jsonl lives in MuxCode's data, never in the Copilot home (main/copilot/paths.ts).
+    copilotSessionsRoot: path.join(userData, COPILOT_SESSIONS_DIR),
     toolImages: (image) => toolImages.put(image),
     forgetToolImages: (paths) => toolImages.forgetFrom(paths),
     browser: {

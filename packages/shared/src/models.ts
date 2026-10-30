@@ -416,7 +416,7 @@ export interface Segment extends ProviderTagged {
   accountId: AccountId; configDir: string | null;
   /** The agent CLI's session id, Claude's, Grok's or Copilot's (the name is kept: an older build drops a segment without it). */
   claudeSessionId: string;
-  /** Absolute. claude: <profile>/projects/<slug>/<sid>.jsonl · grok: <home>/sessions/…/updates.jsonl · copilot: <home>/muxcode-sessions/…/updates.jsonl */
+  /** Absolute. claude: <profile>/projects/<slug>/<sid>.jsonl · grok: <home>/sessions/…/updates.jsonl · copilot: <userData>/copilot-sessions/…/updates.jsonl (first build: <home>/muxcode-sessions/…) */
   transcriptPath: string;
   /** Grok only: the exact cwd string given to session/new; resume and load repeat it byte for byte (TF 10.4). Absolute. */
   grokCwd?: string;

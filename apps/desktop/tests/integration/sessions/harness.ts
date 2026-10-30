@@ -189,7 +189,7 @@ export async function makeHarness(o: HarnessOptions = {}): Promise<Harness> {
   const makeManager = (store: ConversationStore, activity: ActivityLog) => {
     const sm = new SessionManager({
       store, accounts: () => accounts, binary: () => ({ path: harness.binary.path, version: '2.1.273', source: harness.binary.source ?? 'env' }), baseEnv, usage, index,
-      home: o.managerHome ?? home,
+      home: o.managerHome ?? home, copilotSessionsRoot: path.join(userData, 'copilot-sessions'),
       git, activity, settings: () => settings, now, mcpServers: async (a) => (a.configDir === null ? [{ name: 'linear', source: 'user' }] : [{ name: 'github', source: 'user' }]),
       regenerate: (opts) => (harness.regenerate ?? regenerateWithClaude)(opts),
       projectCommands: async (a, cwd) => harness.projectCommands?.(a, cwd),

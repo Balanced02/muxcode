@@ -99,6 +99,9 @@ describe('create and send', () => {
     expect(seg.copilotCwd).toBe(H.repo);
     expect(seg.configDir).toBeNull();
     expect(isCopilotTranscriptPath(seg.transcriptPath)).toBe(true);
+    // In MuxCode's own data; nothing is written into the Copilot home.
+    expect(seg.transcriptPath.startsWith(path.join(H.userData, 'copilot-sessions') + path.sep)).toBe(true);
+    expect(fs.existsSync(path.join(H.home, '.copilot', 'muxcode-sessions'))).toBe(false);
     expect(fs.existsSync(seg.transcriptPath)).toBe(true);
     expect(fs.readFileSync(seg.transcriptPath, 'utf8')).toContain('hello copilot');
     expect(s).toMatchObject({ phase: 'idle', provider: 'copilot', accountId: copilot.id });

@@ -98,7 +98,8 @@ function statSigSync(transcriptPath: string): string {
 /**
  * Copilot's reader. `items`: every line of `updates.jsonl` through the ACP reducer; `skip` is ignored and `uuids` is [] (a Copilot
  * segment is a summary or a clean start, never a fork). `tail`: summary.json's `generated_title` and, with `o.items`, the last
- * TAIL_BYTES' items. `statKey`: `updates.jsonl` only. `locate`: the recorded path, else the session's folder found by its id.
+ * TAIL_BYTES' items. `statKey`: `updates.jsonl` only. `locate`: the recorded path, else the session's folder found by its id
+ * (under `copilotSessionsRoot`, then the first build's folder in the home).
  */
 export const copilotSegmentReader: SegmentReader = {
   async items(seg) {
@@ -117,9 +118,12 @@ export const copilotSegmentReader: SegmentReader = {
   },
   statKey: (seg) => statSig(seg.transcriptPath),
   statKeySync: (seg) => statSigSync(seg.transcriptPath),
-  async locate(seg, home) {
+  async locate(seg, home, o) {
     if (await readableUpdates(seg.transcriptPath)) return seg.transcriptPath;
-    const found = await locateCopilotUpdatesPath(copilotHomeDir(seg.configDir, home), seg.claudeSessionId, seg.copilotCwd);
+    const found = await locateCopilotUpdatesPath(
+      { copilotHome: copilotHomeDir(seg.configDir, home), ...(o?.copilotSessionsRoot ? { sessionsRoot: o.copilotSessionsRoot } : {}) },
+      seg.claudeSessionId, seg.copilotCwd,
+    );
     return found && (await readableUpdates(found)) ? found : undefined;
   },
 };

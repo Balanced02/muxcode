@@ -138,5 +138,6 @@ export interface SegmentReader {
   /** statKey, synchronously: SessionManager takes the history key as a process exits, before another writer can start (§5.8). */
   statKeySync(seg: Segment): string;
   /** Where the transcript is on disk: its recorded path, else found by the session id in the account's home; undefined when never written. */
-  locate(seg: Segment, home: string): Promise<string | undefined>;
+  /** `copilotSessionsRoot`: `<userData>/copilot-sessions`, where a Copilot segment's file is looked for; the other readers ignore it. */
+  locate(seg: Segment, home: string, o?: { copilotSessionsRoot?: string }): Promise<string | undefined>;
 }
