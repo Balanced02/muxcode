@@ -295,6 +295,8 @@ function scanText(text, where, { withLines = true, skipRules = NO_RULES_SKIPPED 
     for (const m of text.matchAll(/[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)/g)) {
       const domain = m[1];
       if (!/[a-z]/i.test(domain.split('.').pop() ?? '')) continue;
+      // `'look\n\n@shot.png'` in source: the `n` of an escape sequence is not the start of an address, it is an @mention.
+      if (m.index > 0 && text[m.index - 1] === '\\') continue;
       if (!ALLOWED_EMAIL_DOMAINS.some((re) => re.test(domain))) push(m.index, 'email', maskEmail(m[0]));
     }
   }

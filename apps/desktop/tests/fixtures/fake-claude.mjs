@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.312 (the pin; most shapes were first taken from 2.1.273
+// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.316 (the pin; most shapes were first taken from 2.1.273
 // and re-checked since, TF header) that MuxCode uses.
 // Contract: docs/ARCHITECTURE.md §7. Shapes: docs/technical-findings.md (TF) §1.6, §1.8, §3.2-3.4, §4.2-4.3, §5.3-5.6, §5.14, §5.15.
 //
 // Surface
-//   --version | -v                          -> "2.1.312 (Claude Code)"
+//   --version | -v                          -> "2.1.316 (Claude Code)"
 //   auth status [--text]                    TF 1.6 (exit 0 logged in, 1 not)
 //   auth login [--claudeai|--console] [--email e] [--sso]   TF 1.8 (127.0.0.1 /callback listener, BROWSER <autoUrl>, stdin code#state)
 //   auth logout                             removes oauthAccount (+ account caches) from the global config
@@ -171,7 +171,7 @@
 //     sets CLAUDE_CODE_STARTUP_FAILURE_RESULTS; the kill switch's five stderr lines for cli_version_too_old (requiring 2.1.300, above
 //     VERSION), the proxy text naming HTTPS_PROXY and its value for proxy_invalid, 2.1.292's allowedProviders refusal of a claude.ai
 //     sign-in (managed settings that allow only Amazon Bedrock) for provider_not_allowed, synthetic texts for the two 2.1.312 org_config_*
-//     reasons, else FAKE_CLAUDE_STARTUP_FAILURE_TEXT),
+//     reasons and for 2.1.314's sandbox_required_unavailable, else FAKE_CLAUDE_STARTUP_FAILURE_TEXT),
 //   FAKE_CLAUDE_MCP_CLIENT_PROTOCOL (the MCP protocol version the fake's sdk-control client asks an SDK MCP server for, default
 //     2025-11-25 as 2.1.292 asks it, TF 5.14): a manifest captured with another version is `protocol_version_mismatch` and that server
 //     handshakes live, asking this version (connectSdkServer),
@@ -238,7 +238,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
-const VERSION = '2.1.312';
+const VERSION = '2.1.316';
 const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 const MANUAL_REDIRECT = 'https://platform.claude.com/oauth/code/callback';
 const OAUTH_SCOPES =
@@ -779,7 +779,7 @@ function rateLimitInfo(usage, limitedType) {
 }
 
 const LIMIT_TEXT = {
-  five_hour: "You've hit your session limit · resets 3pm (UTC)",
+  five_hour: "You've hit your 5-hour limit · resets 3pm (UTC)",
   seven_day: "You've hit your weekly limit · resets Sep 18 at 9pm (UTC)",
   seven_day_opus: "You've hit your Opus limit · resets Sep 18 at 9pm (UTC)",
   seven_day_sonnet: "You've hit your Sonnet limit · resets Sep 18 at 9pm (UTC)",
@@ -1707,6 +1707,7 @@ class Engine {
       permissionMode: S.permissionMode,
       slash_commands: [...new Set([...commandList(this.args).map((c) => c.name), ...SLASH_COMMANDS])],
       apiKeySource: acct.apiKeySource ?? 'none',
+      ultrathink_available: false,   // 2.1.316 (TF 8.4): as read signed out; MuxCode reads it nowhere
       claude_code_version: VERSION,
       original_cwd: S.cwd,
       additional_directories: [...(this.args.multi['--add-dir'] ?? [])],
@@ -3658,7 +3659,13 @@ const ORG_CONFIG_REQUIRED_UNAVAILABLE_TEXT = "Your organization requires its pol
 const ORG_CONFIG_REFUSED_TEXT = "Your organization's policy limits and managed settings could not be loaded: Anthropic refused them for this sign-in. Sign in again, or ask your administrator.";
 
 /**
- * FAKE_CLAUDE_STARTUP_FAILURE (the header): the start-up failure 2.1.312 reports for that reason. Its text goes to stderr; with
+ * 2.1.314's sandbox_required_unavailable (TF 5.15): a working sandbox is required and cannot run in the session. SYNTHETIC, like the two
+ * above: the SDK's description stands in for the CLI's own stderr text, which was not captured.
+ */
+const SANDBOX_REQUIRED_UNAVAILABLE_TEXT = "A working sandbox is required, but it cannot run in this session (bubblewrap is missing or this platform is not supported). Make the sandbox available, or ask your administrator to change the requirement.";
+
+/**
+ * FAKE_CLAUDE_STARTUP_FAILURE (the header): the start-up failure 2.1.314 reports for that reason. Its text goes to stderr; with
  * CLAUDE_CODE_STARTUP_FAILURE_RESULTS set (stream-json only, as here) a zeroed result carrying it and the reason comes first, before any
  * initialize answer (the kill switch's without a result_index). Then exit 1. The kill switch asks for 2.1.300, a version above VERSION.
  */
@@ -3673,7 +3680,9 @@ function startupFailureExit(reason) {
           ? ORG_CONFIG_REQUIRED_UNAVAILABLE_TEXT
           : reason === 'org_config_refused'
             ? ORG_CONFIG_REFUSED_TEXT
-            : env.FAKE_CLAUDE_STARTUP_FAILURE_TEXT || `Claude Code could not start (${reason}).`;
+            : reason === 'sandbox_required_unavailable'
+              ? SANDBOX_REQUIRED_UNAVAILABLE_TEXT
+              : env.FAKE_CLAUDE_STARTUP_FAILURE_TEXT || `Claude Code could not start (${reason}).`;
   if (envTruthy(env.CLAUDE_CODE_STARTUP_FAILURE_RESULTS)) {
     const zero = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 };
     out(`${JSON.stringify({
@@ -4071,6 +4080,7 @@ function streamJsonMode(args) {
           applied: {
             model: S.model, effort: appliedEffort(S.model, S.effortLevel), advisor: null, ultracode: requested && available,
             ...(ultracodeBlock() === 'reject' ? {} : { ultracodeRequested: requested, ultracodeAvailable: available }),
+            ultrathinkAvailable: false,   // 2.1.316 (TF 8.4)
           },
         });
       }

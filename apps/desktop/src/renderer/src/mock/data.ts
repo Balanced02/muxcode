@@ -184,7 +184,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   };
   const binary: BinaryInfo = {
     path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',
-    version: '2.1.312',
+    version: '2.1.316',
     source: 'bundled',
     systemPath: `${HOME}/.local/bin/claude`,
     systemVersion: '2.1.284',

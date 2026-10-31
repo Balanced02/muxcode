@@ -191,6 +191,11 @@ describe('the rules', () => {
     expect(out).not.toContain(NOREPLY_EMAIL);
   });
 
+  it('reads an @mention after a string escape as a mention, not an email', async () => {
+    const ok = await fixture({ 'src/x.test.ts': "send('look\\n\\n@missing.png');\n" });
+    expect(run(ok).status).toBe(0);
+  });
+
   it('matches home paths whatever their case, and leaves import paths alone', async () => {
     const ok = await fixture({
       'src/App.tsx': "import { HomeView } from './components/home/HomeView';\nconst h = '/Users/alex/code';\n",

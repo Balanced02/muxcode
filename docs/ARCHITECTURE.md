@@ -125,7 +125,7 @@ full history between Claude accounts, and with a summary or a clean start when t
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`), three + `@react-three/fiber` (the Agents tab's Office view, a lazy chunk loaded on first use, §6; React is pinned to 19.3.0 for it, BUILD-NOTES §1).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit` in the renderer, and `@xterm/headless` with `@xterm/addon-serialize` in main (the mirror a window takes a terminal over from, §5.9).
-- CLI: `@anthropic-ai/claude-agent-sdk@0.3.312` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.312; Sonnet 5.5 since 2.1.284) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
+- CLI: `@anthropic-ai/claude-agent-sdk@0.3.316` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.316; Sonnet 5.5 since 2.1.284) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
 - Grok: the Grok Build CLI is not bundled. MuxCode runs the owner's own install (`npm i -g @xai-official/grok`, its `grok-native` on the login-shell `PATH`, or Settings › Grok Build's custom path; §5.3b), verified on 1.0.62 (TF §10); another version warns and runs. It is driven over ACP (`grok agent --no-leader stdio`, §5.4b, §5.4c) with no SDK.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
@@ -2255,7 +2255,7 @@ Implemented behaviour:
 - **args:** `sessionArgs` appends `('--add-dir', d)*` after `--settings`. `sessionArgs`/`terminalArgs` throw when `sessionId` and `resume`
   are both set without `forkSession` (TF 3.4). `terminalArgs` order: `--resume`, `--fork-session`, `--session-id`, `--model`,
   `--permission-mode`, `--allow-dangerously-skip-permissions`?, `--settings`. No builder ever emits a system-prompt flag.
-- **startupFailure:** the SDK's `SDKStartupFailureReason` has 19 values on 2.1.312 (17 on 2.1.292, 16 on 2.1.280 and 2.1.284; `org_config_required_unavailable` and `org_config_refused` are the two 2.1.312 added, each worded on its own in `startupFailure.ts`, TF 5.15; `provider_not_allowed` was
+- **startupFailure:** the SDK's `SDKStartupFailureReason` has 20 values on 2.1.314 and 2.1.316 (19 on 2.1.312, 17 on 2.1.292, 16 on 2.1.280 and 2.1.284; `sandbox_required_unavailable` is the one 2.1.314 added, and `org_config_required_unavailable` and `org_config_refused` the two 2.1.312 added, each worded on its own in `startupFailure.ts`, TF 5.15; `provider_not_allowed` was
   new on 2.1.292). Known reasons get their fix (§5.8); the policy group — `org_pin_api_key_conflict`, `provider_not_allowed` (managed settings'
   `allowedProviders` do not list the session's provider), `org_verify_failed`, `org_pin_mismatch`, `managed_settings_invalid`,
   `remote_settings_required_unavailable`, `gateway_signin_required`, `gateway_access_denied` — is "Your organisation's settings for this
@@ -14044,3 +14044,22 @@ the ultracode/effort coupling all held; the protocol changed additively only.
 - **Verification:** typecheck clean; desktop 6,264/6,266 (the known `interactive.test.ts` display-scale failure, and
   `computer/click.test.ts` once under load, which passed 3 of 3 alone), mobile 624/624, protocol 294/294; fake smoke 35/35. Not run: the
   E2E suite, `npm run build` / `dist`, and `npm run test:live`.
+
+### 9.77 CLI 2.1.316, and the 5-hour limit's new name (2026-10-31)
+
+The pin moves from 2.1.312 to **2.1.316** (SDK 0.3.316; sha256 and size match the manifest; 2.1.314 was prepared and never merged, 2.1.315 has no
+changelog entry). Re-verified offline, 2.1.312 against 2.1.314 and 2.1.314 against 2.1.316 (TF 8.4): everything run held; the protocol gained only
+`ultrathinkAvailable` and `ultrathink_available`.
+
+- **The 5-hour limit's wording** (TF 4.2). Since 2.1.312 the CLI says "You've hit your 5-hour limit", and `classify.ts` knew only "session
+  limit": with no `rate_limit_event` before the text, a five-hour block came through as kind `unknown` (still a block, still account-wide). It
+  matches both now. The fake CLI uses the new text, and `usage-limit` and `continue-full-history` were re-recorded for exactly that string.
+  MuxCode's own label stays "Session limit" (`format.ts`, `mission.ts`, DESIGN).
+- **`sandbox_required_unavailable`** gets its own sentence (20 reasons, TF 5.15).
+- **`check-privacy`** no longer reads `\n@shot.png` in source as an address: the same two lines as `office-o2a`.
+- **Measured, not adopted** (TF 8.4, 5.19): `permissions.blockWritesOutsideWorkingDirectories`, `blockReadsOutsideWorkingDirectories`, `blockReadsExemptPaths`
+  (for Office employees; not set anywhere yet), and the undocumented `/limit-reset` and `/low-priority`.
+- **Verification:** typecheck clean; desktop 6,340/6,346 before the last two literal fixes (fake smoke 35/35 and `TerminalManager.test.ts` 58/58 after them):
+  the known `interactive.test.ts` case, and four cases that fail on main without this change since the Copilot merge (`providers.test.ts`, two in
+  `agentSeam.pin.test.ts`, `grokHandoff.test.ts`); mobile 626/626, protocol 294/294; `check-privacy` clean with `--allow-missing-denylist`. Not run: E2E,
+  `npm run test:live`, and the Office checks.

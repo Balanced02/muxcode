@@ -1101,7 +1101,7 @@ describe('ARCHITECTURE §5.6 accounts', () => {
   });
 });
 
-// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.312). `satisfies` fails the typecheck if they differ
+// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.316). `satisfies` fails the typecheck if they differ
 // from sdk.d.ts.
 const SDK_PREFIXES = [
   "You've hit your", "You've reached your", "You're out of usage credits", 'Your org is out of usage · add funds to continue',

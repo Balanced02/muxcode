@@ -344,7 +344,7 @@
         "kind": "system_note",
         "id": "<uuid-8>:0",
         "level": "error",
-        "text": "You've hit your session limit · resets 3pm (UTC)",
+        "text": "You've hit your 5-hour limit · resets 3pm (UTC)",
         "ts": "<ts>",
         "segmentIndex": 0
       }
@@ -374,7 +374,7 @@
           "scope": "account",
           "resetsAt": "<ts>",
           "observedAt": "<ts>",
-          "message": "You've hit your session limit · resets 3pm (UTC)"
+          "message": "You've hit your 5-hour limit · resets 3pm (UTC)"
         },
         "ts": "<ts>",
         "segmentIndex": 0
@@ -391,7 +391,7 @@
           "scope": "account",
           "resetsAt": "<ts>",
           "observedAt": "<ts>",
-          "message": "You've hit your session limit · resets 3pm (UTC)"
+          "message": "You've hit your 5-hour limit · resets 3pm (UTC)"
         }
       }
     },

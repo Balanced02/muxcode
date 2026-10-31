@@ -179,7 +179,7 @@ await test('--version', async () => {
   const home = tempHome();
   const r = await run(['--version'], { env: fakeClaudeEnv(home) });
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, '2.1.312 (Claude Code)\n');
+  assert.equal(r.stdout, '2.1.316 (Claude Code)\n');
 });
 
 await test('auth status: signed out, signed in, custom dir, --text, logged-out marker', async () => {
@@ -383,10 +383,10 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(sysInit.model, 'claude-haiku-5-5');   // the id the alias runs, as the real CLI names it (TF 5.6)
   assert.equal(sysInit.permissionMode, 'default');
   assert.equal(sysInit.apiKeySource, 'none');
-  assert.equal(sysInit.claude_code_version, '2.1.312');
+  assert.equal(sysInit.claude_code_version, '2.1.316');
   assert.equal(sysInit.original_cwd, cwd);
   assert.deepEqual(sysInit.additional_directories, []);
-  assert.equal(init.response.claude_code_version, '2.1.312');
+  assert.equal(init.response.claude_code_version, '2.1.316');
   assert.equal(sysInit.memory_paths.auto, `${path.join(home, '.claude', 'projects', projectSlug(cwd), 'memory')}/`);
   assert.ok(t.includes('rate_limit_event'));
   const rle = frames.find((f) => f.type === 'rate_limit_event').rate_limit_info;
@@ -419,7 +419,7 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(asst.uuid, assistant[0].uuid);
   assert.equal(user.sessionId, sid);
   assert.equal(user.cwd, cwd);
-  assert.equal(user.version, '2.1.312');
+  assert.equal(user.version, '2.1.316');
   assert.equal(user.entrypoint, 'sdk-ts');
 
   const { code } = await p.closeAndWait();
@@ -531,7 +531,7 @@ await test('limit_on_first_turn: rate_limit_event rejected, synthetic assistant,
   const a = frames.find((f) => f.type === 'assistant');
   assert.equal(a.error, 'rate_limit');
   assert.equal(a.message.model, '<synthetic>');
-  assert.equal(a.message.content[0].text, "You've hit your session limit · resets 3pm (UTC)");
+  assert.equal(a.message.content[0].text, "You've hit your 5-hour limit · resets 3pm (UTC)");
   assert.equal(a.isApiErrorMessage, undefined, 'no isApiErrorMessage on the wire');
   const r = frames.find((f) => f.type === 'result');
   assert.equal(r.subtype, 'success');
@@ -967,7 +967,7 @@ await test('print mode, interactive (terminal) mode, .fake-scenario beats FAKE_C
   setScenario(personal.dir, 'limit_on_first_turn');
   r = await run(['--permission-mode', 'default'], { env: fakeClaudeEnv(home), cwd, input: 'hi\n' });
   assert.equal(r.code, 0);
-  assert.match(r.stdout, /You've hit your session limit/);
+  assert.match(r.stdout, /You've hit your 5-hour limit/);
   const sid = r.stdout.match(/session ([0-9a-f-]{36})/)[1];
   const recs = readJsonl(path.join(personal.dir, 'projects', projectSlug(cwd), `${sid}.jsonl`));
   assert.equal(recs.find((x) => x.isApiErrorMessage).entrypoint, 'cli');
@@ -1224,7 +1224,7 @@ await test("2.1.312's texts: a revoked, expired or failed sign-in, the Fable lim
   const env = (reason) => fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_STARTUP_FAILURE: reason, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1' } });
   const tooOld = await run(sessionArgs(), { env: env('cli_version_too_old'), cwd });
   assert.equal(tooOld.code, 1);
-  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.312\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
+  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.316\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
   const provider = await run(sessionArgs(), { env: env('provider_not_allowed'), cwd });
   assert.equal(provider.code, 1);
   const res = JSON.parse(provider.stdout.trim());
@@ -1239,6 +1239,12 @@ await test("2.1.312's texts: a revoked, expired or failed sign-in, the Fable lim
     assert.equal(r.result_index, 0);
     assert.match(org.stderr, /^\nYour organization(?:'s| requires its) policy limits and managed settings/);
   }
+  const sandbox = await run(sessionArgs(), { env: env('sandbox_required_unavailable'), cwd });   // 2.1.314; the text is synthetic
+  assert.equal(sandbox.code, 1);
+  const sr = JSON.parse(sandbox.stdout.trim());
+  assert.equal(sr.startup_failure_reason, 'sandbox_required_unavailable');
+  assert.equal(sr.result_index, 0);
+  assert.match(sandbox.stderr, /^\nA working sandbox is required, but it cannot run in this session/);
   assert.match(provider.stderr, /^\nYour organization's managed settings allow Claude Code to use: Amazon Bedrock\.\n.*\n\nTo continue: .*\nAdmins: add "anthropic" to allowedProviders to permit it\.\n$/);
 });
 

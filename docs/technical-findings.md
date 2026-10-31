@@ -5,26 +5,37 @@
 This is the implementation reference for a macOS app that manages several Claude subscription accounts for Claude Code and can continue a coding session on another account when one account hits its 5-hour or weekly limit.
 
 - **Date:** 2026-09-16, with a re-verification pass against CLI 2.1.280 on 2026-09-22, an offline one against CLI 2.1.284 on 2026-09-29,
-  the real-account checks on 2.1.284 on 2026-09-30, an offline pass against CLI 2.1.292 on 2026-10-07, and an offline pass against CLI 2.1.312 on 2026-10-28 (see "Which CLI a fact was
+  the real-account checks on 2.1.284 on 2026-09-30, an offline pass against CLI 2.1.292 on 2026-10-07, and an offline pass against CLI 2.1.312 on 2026-10-28, and a short offline one against CLI 2.1.314 on 2026-10-30 (see "Which CLI a fact was
   verified against" below).
 - **Targets:**
-  - claude CLI **2.1.312**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
-    `6b5ec691195e551b02c41df9f7d723f4ea61eaa03c2df90acefe3736f1aeb620`, 275,988,512 bytes. The SDK's `manifest.json` agrees (`version`
-    2.1.312, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-27T17:16:03Z, `commit`
-    f375cd85d4f70920de17ce3a4ad646e18834e833, `manifestSignatureEnforcement` `"flag"`), `--version` prints `2.1.312 (Claude Code)` under a
-    scratch `HOME` and `CLAUDE_CONFIG_DIR`, and `codesign --verify --strict` passes (identifier `com.anthropic.claude-code`, team
-    Q6L2SF6YDW, signed 2026-10-27). [E] The binary grew by 41 MB (235 to 276 MB). `get_binary_version` was not re-run.
-  - `@anthropic-ai/claude-agent-sdk` **0.3.312**: ships that same binary byte for byte. Its `package.json` changes the eight optional
-    platform packages' versions, `engines.node` (`>=18.0.0` to **`>=18.14.0`**; the Electron app runs a newer Node) and the `core-*.mjs`
-    chunk names in the file list; the peers (`@anthropic-ai/sdk >=0.93.0`, `@modelcontextprotocol/sdk ^1.29.0`, `zod ^4.0.0`) are
-    unchanged (§5.19). In `package-lock.json` only the SDK and its eight platform packages moved. [S][E]
-  - **The previous pin:** claude CLI **2.1.292** (sha256 `97a01e5bc74a199e67189435d0331ea3a24eac2e07db4b76d9148c5b0386138f`, 235,017,328
+  - claude CLI **2.1.316**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+    `64c327e92b2c5e0f78c0a980c5a518121e1f0d140ca771ca5dd4488d1a2dcb3f`, 310,114,176 bytes. The SDK's `manifest.json` agrees (`version`
+    2.1.316, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-30T23:47:48Z, `commit`
+    cd7ceb459c6864567b16a11f60101b24421475c1), `--version` prints `2.1.316 (Claude Code)` under a scratch `HOME` and `CLAUDE_CONFIG_DIR`,
+    and `codesign --verify --strict` passes. [E] `@anthropic-ai/claude-agent-sdk` **0.3.316** ships that same binary (§5.19). 2.1.315 was
+    published with no changelog entry and was never pinned. In `package-lock.json` only the SDK and its eight platform packages moved.
+  - **The step before it, 2.1.314** (never merged as the pin): the binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+    `21d6e7b9a6f07b4cfcb7df13760b3b72aa25e084e13a5354413382987ba832ed`, 278,848,096 bytes. The SDK's `manifest.json` agrees (`version`
+    2.1.314, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-29T23:00:10Z, `commit`
+    5c99a5b6399766569a32979c715862fdb61c7efa, `manifestSignatureEnforcement` `"flag"`), `--version` prints `2.1.314 (Claude Code)` under a
+    scratch `HOME` and `CLAUDE_CONFIG_DIR` (it wrote nothing into either), and `codesign --verify --strict` passes (identifier
+    `com.anthropic.claude-code`, team Q6L2SF6YDW, signed 2026-10-29). [E] The binary grew by 2.9 MB over 2.1.312's. `get_binary_version`
+    was not re-run. No 2.1.313 was published on npm.
+  - `@anthropic-ai/claude-agent-sdk` 0.3.314: ships that same binary byte for byte. Its `package.json` changes only the eight optional
+    platform packages' versions, `claudeCodeVersion` and the `core-*.mjs` chunk names in the file list; `engines.node` (`>=18.14.0`) and the
+    peers (`@anthropic-ai/sdk >=0.93.0`, `@modelcontextprotocol/sdk ^1.29.0`, `zod ^4.0.0`) are unchanged (§5.19). In `package-lock.json`
+    only the SDK and its eight platform packages moved. [S][E]
+  - **The previous pin:** claude CLI **2.1.312** (sha256 `6b5ec691195e551b02c41df9f7d723f4ea61eaa03c2df90acefe3736f1aeb620`, 275,988,512
+    bytes, `buildDate` 2026-10-27T17:16:03Z, `commit` f375cd85d4f70920de17ce3a4ad646e18834e833, the same `codesign` result, signed
+    2026-10-27) with `@anthropic-ai/claude-agent-sdk` **0.3.312**. It grew 41 MB over 2.1.292's (235 to 276 MB); `engines.node` went from
+    `>=18.0.0` to `>=18.14.0` there. [E]
+  - **The pin before that:** claude CLI **2.1.292** (sha256 `97a01e5bc74a199e67189435d0331ea3a24eac2e07db4b76d9148c5b0386138f`, 235,017,328
     bytes, `buildDate` 2026-10-06T05:43:35Z, `commit` 37832d0b7cad7b40bac7c82dff58629313913edf, `get_binary_version` buildTime
     2026-10-06T05:25:12Z, the same `codesign` result, timestamp 2026-10-06) with `@anthropic-ai/claude-agent-sdk` **0.3.292**. [E]
   - **Never pin 2.1.288 to 2.1.290.** 2.1.291's changelog fixes "a regression in 2.1.288 where the last messages of a session could be lost
     when quitting" [D]. MuxCode ends every process it stops (stdin closed, then SIGTERM; §5.4), so on those three a session could lose its
-    last messages at every Stop, account switch or quit [I]. 2.1.291 and everything after it, 2.1.312 included, carry the fix.
-  - **The pin before that:** claude CLI **2.1.284** (sha256 `50a14c2f50f56668380fdda490167f1d3630d5cc18fb8aed3073c2c7ea7314fe`, 226,563,088
+    last messages at every Stop, account switch or quit [I]. 2.1.291 and everything after it, 2.1.314 included, carry the fix.
+  - **The pin before that one:** claude CLI **2.1.284** (sha256 `50a14c2f50f56668380fdda490167f1d3630d5cc18fb8aed3073c2c7ea7314fe`, 226,563,088
     bytes, `buildDate` 2026-09-28T02:36:51Z, `commit` 2b8ce618c24de26410e4bdfc4e1d592accd61f61, `get_binary_version` buildTime
     2026-09-28T02:26:10Z, the same `codesign` result) with `@anthropic-ai/claude-agent-sdk` **0.3.284**, the first release whose CLI knows
     Sonnet 5.5 (`claude-sonnet-5-5`, which the `sonnet` alias resolves to; §5.6). [E]
@@ -84,6 +95,12 @@ This is the implementation reference for a macOS app that manages several Claude
   `ok`, and its `result` frame's `modelUsage` named `claude-sonnet-5-5` (its `system/init` model and the full `modelUsage` key list were
   not kept). Still not exercised: the limited path (§4.2); and case f — a Sonnet 5.5 turn, then its full-history fork onto the other
   organisation, recording what that switch does to Sonnet 5.5's thinking (summary item 5, §3.4) — has not run.
+- **Moved past 2.1.314 to the pin 2.1.316 on 2026-10-31, offline** [E][S]: the same checks, §8.4's 2.1.314 → 2.1.316 pass. 2.1.314, on 2026-10-30: A small release (no 2.1.313 on npm). Checked, signed out under `env -i` with a
+  scratch `HOME` and `CLAUDE_CONFIG_DIR`: the binary against the manifest (the header), and `initialize` and `system/init` (keys,
+  capabilities, model lineup), which are **identical** to 2.1.312's; the SDK's type diff (§5.19, §5.15). **Changed** — one start-up failure
+  reason, `sandbox_required_unavailable` (20, §5.15). **Held** — everything else this section lists for 2.1.312. **Not run:** the lab suite of
+  §8.4 on 2.1.314 (not part of this move), real-account behaviour, and the text of the new start-up failure, which is read from the type
+  declaration only.
 - **Moved to the pin 2.1.312 on 2026-10-28, offline** [E][S]. Checked so far, signed out under `env -i` with a scratch `HOME` and
   `CLAUDE_CONFIG_DIR` and a fake `security`: the binary against the manifest (the header), `initialize` and `system/init` (§5.3, §5.6), the
   model lineup (§5.6), ultracode's 13-row coupling and `set_model` (§5.10, identical to 2.1.292), and the SDK's type diff (§5.19, §5.15).
@@ -120,7 +137,7 @@ This is the implementation reference for a macOS app that manages several Claude
   | §5.10 ultracode | **Held** [E]: §8.4 item 7's 18 steps identical on both binaries |
   | §5.11–§5.13 | Not re-read |
   | §5.14 SDK MCP servers | **Held** [E]: both servers connect from their manifests, now reported `parked`. **Corrected** on both: a second `initialize` or an identical `mcp_set_servers` re-handshakes nothing. **Added**: the negotiation is legacy-only for sdk servers; stdio servers get `server/discover` |
-  | §5.15, §5.18 SDK diffs | Startup-failure enum: **17** values (`provider_not_allowed`). 0.3.292's own diff: **§5.19** (0.3.312's, with the enum at 19, at its end) |
+  | §5.15, §5.18 SDK diffs | Startup-failure enum: **17** values (`provider_not_allowed`). 0.3.292's own diff: **§5.19** (0.3.312's, with the enum at 19, and 0.3.314's, with the enum at 20, at its end) |
   | §5.16 transcripts | **Changed** [D]: WebFetch takes an `offset` and says how much was unread (2.1.290) |
   | §5.17 computer control | Not re-run (CLI-independent but for the MCP image limits, unchanged in §5.14) |
 - **Inputs:** six investigations (auth isolation, session portability, limit detection, SDK protocol, prior art, reuse of an earlier menu-bar app). An adversarial verifier re-checked each one. Where a verifier refuted or narrowed a claim, this document uses the corrected version and marks it **Corrected**.
@@ -1066,7 +1083,8 @@ in the lab). MuxCode keys on `error`, which every such frame has (`classify.ts`,
 - "weekly limit" texts also appear with `out_of_credits`.
 - Seen variants: `You've hit your session limit · resets 3pm (UTC)`, `… your weekly limit resets Sep 14 at 9pm (…)`, `You've hit your weekly limit · resets Aug 10 at 9pm (…)`, `You've reached your Fable limit. Switch to another model, or manage usage credits at …`. On 2.1.292 the links in them read `https://claude.ai/…` [S].
 - The legacy formats `Claude AI usage limit reached|<epoch>` and `5-hour limit reached` exist nowhere.
-- Label map `o$`: `five_hour` → "session limit", `seven_day` → "weekly limit", `seven_day_opus` → "Opus limit", `seven_day_sonnet` → "Sonnet limit", `seven_day_overage_included` → "Fable limit", `overage` → "usage credit limit".
+- **Since 2.1.312** the `five_hour` label is "5-hour limit" (`You've hit your 5-hour limit · resets …`; the changelog, and the 2.1.316 binary's map [S]); `classify.ts` matches both, as older CLIs and transcripts keep the old one. The other labels are unchanged.
+- Label map `o$` until then: `five_hour` → "session limit", `seven_day` → "weekly limit", `seven_day_opus` → "Opus limit", `seven_day_sonnet` → "Sonnet limit", `seven_day_overage_included` → "Fable limit", `overage` → "usage credit limit".
 
 **SDK prefix constants.** [S]
 - `USAGE_LIMIT_ERROR_PREFIXES`: `"You've hit your"`, `"You've reached your"`, `"You're out of usage credits"`, `"Your org is out of usage · add funds to continue"`, `"Your org is out of usage · contact your admin"`, `"Your seat type doesn't include usage credits"`, `"Your seat type doesn't include usage"`, `"Your usage allocation has been disabled by your admin"`, `"Your group's usage limit is set to $0"`, `"Fable 5 requires usage credits"`, `"You're out of extra usage"`, `"Your seat type doesn't include extra usage"`.
@@ -2954,7 +2972,13 @@ kind of thing a host either uses or trips over later.
   signing in again or an admin's change is the fix, not a retry") [S]. Their `errors[]` texts were not captured. MuxCode says each in its
   own sentence (`startupFailure.ts`): the first "…couldn't be loaded just now. Check your network connection, then try again.", the second
   "Anthropic refused your organisation's settings for this account… Sign in to this account again, or ask your administrator. Trying again
-  won't help.", each followed by the CLI's first line, redacted. The fake CLI emits both by name with synthetic texts. Two cautions
+  won't help.", each followed by the CLI's first line, redacted. The fake CLI emits both by name with synthetic texts. **20 on 2.1.314**,
+  which adds `sandbox_required_unavailable` ("a working sandbox is required and it cannot run in this session, for example because
+  bubblewrap is missing or the platform is not supported; make the sandbox available or have the requirement changed") [S]. Its `errors[]`
+  text was not captured. MuxCode gives it its own sentence, not the policy group's, since what is wrong is the sandbox: "Claude Code requires
+  a sandbox here and can't run one in this session. Make a sandbox available, or ask your administrator to change the requirement.", then
+  the CLI's first line, redacted (`startupFailure.ts`). The fake CLI emits it by name with a synthetic text. 0.3.314 also words the
+  `errors` field's doc as "the failure message" rather than "the same text as stderr" [S]; MuxCode reads `errors[0]` either way. Two cautions
   for a host that sets it: `errors[]` echoes the environment verbatim (a proxy URL's password with it), and the kill switch's text is five
   stderr lines. **MuxCode sets it** (since 2026-09-29, `buildChildEnv`; ARCHITECTURE §5.2, §5.8): the failed start's error is the reason in
   plain words, the proxy named by its variable only, and the result never reaches the transcript. The kill switch's words depend on which
@@ -3852,6 +3876,24 @@ passes). What matters to MuxCode:
   starts); MuxCode uses neither `prewarm()` nor `claim()`.
 - `package.json` (header): `engines.node` `>=18.14.0` and renamed `core-*.mjs` chunks, which `electron-builder.yml` already leaves out.
 
+**SDK 0.3.316 (type diff 0.3.314 → 0.3.316)** [S]. Additive and small: `initialize`'s `pending_elicitation_requests` (MCP elicitations not yet answered, beside `pending_permission_requests`, for a client that joins late), `permissions.blockReadsExemptPaths` (read only from `--settings` and host-sent settings: paths `blockReadsOutsideWorkingDirectories` lets through; it allows nothing by itself), and wording: the default of `bashEditDiffEnabled`, "routine" becoming "scheduled task" in two descriptions, and the removal of `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE` from the write-block's memory exemption text. The startup-failure enum (20), the limit prefixes and the `rate_limit_event` and `get_usage` shapes are unchanged. MuxCode reads none of the new fields.
+
+**Limit resets, undocumented** [S] (2026-10-31, the 2.1.312 and 2.1.316 binaries, read only; not in the changelog or `sdk.d.ts`). A hidden `/limit-reset` (`local-jsx`, argument `[fable|full|5-hour|weekly]`) spends a server-side grant from a `cedar_ember` block of the usage endpoint (`resets_left`, `clears`, `gives_back_weekly`, `usable_now`, `weekly_resets_at`, `cooldown_until`); the basic offer reads "reset your 5-hour limit now · uses weekly limit · 1/week". Hidden `/low-priority` (`local`, `supportsNonInteractive: false`) reads "Continue now at lower priority after reaching your 5-hour limit". Both sit behind per-account flags. Neither is available as a chat command to a stream-json host [I], and whether `get_usage` carries `cedar_ember` was not checked. MuxCode uses neither.
+
+**SDK 0.3.314 (type diff 0.3.312 → 0.3.314)** [S], read from both `sdk.d.ts` files (565,350 to 567,233 bytes) and the other `.d.ts` files.
+**Nothing exported was removed or narrowed**, no `SDKMessage` member was added or removed, and `USAGE_LIMIT_ERROR_PREFIXES` (§4.2) is
+unchanged. What matters to MuxCode:
+- `SDKStartupFailureReason` grows from 19 to **20** values: `sandbox_required_unavailable` (§5.15). MuxCode handles it by name.
+- The documented set of asks that need a person (`requiresUserInteraction`) adds "the ask made before the first upload by file reference
+  to a connector". MuxCode already offers no one-tap Approve on any ask whose flag is set, so nothing changes.
+- **Ignored on purpose:** `permissions.blockWritesOutsideWorkingDirectories` (new; the write twin of the read setting, "no allow rule lifts
+  it") is a settings key MuxCode never writes; the sandbox keys' wording changed (`excludedCommands` now says an entry takes a call out
+  of the sandbox only when every command in it matches; the XPC/Mach lookup key warns of what those services can do); idle compaction
+  is documented "Defaults to true"; the tool results gain `outsidersMayHaveWritten?: true` and `backgroundWakesOwner?: true`
+  (`sdk-tools.d.ts`), and `core.d.ts` exports `prewarm`. MuxCode reads none of them: it starts the CLI with the profile's own settings
+  and does not use `prewarm()`.
+- `package.json` (header): version fields, `claudeCodeVersion` and renamed `core-*.mjs` chunks only.
+
 ## 6. Prior art and UX recommendations
 
 ### 6.1 Conductor.app 0.85.0
@@ -4217,6 +4259,47 @@ under the same rules as the pass above (`env -i`, scratch `HOME` / `CLAUDE_CONFI
 **Not run in this pass:** MuxCode's own `initialize` with both in-process servers (§5.14), a successful login, the host-dies case, the E2E
 suite, `npm run build` / `npm run dist` (so the packaged binary's check waits), and anything on a real account — `npm run test:live` is the
 owner's next step, now on Haiku 5.5.
+
+**What the 2.1.312 → 2.1.314 pass (2026-10-30) ran**, offline and on both binaries side by side, under the same rules as the pass above.
+Item 1 in full (28 argv lines byte-identical, every sha8 matches) and `auth status` on a fresh dir; item 2's seven scenarios, identical; item 3
+with the mock API, all four writer/reader pairs, the same set of transcript record types; item 4 signed out, no structural change (the
+system prompt grew about 47 tokens; 26 tools, 14 capabilities and the lineup unchanged); §5.4's stdin close and SIGTERM (exit 143 after about
+0.6 s on both); §5.10's coupling table on Fable; item 7's 18 steps with Haiku 4.5 named by id. **All held.** Item 5 is §5.19; item 6 (sha256, size,
+`codesign --verify --strict`, `--version`) is the header. **Not run in this pass:** MuxCode's own `initialize` with both in-process servers
+(§5.14), a successful login, item 7's alias `haiku` rows, the E2E suite, `npm run build` / `dist`, anything on a real account, and the
+Office checks (`tests/live/office`), which are the owner's on every CLI bump.
+
+**What the 2.1.314 → 2.1.316 pass (2026-10-31) ran**, offline and on both binaries side by side, under the same rules. Items 1 and 2, item 3 (all four
+writer/reader pairs, the same record types; the counts of `atis-latch` and `last-prompt` vary run to run on both), §5.4's stdin close and
+SIGTERM, §5.10's coupling table on Fable and item 7's 18 steps with Haiku 4.5 named by id: **all held.** Item 4: additive only, `ultrathinkAvailable` in
+`get_settings.applied` and `ultrathink_available` in `system/init` (both false signed out on Opus 5.5; true means typing `ultrathink` runs the turn at
+xhigh, the binary's schema text [S]). `pending_elicitation_requests` appeared in neither run. **Not run:** 2.1.316's fix for shell commands left
+running when the CLI exits by itself (no self-exit could be produced offline), MuxCode's own `initialize` with both in-process servers (§5.14),
+a successful login, the E2E suite, anything on a real account, and the Office checks (`tests/live/office`), the owner's on every CLI bump.
+
+**`permissions.blockWritesOutsideWorkingDirectories`, new in 2.1.314** [E] (2026-10-30, the same lab; a cwd that is a git worktree, one
+`--add-dir`, a mock that scripts each tool call, about 45 calls in each of 30 sessions on 2.1.314 with the key on and off, and 15 on 2.1.312, which
+ignores it: 630 comparable rows, no difference). MuxCode does not set it yet. In `acceptEdits`, `bypassPermissions`, `dontAsk` and `default`:
+- `Write`, `Edit` and `NotebookEdit` outside the cwd and the `--add-dir` folders are refused after symlinks and `..` are resolved, as an
+  `is_error` tool result the turn survives. The host gets no `can_use_tool` (0 of 307 refusals), so no allow rule and no host allow lifts it.
+  Subagents inherit it. A deny rule that also applies words the refusal instead; both refuse. `auto` was only partly observable: every
+  covered case was refused with the setting's own text before any classifier verdict, and the mock cannot play the classifier beyond that.
+- **Inside the working directories** it refuses only `.claude/settings.json` and `.claude/settings.local.json`, at any depth and in an
+  `--add-dir` folder, case-insensitively. `.mcp.json`, `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/{skills,commands,agents,hooks}/*`
+  stay writable, and so does everything else in an `--add-dir` folder.
+- **Exempt:** the project's auto-memory directory (for a worktree cwd, the main checkout's slug). The plans folder is not exempt as a whole: an
+  arbitrary file there was refused. The session's own plan file, the scratchpad and the job folder were not run.
+- **Not limited:** a Bash write outside the cwd went through in every mode that ran Bash. MCP tools, hooks and memory tools are outside it by
+  the type docs [S].
+- `EnterWorktree` and `ExitWorktree` leave `system/init.tools` (26 tools to 24), even when the cwd is already a worktree.
+- It is not stored in the session: a `--resume` without the key is unblocked, so it is re-passed on every spawn, as `permissions.deny` is.
+  True in any source wins (`--settings`, project, local or user); a `false` anywhere never lifts it, and a `true` in any of those files sets it.
+  On 2.1.316 the write block's table held (45 calls in each of `acceptEdits` and `bypassPermissions`).
+- **`permissions.blockReadsOutsideWorkingDirectories`** [E] (2.1.316): a `Read` outside the cwd, or through a symlink out of it, is refused in both
+  modes; Bash `cat` is not limited; Grep and Glob are not in this build's tools, so they were not run. **`permissions.blockReadsExemptPaths`** (new in
+  2.1.316) lets named outside files and folders through, a folder's children and a cwd symlink to an exempt file included; it allows nothing by itself
+  (`acceptEdits` still asks the host once per read), and entries that start `~`, hold `..` or are relative are ignored. That only `--settings` is
+  honoured, and that writes to the paths stay refused, are the schema text's [S], not run.
 ---
 
 ## 9. Architecture recommendation
