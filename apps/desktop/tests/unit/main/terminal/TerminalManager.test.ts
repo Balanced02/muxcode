@@ -463,9 +463,9 @@ describe('TerminalManager transcript tail', () => {
     const { terminalId } = await x.tm.open(x.conv.id, { cols: 80, rows: 24, kind: 'claude' });
     x.tm.write(terminalId, 'go\n');
     await waitFor(() => limitsOf(x).length === 1, 'terminal.limit');
-    expect(dataOf(x, terminalId)).toContain("You've hit your session limit");
+    expect(dataOf(x, terminalId)).toContain("You've hit your 5-hour limit");
     x.tm.write(terminalId, 'again\n');
-    await waitFor(() => (dataOf(x, terminalId).match(/session limit/g) ?? []).length >= 2, 'second limit text');
+    await waitFor(() => (dataOf(x, terminalId).match(/5-hour limit/g) ?? []).length >= 2, 'second limit text');
     await sleep(200);
     expect(limitsOf(x)).toHaveLength(1);   // same kind + resetsAt
     expect(limitsOf(x)[0].block).toMatchObject({ accountId: 'acc-claude', kind: 'five_hour' });

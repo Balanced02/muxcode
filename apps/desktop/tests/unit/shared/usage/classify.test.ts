@@ -312,6 +312,7 @@ const FALSE_POSITIVES = [
 /** Limit texts (TF 4.2 seen variants + fake CLI texts) -> kind + scope. */
 const LIMIT_TEXTS: [string, LimitBlock['kind'], LimitBlock['scope']][] = [
   ["You've hit your session limit · resets 3pm (UTC)", 'five_hour', 'account'],
+  ["You've hit your 5-hour limit · resets 3pm (UTC)", 'five_hour', 'account'],   // the wording since 2.1.312
   ["You've hit your weekly limit · resets Aug 10 at 9pm (UTC)", 'seven_day', 'account'],
   ["You've hit your monthly spend limit · raise it at claude.ai/settings/usage · your weekly limit resets Sep 14 at 9pm (UTC)", 'seven_day', 'account'],
   ["You've hit your monthly spend limit · raise it at claude.ai/settings/usage · your session limit resets 2pm (UTC)", 'five_hour', 'account'],

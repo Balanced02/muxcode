@@ -1118,7 +1118,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'bundled';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = "MuxCode's built-in Claude Code (2.1.312) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.";
+    const message = "MuxCode's built-in Claude Code (2.1.316) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.";
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
     expect(H.items(conv.id).filter((i) => i.kind !== 'user')).toEqual([]);   // the result is no turn: no note, no turn_result
@@ -1131,7 +1131,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'system';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = `The Claude Code at ${H.binary.path} (2.1.312) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
+    const message = `The Claude Code at ${H.binary.path} (2.1.316) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
   });

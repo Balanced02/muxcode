@@ -7,7 +7,7 @@
 import type { LimitBlock, LimitWarning, UsageWindow, WindowKey } from '../models';
 import type { GetUsageResponse } from '../protocol';
 
-/** SDK `USAGE_LIMIT_ERROR_PREFIXES` (TF 4.2): the same twelve strings from SDK 0.3.273 through 0.3.312 (CLI 2.1.312), checked by the contract test. */
+/** SDK `USAGE_LIMIT_ERROR_PREFIXES` (TF 4.2): the same twelve strings from SDK 0.3.273 through 0.3.316 (CLI 2.1.316), checked by the contract test. */
 export const USAGE_LIMIT_ERROR_PREFIXES: string[] = [
   "You've hit your",
   "You've reached your",
@@ -247,7 +247,7 @@ export function isUsageLimitText(text: unknown): text is string {
  * the CLI builds `${model} requires usage credits.`) names the Fable window too, so the block stays limited to Fable sessions.
  */
 const TEXT_KINDS: [RegExp, WindowKey][] = [
-  [/session limit/i, 'five_hour'],
+  [/(?:5-hour|session) limit/i, 'five_hour'],   // "5-hour limit" since 2.1.312; older CLIs and transcripts say "session limit" (TF 4.2)
   [/weekly limit/i, 'seven_day'],
   [/opus limit/i, 'seven_day_opus'],
   [/sonnet limit/i, 'seven_day_sonnet'],
@@ -255,7 +255,7 @@ const TEXT_KINDS: [RegExp, WindowKey][] = [
   [/^fable(?: [\d.]+)? requires usage credits/i, 'seven_day_overage_included'],
 ];
 
-/** Window kind named in a limit text ("session limit" -> five_hour …), else `unknown`. Texts are unreliable (TF 4.2): a hint only. */
+/** Window kind named in a limit text ("5-hour limit" -> five_hour …), else `unknown`. Texts are unreliable (TF 4.2): a hint only. */
 export function limitKindFromText(text: string): WindowKey | 'unknown' {
   let best: { at: number; kind: WindowKey } | undefined;
   for (const [re, kind] of TEXT_KINDS) {

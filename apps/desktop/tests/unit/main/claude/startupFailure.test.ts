@@ -1,6 +1,6 @@
 // Start-up failures in plain words (src/main/claude/startupFailure.ts; TF 5.15). The `errors[]` texts are the ones CLI 2.1.284 wrote in
 // a lab (a scratch profile; the proxy and the folder are placeholders), or the kill switch's and provider_not_allowed's (2.1.292) texts
-// read from the binary; org_config_required_unavailable and org_config_refused (2.1.312) are described by the SDK (TF 5.15), their texts not captured.
+// read from the binary; org_config_required_unavailable and org_config_refused (2.1.312) and sandbox_required_unavailable (2.1.314) are described by the SDK (TF 5.15), their texts not captured.
 import { describe, expect, it } from 'vitest';
 import { startupFailureMessage, startupFailureOf } from '../../../../src/main/claude/startupFailure';
 
@@ -91,6 +91,14 @@ describe('startupFailureMessage', () => {
     expect(startupFailureMessage({ reason: 'org_config_refused', errors: ['Refused token=fakeOrgValue12\nmore'] }))
       .toBe(`${refused} Claude Code said: Refused token=[redacted]`);
     expect(startupFailureOf(zeroed('org_config_required_unavailable', ['x']))).toEqual({ reason: 'org_config_required_unavailable', errors: ['x'] });
+  });
+
+  it('says what to do for the 2.1.314 sandbox_required_unavailable reason: a sandbox is required and cannot run, so make one available or change the requirement', () => {
+    const text = "Claude Code requires a sandbox here and can't run one in this session. Make a sandbox available, or ask your administrator to change the requirement.";
+    expect(startupFailureMessage({ reason: 'sandbox_required_unavailable', errors: [] })).toBe(text);
+    expect(startupFailureMessage({ reason: 'sandbox_required_unavailable', errors: ['Sandbox unavailable token=fakeSandboxValue1\nmore'] }))
+      .toBe(`${text} Claude Code said: Sandbox unavailable token=[redacted]`);
+    expect(startupFailureOf(zeroed('sandbox_required_unavailable', ['x']))).toEqual({ reason: 'sandbox_required_unavailable', errors: ['x'] });
   });
 
   it("says an unknown reason with the CLI's first line, redacted (the env's secret values too), else the reason itself", () => {

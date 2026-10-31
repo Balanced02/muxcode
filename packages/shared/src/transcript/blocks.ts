@@ -12,7 +12,7 @@
 // - The most recent task tool call (TodoWrite / TaskCreate / TaskUpdate) renders as the task checklist (latest state); older
 //   task updates stay rows in their card.
 // - Subagent items (parentToolUseId) are not top-level: they hang under their Task/Agent row (`children`).
-// - The CLI's own error text for a usage limit (a red system_note, "You've hit your session limit · resets 3pm (UTC)") is dropped when
+// - The CLI's own error text for a usage limit (a red system_note, "You've hit your 5-hour limit · resets 3pm (UTC)") is dropped when
 //   the limit item follows it (only notes and turn results between, same segment): the limit card says it once, in the app's time
 //   format, and keeps the CLI text as its tooltip. An error note without a limit item after it stays (TF 4.2 false positives).
 
