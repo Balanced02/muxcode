@@ -71,6 +71,15 @@ describe('TranscriptIndex.scanProject', () => {
     expect(found[2].linkedConversationId).toBeUndefined();
   });
 
+  it("never lists Headcount's agents (cwd under ~/.headcount/), in a project scan or the storage review; MuxCode's own worktrees still list", async () => {
+    const agentCwd = h.path('.headcount/worktrees/harbor/office-emp-0a1b2c3d-prd-0a1b2c3d');
+    writeTranscript(workDir, { cwd: agentCwd, turns: [{ user: 'You have a new message.' }], mtimeMs: T0 + 9000 });
+    const ours = writeTranscript(workDir, { cwd: h.path('.muxcode/worktrees/harbor/office-emp-1'), turns: [{ user: 'ours' }], mtimeMs: T0 });
+    expect(await index.scanProject(agentCwd)).toEqual([]);
+    expect(await index.scanProject(h.path('.headcount'))).toEqual([]);
+    expect((await index.scanAll({ keep: () => true })).sessions.map((x) => x.sessionId)).toEqual([ours.sessionId]);
+  });
+
   it('a subdirectory scan does not pick up the parent project', async () => {
     writeTranscript(personalDir, { cwd: HARBOR, turns: [{ user: 'root' }] });
     const sub = writeTranscript(personalDir, { cwd: `${HARBOR}/packages/api`, turns: [{ user: 'sub' }] });

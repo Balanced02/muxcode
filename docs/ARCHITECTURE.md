@@ -3480,6 +3480,8 @@ export class TranscriptIndex {
   findLiveHolders(sessionId: string): Promise<{ configDir: string | null; pid: number }[]>;   // sessions/*.json + kill(pid,0)
 }
 // Claude accounts only, in every method and profileRoots(): a Grok account's configDir is a Grok home, and its null is ~/.grok (§2e).
+// Never lists Headcount's sessions (isHeadcountSession: a recorded cwd under <home>/.headcount/), in scanProject, scanAll or so importDiscovered:
+// Headcount, once Office mode, is its own app, and neither shows the other's sessions (owner decision 2026-11-03).
 
 // sessions/backgroundDisk.ts (NEW, §5.8 · TF 5.8): disk-sourced background tasks for one session, all profiles.
 export function readBackgroundDisk(o: {

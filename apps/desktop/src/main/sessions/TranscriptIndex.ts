@@ -47,6 +47,15 @@ export function isSameOrInside(cwd: string, root: string): boolean {
   return cwd.startsWith(root.endsWith('/') ? root : `${root}/`);
 }
 
+/**
+ * Headcount's agents (a separate app, once MuxCode's Office mode) run in worktrees under `~/.headcount/`; their transcripts sit in
+ * the same profiles when an account is shared. MuxCode never lists or imports them (owner decision 2026-11-03: neither app shows the
+ * other's sessions), so none can be resumed here without the agent's appended description, deny rules and tool list.
+ */
+export function isHeadcountSession(cwd: string, home: string): boolean {
+  return isSameOrInside(cwd, path.join(home, '.headcount'));
+}
+
 export class TranscriptIndex {
   private readonly home: string;
   private readonly accounts: () => Account[];
@@ -239,7 +248,7 @@ export class TranscriptIndex {
     const firstChain = head.find((r) => typeof r?.uuid === 'string' && typeof r?.type === 'string');
     if (firstChain?.isSidechain === true) return undefined;
     const cwd = firstString([head, tail], 'cwd', false);
-    if (!cwd || !isSameOrInside(cwd, projectPath)) return undefined;
+    if (!cwd || !isSameOrInside(cwd, projectPath) || isHeadcountSession(cwd, this.home)) return undefined;
     const firstPrompt = extractFirstPrompt(head, tail);
     const session: DiscoveredSession = {
       configDir: c.profile.configDir,
