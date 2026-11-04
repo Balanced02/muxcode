@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { Account, AccountUsageState, HandoffPackage, HandoffPreview, SwitchPreview } from '@shared/models';
 
-import { COPILOT_SESSIONS_UNAVAILABLE, GROK_SESSIONS_UNAVAILABLE, handoffModeUnavailableReason } from '@shared/providers';
+import { CODEX_SESSIONS_UNAVAILABLE, COPILOT_SESSIONS_UNAVAILABLE, GROK_SESSIONS_UNAVAILABLE, handoffModeUnavailableReason } from '@shared/providers';
 
 import {
   ackLabel, continueBlocker, defaultMode, handoffIntro, handoffTitle, modeOptions, requiresCrossOrgAck, summaryMeta, summaryPreview,
@@ -305,5 +305,23 @@ describe('a handoff to or from Copilot', () => {
     expect(switchRowReason(COPILOT, { from: CLAUDE, current: false, grokSessions: true, copilotSessions: true })).toEqual({ reason: SUMMARY_ONLY_ROW });
     expect(switchView(handoff({ toAccountId: COPILOT.id, crossesProvider: true, recommendedMode: 'summary' }), ctx, 'summary').ackLabel)
       .toBe('I understand the handoff summary is sent to GitHub');
+  });
+});
+
+describe('a handoff to or from Codex', () => {
+  const CODEX: Account = { ...CLAUDE_WORK, id: 'acc-codex', alias: 'codex', provider: 'codex', configDir: '/Users/alex/.codex-work' };
+  const ctx = { target: CODEX, from: CLAUDE, grokSessions: true, copilotSessions: true, codexSessions: true, now: NOW, acknowledged: true };
+
+  it('refuses a Codex side while the Mac has no codex, and offers a summary once it does', () => {
+    const toCodex = handoff({ toAccountId: CODEX.id, crossesProvider: true, recommendedMode: 'summary' });
+    expect(continueBlocker(toCodex, { ...ctx, codexSessions: false }, 'summary')).toBe(CODEX_SESSIONS_UNAVAILABLE);
+    expect(continueBlocker(handoff({ toAccountId: CLAUDE_WORK.id }), { ...ctx, target: CLAUDE_WORK, from: CODEX, codexSessions: false }, 'summary'))
+      .toBe(CODEX_SESSIONS_UNAVAILABLE);
+    expect(continueBlocker(toCodex, ctx, 'summary')).toBeNull();
+    // Absent is off, unlike a caller that has not said about Copilot.
+    expect(switchRowReason(CODEX, { from: CLAUDE, current: false, grokSessions: true }))
+      .toEqual({ reason: CODEX_SESSIONS_UNAVAILABLE, unavailable: true });
+    expect(switchRowReason(CODEX, { from: CLAUDE, current: false, grokSessions: true, codexSessions: true })).toEqual({ reason: SUMMARY_ONLY_ROW });
+    expect(switchView(toCodex, ctx, 'summary').ackLabel).toBe('I understand the handoff summary is sent to OpenAI');
   });
 });

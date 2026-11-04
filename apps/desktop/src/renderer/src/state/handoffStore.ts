@@ -125,6 +125,8 @@ export interface BlockerContext {
   grokSessions?: boolean;
   /** The Mac runs Copilot sessions (AppInfo.copilotBinary present). Absent leaves them on. */
   copilotSessions?: boolean;
+  /** The Mac runs Codex sessions (AppInfo.codexBinary present). Absent is off. */
+  codexSessions?: boolean;
   targetUsage?: AccountUsageState;
   settings?: Pick<AppSettings, 'confirmCrossOrgSwitch'>;
   /** The session's project: its current `allowedAccountIds` are checked too (the preview can predate a policy change). */
@@ -144,7 +146,7 @@ export function continueBlocker(d: Pick<HandoffDraft, 'status' | 'preview' | 'ac
   if (!o.target) return 'This account is no longer connected to MuxCode';
   if (d.submit === 'done') return `This session already continues on ${alias}`;
   if (p.fromAccountId === p.toAccountId) return `This session already runs on ${alias}`;
-  const grok = handoffUnavailable(o.source, o.target, o.grokSessions === true, o.copilotSessions === true);
+  const grok = handoffUnavailable(o.source, o.target, o.grokSessions === true, o.copilotSessions === true, o.codexSessions === true);
   if (grok) return grok;
   const mode = modeUnavailable(d.mode, p, o);
   if (mode) return mode;
@@ -200,6 +202,7 @@ export function handoffContext(d: Pick<HandoffDraft, 'conversationId' | 'toAccou
     source: d.preview ? accounts.find((a) => a.id === d.preview!.fromAccountId) : undefined,
     grokSessions: useAppStore.getState().appInfo?.grokBinary !== undefined,
     copilotSessions: useAppStore.getState().appInfo?.copilotBinary !== undefined,
+    codexSessions: useAppStore.getState().appInfo?.codexBinary !== undefined,
     targetUsage: useUsageStore.getState().states[d.toAccountId],
     settings: useAppStore.getState().settings,
     project: projectId ? projects.projects.find((p) => p.id === projectId) : undefined,
@@ -213,10 +216,10 @@ export function handoffContext(d: Pick<HandoffDraft, 'conversationId' | 'toAccou
  */
 export function regenerateBlocker(
   target: Account | undefined, usage: AccountUsageState | undefined, now?: number,
-  o?: { crossOrg?: boolean; acknowledged?: boolean; source?: Account; grokSessions?: boolean; copilotSessions?: boolean; unavailable?: string; crossesProvider?: boolean },
+  o?: { crossOrg?: boolean; acknowledged?: boolean; source?: Account; grokSessions?: boolean; copilotSessions?: boolean; codexSessions?: boolean; unavailable?: string; crossesProvider?: boolean },
 ): string | null {
   if (!target) return 'This account is no longer connected to MuxCode';
-  const grok = handoffUnavailable(o?.source, target, o?.grokSessions === true, o?.copilotSessions === true);
+  const grok = handoffUnavailable(o?.source, target, o?.grokSessions === true, o?.copilotSessions === true, o?.codexSessions === true);
   if (grok) return grok;
   const refused = o?.unavailable ?? regenerateUnavailableReason(providerOf(target), target.alias);
   if (refused) return refused;
@@ -354,7 +357,7 @@ export const useHandoffStore = create<HandoffState>()((set, get) => {
       const ctx = handoffContext(d);
       const crossOrg = requiresCrossOrgAck(d.preview, ctx.settings);
       const blocked = regenerateBlocker(ctx.target, ctx.targetUsage, undefined, {
-        crossOrg, acknowledged: d.acknowledgeCrossOrg, source: ctx.source, grokSessions: ctx.grokSessions, copilotSessions: ctx.copilotSessions,
+        crossOrg, acknowledged: d.acknowledgeCrossOrg, source: ctx.source, grokSessions: ctx.grokSessions, copilotSessions: ctx.copilotSessions, codexSessions: ctx.codexSessions,
         unavailable: d.preview?.regenerateUnavailable, crossesProvider: d.preview?.crossesProvider === true,
       });
       if (blocked) {

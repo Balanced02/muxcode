@@ -4,7 +4,7 @@
 
 import { Asterisk } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { runsOnAcp, PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
+import { runsOnDriver, PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
 import { cn } from '../../../lib/cn';
 import { Markdown } from '../../ui/Markdown';
 import { ProviderMark, Skeleton } from '../../ui/Surfaces';
@@ -31,7 +31,7 @@ export function ClaudeSaid({ text, loading, provider = 'claude' }: { text: strin
   if (!text) return null;
   return (
     <div className="mt-5 flex gap-3" data-testid="inbox-claude-said">
-      {runsOnAcp(provider) ? (
+      {runsOnDriver(provider) ? (
         <ProviderMark provider={provider} size={20} className="mt-px" />
       ) : (
         <span aria-hidden className="mt-px flex size-5 shrink-0 items-center justify-center rounded-[6px] bg-primary-soft text-primary">

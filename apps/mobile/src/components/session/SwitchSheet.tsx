@@ -49,6 +49,8 @@ export interface SwitchSheetProps {
   grokSessions?: boolean;
   /** The Mac runs Copilot sessions (RemoteCatalogue.copilotSessions). Absent is off, as grokSessions is. */
   copilotSessions?: boolean;
+  /** The Mac runs Codex sessions (RemoteCatalogue.codexSessions). Absent is off, as grokSessions is. */
+  codexSessions?: boolean;
   control: ControlState;
   onDone(message: string): void;
   onNotice(message: string): void;
@@ -56,7 +58,7 @@ export interface SwitchSheetProps {
 }
 
 export function SwitchSheet({
-  open, onClose, conversationId, api, accounts, usage, fromAccountId, confirmCrossOrgSwitch, grokSessions = false, copilotSessions = false, control, onDone, onNotice, now,
+  open, onClose, conversationId, api, accounts, usage, fromAccountId, confirmCrossOrgSwitch, grokSessions = false, copilotSessions = false, codexSessions = false, control, onDone, onNotice, now,
 }: SwitchSheetProps) {
   const theme = useTheme();
   // The stage and the notice's tick move together (switchFlow): picking a target and going Back start unticked, so an
@@ -127,6 +129,7 @@ export function SwitchSheet({
           acknowledged,
           grokSessions,
           copilotSessions,
+          codexSessions,
           now,
         },
         mode,
@@ -175,7 +178,7 @@ export function SwitchSheet({
                 status={availability.label}
                 current={current}
                 // A Grok side without Grok sessions is no choice; a refusal, or a move that carries only a summary, gets a line.
-                {...switchRowReason(a, { ...(from ? { from } : {}), current, ...(rank ? { rank } : {}), grokSessions, copilotSessions })}
+                {...switchRowReason(a, { ...(from ? { from } : {}), current, ...(rank ? { rank } : {}), grokSessions, copilotSessions, codexSessions })}
                 onPress={() => void choose(a.id)}
               />
             );

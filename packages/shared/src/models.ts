@@ -175,6 +175,7 @@ export interface ScanResult {
   reposRoot?: string;              // the settings.reposRoots entry holding the most repos ("14 in ~/Projects")
   grokBinary?: BinaryInfo;         // the grok CLI (§2e, §5.3b): `path: ''` when none was found; absent only when resolving it failed
   copilotBinary?: BinaryInfo;      // the copilot CLI (§2e): `path: ''` when none was found; absent only when resolving it failed
+  codexBinary?: BinaryInfo;        // the codex CLI (§2e), the same way
 }
 
 // ---- usage ----
@@ -182,7 +183,7 @@ export type WindowKey =
   | 'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' | 'seven_day_overage_included' | `model:${string}`;
 export interface UsageWindow { key: WindowKey; label: string; usedPct: number | null; resetsAt: number | null; }
 export type UsageSource = 'live' | 'probe' | 'cache' | 'transcript';
-/** `provider: 'grok'` tags a Grok account's snapshot (weekly credits as the `seven_day` window, §2e); absent = Claude. Copilot is not tagged. */
+/** `provider: 'grok'` tags a Grok account's snapshot (weekly credits as the `seven_day` window, §2e), `'codex'` a Codex account's (TF 13.11); absent = Claude. Copilot is not tagged. */
 export interface UsageSnapshot extends ProviderTagged {
   accountId: AccountId; windows: UsageWindow[]; observedAt: number; source: UsageSource;
   extraUsageEnabled?: boolean; subscriptionType?: string; error?: string;
@@ -422,6 +423,8 @@ export interface Segment extends ProviderTagged {
   grokCwd?: string;
   /** Copilot only: the exact cwd string given to session/new; resume repeats it. Absolute. Not grokCwd. */
   copilotCwd?: string;
+  /** Codex only: the exact cwd string given to thread/start; resume repeats it. Absolute. */
+  codexCwd?: string;
   startedAt: number; endedAt?: number; endReason?: SegmentEndReason;
   forkedFromSegmentId?: string;
   firstTurnCacheCreationTokens?: number;
@@ -460,6 +463,7 @@ export interface Conversation {
   agentSettings?: {
     grok?: { model?: string; effort?: EffortLevel | null };
     copilot?: { model?: string; effort?: EffortLevel | null };
+    codex?: { model?: string; effort?: EffortLevel | null };
   };
 }
 
@@ -807,6 +811,9 @@ export interface AppSettings {
   copilotBinary?: 'system' | 'custom';   // default 'system' (undefined reads as 'system'): which copilot runs Copilot sessions (§2e)
   customCopilotBinaryPath?: string;      // absolute; used when copilotBinary is 'custom'
   newCopilotAccountDirPrefix?: string;   // default "<home>/.copilot-" (undefined: resolved at use): where Add Copilot account creates a COPILOT_HOME
+  codexBinary?: 'system' | 'custom';     // default 'system': which codex runs Codex sessions (§2e)
+  customCodexBinaryPath?: string;        // absolute; used when codexBinary is 'custom'
+  newCodexAccountDirPrefix?: string;     // default "<home>/.codex-": where Add Codex account creates a CODEX_HOME
 }
 
 /** The Agents tab's views (DESIGN §6.1 "Agents view styles"): the phase graph, the 3D night-shift office, the plain list. */
@@ -905,4 +912,5 @@ export interface AppInfo {
   git?: GitInstallInfo;            // GitService.info(), cached
   grokBinary?: BinaryInfo;         // the grok CLI (§2e, §5.3b): `path: ''` when none was found; absent only when resolving it failed (or an older Mac)
   copilotBinary?: BinaryInfo;      // the copilot CLI (§2e): `path: ''` when none was found; absent only when resolving it failed (or an older Mac)
+  codexBinary?: BinaryInfo;        // the codex CLI (§2e), the same way
 }

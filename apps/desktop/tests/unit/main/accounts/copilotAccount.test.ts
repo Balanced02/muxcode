@@ -318,7 +318,7 @@ describe('login, refresh, removal', () => {
     await expect(service.beginLogin({ provider: 'copilot', reloginAccountId: 'grok-1' })).rejects.toThrow('grok is a Grok account, not a Copilot one');
     await expect(service.beginLogin({ provider: 'grok', reloginAccountId: 'cop-1' })).rejects.toThrow('copilot is a Copilot account, not a Grok one');
     await expect(service.beginLogin({ provider: 'grok', reloginAccountId: 'acc-1' })).rejects.toThrow('claude is a Claude account, not a Grok one');
-    await expect(service.beginLogin({ provider: 'codex' as 'grok' })).rejects.toThrow('Unknown provider "codex"');
+    await expect(service.beginLogin({ provider: 'gemini' as 'grok' })).rejects.toThrow('Unknown provider "gemini"');
   });
 
   it('has no code to paste, cannot be the default, and only opens the GitHub device page', async () => {

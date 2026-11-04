@@ -83,6 +83,7 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
   const usage = useUsageStore((s) => s.states);
   const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
   const copilotSessions = useAppStore((s) => s.appInfo?.copilotBinary !== undefined);
+  const codexSessions = useAppStore((s) => s.appInfo?.codexBinary !== undefined);
   const now = useNowTick(1000);
 
   const selectedId = useMissionStore((s) => s.selectedId);
@@ -133,9 +134,9 @@ export function MissionInboxView({ toggle, model, onShowBoard }: MissionInboxVie
   const projectOf = useCallback((item: InboxItem | undefined) => projects.find((p) => p.id === item?.summary.conversation.projectId), [projects]);
   const bestFor = useCallback(
     (item: InboxItem | undefined): Account | undefined => item && bestSwitchTarget({
-      accounts, usage, currentAccountId: item.accountId, allowedAccountIds: projectOf(item)?.allowedAccountIds, grokSessions, copilotSessions, now,
+      accounts, usage, currentAccountId: item.accountId, allowedAccountIds: projectOf(item)?.allowedAccountIds, grokSessions, copilotSessions, codexSessions, now,
     }),
-    [accounts, usage, projectOf, grokSessions, copilotSessions, now],
+    [accounts, usage, projectOf, grokSessions, copilotSessions, codexSessions, now],
   );
   const describe = useCallback((item: InboxItem): RowDescription => {
     const account = accountOf(item);

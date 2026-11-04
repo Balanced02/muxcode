@@ -4,7 +4,7 @@
 // stale client still offers.
 
 import type { Conversation, LiveSessionState } from '@shared/models';
-import { runsOnAcp, latestSegmentOf, providerOf, sessionProvider, type AgentProvider, type ProviderTagged } from '@shared/providers';
+import { runsOnDriver, latestSegmentOf, providerOf, sessionProvider, type AgentProvider, type ProviderTagged } from '@shared/providers';
 import { useAccountsStore } from '../state/accountsStore';
 import { useProjectsStore } from '../state/projectsStore';
 import { useSessionStore } from '../state/sessionStore';
@@ -18,7 +18,7 @@ export function providerOfSession(
 
 /** What a session's own records say, undefined when only the account can (no segment yet). */
 function recordedProvider(live: Pick<LiveSessionState, 'provider'> | undefined, conversation: Pick<Conversation, 'segments'> | undefined): AgentProvider | undefined {
-  if (runsOnAcp(live?.provider)) return live.provider;
+  if (runsOnDriver(live?.provider)) return live.provider;
   const latest = latestSegmentOf(conversation?.segments);
   return latest ? providerOf(latest) : undefined;
 }

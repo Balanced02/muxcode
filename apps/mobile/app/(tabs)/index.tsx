@@ -219,6 +219,7 @@ function SessionsView() {
         {...(catalogue.settings?.defaultAccountId ? { defaultAccountId: catalogue.settings.defaultAccountId } : {})}
         grokSessions={catalogue.grokSessions === true}
         copilotSessions={catalogue.copilotSessions === true}
+        codexSessions={catalogue.codexSessions === true}
         control={controls.create}
         onCreate={create}
         onNotice={setNotice}

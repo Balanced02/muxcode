@@ -4,17 +4,18 @@
 // disabled, with a tooltip): Default and the levels, and under it the Ultracode switch, which runs at whatever level is picked. When the
 // running CLI applies another level than the one sent (an organisation cap), it says "Applied: High (capped)".
 //
-// A Grok or Copilot session (ARCHITECTURE §2e) reads and sets its own pair, `agentSettings.grok` or `agentSettings.copilot`
+// A Grok, Copilot or Codex session (ARCHITECTURE §2e) reads and sets its own pair, `agentSettings.grok`, `.copilot` or `.codex`
 // (sessionModelSettings), so the Claude model survives the trip. Its list is the session's (conversations.listModels), fetched when the
 // popover opens; with nothing chosen it runs the home's default (`isDefault`). Its effort control has no Ultracode switch. Grok has no
 // "Use a specific model…" row: it takes only the models it lists (TF 10.5). Copilot keeps that row, because an empty catalog accepts a
-// launch-flag model id.
+// launch-flag model id. Codex keeps it too, the id going on the next `turn/start` as given. Its model and effort apply from that turn, with
+// no restart (TF 13.8), and its `ultra` is no EffortLevel, so the levels read from the model list never offer it.
 
 import { Check, ChevronDown, Plus, RotateCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { Account, AccountModel, Conversation, LiveSessionState } from '@shared/models';
 import { homeDefaultModel } from '@shared/modelNames';
-import { runsOnAcp, PROVIDER_CAPS, sessionModelSettings, type AgentProvider } from '@shared/providers';
+import { runsOnDriver, PROVIDER_CAPS, sessionModelSettings, type AgentProvider } from '@shared/providers';
 import { api } from '../../lib/api';
 import { ULTRACODE_DESCRIPTION, ULTRACODE_LABEL, effortChoiceDescription, effortLabel } from '@shared/effort';
 import { cn } from '../../lib/cn';
@@ -37,7 +38,8 @@ export interface ModelEffortPickerProps {
 
 export function ModelEffortPicker({ conversationId, conversation, live, account, provider = 'claude' }: ModelEffortPickerProps) {
   const grok = provider === 'grok';
-  const ownModel = runsOnAcp(provider);
+  const ownModel = runsOnDriver(provider);
+  const exampleModel = provider === 'codex' ? 'gpt-5-codex' : 'claude-opus-4-8';
   const setModel = useSessionStore((s) => s.setModel);
   const setEffort = useSessionStore((s) => s.setEffort);
   const setUltracode = useSessionStore((s) => s.setUltracode);
@@ -96,11 +98,9 @@ export function ModelEffortPicker({ conversationId, conversation, live, account,
       : effort.capped
         ? {
             tone: 'warning' as const, text: `Applied: ${effort.applied ? effortLabel(effort.applied) : 'none'} (capped)`,
-            title: grok
-              ? 'Grok runs a lower level than the one MuxCode set for this model.'
-              : provider === 'copilot'
-                ? 'Copilot runs a lower level than the one MuxCode set for this model.'
-                : "Claude Code runs a lower level: the organisation's effort limit for this model.",
+            title: ownModel
+              ? `${PROVIDER_CAPS[provider].name} runs a lower level than the one MuxCode set for this model.`
+              : "Claude Code runs a lower level: the organisation's effort limit for this model.",
           }
         : effort.loweredForModel && effort.requested && effort.effective
           ? { tone: 'warning' as const, text: `${effortLabel(effort.requested)} isn't available for ${modelName}; ${effortLabel(effort.effective)} is used.` }
@@ -195,14 +195,14 @@ export function ModelEffortPicker({ conversationId, conversation, live, account,
                     setSpecificId('');
                   }
                 }}
-                placeholder="claude-opus-4-8"
+                placeholder={exampleModel}
                 aria-label="Model id"
                 spellCheck={false}
                 autoComplete="off"
                 className="h-8 w-full rounded-[7px] border border-border bg-surface px-2.5 font-mono text-[12.5px] text-text outline-none placeholder:text-text-3 focus-visible:border-[color-mix(in_srgb,var(--mux-primary)_45%,var(--mux-border-strong))] light:bg-surface-2"
               />
               <div className="flex items-center justify-between gap-2 pl-0.5">
-                <span className="text-[11px] text-text-3">e.g. claude-opus-4-8</span>
+                <span className="text-[11px] text-text-3">e.g. {exampleModel}</span>
                 <button
                   type="button"
                   disabled={specificId.trim() === ''}

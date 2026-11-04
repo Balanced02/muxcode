@@ -269,20 +269,21 @@ export function ClaudeMark({ size = 20, className }: { size?: MarkSize; classNam
 /**
  * The mark of the agent that wrote a turn (DESIGN §6.1): ClaudeMark for Claude, and for Grok a neutral tile of the same size and radius,
  * `surface-3` holding a bold "G" in `text-2` at half its side — the account pip's glyph (DESIGN §2), an in-house mark, never xAI's logo.
+ * Copilot is the same tile with a small square, Codex with a small diamond: no letter, never a vendor's mark.
  */
 export function ProviderMark({ provider, size = 20, className }: { provider: AgentProvider; size?: MarkSize; className?: string }) {
   if (provider === 'claude') return <ClaudeMark size={size} className={className} />;
   const tile = 'inline-flex shrink-0 select-none items-center justify-center bg-surface-3 font-sans font-bold text-text-2';
-  if (provider === 'copilot') {
+  if (provider === 'copilot' || provider === 'codex') {
     const inner = Math.max(4, Math.round(size * 0.38));
     return (
       <span
         aria-hidden
-        data-provider-mark="copilot"
+        data-provider-mark={provider}
         className={cn(tile, size >= 44 && 'ring-1 ring-inset ring-border', className)}
         style={{ width: size, height: size, borderRadius: markRadius(size) }}
       >
-        <span className="bg-text-2" style={{ width: inner, height: inner, borderRadius: 2 }} />
+        <span className={cn('bg-text-2', provider === 'codex' && 'rotate-45')} style={{ width: inner, height: inner, borderRadius: provider === 'codex' ? 1 : 2 }} />
       </span>
     );
   }

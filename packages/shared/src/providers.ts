@@ -1,27 +1,27 @@
 // Agent providers (docs/ARCHITECTURE.md §2e): which CLI runs a session, and what each one can do. Pure TS: no node/electron imports, so
 // the renderer, the phone and main read one table.
 //
-// Claude is the absence of a tag: only the literals `provider: 'grok'` and `provider: 'copilot'` are ever stored, on an Account, a
+// Claude is the absence of a tag: only the literals `provider: 'grok'`, `'copilot'` and `'codex'` are ever stored, on an Account, a
 // Segment, a ScanCandidate or a LiveSessionState, so every Claude record and payload stays byte-identical to what an older build wrote
 // (and reads). A UsageSnapshot is tagged only for Grok. Grok runs over ACP (`grok agent --no-leader stdio`, TF 10.5). Copilot runs over
-// ACP (`copilot --acp --stdio`). Clients gate on `PROVIDER_CAPS[providerOf(…)]`; main refuses whatever a stale client still offers.
+// ACP (`copilot --acp --stdio`). Codex runs over its own JSON-RPC (`codex app-server`, TF 13.1). Clients gate on `PROVIDER_CAPS[providerOf(…)]`; main refuses whatever a stale client still offers.
 
 import type { Conversation, EffortLevel, HandoffMode, PermissionMode, SlashCommandInfo } from './models';
 
-export type AgentProvider = 'claude' | 'grok' | 'copilot';
+export type AgentProvider = 'claude' | 'grok' | 'copilot' | 'codex';
 
-/** Absent = Claude. Only the literals 'grok' and 'copilot' are ever stored, so every Claude record stays byte-identical. */
-export interface ProviderTagged { provider?: 'grok' | 'copilot' }
+/** Absent = Claude. Only the literals 'grok', 'copilot' and 'codex' are ever stored, so every Claude record stays byte-identical. */
+export interface ProviderTagged { provider?: 'grok' | 'copilot' | 'codex' }
 
-/** 'grok' or 'copilot' only for those literals; anything else (absent, junk) is Claude. */
+/** 'grok', 'copilot' or 'codex' only for those literals; anything else (absent, junk) is Claude. */
 export const providerOf = (x: ProviderTagged | null | undefined): AgentProvider =>
-  x?.provider === 'grok' ? 'grok' : x?.provider === 'copilot' ? 'copilot' : 'claude';
+  x?.provider === 'grok' ? 'grok' : x?.provider === 'copilot' ? 'copilot' : x?.provider === 'codex' ? 'codex' : 'claude';
 
 /**
- * Grok and Copilot: the providers MuxCode drives over ACP (GrokDriver, CopilotDriver), not claude's stream-json. Each keeps its own model,
+ * Grok, Copilot and Codex: the providers MuxCode runs on an AgentDriver (GrokDriver, CopilotDriver, CodexDriver), not claude's stream-json. Each keeps its own model,
  * effort and transcript, has no keychain item and no Claude TUI. Test this rather than naming the providers, so a new one lands everywhere.
  */
-export const runsOnAcp = (p: unknown): p is 'grok' | 'copilot' => p === 'grok' || p === 'copilot';
+export const runsOnDriver = (p: unknown): p is 'grok' | 'copilot' | 'codex' => p === 'grok' || p === 'copilot' || p === 'codex';
 
 /**
  * Grok's always-approve (`_meta.yoloMode`) round trip is proven: the Phase 0 capture (TF 10.12) saw it honoured on `session/new`,
@@ -98,11 +98,42 @@ export const COPILOT_NO_TERMINAL = "A Copilot session doesn't run in a terminal:
 /** The scan candidate of the default Copilot home (`configDir` null = COPILOT_HOME unset, `~/.copilot`). */
 export const COPILOT_DEFAULT_CANDIDATE_KEY = 'copilot:<default>';
 
-/** The scan candidate key an account answers to: Claude's configDir, or a `grok:` / `copilot:` home. */
+/** What `accounts.beginLogin({ provider: 'codex' })` says when no codex was resolved at all (no `AppInfo.codexBinary`). */
+export const CODEX_SIGN_IN_UNAVAILABLE = "Adding a Codex account needs the codex CLI, which wasn't found on this Mac";
+
+/** What `accounts.submitLoginCode` says to a Codex attempt: its code is typed at OpenAI, not pasted into MuxCode. */
+export const CODEX_NO_CODE_TO_PASTE = 'Codex sign-in has no code to paste';
+
+/**
+ * What the device-code sign-in shows beside its code (TF 13.3): the ChatGPT setting has to be on, and with it off, or a code left unused,
+ * nothing comes back, so the dialog says so rather than only waiting.
+ */
+export const CODEX_DEVICE_CODE_HINT = 'If the code is refused, turn on "Enable device code sign-in for Codex" in your ChatGPT security settings, then try again.';
+
+/** Why a session can't start, run or move on a Codex account or segment while the Mac runs no Codex sessions (no `AppInfo.codexBinary`). */
+export const CODEX_SESSIONS_UNAVAILABLE = "Codex sessions need the codex CLI, which wasn't found on this Mac";
+
+/** Why a Codex account can't be the default account (v1): main refuses it, selects grey it. */
+export const CODEX_NO_DEFAULT = "A Codex account can't be the default account yet";
+
+/** Why a routine can't run on a Codex account (v1): refused when saved, a run skipped with it. */
+export const CODEX_NO_ROUTINES = "Routines don't run on Codex accounts yet";
+
+/** Why a Codex session has no Claude TUI and never hands over to a terminal: `claude --resume` cannot open it, and MuxCode runs it over app-server only. */
+export const CODEX_NO_TERMINAL = "A Codex session doesn't run in a terminal: MuxCode runs it through Codex's app server";
+
+/** What a resume says when another Codex client holds the thread (TF 13.7), e.g. the ChatGPT app on the same home. */
+export const CODEX_THREAD_BUSY = 'Another Codex client is working in this session. Close it there, then try again.';
+
+/** The scan candidate of the default Codex home (`configDir` null = CODEX_HOME unset, `~/.codex`). */
+export const CODEX_DEFAULT_CANDIDATE_KEY = 'codex:<default>';
+
+/** The scan candidate key an account answers to: Claude's configDir, or a `grok:` / `copilot:` / `codex:` home. */
 export function candidateKeyOf(a: ProviderTagged & { configDir: string | null }): string {
   const provider = providerOf(a);
   if (provider === 'grok') return a.configDir === null ? GROK_DEFAULT_CANDIDATE_KEY : `grok:${a.configDir}`;
   if (provider === 'copilot') return a.configDir === null ? COPILOT_DEFAULT_CANDIDATE_KEY : `copilot:${a.configDir}`;
+  if (provider === 'codex') return a.configDir === null ? CODEX_DEFAULT_CANDIDATE_KEY : `codex:${a.configDir}`;
   return a.configDir ?? '<default>';
 }
 
@@ -116,19 +147,26 @@ export function copilotSessionsUnavailable(...tagged: readonly (ProviderTagged |
   return tagged.some((x) => providerOf(x) === 'copilot') ? COPILOT_SESSIONS_UNAVAILABLE : undefined;
 }
 
-/** GROK_NO_DEFAULT for a Grok account, COPILOT_NO_DEFAULT for a Copilot account, else undefined. */
+/** CODEX_SESSIONS_UNAVAILABLE when any of these is Codex, else undefined. */
+export function codexSessionsUnavailable(...tagged: readonly (ProviderTagged | null | undefined)[]): string | undefined {
+  return tagged.some((x) => providerOf(x) === 'codex') ? CODEX_SESSIONS_UNAVAILABLE : undefined;
+}
+
+/** GROK_NO_DEFAULT, COPILOT_NO_DEFAULT or CODEX_NO_DEFAULT for that provider's account, else undefined. */
 export function defaultAccountUnavailable(account: ProviderTagged | null | undefined): string | undefined {
   const provider = providerOf(account);
   if (provider === 'grok') return GROK_NO_DEFAULT;
   if (provider === 'copilot') return COPILOT_NO_DEFAULT;
+  if (provider === 'codex') return CODEX_NO_DEFAULT;
   return undefined;
 }
 
-/** Why a routine can't use this account: Grok and Copilot are refused, a Claude account is not. */
+/** Why a routine can't use this account: Grok, Copilot and Codex are refused, a Claude account is not. */
 export function routineAccountUnavailable(account: ProviderTagged | null | undefined): string | undefined {
   const provider = providerOf(account);
   if (provider === 'grok') return GROK_NO_ROUTINES;
   if (provider === 'copilot') return COPILOT_NO_ROUTINES;
+  if (provider === 'codex') return CODEX_NO_ROUTINES;
   return undefined;
 }
 
@@ -139,10 +177,11 @@ export function routineAccountUnavailable(account: ProviderTagged | null | undef
  * either has the same gate (handoffUnavailable).
  */
 export function newSessionUnavailable(
-  account: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions = false,
+  account: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions = false, codexSessions = false,
 ): string | undefined {
   if (providerOf(account) === 'grok' && !grokSessions) return GROK_SESSIONS_UNAVAILABLE;
   if (providerOf(account) === 'copilot' && !copilotSessions) return COPILOT_SESSIONS_UNAVAILABLE;
+  if (providerOf(account) === 'codex' && !codexSessions) return CODEX_SESSIONS_UNAVAILABLE;
   return undefined;
 }
 
@@ -153,17 +192,18 @@ export function newSessionUnavailable(
  * (SessionManager.assertCanContinueOn), before anything stops; with Grok sessions on, the modes are handoffModes'.
  */
 export function handoffUnavailable(
-  from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions = false,
+  from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions = false, codexSessions = false,
 ): string | undefined {
   const grok = grokSessions ? undefined : grokSessionsUnavailable(from, to);
   if (grok) return grok;
   if (!copilotSessions && [from, to].some((x) => providerOf(x) === 'copilot')) return COPILOT_SESSIONS_UNAVAILABLE;
+  if (!codexSessions && [from, to].some((x) => providerOf(x) === 'codex')) return CODEX_SESSIONS_UNAVAILABLE;
   return undefined;
 }
 
 /** The company each provider's account belongs to: who a handoff to it sends the conversation to (orgLabel). */
-export const PROVIDER_COMPANY: Readonly<Record<AgentProvider, 'Anthropic' | 'xAI' | 'GitHub'>> = {
-  claude: 'Anthropic', grok: 'xAI', copilot: 'GitHub',
+export const PROVIDER_COMPANY: Readonly<Record<AgentProvider, 'Anthropic' | 'xAI' | 'GitHub' | 'OpenAI'>> = {
+  claude: 'Anthropic', grok: 'xAI', copilot: 'GitHub', codex: 'OpenAI',
 };
 
 /**
@@ -179,7 +219,7 @@ export function crossesProvider(from: ProviderTagged | null | undefined, to: Pro
 export type ModeSupport = 'live' | 'restart' | 'unsupported';
 
 export interface ProviderCaps {
-  name: 'Claude' | 'Grok' | 'Copilot';
+  name: 'Claude' | 'Grok' | 'Copilot' | 'Codex';
   permissionModes: Readonly<Record<PermissionMode, ModeSupport>>;
   sendNow: boolean;            // grok false: ⌘↵ queues at the front and cancels the turn (SessionManager's send-now fallback)
   images: boolean;             // grok true: image blocks are sent though initialize advertises promptCapabilities.image:false (TF 10.5)
@@ -228,6 +268,19 @@ export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
     planCard: false, questionCard: false, denyEndsTurn: false, claudeTui: false, terminalCommand: false, regenerateOnTarget: false,
     renameInCli: false, autoCompactPct: false,
   },
+  codex: {
+    name: 'Codex',
+    // A thread opens with an approval policy and a sandbox: Ask is `untrusted` + `workspace-write`, Bypass `never` + `danger-full-access`
+    // (TF 13.9), so Ask ↔ Bypass restarts, as on Grok and Copilot. Bypass still needs Settings › allowBypassPermissions. A declined
+    // command does not end the turn (TF 13.9). Images go as `localImage` paths (TF 13.10).
+    permissionModes: {
+      default: 'restart', bypassPermissions: 'restart',
+      acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', dontAsk: 'unsupported',
+    },
+    sendNow: false, images: true, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false,
+    planCard: false, questionCard: false, denyEndsTurn: false, claudeTui: false, terminalCommand: false, regenerateOnTarget: false,
+    renameInCli: false, autoCompactPct: false,
+  },
 };
 
 /**
@@ -238,7 +291,7 @@ export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
 export function sessionProvider(
   live: ProviderTagged | null | undefined, latestSegment: ProviderTagged | null | undefined, account: ProviderTagged | null | undefined,
 ): AgentProvider {
-  if (runsOnAcp(live?.provider)) return live.provider;
+  if (runsOnDriver(live?.provider)) return live.provider;
   return providerOf(latestSegment ?? account);
 }
 
@@ -270,14 +323,14 @@ export function featureUnavailableReason(feature: ProviderFeature, provider: Age
 
 /**
  * The model, effort and ultracode a session's controls read and change. `Conversation.model`, `effort` and `ultracode` are Claude's; a
- * Grok session's are `agentSettings.grok`, a Copilot session's `agentSettings.copilot` (so a round trip keeps the Claude model), and
+ * Grok session's are `agentSettings.grok`, a Copilot session's `agentSettings.copilot`, a Codex session's `agentSettings.codex` (so a round trip keeps the Claude model), and
  * ultracode is Claude Code's own. A model absent = nothing chosen: the session opens on its home's default (`AccountModel.isDefault`).
  */
 export function sessionModelSettings(
   c: Pick<Conversation, 'model' | 'effort' | 'ultracode' | 'agentSettings'> | null | undefined, provider: AgentProvider,
 ): { model?: string; effort?: EffortLevel | null; ultracode: boolean } {
-  if (runsOnAcp(provider)) {
-    const own = provider === 'grok' ? c?.agentSettings?.grok : c?.agentSettings?.copilot;
+  if (runsOnDriver(provider)) {
+    const own = c?.agentSettings?.[provider];
     return { ...(own?.model ? { model: own.model } : {}), ...(own?.effort !== undefined ? { effort: own.effort } : {}), ultracode: false };
   }
   return { ...(c?.model ? { model: c.model } : {}), ...(c?.effort !== undefined ? { effort: c.effort } : {}), ultracode: c?.ultracode === true };
@@ -367,6 +420,7 @@ export function handoffModeUnavailableReason(mode: HandoffMode, from: AgentProvi
   if (to === 'grok' && source === 'claude') return `${toAlias} is a Grok account and can't read a Claude conversation. ${instead}`;
   if (to === 'claude' && source === 'grok') return `${toAlias} is a Claude account and can't read a Grok conversation. ${instead}`;
   if (from === 'copilot' && to === 'copilot') return `Copilot can't carry a whole conversation to another Copilot account yet. ${instead}`;
+  if (from === 'codex' && to === 'codex') return `Codex can't carry a whole conversation to another Codex account yet. ${instead}`;
   const fromName = PROVIDER_CAPS[source].name;
   const toName = PROVIDER_CAPS[to].name;
   return `${toAlias} is a ${toName} account and can't read a ${fromName} conversation. ${instead}`;
@@ -483,4 +537,23 @@ export function copilotMessageRefusal(text: string): string | undefined {
 /** A Copilot session's "/" menu: its commands less every one MuxCode refuses, by name or alias. */
 export function copilotSlashMenu<C extends Pick<SlashCommandInfo, 'name' | 'aliases'>>(commands: readonly C[]): C[] {
   return commands.filter((c) => ![c.name, ...(c.aliases ?? [])].some((n) => refusedCopilotSlash(`/${n}`) !== undefined));
+}
+
+/**
+ * Slash commands MuxCode never sends to a Codex session. Over app-server a turn's text is the model's input, not a TUI command, so a
+ * "/" line would only reach the model: this fence is for the ones that read as a change to approvals or the sign-in, as on Grok and Copilot.
+ */
+export const CODEX_REFUSED_SLASH_RE = /approv|yolo|auth|login|logout|permission|sandbox|full-access/i;
+
+/** What a client and main say to a refused Codex command. Undefined when `text` does not open with one. */
+export function codexMessageRefusal(text: string): string | undefined {
+  const m = /^\/([^\s/]+)(?=\s|$)/.exec(typeof text === 'string' ? text.trimStart() : '');
+  const name = m?.[1]?.toLowerCase();
+  if (!name || !CODEX_REFUSED_SLASH_RE.test(name)) return undefined;
+  return `MuxCode doesn't run /${name} on Codex sessions: it could change approvals or the sign-in.`;
+}
+
+/** A Codex session's "/" menu: its commands less every one MuxCode refuses, by name or alias. */
+export function codexSlashMenu<C extends Pick<SlashCommandInfo, 'name' | 'aliases'>>(commands: readonly C[]): C[] {
+  return commands.filter((c) => ![c.name, ...(c.aliases ?? [])].some((n) => codexMessageRefusal(`/${n}`) !== undefined));
 }

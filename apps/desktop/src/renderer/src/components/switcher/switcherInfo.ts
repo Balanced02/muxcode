@@ -4,7 +4,7 @@
 import { GROK_NO_DEFAULT, GROK_SESSIONS_UNAVAILABLE, PROVIDER_CAPS, providerOf } from '@shared/providers';
 import type { SwitchScope, SwitcherRow } from '../../state/switcherStore';
 
-export type SwitcherActionId = 'connect' | 'connectGrok' | 'connectCopilot' | 'rename' | 'projectDefault';
+export type SwitcherActionId = 'connect' | 'connectGrok' | 'connectCopilot' | 'connectCodex' | 'rename' | 'projectDefault';
 
 export interface SwitcherInfo {
   title: string;
@@ -111,6 +111,12 @@ export function actionInfo(action: SwitcherActionId, c: SwitcherInfoContext): Sw
       return {
         title: 'Connect a Copilot account',
         detail: 'Confirm a device code on GitHub; MuxCode runs copilot login in a Copilot home of its own.',
+        tone: 'neutral',
+      };
+    case 'connectCodex':
+      return {
+        title: 'Connect a Codex account',
+        detail: 'Sign in with ChatGPT in your browser, or with a device code. Codex keeps the sign-in in a Codex home of its own, in a file MuxCode never opens.',
         tone: 'neutral',
       };
     case 'rename':

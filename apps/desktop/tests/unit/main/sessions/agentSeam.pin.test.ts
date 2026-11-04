@@ -13,7 +13,7 @@
 //      call is held the same way.
 //   4. Every `live.proc!` (a request, a respond, a `const proc = live.proc!`) is held the same way: the assertion is a TypeError the day
 //      it runs for a session whose engine is a driver.
-//   5. `live.proc` is set only in spawnProcess and cleared only in onExit; `live.agent` only in spawnGrok and spawnCopilot (set, and
+//   5. `live.proc` is set only in spawnProcess and cleared only in onExit; `live.agent` only in spawnGrok, spawnCopilot and spawnCodex (set, and
 //      cleared when its start fails) and processGone (cleared), and every branch method names `live.agent`.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -60,6 +60,7 @@ const AGENT_ALIVE: Readonly<Record<string, number>> = {
   spawnProcess: 2,           // never replace any engine (§0 rule 6)
   spawnGrok: 2,              // the same, for the Grok engine
   spawnCopilot: 2,           // the same, for the Copilot engine
+  spawnCodex: 2,             // the same, for the Codex engine
   flushQueue: 1,
   beginCliTurn: 1,
   checkLimit: 2,
@@ -120,7 +121,7 @@ const CALLER_GUARDED: Readonly<Record<string, readonly string[]>> = {
 
 /** Where `live.proc` / `live.agent` may be assigned (or deleted). */
 const PROC_ASSIGNED_IN: Readonly<Record<string, number>> = { spawnProcess: 1, onExit: 1 };
-const AGENT_ASSIGNED_IN: Readonly<Record<string, number>> = { spawnGrok: 2, spawnCopilot: 2, processGone: 1 };
+const AGENT_ASSIGNED_IN: Readonly<Record<string, number>> = { spawnGrok: 2, spawnCopilot: 2, spawnCodex: 2, processGone: 1 };
 
 const file = ts.createSourceFile(SOURCE, fs.readFileSync(SOURCE, 'utf8'), ts.ScriptTarget.Latest, true);
 const text = (n: ts.Node) => n.getText(file);
@@ -303,8 +304,8 @@ describe('SessionManager agent seam (grok design §2)', () => {
 
   it('every agentAlive call sits in a method classified agentAlive (with or without a provider branch)', () => {
     expect(thisCalls('agentAlive')).toEqual(merged(AGENT_ALIVE, AGENT_ALIVE_BRANCH));
-    // The 48 sites the grok design classified (§2), less the helper's own call, and spawnGrok's and spawnCopilot's two each: none added or lost without a row here.
-    expect(sum(CLAUDE_ALIVE) - 1 + sum(AGENT_ALIVE) + sum(AGENT_ALIVE_BRANCH)).toBe(52);
+    // The 48 sites the grok design classified (§2), less the helper's own call, and spawnGrok's, spawnCopilot's and spawnCodex's two each: none added or lost without a row here.
+    expect(sum(CLAUDE_ALIVE) - 1 + sum(AGENT_ALIVE) + sum(AGENT_ALIVE_BRANCH)).toBe(54);
   });
 
   it('every control request is a Claude one: a literal subtype, sent through live.proc or a ClaudeProcess, under its listed guard', () => {
@@ -342,7 +343,7 @@ describe('SessionManager agent seam (grok design §2)', () => {
     }
   });
 
-  it('live.proc is set only by spawnProcess and cleared only by onExit; live.agent only by spawnGrok, spawnCopilot and processGone', () => {
+  it('live.proc is set only by spawnProcess and cleared only by onExit; live.agent only by spawnGrok, spawnCopilot, spawnCodex and processGone', () => {
     expect(assignments('proc')).toEqual(PROC_ASSIGNED_IN);
     expect(assignments('agent')).toEqual(AGENT_ASSIGNED_IN);
     // The Grok spawn sets live.agent, so a branch method has to split on it before it talks to Claude's process.

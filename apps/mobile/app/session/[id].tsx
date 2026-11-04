@@ -474,6 +474,7 @@ function SessionView() {
         {...(catalogue.settings?.confirmCrossOrgSwitch !== undefined ? { confirmCrossOrgSwitch: catalogue.settings.confirmCrossOrgSwitch } : {})}
         grokSessions={catalogue.grokSessions === true}
         copilotSessions={catalogue.copilotSessions === true}
+        codexSessions={catalogue.codexSessions === true}
         control={controls.switchAccount}
         onDone={inform}
         onNotice={warn}

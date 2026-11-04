@@ -5,7 +5,7 @@
 
 import type { Account, AccountAvailability, AccountUsageState } from '@shared/models';
 import { ALIAS_RE, accountAvailability } from '@shared/accounts';
-import { runsOnAcp, providerOf } from '@shared/providers';
+import { PROVIDER_CAPS, runsOnDriver, providerOf } from '@shared/providers';
 import type { Tone } from '../ui/Badge';
 
 export function statusTone(kind: AccountAvailability): Tone {
@@ -31,8 +31,8 @@ export function needsAttention(a: Account, u: AccountUsageState | undefined, now
  * Why a profile's credentials are not (only) in the Keychain (the scanner's flagWarnings wording), or undefined when they are. Shown as
  * the "Plaintext credentials" badge title on the Accounts page.
  */
-export function plaintextCredentialsNote(flags: Pick<Account['flags'], 'plaintextCredentials' | 'keychainItem'>, provider?: 'grok' | 'copilot'): string | undefined {
-  if (!flags.plaintextCredentials || runsOnAcp(provider)) return undefined;
+export function plaintextCredentialsNote(flags: Pick<Account['flags'], 'plaintextCredentials' | 'keychainItem'>, provider?: 'grok' | 'copilot' | 'codex'): string | undefined {
+  if (!flags.plaintextCredentials || runsOnDriver(provider)) return undefined;
   return flags.keychainItem
     ? 'A stale plaintext .credentials.json is left next to the Keychain login'
     : 'Credentials are stored in plaintext (.credentials.json); sign in again to move them to the Keychain';
@@ -40,7 +40,7 @@ export function plaintextCredentialsNote(flags: Pick<Account['flags'], 'plaintex
 
 /**
  * The Accounts footer: it only says "stored in the macOS Keychain" when no profile keeps its login in a plaintext file instead. With a
- * Grok account it also says where Grok keeps its sign-in (each home's auth.json, TF 10.3).
+ * Grok or Codex account it also says where that CLI keeps its sign-in (each home's auth.json, TF 10.3, 13.2).
  */
 export function credentialsFooterText(accounts: readonly Pick<Account, 'flags' | 'provider'>[]): string {
   const claude = accounts.filter((a) => providerOf(a) === 'claude');
@@ -48,7 +48,8 @@ export function credentialsFooterText(accounts: readonly Pick<Account, 'flags' |
   const text = plaintext
     ? 'Some profiles keep their credentials in a plaintext .credentials.json file; sign in again to move them to the macOS Keychain. MuxCode never reads or displays tokens.'
     : 'Credentials are stored in the macOS Keychain by Claude Code. MuxCode never reads or displays tokens.';
-  return claude.length < accounts.length ? `${text} Grok keeps each account's sign-in in its home's auth.json, which MuxCode never opens.` : text;
+  const homes = (['grok', 'codex'] as const).filter((p) => accounts.some((a) => providerOf(a) === p)).map((p) => PROVIDER_CAPS[p].name);
+  return homes.length > 0 ? `${text} ${homes.join(' and ')} keep${homes.length === 1 ? 's' : ''} each account's sign-in in its home's auth.json, which MuxCode never opens.` : text;
 }
 
 /** "3 connected · 1 needs attention" (connected = not disconnected). */
@@ -74,6 +75,7 @@ export interface DisconnectOption {
  */
 export function disconnectOptions(a: Pick<Account, 'appOwned' | 'alias' | 'configDir' | 'provider'>): DisconnectOption[] {
   const grok = providerOf(a) === 'grok';
+  const codex = providerOf(a) === 'codex';
   const forget: DisconnectOption = {
     action: 'forget',
     label: 'Remove from MuxCode',
@@ -81,7 +83,9 @@ export function disconnectOptions(a: Pick<Account, 'appOwned' | 'alias' | 'confi
       ? `MuxCode stops using ${a.alias}. It stays signed in and its folder stays on disk.`
       : grok
         ? `MuxCode stops using ${a.alias}. The Grok home stays signed in for grok in your terminal.`
-        : `MuxCode stops using ${a.alias}. The profile stays signed in for Claude Code in your terminal.`,
+        : codex
+          ? `MuxCode stops using ${a.alias}. The Codex home stays signed in for codex in your terminal.`
+          : `MuxCode stops using ${a.alias}. The profile stays signed in for Claude Code in your terminal.`,
     destructive: false,
   };
   if (!a.appOwned) return [forget];
@@ -92,7 +96,9 @@ export function disconnectOptions(a: Pick<Account, 'appOwned' | 'alias' | 'confi
       label: 'Log out and delete',
       detail: grok
         ? `Runs grok logout for ${a.alias} and deletes the Grok home MuxCode created for it, including its local sessions.`
-        : `Signs ${a.alias} out and deletes the folder MuxCode created for it, including its local transcripts.`,
+        : codex
+          ? `Signs ${a.alias} out and deletes the Codex home MuxCode created for it, including its local sessions.`
+          : `Signs ${a.alias} out and deletes the folder MuxCode created for it, including its local transcripts.`,
       destructive: true,
     },
   ];

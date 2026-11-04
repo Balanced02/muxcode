@@ -55,6 +55,8 @@ export interface AcpProcessOptions {
    * refused either way.
    */
   sessionMeta?: 'grok' | 'plain';
+  /** Replaces acpRefusal for a client that is not ACP but shares this transport (Codex's app-server, TF 13.1). */
+  refusal?: (method: string, params: unknown) => string | undefined;
 }
 
 export type AcpRequestFailure = 'error' | 'timeout' | 'exit' | 'not_sent';
@@ -184,7 +186,7 @@ export class AcpProcess {
   private readonly sessionMeta: 'grok' | 'plain';
 
   constructor(private readonly child: ChildProcess,
-    private readonly o: Pick<AcpProcessOptions, 'onNotification' | 'onRequest' | 'onStderr' | 'onExit' | 'name' | 'sessionMeta'> & { cwd?: string }) {
+    private readonly o: Pick<AcpProcessOptions, 'onNotification' | 'onRequest' | 'onStderr' | 'onExit' | 'name' | 'sessionMeta' | 'refusal'> & { cwd?: string }) {
     this.pid = child.pid;
     this.name = o.name ?? 'agent';
     this.sessionMeta = o.sessionMeta ?? 'grok';
@@ -239,7 +241,7 @@ export class AcpProcess {
    * gone, and 'not_sent' — nothing written — for a D11 refusal, closed input or params that cannot be serialised.
    */
   request<T = unknown>(method: string, params: object = {}, timeoutMs: number = ACP_DEFAULT_REQUEST_TIMEOUT_MS): Promise<T> {
-    const refusal = acpRefusal(method, params, this.sessionMeta);
+    const refusal = this.o.refusal ? this.o.refusal(method, params) : acpRefusal(method, params, this.sessionMeta);
     if (refusal) {
       console.error(`[AcpProcess] refused to send ${method}: ${refusal}`);
       return Promise.reject(new AcpRequestError(refusal, method, 'not_sent'));
@@ -279,7 +281,7 @@ export class AcpProcess {
 
   /** Sends a notification. False, and nothing written, for a D11 refusal, after exit or closeInput, or for params that cannot be serialised. */
   notify(method: string, params: object = {}): boolean {
-    const refusal = acpRefusal(method, params, this.sessionMeta);
+    const refusal = this.o.refusal ? this.o.refusal(method, params) : acpRefusal(method, params, this.sessionMeta);
     if (refusal) {
       console.error(`[AcpProcess] refused to send ${method}: ${refusal}`);
       return false;

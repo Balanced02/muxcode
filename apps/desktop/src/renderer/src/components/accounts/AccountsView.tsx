@@ -17,7 +17,7 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import type { Account, AccountUsageState, Project, SessionSummary } from '@shared/models';
 import { accountAvailability, signInLossLine } from '@shared/accounts';
-import { defaultAccountUnavailable, providerOf } from '@shared/providers';
+import { defaultAccountUnavailable, providerOf, runsOnDriver } from '@shared/providers';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
 import { formatResetTime, tildify, usageWindows } from '../../lib/format';
@@ -200,13 +200,15 @@ export function AccountsView() {
 /**
  * "+ Add account" (DESIGN §6.7). With a grok resolved (AppInfo.grokBinary, ARCHITECTURE §5.3b) it opens a choice of Claude account, Grok
  * account or Import an existing Grok home… (AddAccountMenuItems); the Grok ones are disabled, with why, when no grok was found. A copilot
- * path alone opens the same menu so Add Copilot account is reachable. Without either, the plain button that signs in to Claude.
+ * or codex path alone opens the same menu so Add Copilot account and Add Codex account are reachable. Without any, the plain button that
+ * signs in to Claude.
  */
 function AddAccountButton() {
   const openSignIn = useUiStore((s) => s.openSignIn);
   const grokBinary = useGrokAccountsOffered();
   const copilotReady = useAppStore((s) => !!s.appInfo?.copilotBinary?.path);
-  if (!grokBinary && !copilotReady) {
+  const codexReady = useAppStore((s) => !!s.appInfo?.codexBinary?.path);
+  if (!grokBinary && !copilotReady && !codexReady) {
     return (
       <Button variant="primary" icon={Plus} onClick={() => openSignIn()}>
         Add account
@@ -277,17 +279,22 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
   const rowProvider = providerOf(a);
   const grok = rowProvider === 'grok';
   const copilot = rowProvider === 'copilot';
+  const codex = rowProvider === 'codex';
   // A Grok row reads "email · tier" (the tier verbatim, TF 10.3); its default home is GROK_HOME unset (§0 rule 2).
   const secondary = grok
     ? [a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default Grok home'), a.planLabel].filter(Boolean).join(' · ')
     : copilot
       ? [a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default Copilot home'), a.planLabel].filter(Boolean).join(' · ')
-      : a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default profile');
+      : codex
+        ? [a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default Codex home'), a.planLabel].filter(Boolean).join(' · ')
+        : a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default profile');
   const plaintextNote = plaintextCredentialsNote(a.flags, a.provider);
   const lostSignIn = signInLossLine(a);   // DESIGN §6.7: a turn found the sign-in dead; ↻ Reconnect signs in again
   // A Grok account can't be the default account in v1 (§2e); the star says why.
   const noDefault = defaultAccountUnavailable(a);
-  const credits = grok ? usageWindows(usage).week : undefined;
+  // Grok's one window is its weekly credits. A Codex plan has one window or two (TF 13.11): the longer one's reset, whichever it has.
+  const windows = usageWindows(usage);
+  const credits = grok ? windows.week : codex ? windows.week ?? windows.fiveHour : undefined;
 
   return (
     <div role="row" data-account-row={a.id} data-testid="account-row" className="flex min-h-[56px] items-center gap-4 border-b border-border-soft px-4 py-3 transition-colors duration-150 last:border-b-0 hover:bg-[color-mix(in_srgb,var(--mux-surface-2)_55%,transparent)] light:hover:bg-surface-2">
@@ -300,7 +307,7 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
             <div className="flex min-w-0 items-center gap-[5px]">
               <span
                 className="truncate font-mono text-[13px] leading-4 font-semibold text-text"
-                title={a.configDir ?? (grok ? 'Default Grok home (GROK_HOME unset)' : copilot ? 'Default Copilot home (COPILOT_HOME unset)' : 'Default profile (CLAUDE_CONFIG_DIR unset)')}
+                title={a.configDir ?? (grok ? 'Default Grok home (GROK_HOME unset)' : copilot ? 'Default Copilot home (COPILOT_HOME unset)' : codex ? 'Default Codex home (CODEX_HOME unset)' : 'Default profile (CLAUDE_CONFIG_DIR unset)')}
               >
                 {a.alias}
               </span>
@@ -334,7 +341,7 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
         ) : (
           <>
             <UsageMini usage={usage} provider={a.provider} now={now} details />
-            {grok ? (
+            {grok || codex ? (
               credits?.resetsAt != null && credits.resetsAt > now && (
                 <span className="font-mono text-[10px] leading-none text-text-4" data-testid="credits-reset">
                   resets {formatResetTime(credits.resetsAt, now)}
@@ -348,7 +355,7 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
       </div>
 
       <div role="cell" className={cn('min-w-0 items-center gap-1.5 overflow-hidden', COL.mcp)}>
-        {servers.length === 0 || grok || copilot ? (
+        {servers.length === 0 || runsOnDriver(rowProvider) ? (
           <span className="text-[12px] text-text-3">—</span>
         ) : (
           <>

@@ -64,6 +64,8 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
   const grokSignIn = useAppStore((s) => !!s.appInfo?.grokBinary?.path);   // a grok found: a Grok sign-in can run (D16)
   const copilotSessions = useAppStore((s) => s.appInfo?.copilotBinary !== undefined);
   const copilotSignIn = useAppStore((s) => !!s.appInfo?.copilotBinary?.path);   // a copilot found: a Copilot sign-in can run
+  const codexSessions = useAppStore((s) => s.appInfo?.codexBinary !== undefined);
+  const codexSignIn = useAppStore((s) => !!s.appInfo?.codexBinary?.path);   // a codex found: a Codex sign-in can run
   const pushNotice = useAppStore((s) => s.pushNotice);
   const openSignIn = useUiStore((s) => s.openSignIn);
   const navigate = useUiStore((s) => s.navigate);
@@ -103,8 +105,8 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
   }, [open]);   // only on open: the scope and session are read once
 
   const rows = useMemo(
-    () => switcherRows({ accounts, usage, scope, currentAccountId, query, allowedAccountIds: project?.allowedAccountIds, grokSessions, copilotSessions }),
-    [accounts, usage, scope, currentAccountId, query, project?.allowedAccountIds, grokSessions, copilotSessions],
+    () => switcherRows({ accounts, usage, scope, currentAccountId, query, allowedAccountIds: project?.allowedAccountIds, grokSessions, copilotSessions, codexSessions }),
+    [accounts, usage, scope, currentAccountId, query, project?.allowedAccountIds, grokSessions, copilotSessions, codexSessions],
   );
 
   const renameTarget: Account | undefined = accounts.find((a) => a.id === (renamingAccountId ?? sessionAccountId ?? currentAccountId)) ?? accounts[0];
@@ -114,20 +116,21 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
       { kind: 'action', id: 'connect', icon: Plus, label: 'Connect another account…' },
       ...(grokSignIn ? [{ kind: 'action' as const, id: 'connectGrok' as const, icon: Plus, label: 'Connect a Grok account…' }] : []),
       ...(copilotSignIn ? [{ kind: 'action' as const, id: 'connectCopilot' as const, icon: Plus, label: 'Connect a Copilot account…' }] : []),
+      ...(codexSignIn ? [{ kind: 'action' as const, id: 'connectCodex' as const, icon: Plus, label: 'Connect a Codex account…' }] : []),
       ...(renameTarget ? [{ kind: 'action' as const, id: 'rename' as const, icon: PencilLine, label: `Rename alias for ${renameTarget.alias}` }] : []),
       ...(project && scope !== 'project' ? [{ kind: 'action' as const, id: 'projectDefault' as const, icon: Settings2, label: 'Set default account for this project' }] : []),
     ];
     const q = query.trim().toLowerCase();
     const visibleActions = q ? actions.filter((a) => a.kind === 'action' && a.label.toLowerCase().includes(q)) : actions;
     return [...rows.map((row): Item => ({ kind: 'account', row })), ...visibleActions];
-  }, [rows, renameTarget, project, scope, query, grokSignIn, copilotSignIn]);
+  }, [rows, renameTarget, project, scope, query, grokSignIn, copilotSignIn, codexSignIn]);
 
   const selectable = useMemo(() => items.map((i) => (i.kind === 'account' ? i.row.selectable : true)), [items]);
 
   // "This session": the account the palette suggests too (bestSwitchTarget), so ⌘K, ⌘⇧A and the banner's Switch account agree.
   const recommendedId = useMemo(
     () => (scope === 'session' && hasSession ? bestSwitchTarget({ accounts, usage, currentAccountId, allowedAccountIds: project?.allowedAccountIds, grokSessions, copilotSessions })?.id : undefined),
-    [scope, hasSession, accounts, usage, currentAccountId, project?.allowedAccountIds, grokSessions, copilotSessions],
+    [scope, hasSession, accounts, usage, currentAccountId, project?.allowedAccountIds, grokSessions, copilotSessions, codexSessions],
   );
 
   // Highlight the recommended account (with no query), else the first selectable row, whenever the list itself changes.
@@ -197,6 +200,7 @@ export function AccountSwitcher({ open, onOpenChange, conversationId }: AccountS
     if (id === 'connect') return openSignIn();
     if (id === 'connectGrok') return openSignIn({ provider: 'grok' });
     if (id === 'connectCopilot') return openSignIn({ provider: 'copilot' });
+    if (id === 'connectCodex') return openSignIn({ provider: 'codex' });
     if (id === 'rename') {
       if (renameTarget) startRename(renameTarget.id);
       return;

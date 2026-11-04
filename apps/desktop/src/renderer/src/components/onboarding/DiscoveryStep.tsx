@@ -99,6 +99,7 @@ function buildRows(scan: ScanResult, home: string | undefined, projectsOpts?: { 
 
   if (scan.grokBinary) rows.push(...grokRows(scan, home));
   if (scan.copilotBinary) rows.push(...copilotRows(scan, home));
+  if (scan.codexBinary) rows.push(...codexRows(scan, home));
 
   const g = scan.git;
   const identity = [g.userName, g.userEmail].filter(Boolean).join(' · ');
@@ -204,6 +205,40 @@ function copilotRows(scan: ScanResult, home: string | undefined): Row[] {
       id: `account:${c.key}`,
       icon: UserRound,
       title: 'Copilot home',
+      detail: `${originLabel(c, home)} · checked when imported`,
+      meta: candidateMeta(c) || undefined,
+      badge: <CheckStatusBadge status="found" />,
+    });
+  }
+  return rows;
+}
+
+/** The OpenAI Codex CLI and any Codex homes the scan already attached (only with ScanResult.codexBinary). */
+function codexRows(scan: ScanResult, home: string | undefined): Row[] {
+  const b = scan.codexBinary!;
+  const rows: Row[] = [{
+    id: 'codex-cli',
+    icon: SquareTerminal,
+    title: 'OpenAI Codex CLI',
+    detail: b.path ? middleEllipsis(tildify(b.path, home), 56) : 'Not found. Install the Codex CLI to add Codex accounts.',
+    meta: b.version ? `v${b.version}` : undefined,
+    badge: !b.path
+      ? <CheckStatusBadge status="missing" />
+      : b.warning
+        ? <Badge variant="found" tone="warning" icon={AlertTriangle}>Check details</Badge>
+        : <CheckStatusBadge status="found" />,
+  }];
+  const codex = scan.candidates.filter((c) => providerOf(c) === 'codex');
+  // No CLI and no homes the scan attached: the CLI row says what to install. Do not read a home's files from here.
+  if (!b.path && codex.length === 0) return rows;
+  if (codex.length === 0) {
+    rows.push({ id: 'codex-accounts', icon: UserRound, title: 'Codex accounts', detail: 'No signed-in Codex home found.', badge: <CheckStatusBadge status="missing" /> });
+  }
+  for (const c of codex) {
+    rows.push({
+      id: `account:${c.key}`,
+      icon: UserRound,
+      title: 'Codex home',
       detail: `${originLabel(c, home)} · checked when imported`,
       meta: candidateMeta(c) || undefined,
       badge: <CheckStatusBadge status="found" />,

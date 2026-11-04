@@ -71,6 +71,7 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   /** The Mac runs Grok sessions (AppInfo.grokBinary present, ARCHITECTURE §2e): a Grok account may start one. */
   const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
   const copilotSessions = useAppStore((s) => s.appInfo?.copilotBinary !== undefined);
+  const codexSessions = useAppStore((s) => s.appInfo?.codexBinary !== undefined);
   const navigate = useUiStore((s) => s.navigate);
 
   const [name, setName] = useState('');
@@ -128,7 +129,8 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
     const p = useProjectsStore.getState().projects.find((x) => x.id === projectId);
     const openSettings = useAppStore.getState().settings;
     setAccountId(defaultAccountFor(useAccountsStore.getState().accounts, useUsageStore.getState().states, p, openSettings, undefined,
-      useAppStore.getState().appInfo?.grokBinary !== undefined, useAppStore.getState().appInfo?.copilotBinary !== undefined));
+      useAppStore.getState().appInfo?.grokBinary !== undefined, useAppStore.getState().appInfo?.copilotBinary !== undefined,
+      useAppStore.getState().appInfo?.codexBinary !== undefined));
     setModePick(openSettings?.defaultPermissionMode ?? 'default');
   }, [open, projectId]);
 
@@ -195,15 +197,15 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
   const effortValue = effort.effective;
   const effortModelName = chosenModelName ?? modelOptionName(findModelOption(selectedModels, DEFAULT_MODEL_VALUE) ?? { value: 'the default model' });
   const branchError = worktree ? branchNameError(branch.trim(), branches?.local ?? []) : undefined;
-  const selectable = selected ? accountSelectable(selected, usage[selected.id], project, grokSessions, copilotSessions).ok : false;
+  const selectable = selected ? accountSelectable(selected, usage[selected.id], project, grokSessions, copilotSessions, codexSessions).ok : false;
   const selectedAvailability = selected ? accountAvailability(selected, usage[selected.id]) : undefined;
   const canCreate = !!project && selectable && !branchError && !busy && (!worktree || repo?.ok === true);
-  const noUsableAccount = accounts.length > 0 && !accounts.some((a) => accountSelectable(a, usage[a.id], project, grokSessions, copilotSessions).ok);
+  const noUsableAccount = accounts.length > 0 && !accounts.some((a) => accountSelectable(a, usage[a.id], project, grokSessions, copilotSessions, codexSessions).ok);
 
   const options: SelectOption[] = useMemo(
     () =>
       accounts.map((a) => {
-        const check = accountSelectable(a, usage[a.id], project, grokSessions, copilotSessions);
+        const check = accountSelectable(a, usage[a.id], project, grokSessions, copilotSessions, codexSessions);
         const availability = accountAvailability(a, usage[a.id]);
         const servers = mcp[a.id] ?? a.mcpServers;
         const base = !check.ok ? check.reason : availability.kind === 'limited' ? `${availability.label} · ${mcpSummary(servers)}` : mcpSummary(servers);
@@ -217,7 +219,7 @@ export function NewSessionPopover({ projectId, open, onOpenChange }: NewSessionP
           leading: <AccountMonogram account={a} size={26} decorative />,
         };
       }),
-    [accounts, usage, project, mcp, chosenModel, chosenModelName, grokSessions, copilotSessions],
+    [accounts, usage, project, mcp, chosenModel, chosenModelName, grokSessions, copilotSessions, codexSessions],
   );
 
   const create = async () => {

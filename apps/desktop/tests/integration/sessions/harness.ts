@@ -79,6 +79,8 @@ export interface Harness {
    * Read at each start.
    */
   copilotBinary?: BinaryInfo;
+  /** The codex the manager's Codex sessions run; default none, as `copilotBinary`. Codex tests set it to fake-codex. */
+  codexBinary?: BinaryInfo;
   store: ConversationStore;
   activity: ActivityLog;
   usage: UsageMonitor;
@@ -189,7 +191,7 @@ export async function makeHarness(o: HarnessOptions = {}): Promise<Harness> {
   const makeManager = (store: ConversationStore, activity: ActivityLog) => {
     const sm = new SessionManager({
       store, accounts: () => accounts, binary: () => ({ path: harness.binary.path, version: '2.1.273', source: harness.binary.source ?? 'env' }), baseEnv, usage, index,
-      home: o.managerHome ?? home, copilotSessionsRoot: path.join(userData, 'copilot-sessions'),
+      home: o.managerHome ?? home, copilotSessionsRoot: path.join(userData, 'copilot-sessions'), codexSessionsRoot: path.join(userData, 'codex-sessions'),
       git, activity, settings: () => settings, now, mcpServers: async (a) => (a.configDir === null ? [{ name: 'linear', source: 'user' }] : [{ name: 'github', source: 'user' }]),
       regenerate: (opts) => (harness.regenerate ?? regenerateWithClaude)(opts),
       projectCommands: async (a, cwd) => harness.projectCommands?.(a, cwd),
@@ -217,6 +219,7 @@ export async function makeHarness(o: HarnessOptions = {}): Promise<Harness> {
       get cliRegistry() { return harness.cliRegistry; },
       grokBinary: () => harness.grokBinary,
       copilotBinary: () => harness.copilotBinary,
+      codexBinary: () => harness.codexBinary,
     });
     sm.on('event', (e: MuxEvent) => events.push(e));
     sm.notifications = notifier;

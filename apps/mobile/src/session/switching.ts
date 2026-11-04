@@ -94,10 +94,10 @@ export const SUMMARY_ONLY_ROW = "Summary only: the whole conversation can't move
  * A good candidate's reason is the row's accessibility hint, not a line; the current account says nothing.
  */
 export function switchRowReason(
-  a: Account, ctx: { from?: Account; current: boolean; rank?: RankedCandidate; grokSessions: boolean; copilotSessions?: boolean },
+  a: Account, ctx: { from?: Account; current: boolean; rank?: RankedCandidate; grokSessions: boolean; copilotSessions?: boolean; codexSessions?: boolean },
 ): { reason?: string; unavailable?: true } {
   if (ctx.current) return {};
-  const grok = handoffUnavailable(ctx.from, a, ctx.grokSessions, ctx.copilotSessions === true);
+  const grok = handoffUnavailable(ctx.from, a, ctx.grokSessions, ctx.copilotSessions === true, ctx.codexSessions === true);
   if (grok) return { reason: grok, unavailable: true };
   if (ctx.rank?.eligible === false && ctx.rank.reason) return { reason: ctx.rank.reason };
   return summaryOnlyHandoff(providerOf(ctx.from), providerOf(a)) ? { reason: SUMMARY_ONLY_ROW } : {};
@@ -122,6 +122,8 @@ export interface SwitchContext {
   grokSessions?: boolean;
   /** The Mac runs Copilot sessions (RemoteCatalogue.copilotSessions). Absent is off, as grokSessions is. */
   copilotSessions?: boolean;
+  /** The Mac runs Codex sessions (RemoteCatalogue.codexSessions). Absent is off, as grokSessions is. */
+  codexSessions?: boolean;
   now?: number;
 }
 
@@ -190,7 +192,7 @@ export function continueBlocker(preview: SwitchPreview | undefined, ctx: SwitchC
   const alias = ctx.target?.alias ?? 'that account';
   if (!ctx.target) return 'That account is no longer connected to MuxCode.';
   if (preview.fromAccountId === preview.toAccountId) return `This session already runs on ${alias}.`;
-  const grok = handoffUnavailable(ctx.from, ctx.target, ctx.grokSessions === true, ctx.copilotSessions === true);
+  const grok = handoffUnavailable(ctx.from, ctx.target, ctx.grokSessions === true, ctx.copilotSessions === true, ctx.codexSessions === true);
   if (grok) return grok;
   const unavailable = mode ? modeUnavailable(mode, preview, ctx) : undefined;
   if (unavailable) return unavailable;

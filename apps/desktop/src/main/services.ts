@@ -13,8 +13,8 @@ import type { Routine } from '@shared/routines';
 import type { BrowserActivity, BrowserCursor } from '@shared/browser';
 import type { FuseState } from '@shared/computer';
 import type { SessionCarry, WindowsList } from '@shared/sessionWindows';
-import { runsOnAcp, providerOf } from '@shared/providers';
-import { AccountService, COPILOT_ACCOUNTS_FILE, GROK_ACCOUNTS_FILE, type AccountsFile } from './accounts/AccountService';
+import { runsOnDriver, providerOf } from '@shared/providers';
+import { AccountService, CODEX_ACCOUNTS_FILE, COPILOT_ACCOUNTS_FILE, GROK_ACCOUNTS_FILE, type AccountsFile } from './accounts/AccountService';
 import { readGlobalConfig } from './accounts/globalConfig';
 import { LoginRunner } from './accounts/LoginRunner';
 import { ActivityLog, type ActivityFile } from './activity/ActivityLog';
@@ -26,6 +26,11 @@ import { systemKeychain, type KeychainProbe } from './claude/keychain';
 import { accountFromInitialize, modelsForInitialize, probeAccount, probeCommands, ProbeTracker } from './claude/probe';
 import { ProjectCommands } from './claude/projectCommands';
 import { DEFAULT_SHELL, runShellEnvCapture, type ShellEnvCaptureResult } from './env/shellEnv';
+import { resolveCodexBinary } from './codex/binary';
+import { CodexLoginRunner } from './codex/CodexLoginRunner';
+import { codexHomeHeld, codexHomeMutex } from './codex/homeMutex';
+import { CODEX_SESSIONS_DIR } from './codex/paths';
+import { probeCodexAccount } from './codex/probe';
 import { resolveCopilotBinary } from './copilot/binary';
 import { CopilotLoginRunner } from './copilot/CopilotLoginRunner';
 import { copilotHomeMutex } from './copilot/homeMutex';
@@ -208,6 +213,8 @@ export interface CreateServicesOptions {
    * a custom path, or this. `baseEnv` is the env to search: at start the first capture's, and once more the background retry's.
    */
   resolveCopilotBinary?: (settings: AppSettings, baseEnv: Env) => Promise<BinaryInfo>;
+  /** The codex CLI; default codex/binary.ts resolveCodexBinary. A test's temp home gets a codex only from MUXCODE_CODEX_BIN. */
+  resolveCodexBinary?: (settings: AppSettings, baseEnv: Env) => Promise<BinaryInfo>;
   /** Absolute git binary. Default: resolveGitBinary(baseEnv.PATH) (first git that is not Apple's /usr/bin/git stub). */
   gitBinary?: string;
   /**
@@ -276,6 +283,8 @@ export interface Services {
   grokBinary(): BinaryInfo | undefined;
   /** The copilot CLI found: `path: ''` when there is none to run (its `warning` says why); undefined only when resolving threw. */
   copilotBinary(): BinaryInfo | undefined;
+  /** The codex CLI found, the same way. */
+  codexBinary(): BinaryInfo | undefined;
   readonly gitBinary: string;
   readonly git: GitService;
   readonly files: FileService;
@@ -524,6 +533,20 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     const info = await resolveCopilot(s, baseEnvFn()).catch(onError);
     if (seq === copilotResolves) copilotBinaryInfo = info;
   };
+  const resolveCodex = o.resolveCodexBinary
+    ?? ((s: AppSettings, env: Env) => resolveCodexBinary(s, { baseEnv: env, home, scratchHome: path.join(userData, 'codex-version-home') }));
+  let codexBinaryInfo: BinaryInfo | undefined;
+  let codexResolves = 0;
+  /** Resolves codex against the current baseEnv and keeps the answer, unless a later resolve started meanwhile. */
+  const resolveCodexNow = async (s: AppSettings, onError: (err: unknown) => BinaryInfo | undefined): Promise<void> => {
+    const seq = ++codexResolves;
+    const info = await resolveCodex(s, baseEnvFn()).catch(onError);
+    if (seq === codexResolves) codexBinaryInfo = info;
+  };
+  const codexResolving = resolveCodexNow(settings(), (err) => {
+    console.error('[muxcode] resolving the codex binary failed', err);
+    return undefined;
+  });
   const copilotResolving = resolveCopilotNow(settings(), (err) => {
     console.error('[muxcode] resolving the copilot binary failed', err);
     return undefined;
@@ -533,8 +556,10 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const binary = () => binaryInfo;
   await grokResolving;
   await copilotResolving;
+  await codexResolving;
   const grokBinary = () => grokBinaryInfo;
   const copilotBinary = () => copilotBinaryInfo;
+  const codexBinary = () => codexBinaryInfo;
   let binaryNoticeText: string | undefined;
   const binaryNotice = (info: BinaryInfo) => {
     // A notice about an earlier binary no longer applies once a binary resolves (e.g. after a Settings change).
@@ -557,6 +582,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     if (!retried || disposed) return;
     await resolveGrokNow(settings(), () => grokBinaryInfo);
     await resolveCopilotNow(settings(), () => copilotBinaryInfo);
+    await resolveCodexNow(settings(), () => codexBinaryInfo);
     if (!disposed) usage?.syncAccounts();
   }).catch((err: unknown) => console.error('[muxcode] resolving the grok binary again failed', err));
   // §5.8f: built after the settings (they read them); updateSettings reaches them through these late-bound refs.
@@ -587,6 +613,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     }
     if (next.copilotBinary !== current.copilotBinary || next.customCopilotBinaryPath !== current.customCopilotBinaryPath) {
       await resolveCopilotNow(next, () => copilotBinaryInfo);
+    }
+    if (next.codexBinary !== current.codexBinary || next.customCodexBinaryPath !== current.customCodexBinaryPath) {
+      await resolveCodexNow(next, () => codexBinaryInfo);
     }
     usage?.syncAccounts();
     computerRef?.settingsChanged(current, next);   // §5.21: the state again; turning it off stops every session using the Mac
@@ -628,6 +657,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   const grokLogin = new GrokLoginRunner({
     binary: () => grokBinaryInfo?.path ?? '', baseEnv: baseEnvFn, home, cwd: probeCwd, spawn: o.ptySpawn,
   });
+  const codexLogin = new CodexLoginRunner({ binary: () => codexBinaryInfo?.path ?? '', baseEnv: baseEnvFn, home, cwd: probeCwd, mutex: codexHomeMutex });
   const copilotLogin = new CopilotLoginRunner({
     binary: () => copilotBinaryInfo?.path ?? '', baseEnv: baseEnvFn, home, cwd: probeCwd, spawn: o.ptySpawn, mutex: copilotHomeMutex,
   });
@@ -641,6 +671,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     // Grok accounts persist apart (§2e, §5.6): an older build rebuilds accounts.json from the fields it knows and never opens this file.
     grokStore: new JsonStore<AccountsFile>({ path: path.join(userData, GROK_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
     copilotStore: new JsonStore<AccountsFile>({ path: path.join(userData, COPILOT_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
+    codexStore: new JsonStore<AccountsFile>({ path: path.join(userData, CODEX_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }), debounceMs: o.storeDebounceMs }),
     home, user: o.user ?? osUser(), probeCwd, binary, baseEnv: baseEnvFn, settings, keychain: o.keychain ?? systemKeychain, login,
     openExternal: (url) => o.electron.openExternal(url), updateSettings, activity,
     gitInfo: () => git.info(), discoverRepos: () => repos.discover(),
@@ -648,11 +679,14 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     // Grok (§5.6): its entry points (a new sign-in, the scan candidate, import) need a grok with a path to run.
     grokBinary, grokLogin, homeMutex,
     copilotBinary, copilotLogin,
+    codexBinary, codexLogin,
+    codexProbe: (p) => probeCodexAccount({ ...p, baseEnv: baseEnvFn(), home, cwd: probeCwd }),
     // A refresh never starts a probe beside a running Grok session's engine (D14).
     homeBusy: (a) => sessionsRef?.grokHomeBusy(a) === true,
     grokProbe: (p) => probeGrokAccount({ ...p, tracker: probes }),
     // An import, a sign-in or a refresh already read the home's credits: the monitor takes them instead of starting grok again (D14).
     onGrokProbe: (accountId, result) => usage?.ingestProbeResult(accountId, result),
+    onCodexProbe: (accountId, result) => usage?.ingestProbeResult(accountId, result),
   });
   await accounts.load();
 
@@ -662,11 +696,22 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     accounts: () => accounts.list(),
     settings,
     grokProbes: () => !!grokBinaryInfo?.path,
+    codexProbes: () => !!codexBinaryInfo?.path,
     // A sign-in, a probe or an engine starting holds the home's mutex; a running Grok session's engine is busy with it too (D14).
-    homeBusy: (a) => homeMutex.held(a.configDir) || sessionsRef?.grokHomeBusy(a) === true,
+    homeBusy: (a) => (providerOf(a) === 'codex' ? codexHomeHeld(a.configDir) : homeMutex.held(a.configDir) || sessionsRef?.grokHomeBusy(a) === true),
     probe: async (a) => {
       // Copilot has no usage probe. Do not start claude or grok, and do not stamp models onto the account.
       if (providerOf(a) === 'copilot') return { ok: true, durationMs: 0 };
+      if (providerOf(a) === 'codex') {
+        const started = Date.now();
+        const c = await probeCodexAccount({ binary: codexBinaryInfo?.path ?? '', configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, home, cwd: probeCwd, accountId: a.id });
+        try {
+          accounts.applyCodexProbeResult(a.id, c);   // a background probe is how a lost sign-in shows
+        } catch {
+          /* the account was forgotten while the probe ran */
+        }
+        return { ok: c.ok && c.signedIn, durationMs: Date.now() - started, ...(c.snapshot ? { snapshot: c.snapshot } : {}), ...(c.error ? { error: c.error } : !c.signedIn ? { error: 'signed out' } : {}) };
+      }
       const r = providerOf(a) === 'grok'
         ? await probeGrokAccount({ binary: grokBinaryInfo?.path ?? '', configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, home, cwd: probeCwd, accountId: a.id, tracker: probes })
         : await probeAccount({ binary: binaryInfo.path, binarySource: binaryInfo.source, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true, tracker: probes });
@@ -678,7 +723,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       return r;
     },
     readCached: async (a) => {
-      if (runsOnAcp(providerOf(a))) return undefined;   // a Grok `null` is ~/.grok, a Copilot `null` is ~/.copilot, not ~/.claude's global config
+      if (runsOnDriver(providerOf(a))) return undefined;   // a Grok `null` is ~/.grok, a Copilot `null` is ~/.copilot, not ~/.claude's global config
       const g = await readGlobalConfig(a.configDir, home);
       const uuid = typeof g.oauthAccount?.accountUuid === 'string' ? g.oauthAccount.accountUuid : undefined;
       return uuid && (!a.identity.accountUuid || a.identity.accountUuid === uuid) ? snapshotFromCachedUsage(a.id, g.cachedUsageUtilization, uuid) : undefined;
@@ -785,6 +830,9 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     // Copilot sessions: on while a copilot was resolved. Absent (the resolve threw) refuses every Copilot path. `path: ''` still
     // counts as on and a start refuses with the binary's warning.
     copilotBinary,
+    // Codex sessions, the same way. Its updates.jsonl is MuxCode's too (main/codex/paths.ts).
+    codexBinary,
+    codexSessionsRoot: path.join(userData, CODEX_SESSIONS_DIR),
     // A Copilot session's updates.jsonl lives in MuxCode's data, never in the Copilot home (main/copilot/paths.ts).
     copilotSessionsRoot: path.join(userData, COPILOT_SESSIONS_DIR),
     toolImages: (image) => toolImages.put(image),
@@ -980,7 +1028,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     return entry.scope === parking.scope ? null : entry.scope.owner;
   };
   const handlerDeps: HandlerDeps = {
-    home, userData, electron: o.electron, settings, updateSettings, binary, grokBinary, copilotBinary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
+    home, userData, electron: o.electron, settings, updateSettings, binary, grokBinary, copilotBinary, codexBinary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
     sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
     parking, windowsList, browserWatchers,
   };
@@ -1032,7 +1080,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
 
   let disposing: Promise<void> | undefined;
   const services: Services = {
-    home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, grokBinary, copilotBinary, gitBinary, git, files, repos, activity, login,
+    home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, grokBinary, copilotBinary, codexBinary, gitBinary, git, files, repos, activity, login,
     accounts, usage: monitor, store, index, stale, sessions, agentActivity, toolImages, attachments, browserProfiles, agentBrowser, terminals, routines,
     prompts, remote, computer, ...(notifications ? { notifications } : {}), ...(pageSnapshots ? { pageSnapshots } : {}),
     electron: o.electron,
@@ -1092,6 +1140,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         await login.dispose().catch(() => undefined);
         await grokLogin.dispose().catch(() => undefined);
         await copilotLogin.dispose().catch(() => undefined);
+        await codexLogin.dispose().catch(() => undefined);
         git.dispose();
         const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(), browserProfiles.flush(),
           computerRules.flush(), cliRegistry.flush()]);

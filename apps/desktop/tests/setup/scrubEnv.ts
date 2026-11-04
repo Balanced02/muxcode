@@ -1,5 +1,5 @@
 // Loaded by vitest before every test file (vitest.config.ts `setupFiles`).
-// Removes inherited Claude/Anthropic variables, and Grok/xAI/Grove ones and CODEX_HOME (TF 10.2: an inherited GROK_HOME or XAI_API_KEY
+// Removes inherited Claude/Anthropic variables, and Grok/xAI/Grove ones and every CODEX_* (TF 10.2: an inherited GROK_HOME or XAI_API_KEY
 // selects a real Grok home or bills a real key), so no test can accidentally select or talk to a real profile (docs/ARCHITECTURE.md §0
 // rule 8, TF 1.5), and git's repository-selecting variables, which are set when `npm test` runs inside a git hook and would point the
 // temp-repo tests at the outer repository (ARCHITECTURE §5.11).
@@ -21,7 +21,8 @@ const MUXCODE_GROK_KEYS = new Set(['MUXCODE_GROK_BIN']);
 export function scrubEnv(env: NodeJS.ProcessEnv): void {
   for (const key of Object.keys(env)) {
     if (
-      /^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_|COPILOT_|FAKE_GROK_|FAKE_COPILOT_)/.test(key) || key === 'AI_AGENT' || key === 'CODEX_HOME' || MUXCODE_GROK_KEYS.has(key) || key === 'MUXCODE_COPILOT_BIN'
+      /^(CLAUDE|ANTHROPIC_|GROK_|XAI_|GROVE_|COPILOT_|CODEX_|FAKE_GROK_|FAKE_COPILOT_|FAKE_CODEX_)/.test(key) || key === 'AI_AGENT' || MUXCODE_GROK_KEYS.has(key)
+      || key === 'MUXCODE_COPILOT_BIN' || key === 'MUXCODE_CODEX_BIN'
       || GIT_REPO_KEYS.has(key)
     ) {
       delete env[key];

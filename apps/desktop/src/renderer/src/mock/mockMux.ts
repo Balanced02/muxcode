@@ -53,6 +53,7 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
         userDataDir: `${ctx.home}/Library/Application Support/MuxCode`, binary: data.binary, settings: data.settings, git: data.git,
         ...(data.grokBinary ? { grokBinary: data.grokBinary } : {}),
         ...(data.copilotBinary ? { copilotBinary: data.copilotBinary } : {}),
+        ...(data.codexBinary ? { codexBinary: data.codexBinary } : {}),
       }),
       updateSettings: (patch) => {
         // `uiScale` round-trips here like any other setting, but nothing actually zooms in the browser build: the scale is a

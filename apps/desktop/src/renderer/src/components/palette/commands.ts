@@ -17,7 +17,7 @@ import { accountAvailability } from '@shared/accounts';
 import { EFFORT_LEVELS, ULTRACODE_DESCRIPTION, effortChoiceDescription, effortChoiceLabel } from '@shared/effort';
 import { ALL_MODES, MODE_META, modeDescriptionFor, modeLabel, nextMode } from '@shared/permissionModes';
 import {
-  runsOnAcp, PROVIDER_CAPS, effectiveModeFor, permissionModeUnavailableReason, providerOf, sessionModelSettings, summaryOnlyHandoff, type AgentProvider,
+  runsOnDriver, PROVIDER_CAPS, effectiveModeFor, permissionModeUnavailableReason, providerOf, sessionModelSettings, summaryOnlyHandoff, type AgentProvider,
 } from '@shared/providers';
 import { homeDefaultModel } from '@shared/modelNames';
 import { providerOfSession } from '../../lib/provider';
@@ -89,6 +89,10 @@ export interface PaletteContext {
   copilotSessions?: boolean;
   /** A copilot was found (AppInfo.copilotBinary.path): "Add Copilot account" is offered (device-code sign-in). */
   copilotSignIn?: boolean;
+  /** The Mac runs Codex sessions (AppInfo.codexBinary present, including an empty path). Absent is off. */
+  codexSessions?: boolean;
+  /** A codex was found (AppInfo.codexBinary.path): "Add Codex account" is offered (browser sign-in, or a device code from the dialog). */
+  codexSignIn?: boolean;
 }
 
 /** A turn runs (§5.8 phases): what Stop / Interrupt can stop. */
@@ -104,12 +108,13 @@ export function sessionAccountId(summary: SessionSummary | undefined): string | 
  * or outside the project policy), the session's own provider first, available before near-limit, then the lowest weekly usage.
  * usage.rankFor refines it when run.
  */
-export function suggestAccount(c: Pick<PaletteContext, 'accounts' | 'usage' | 'project' | 'now' | 'grokSessions' | 'copilotSessions'>, currentId: string | undefined): Account | undefined {
+export function suggestAccount(c: Pick<PaletteContext, 'accounts' | 'usage' | 'project' | 'now' | 'grokSessions' | 'copilotSessions' | 'codexSessions'>, currentId: string | undefined): Account | undefined {
   // The same rule as the switcher's initial highlight, so the palette meta, ⌘⇧A and the banner's Switch account agree.
   return bestSwitchTarget({
     accounts: c.accounts, usage: c.usage, currentAccountId: currentId, allowedAccountIds: c.project?.allowedAccountIds, now: c.now,
     ...(c.grokSessions ? { grokSessions: true } : {}),
     ...(c.copilotSessions !== undefined ? { copilotSessions: c.copilotSessions } : {}),
+    ...(c.codexSessions ? { codexSessions: true } : {}),
   });
 }
 
@@ -166,7 +171,7 @@ async function continueOnBestAccount(c: PaletteContext, conversationId: string, 
  */
 function effortCommands(summary: SessionSummary, current: Account | undefined, provider: AgentProvider): PaletteCommand[] {
   const conversationId = summary.conversation.id;
-  const ownModel = runsOnAcp(provider);
+  const ownModel = runsOnDriver(provider);
   const settings = sessionModelSettings(summary.conversation, provider);
   const chosen = settings.model;
   const running = summary.live?.model;
@@ -330,6 +335,17 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
         meta: 'device code',
         icon: UserRoundPlus,
         run: () => ui().openSignIn({ provider: 'copilot' }),
+      });
+    }
+    if (c.codexSignIn) {
+      out.push({
+        id: 'add-codex-account',
+        section: 'accounts',
+        label: 'Add Codex account',
+        keywords: ['connect', 'sign in', 'login', 'openai', 'chatgpt', 'codex'],
+        meta: 'browser',
+        icon: UserRoundPlus,
+        run: () => ui().openSignIn({ provider: 'codex' }),
       });
     }
   }

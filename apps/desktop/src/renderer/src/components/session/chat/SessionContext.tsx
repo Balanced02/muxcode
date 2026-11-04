@@ -29,10 +29,12 @@ export function useSessionChat(): SessionChatContext {
 /** The provider lookup for SessionChatContext.providerAt: segments' providers by index; an index not (yet) recorded is the current one's. */
 export function segmentProviders(
   grokSegments: readonly number[], latestIndex: number, current: AgentProvider, copilotSegments: readonly number[] = [],
+  codexSegments: readonly number[] = [],
 ): (segmentIndex?: number) => AgentProvider {
   const grok = new Set(grokSegments);
   const copilot = new Set(copilotSegments);
-  return (i) => (i === undefined || i > latestIndex ? current : grok.has(i) ? 'grok' : copilot.has(i) ? 'copilot' : 'claude');
+  const codex = new Set(codexSegments);
+  return (i) => (i === undefined || i > latestIndex ? current : grok.has(i) ? 'grok' : copilot.has(i) ? 'copilot' : codex.has(i) ? 'codex' : 'claude');
 }
 
 /**

@@ -5,6 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Account, AccountModel, Conversation, LiveSessionState } from '@shared/models';
+import { supportedLevelsFor } from '@shared/effort';
 import { ModelEffortPicker } from '../../../../src/renderer/src/components/session/ModelEffortPicker';
 import { api } from '../../../../src/renderer/src/lib/api';
 import { useSessionStore } from '../../../../src/renderer/src/state/sessionStore';
@@ -209,6 +210,23 @@ describe('the Ultracode switch', () => {
     expect(ultraSwitch().getAttribute('aria-checked')).toBe('false');
     expect(screen.getByTestId('session-model').textContent).toBe('Base · High');   // xhigh clamped down to what Base accepts
     expect(screen.queryByTestId('session-ultracode-note')).toBeNull();
+  });
+
+  it('on a Codex session reads agentSettings.codex, has no Ultracode switch and never offers `ultra`', async () => {
+    // main may hand the CLI's list through as it came: `ultra` is no EffortLevel (TF 13.8).
+    const models = [{ value: 'gpt-5-codex', displayName: 'GPT-5 Codex', supportsEffort: true, supportedEffortLevels: ['low', 'high', 'ultra'], isDefault: true }] as unknown as AccountModel[];
+    vi.spyOn(api.conversations, 'listModels').mockResolvedValue(models);
+    const conversation = conversationWith({ agentSettings: { codex: { effort: 'high' } } });
+    render(<ModelEffortPicker conversationId={CONV} conversation={conversation} account={accountWith(models)} provider="codex" />);
+    expect(screen.getByTestId('session-model').textContent).toContain('GPT-5 Codex · High');
+    const trigger = screen.getByTestId('session-model');
+    await act(async () => {
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(trigger);
+    });
+    expect(supportedLevelsFor(models, 'gpt-5-codex')).toEqual(['low', 'high']);
+    expect(within(await screen.findByTestId('model-effort-popover')).queryByRole('switch')).toBeNull();
+    expect(screen.getByTestId('specific-model-open')).toBeTruthy();
   });
 
   it('is not rendered for a Grok session (Claude Code\'s own, PROVIDER_CAPS)', async () => {

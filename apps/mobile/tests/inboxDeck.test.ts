@@ -129,6 +129,8 @@ describe('one card\'s words', () => {
     expect(cardMeta(onGrok, PROJECTS, ACCOUNTS)).toMatchObject({ mode: 'Ask', provider: 'grok' });   // its words carry the Grok mark
     const onCopilot = { ...carer, live: { ...carer.live!, provider: 'copilot' as const } };
     expect(cardMeta(onCopilot, PROJECTS, ACCOUNTS)).toMatchObject({ provider: 'copilot' });
+    const onCodex = { ...carer, live: { ...carer.live!, provider: 'codex' as const } };
+    expect(cardMeta(onCodex, PROJECTS, ACCOUNTS)).toMatchObject({ provider: 'codex' });
     expect(cardMeta(carer, PROJECTS, ACCOUNTS)).not.toHaveProperty('provider');
     expect(cardMeta({ ...carer, live: { ...carer.live!, permissionMode: 'acceptEdits' as const } }, PROJECTS, ACCOUNTS).mode).toBe('Edits');
   });

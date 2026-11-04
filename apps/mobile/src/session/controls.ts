@@ -30,7 +30,7 @@ import {
 import { formatClock } from '@shared/format';
 import { DEFAULT_MODEL_VALUE, homeDefaultModel, modelLabel, selectedModelValue } from '@shared/modelNames';
 import type { AccountModel, EffortLevel, PermissionMode } from '@shared/models';
-import { runsOnAcp, PROVIDER_CAPS, featureUnavailableReason, permissionModeUnavailableReason, type AgentProvider } from '@shared/providers';
+import { runsOnDriver, PROVIDER_CAPS, featureUnavailableReason, permissionModeUnavailableReason, type AgentProvider } from '@shared/providers';
 
 /** One control's answer: usable, or not usable and why. */
 export interface ControlState {
@@ -262,9 +262,9 @@ export function ultracodeNow(o: { ultracode?: boolean; appliedUltracode?: boolea
   return o.appliedUltracode !== undefined ? o.appliedUltracode : o.ultracode === true;
 }
 
-/** The model the Thinking choices are read for: the session's, else (a Grok or Copilot session with nothing chosen) its home's default. */
+/** The model the Thinking choices are read for: the session's, else (a Grok, Copilot or Codex session with nothing chosen) its home's default. */
 function choiceModel(o: EffortChoiceState): string | undefined {
-  return o.model ?? (runsOnAcp(o.provider) ? homeDefaultModel(o.models) : undefined);
+  return o.model ?? (runsOnDriver(o.provider) ? homeDefaultModel(o.models) : undefined);
 }
 
 /**

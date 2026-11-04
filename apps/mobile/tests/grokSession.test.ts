@@ -9,7 +9,7 @@ import { BYPASS_OFF_MESSAGE } from '@protocol/guards';
 import { capMessage, noCaps } from '@protocol/policy';
 import type { AccountModel, PermissionRequest } from '@shared/models';
 import { ALL_MODES } from '@shared/permissionModes';
-import { COPILOT_SESSIONS_UNAVAILABLE, GROK_SESSIONS_UNAVAILABLE, copilotSlashRefusal, grokSlashMenu, grokSlashRefusal, newSessionUnavailable } from '@shared/providers';
+import { CODEX_SESSIONS_UNAVAILABLE, COPILOT_SESSIONS_UNAVAILABLE, GROK_SESSIONS_UNAVAILABLE, codexMessageRefusal, copilotSlashRefusal, grokSlashMenu, grokSlashRefusal, newSessionUnavailable } from '@shared/providers';
 
 import { PLAIN_DENY_MESSAGE } from '@shared/permissionRequest';
 
@@ -75,6 +75,7 @@ describe('the Thinking list on a Grok session', () => {
     expect(ultracodeRefusal('claude')).toBeUndefined();
     expect(ultracodeRefusal(undefined)).toBeUndefined();
     expect(ultracodeRefusal('copilot')).toBe('Not available on Copilot sessions');
+    expect(ultracodeRefusal('codex')).toBe('Not available on Codex sessions');
   });
 
   it('a Copilot session with nothing chosen reads the home default, and has no Ultracode row', () => {
@@ -83,6 +84,14 @@ describe('the Thinking list on a Grok session', () => {
     ];
     expect(effortOptions({ models, provider: 'copilot', ...controls }).map((r) => r.choice)).toEqual([null, 'low', 'medium', 'high', 'max']);
     expect(ultracodeSwitch({ models, provider: 'copilot', ...controls })).toBeNull();
+  });
+
+  it('a Codex session with nothing chosen reads the home default, never lists `ultra`, and has no Ultracode row', () => {
+    const models = [
+      { value: 'gpt-5-codex', displayName: 'GPT-5 Codex', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'ultra'], isDefault: true },
+    ] as unknown as AccountModel[];
+    expect(effortOptions({ models, provider: 'codex', ...controls }).map((r) => r.choice)).toEqual([null, 'low', 'medium', 'high']);
+    expect(ultracodeSwitch({ models, provider: 'codex', ...controls })).toBeNull();
   });
 });
 
@@ -118,6 +127,9 @@ describe('the composer on a Grok session', () => {
     expect(sendRefusal('claude', 'Use this layout', [{ path: 'docs/screenshot.png', kind: 'file' }])).toBeUndefined();
     expect(sendRefusal('copilot', '/login', [])).toBe(copilotSlashRefusal('/login'));
     expect(sendRefusal('copilot', 'Fix the layout', [])).toBeUndefined();
+    expect(sendRefusal('codex', '/login', [])).toBe(codexMessageRefusal('/login'));
+    expect(sendRefusal('codex', '/login', [])).toContain('on Codex sessions');
+    expect(sendRefusal('codex', 'Fix the layout', [])).toBeUndefined();
   });
 });
 
@@ -160,5 +172,7 @@ describe('the new-session sheet and a Grok account', () => {
     expect(newSessionUnavailable({}, false)).toBeUndefined();
     expect(newSessionUnavailable({ provider: 'copilot' }, true, false)).toBe(COPILOT_SESSIONS_UNAVAILABLE);
     expect(newSessionUnavailable({ provider: 'copilot' }, false, true)).toBeUndefined();
+    expect(newSessionUnavailable({ provider: 'codex' }, true, true)).toBe(CODEX_SESSIONS_UNAVAILABLE);   // absent is off
+    expect(newSessionUnavailable({ provider: 'codex' }, false, false, true)).toBeUndefined();
   });
 });

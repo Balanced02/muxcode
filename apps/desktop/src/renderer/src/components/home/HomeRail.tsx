@@ -65,6 +65,7 @@ function AccountsSection({ now }: { now: number }) {
   const openSignIn = useUiStore((s) => s.openSignIn);
   const grokBinary = useGrokAccountsOffered();
   const copilotReady = useAppStore((s) => !!s.appInfo?.copilotBinary?.path);
+  const codexReady = useAppStore((s) => !!s.appInfo?.codexBinary?.path);
 
   return (
     <section aria-labelledby="home-accounts-title" className="flex shrink-0 flex-col">
@@ -72,9 +73,9 @@ function AccountsSection({ now }: { now: number }) {
         <h2 id="home-accounts-title" className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-text">
           Accounts
         </h2>
-        {grokBinary || copilotReady ? (
+        {grokBinary || copilotReady || codexReady ? (
           // With a grok resolved, the same choice as Accounts' Add account: Claude, Grok, or an existing Grok home (DESIGN §6.6).
-          // A copilot path alone opens the same menu so Add Copilot account is reachable.
+          // A copilot or codex path alone opens the same menu so Add Copilot account and Add Codex account are reachable.
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <IconButton icon={Plus} size="sm" label="Connect another account" data-testid="home-add-account-menu" />

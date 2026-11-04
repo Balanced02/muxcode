@@ -10,7 +10,7 @@ import type { ChatItem } from '@shared/chat';
 import type { EarlierHistory, MuxApi, MuxEvent, SendOptions } from '@shared/ipc';
 import type { Conversation, EffortLevel, LiveSessionState, PermissionMode, PromptAttachment, TaskItem } from '@shared/models';
 import { effortChoiceState, isUltracodeChoice, type EffortChoice } from '@shared/effort';
-import { runsOnAcp, featureUnavailableReason, latestSegmentOf, sessionProvider, type AgentProvider } from '@shared/providers';
+import { runsOnDriver, featureUnavailableReason, latestSegmentOf, sessionProvider, type AgentProvider } from '@shared/providers';
 import { applyItemsEvent, removeItems, upsertItems } from '@shared/transcript/items';
 import { tasksFromItems } from '@shared/transcript/tasks';
 import { HISTORY_PAGE_ITEMS, countMessages as countItemsMessages } from '@shared/transcript/window';
@@ -348,7 +348,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       const prev = { conversation: e?.conversation, live: e?.live };
       // A Grok session's model is agentSettings.grok's (§2e): the Claude model it keeps for a later Claude segment stays as it is.
       const modelProvider = entryProvider(e);
-      if (e) patch(conversationId, (x) => ({ conversation: x.conversation && (runsOnAcp(modelProvider) ? withAgentSettings(x.conversation, modelProvider, { model }) : { ...x.conversation, model }), live: x.live && { ...x.live, model } }));
+      if (e) patch(conversationId, (x) => ({ conversation: x.conversation && (runsOnDriver(modelProvider) ? withAgentSettings(x.conversation, modelProvider, { model }) : { ...x.conversation, model }), live: x.live && { ...x.live, model } }));
       try {
         await api.conversations.setModel(conversationId, model);
       } catch (err) {
@@ -362,7 +362,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => {
       const prev = e?.conversation;
       const effortProvider = entryProvider(e);
       const withEffort = (c: Conversation): Conversation => {
-        if (runsOnAcp(effortProvider)) return withAgentSettings(c, effortProvider, { effort });
+        if (runsOnDriver(effortProvider)) return withAgentSettings(c, effortProvider, { effort });
         const { effort: _drop, ...rest } = c;
         void _drop;
         return effort ? { ...rest, effort } : rest;
@@ -441,8 +441,8 @@ function entryProvider(e: SessionEntry | undefined): AgentProvider {
 }
 
 /** `c` with that provider's own model or effort changed (agentSettings, §2e); a null effort is the model's default, so no key. */
-function withAgentSettings(c: Conversation, provider: 'grok' | 'copilot', change: { model?: string; effort?: EffortLevel | null }): Conversation {
-  const own = { ...(provider === 'grok' ? c.agentSettings?.grok : c.agentSettings?.copilot) };
+function withAgentSettings(c: Conversation, provider: 'grok' | 'copilot' | 'codex', change: { model?: string; effort?: EffortLevel | null }): Conversation {
+  const own: { model?: string; effort?: EffortLevel | null } = { ...c.agentSettings?.[provider] };
   if (change.model !== undefined) own.model = change.model;
   if ('effort' in change) {
     if (change.effort) own.effort = change.effort;

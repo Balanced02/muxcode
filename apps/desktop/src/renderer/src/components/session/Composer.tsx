@@ -10,7 +10,7 @@ import { cn } from '../../lib/cn';
 import { pastedFiles } from '../../lib/fileDrop';
 import { caretOnFirstLine, caretOnLastLine, caretRowEdges, historyStep, NOT_BROWSING, sameDraft, snapshotOf, type HistoryBrowse, type HistoryStep } from '../../lib/historyBrowse';
 import { activeSlash, namesCommand, nativeSlashAction, rankSlashCommands, startsCommand } from '../../lib/slashCommands';
-import { PROVIDER_CAPS, copilotMessageRefusal, copilotSlashMenu, featureUnavailableReason, grokSlashMenu, grokSlashRefusal } from '@shared/providers';
+import { PROVIDER_CAPS, codexMessageRefusal, codexSlashMenu, copilotMessageRefusal, copilotSlashMenu, featureUnavailableReason, grokSlashMenu, grokSlashRefusal } from '@shared/providers';
 import { useSessionProvider } from '../../lib/provider';
 import { useAppStore } from '../../state/appStore';
 import { useSessionStore } from '../../state/sessionStore';
@@ -219,7 +219,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
 
   // A Grok session's menu never offers a command MuxCode refuses there (main filters its list already; this is the client's own line).
   const slashResults = useMemo(
-    () => (slash ? rankSlashCommands(provider === 'grok' ? grokSlashMenu(commands ?? []) : provider === 'copilot' ? copilotSlashMenu(commands ?? []) : commands ?? [], slash.query) : []),
+    () => (slash ? rankSlashCommands(provider === 'grok' ? grokSlashMenu(commands ?? []) : provider === 'copilot' ? copilotSlashMenu(commands ?? []) : provider === 'codex' ? codexSlashMenu(commands ?? []) : commands ?? [], slash.query) : []),
     [slash, commands, provider],
   );
   // Arrowing to an entry makes ↵ take it even when only its description matched (see onKeyDown).
@@ -312,7 +312,7 @@ export function Composer({ conversationId, cwd, account, repoName, branch, runni
     const typed = draft;
     const chips = attachments;
     // Grok: what it cannot take never leaves the composer, and the draft stays to be edited (main refuses both the same way).
-    const refusal = provider === 'grok' ? grokSlashRefusal(draft) : provider === 'copilot' ? copilotMessageRefusal(draft) : undefined;
+    const refusal = provider === 'grok' ? grokSlashRefusal(draft) : provider === 'copilot' ? copilotMessageRefusal(draft) : provider === 'codex' ? codexMessageRefusal(draft) : undefined;
     if (refusal) {
       useAppStore.getState().pushNotice({ level: 'warn', message: refusal });
       return;

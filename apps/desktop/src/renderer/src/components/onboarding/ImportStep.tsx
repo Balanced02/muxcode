@@ -6,7 +6,7 @@
 import { AlertTriangle, ArrowLeft, Info, LogIn, Plus } from 'lucide-react';
 import type { Account, ScanCandidate } from '@shared/models';
 import { ACCOUNT_COLORS } from '@shared/accounts';
-import { candidateKeyOf, providerOf } from '@shared/providers';
+import { PROVIDER_CAPS, candidateKeyOf, providerOf, runsOnDriver } from '@shared/providers';
 import { useMemo, type FormEvent } from 'react';
 import { cn } from '../../lib/cn';
 import { useAccountsStore } from '../../state/accountsStore';
@@ -39,8 +39,8 @@ export function ImportStep() {
   const selected = candidates.filter((c) => drafts[c.key]?.import).length;
   const hasErrors = Object.keys(errors).length > 0;
   const total = candidates.length;
-  // With the default Grok home among them (a grok was found) the heading names no one provider.
-  const what = candidates.some((c) => providerOf(c) === 'grok') ? '' : 'Claude ';
+  // With a Grok, Copilot or Codex home among them the heading names no one provider.
+  const what = candidates.some((c) => runsOnDriver(providerOf(c))) ? '' : 'Claude ';
 
   useEnterKey(() => void importSelected(), !importing && !hasErrors);
 
@@ -126,8 +126,9 @@ function CandidateCard({ candidate: scanned, candidates, imported, draft, error,
   const signedInSinceScan = scanned.status === 'needs_signin' && !!imported && imported.status !== 'needs_signin' && imported.status !== 'error';
   const c: ScanCandidate = signedInSinceScan ? { ...scanned, status: imported!.status } : scanned;
   const status = candidateStatus(c, candidates, (key) => drafts[key]?.alias);
-  // A Grok candidate is stat-only until imported (D15): no email yet, so it reads "Grok".
-  const email = c.identity.email ?? c.authStatus?.email ?? (providerOf(c) === 'grok' ? 'Grok' : undefined);
+  // A Grok or Codex candidate is stat-only until imported (D15): no email yet, so it reads "Grok" or "Codex".
+  const candidateProvider = providerOf(c);
+  const email = c.identity.email ?? c.authStatus?.email ?? (candidateProvider === 'grok' || candidateProvider === 'codex' ? PROVIDER_CAPS[candidateProvider].name : undefined);
   const importable = canImport(c);
   const on = draft.import;
   const meta = [originLabel(c, home), candidateMeta(c)].filter(Boolean).join(' · ');

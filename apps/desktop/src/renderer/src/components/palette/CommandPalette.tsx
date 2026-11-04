@@ -49,6 +49,8 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
   const grokSignIn = useAppStore((s) => !!s.appInfo?.grokBinary?.path);
   const copilotSessions = useAppStore((s) => s.appInfo?.copilotBinary !== undefined);
   const copilotSignIn = useAppStore((s) => !!s.appInfo?.copilotBinary?.path);
+  const codexSessions = useAppStore((s) => s.appInfo?.codexBinary !== undefined);
+  const codexSignIn = useAppStore((s) => !!s.appInfo?.codexBinary?.path);
   const session = useSessionStore((s) => (conversationId ? s.sessions[conversationId] : undefined));
 
   const last = useRef<{ commands: PaletteCommand[]; chip?: { title: string; alias?: string; color?: string } }>({ commands: [] });
@@ -59,7 +61,7 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
     const project = projects.find((p) => p.id === projectId);
     const messageCount = session?.status === 'ready' ? countMessages(session.items, session.earlier) : undefined;
     const commands = buildCommands({
-      route, summary, project, projects, accounts, usage, home, theme, uiScale, messageCount, grokSessions, grokSignIn, copilotSessions, copilotSignIn,
+      route, summary, project, projects, accounts, usage, home, theme, uiScale, messageCount, grokSessions, grokSignIn, copilotSessions, copilotSignIn, codexSessions, codexSignIn,
       sessionWindow: isSessionWindow(),
       ...(conversationId ? { popOutBlocked: popOutBlocker(conversationId) } : {}),
       ...(projectWindowId() !== undefined ? { projectWindow: projectWindowId() } : {}),
@@ -74,7 +76,7 @@ function usePaletteCommands(open: boolean): { commands: PaletteCommand[]; chip?:
         : undefined;
     last.current = { commands, chip };
     return last.current;
-  }, [open, route, conversationId, summaries, projects, selectedProjectId, accounts, usage, theme, uiScale, home, grokSessions, grokSignIn, copilotSessions, copilotSignIn, session, projectsOut]);
+  }, [open, route, conversationId, summaries, projects, selectedProjectId, accounts, usage, theme, uiScale, home, grokSessions, grokSignIn, copilotSessions, copilotSignIn, codexSessions, codexSignIn, session, projectsOut]);
 }
 
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {

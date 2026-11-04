@@ -34,7 +34,7 @@ import { requestTarget, requestVerb } from '@shared/permissionRequest';
 import type { BackgroundTask } from '@shared/transcript/background';
 import { EDIT_TOOLS, toolMeta, toolTarget, toolVerb, type ToolItem } from '@shared/transcript/tools';
 import { isTaskLive } from '@shared/agents/tasks';
-import { effectiveModeFor, latestSegmentOf, sessionProvider } from '@shared/providers';
+import { effectiveModeFor, latestSegmentOf, runsOnDriver, sessionProvider } from '@shared/providers';
 import { formatDuration, formatResetTime, limitName } from '@shared/usage/format';
 import { rankAccounts } from '@shared/usage/rank';
 
@@ -222,8 +222,8 @@ export interface CardMeta {
   account?: { id: string; alias: string; monogram: string; account?: Account };
   /** The permission mode's short name ("Ask", "Edits", "Plan"), on the cards that ask because of it. */
   mode?: string;
-  /** 'grok' or 'copilot' for a session on that provider: the mark beside what it said. Absent for Claude. */
-  provider?: 'grok' | 'copilot';
+  /** 'grok', 'copilot' or 'codex' for a session on that provider: the mark beside what it said. Absent for Claude. */
+  provider?: 'grok' | 'copilot' | 'codex';
 }
 
 /** Harbor · feature/carer-home · CW claude-work · Ask. */
@@ -241,8 +241,7 @@ export function cardMeta(item: InboxItem, projects: readonly Project[], accounts
       : { id: item.accountId, alias: item.accountId, monogram: '··' };
   }
   const provider = sessionProvider(item.live, latestSegmentOf(c.segments), accounts.find((a) => a.id === item.accountId));
-  if (provider === 'grok') out.provider = 'grok';
-  if (provider === 'copilot') out.provider = 'copilot';
+  if (runsOnDriver(provider)) out.provider = provider;
   if (item.kind === 'permission' || item.kind === 'plan') {
     // The mode the session runs (DESIGN §6.1, §6.22): a Plan or Accept edits stored from a Claude segment runs, and reads, as Ask on Grok.
     const mode: PermissionMode = effectiveModeFor(provider, item.live?.permissionMode ?? c.permissionMode);
@@ -342,7 +341,7 @@ export function cardContext(items: readonly ChatItem[], o: { cwd?: string; exclu
  */
 export function bestAccount(
   item: InboxItem, accounts: readonly Account[], usage: readonly AccountUsageState[], projects: readonly Project[], now: number, grokSessions = false,
-  copilotSessions = false,
+  copilotSessions = false, codexSessions = false,
 ): Account | undefined {
   const c = item.summary.conversation;
   const allowed = projects.find((p) => p.id === c.projectId)?.allowedAccountIds;
@@ -352,7 +351,7 @@ export function bestAccount(
   const ranked = rankAccounts({
     accounts: [...accounts], states: [...usage], currentAccountId: item.accountId ?? '', now,
     ...(model ? { sessionModel: model } : {}), ...(allowed ? { allowedAccountIds: allowed } : {}), ...(grokSessions ? { grokSessions } : {}),
-    ...(copilotSessions ? {} : { copilotSessions: false }),
+    ...(copilotSessions ? {} : { copilotSessions: false }), ...(codexSessions ? { codexSessions } : {}),
   });
   const best = ranked.find((r) => r.eligible);
   return best ? accounts.find((a) => a.id === best.accountId) : undefined;
@@ -566,10 +565,12 @@ export function queueModel(deck: Deck, currentId: string | undefined, o: {
   projects: readonly Project[]; accounts: readonly Account[]; usage: readonly AccountUsageState[]; now: number; grokSessions?: boolean;
   /** Absent is off, as grokSessions is. A live caller passes the catalogue flag (`app.getInfo().copilotBinary` present). */
   copilotSessions?: boolean;
+  /** Absent is off, as grokSessions is. A live caller passes the catalogue flag (`app.getInfo().codexBinary` present). */
+  codexSessions?: boolean;
 }): QueueModel {
   const row = (item: InboxItem): QueueRow => {
     const current = item.conversationId === currentId;
-    const best = item.kind === 'limit' ? bestAccount(item, o.accounts, o.usage, o.projects, o.now, o.grokSessions === true, o.copilotSessions === true) : undefined;
+    const best = item.kind === 'limit' ? bestAccount(item, o.accounts, o.usage, o.projects, o.now, o.grokSessions === true, o.copilotSessions === true, o.codexSessions === true) : undefined;
     const alias = o.accounts.find((a) => a.id === item.accountId)?.alias;
     const project = o.projects.find((p) => p.id === item.summary.conversation.projectId)?.name;
     return {

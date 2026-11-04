@@ -2,8 +2,8 @@
 // Claude Code. Main-only types, no code.
 //
 // Claude stays `Live.proc` (a ClaudeProcess, byte for byte): every Claude-only control request reads it, and it is never set for another
-// provider, so those requests fail closed there. Any other provider runs on `Live.agent`, an AgentDriver: a closed union, Grok's and
-// Copilot's. A new provider adds a member, and tsc lists every place that has to handle it. A driver never hands
+// provider, so those requests fail closed there. Any other provider runs on `Live.agent`, an AgentDriver: a closed union, Grok's,
+// Copilot's and Codex's. A new provider adds a member, and tsc lists every place that has to handle it. A driver never hands
 // SessionManager a provider's raw frames: it reduces them itself and reports AgentEvents, which SessionManager routes to the same tails
 // Claude's frames reach (onAgentEvent).
 
@@ -62,8 +62,13 @@ export interface CopilotDriverApi extends AgentDriverCore {
   readonly launchedEffort: EffortLevel | null;
 }
 
+/** Codex's driver (main/codex/CodexDriver.ts). Model and effort ride on the next `turn/start` (TF 13.8), so neither restarts it. `launched.yolo` is Bypass. */
+export interface CodexDriverApi extends AgentDriverCore {
+  readonly provider: 'codex';
+}
+
 /** A closed union: a provider adds a member. */
-export type AgentDriver = GrokDriverApi | CopilotDriverApi;
+export type AgentDriver = GrokDriverApi | CopilotDriverApi | CodexDriverApi;
 
 /**
  * How a driver's process ended once its session was open (the driver's `onExit`, beside its events: SessionManager.processGone's input,
@@ -138,6 +143,6 @@ export interface SegmentReader {
   /** statKey, synchronously: SessionManager takes the history key as a process exits, before another writer can start (§5.8). */
   statKeySync(seg: Segment): string;
   /** Where the transcript is on disk: its recorded path, else found by the session id in the account's home; undefined when never written. */
-  /** `copilotSessionsRoot`: `<userData>/copilot-sessions`, where a Copilot segment's file is looked for; the other readers ignore it. */
-  locate(seg: Segment, home: string, o?: { copilotSessionsRoot?: string }): Promise<string | undefined>;
+  /** `copilotSessionsRoot` / `codexSessionsRoot`: `<userData>/…-sessions`, where such a segment's file is looked for; the other readers ignore them. */
+  locate(seg: Segment, home: string, o?: { copilotSessionsRoot?: string; codexSessionsRoot?: string }): Promise<string | undefined>;
 }

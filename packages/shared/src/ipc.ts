@@ -29,7 +29,7 @@ export type { AdoptedTerminal, CarriedTerminalTab, HandoffDraftCarry, PopOutOpti
 export interface LoginAttemptInfo {
   attemptId: string; configDir: string; state: 'starting'|'awaiting_browser'|'awaiting_code'|'verifying'|'success'|'error'|'cancelled'; url?: string; error?: string; accountId?: string;
   /** A device-code sign-in (`grok login --device-auth` or `copilot login --device-code`, §2e); absent = Claude. Neither has a code to paste. */
-  provider?: 'grok' | 'copilot';
+  provider?: 'grok' | 'copilot' | 'codex';
   userCode?: string;      // the device code the owner types at xAI or GitHub, shown large in Geist Mono
   outputTail?: string;    // the last ≤ 4 KB of the visible login pty output, ANSI stripped (the sign-in is visible)
 }
@@ -124,7 +124,7 @@ export interface MuxApi {
     refresh(id: AccountId): Promise<Account>;                          // auth status + probe identity/models
     forget(id: AccountId): Promise<void>;                              // remove from app only
     removeAppOwned(id: AccountId): Promise<void>;                      // logout + delete dir (appOwned only)
-    beginLogin(opts: { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' }): Promise<LoginAttemptInfo>;   // 'grok' | 'copilot': device code (§2e)
+    beginLogin(opts: { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' | 'codex'; codexDeviceCode?: boolean }): Promise<LoginAttemptInfo>;   // 'grok' | 'copilot': device code; 'codex': the browser, or a device code with codexDeviceCode (§2e)
     openLoginUrl(attemptId: string): Promise<void>;
     submitLoginCode(attemptId: string, code: string): Promise<void>;
     cancelLogin(attemptId: string): Promise<void>;

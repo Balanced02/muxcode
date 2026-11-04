@@ -409,7 +409,7 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
       const p = ctx.findProject(projectId);
       const account = ctx.accountById(opts.accountId);
       // Like SessionManager.create: a Grok account only while the Mac runs Grok sessions (AppInfo.grokBinary, the `grok` scenario).
-      const refused = newSessionUnavailable(account, !!data.grokBinary, data.copilotBinary !== undefined);
+      const refused = newSessionUnavailable(account, !!data.grokBinary, data.copilotBinary !== undefined, data.codexBinary !== undefined);
       if (refused) return ctx.fail(refused);
       const worktree = opts.worktree
         ? {

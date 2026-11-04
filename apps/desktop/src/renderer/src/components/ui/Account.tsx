@@ -6,7 +6,7 @@ import { forwardRef, type ButtonHTMLAttributes, type CSSProperties } from 'react
 import { ChevronDown, ChevronsUpDown } from 'lucide-react';
 import type { Account } from '@shared/models';
 import { accountMonogram } from '@shared/accounts';
-import { providerOf } from '@shared/providers';
+import { PROVIDER_CAPS, providerOf, runsOnDriver } from '@shared/providers';
 import { NEUTRAL_ACCOUNT_COLOR, accountFill, accountStroke, accountText } from '../../lib/accountColor';
 import { cn } from '../../lib/cn';
 
@@ -48,6 +48,7 @@ export function AccountMonogram({ account, monogram, color, size = 20, shape = '
   const provider = providerOf(account);
   const grok = provider === 'grok';
   const copilot = provider === 'copilot';
+  const codex = provider === 'codex';
   const style: CSSProperties = {
     width: size,
     height: size,
@@ -60,17 +61,18 @@ export function AccountMonogram({ account, monogram, color, size = 20, shape = '
   return (
     <span
       role={decorative ? undefined : 'img'}
-      aria-label={decorative ? undefined : grok ? `${account?.alias ?? text} (Grok)` : copilot ? `${account?.alias ?? text} (Copilot)` : (account?.alias ?? text)}
+      aria-label={decorative ? undefined : runsOnDriver(provider) ? `${account?.alias ?? text} (${PROVIDER_CAPS[provider].name})` : (account?.alias ?? text)}
       aria-hidden={decorative || undefined}
       title={decorative ? undefined : account?.alias}
       data-monogram={text}
-      data-provider={grok ? 'grok' : copilot ? 'copilot' : undefined}
-      className={cn('inline-flex shrink-0 select-none items-center justify-center leading-none font-bold tracking-[0.01em]', (grok || copilot) && 'relative', className)}
+      data-provider={runsOnDriver(provider) ? provider : undefined}
+      className={cn('inline-flex shrink-0 select-none items-center justify-center leading-none font-bold tracking-[0.01em]', runsOnDriver(provider) && 'relative', className)}
       style={style}
     >
       {text}
       {grok && <ProviderPip size={size} />}
       {copilot && <CopilotPip size={size} />}
+      {codex && <CodexPip size={size} />}
     </span>
   );
 }
@@ -111,6 +113,25 @@ export function CopilotPip({ size }: { size: number }) {
       }}
     >
       <span className="bg-text-2" style={{ width: inner, height: inner, borderRadius: 1 }} />
+    </span>
+  );
+}
+
+/** A Codex pip: the same corner tile, with a small diamond instead of a letter or an OpenAI mark. */
+export function CodexPip({ size }: { size: number }) {
+  const pip = Math.max(7, Math.round(size * 0.4));
+  const inner = Math.max(3, Math.round(pip * 0.38));
+  return (
+    <span
+      aria-hidden
+      data-provider-pip="codex"
+      className="absolute flex items-center justify-center rounded-full bg-surface-3"
+      style={{
+        width: pip, height: pip, right: -Math.round(pip / 3), bottom: -Math.round(pip / 3),
+        boxShadow: '0 0 0 1.5px var(--mux-surface)',
+      }}
+    >
+      <span className="rotate-45 bg-text-2" style={{ width: inner, height: inner, borderRadius: 1 }} />
     </span>
   );
 }

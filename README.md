@@ -1,6 +1,6 @@
 # MuxCode
 
-**Run Claude Code, Grok Build and GitHub Copilot across several accounts. When one hits its usage limit, continue the same conversation on another.**
+**Run Claude Code, Grok Build, GitHub Copilot and OpenAI Codex across several accounts. When one hits its usage limit, continue the same conversation on another.**
 
 MuxCode is an open-source macOS app for people who use more than one Claude account, such as a personal Pro plan and a work Team seat,
 and, beside them, xAI's Grok Build and the GitHub Copilot CLI. It drives the real `claude` CLI, one config directory per account, the real `grok` CLI, one Grok
@@ -11,7 +11,7 @@ a terminal, a browser for agents and a companion phone app.
 > ([Getting started](#getting-started)).
 >
 > MuxCode is an independent project. It is not affiliated with or endorsed by Anthropic, xAI or GitHub. "Claude" and "Claude Code" are
-> trademarks of Anthropic PBC, "Grok" is a trademark of xAI, and "GitHub Copilot" is a trademark of GitHub, used here only to say what MuxCode runs.
+> trademarks of Anthropic PBC, "Grok" is a trademark of xAI, "GitHub Copilot" is a trademark of GitHub, and "Codex" and "OpenAI" are trademarks of OpenAI, used here only to say what MuxCode runs.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/desktop-session-limit-dark.png">
@@ -130,9 +130,19 @@ version still runs, with a warning there.
   TUI, no Claude TUI and no copyable resume command for a Grok session; its Terminal tab's shells export its account's `GROK_HOME`, so a
   `grok` you run there is on that account, and MuxCode can't see it as a second writer on the session).
 
+### OpenAI Codex CLI
+
+MuxCode also runs OpenAI's Codex CLI (`codex`). Install it (`npm install -g @openai/codex` or Homebrew), and MuxCode finds it.
+
+- **Accounts.** Each Codex account is one Codex home (`CODEX_HOME`). Sign in through your browser from Add account, or with a device code. Device codes need "Enable device code sign-in for Codex" turned on in your ChatGPT security settings. The scan can offer `~/.codex`, which the ChatGPT app may also be using.
+- **Chat.** A session runs through `codex app-server`. Model and effort changes apply on your next message. Ask and Bypass are the modes, and switching them restarts Codex. Images attach as on Claude.
+- **Usage.** ChatGPT-plan accounts show their limit windows and rank for a switch like Claude ones. MuxCode never spends a rate-limit reset credit.
+- **Across providers.** A move that involves Codex continues with a summary or a clean start, and asks you to confirm that the conversation goes to OpenAI.
+- **Not in this version:** Accept edits, Plan, Auto and Don't ask modes, a Codex terminal session, routines, and Codex as the default account.
+
 ### GitHub Copilot CLI
 
-MuxCode also runs GitHub's Copilot CLI, the terminal coding agent (`copilot`), not IDE autocomplete and not OpenAI Codex. Install the CLI and MuxCode finds `copilot` on your login shell's `PATH`. Settings can point at a custom path, and `MUXCODE_COPILOT_BIN` overrides both. There is no tested-version warning: MuxCode has not captured a live signed-in `copilot` (see [`docs/technical-findings.md` §12](docs/technical-findings.md#12-github-copilot-cli-documentation-sourced)).
+MuxCode also runs GitHub's Copilot CLI, the terminal coding agent (`copilot`), not IDE autocomplete. Install the CLI and MuxCode finds `copilot` on your login shell's `PATH`. Settings can point at a custom path, and `MUXCODE_COPILOT_BIN` overrides both. There is no tested-version warning: MuxCode has not captured a live signed-in `copilot` (see [`docs/technical-findings.md` §12](docs/technical-findings.md#12-github-copilot-cli-documentation-sourced)).
 
 - **Accounts.** Each Copilot account is one Copilot home (`COPILOT_HOME`). The scan can offer `~/.copilot` when a `copilot` binary was resolved. It checks that the directory exists and does not open `config.json`. **Add account › Copilot account** runs `copilot login --device-code` in a new home MuxCode creates. You confirm the device code at `https://github.com/login/device`. There is no code to paste into MuxCode.
 - **Chat.** A session is `copilot --acp --stdio`. It streams, queues, stops and resumes like a Claude one. Ask and Bypass are the permission modes, and Bypass still needs the Settings opt-in. Switching Ask and Bypass, or picking a model or an effort, restarts the process, because those are launch flags (`--allow-all`, `--model`, `--effort`). Images attach the same way as on Claude. Deny does not end the turn.

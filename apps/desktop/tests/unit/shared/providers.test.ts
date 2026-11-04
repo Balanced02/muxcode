@@ -162,7 +162,7 @@ describe('handoffs between providers', () => {
     expect(crossProviderModelLine('grok', 'grok-team')).toBe("grok-team is a Grok account: the session runs Grok's default model there");
     expect(crossProviderModelLine('grok', 'grok-team', 'grok-4.5')).toBe('grok-team is a Grok account: the session runs grok-4.5 there');
     expect(crossProviderModelLine('claude', 'claude', 'opus')).toBe('claude is a Claude account: the session runs opus there');
-    expect(PROVIDER_COMPANY).toEqual({ claude: 'Anthropic', grok: 'xAI', copilot: 'GitHub' });
+    expect(PROVIDER_COMPANY).toEqual({ claude: 'Anthropic', grok: 'xAI', copilot: 'GitHub', codex: 'OpenAI' });
     expect(crossProviderAckDetail('claude', 'claude', 'grok-team', 'grok')).toBe('claude runs Claude and grok-team runs Grok, at xAI. Required before continuing.');
     expect(crossProviderAckDetail('grok-team', 'grok', 'claude', 'claude')).toBe('grok-team runs Grok and claude runs Claude, at Anthropic. Required before continuing.');
   });

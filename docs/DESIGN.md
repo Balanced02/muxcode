@@ -2610,3 +2610,17 @@ taken over.
 - **Esc** closes the panel or the close-up and nothing else: it is caught on the window before the session sees it, so it never interrupts
   a turn or goes Back, and it stands aside for an open dialog, alert dialog, menu or select (the scope picker), a key repeat and an IME
   composition. Focus returns to the card or tag that opened the monitor.
+
+### 6.24 Codex sessions (MuxCode addition; ARCHITECTURE §2f, TF §13)
+
+A session on a Codex account is drawn by the same screens as a Copilot one (§6.23), with a neutral tile of the same size and radius. What differs:
+
+| Where | On a Codex session |
+|---|---|
+| Accounts | "Connect a Codex account…" opens the sign-in dialog on the browser flow: an "Open sign-in page" button, and "Use a code instead" as the secondary action. In code mode the dialog shows the page and the code, and under it `CODEX_DEVICE_CODE_HINT`. No paste field, no shell alias. The row shows the usage meters. |
+| Model and effort | Changes apply on the next message: no restart note. Only the levels the model offers that MuxCode has are listed. |
+| Permission mode | Ask and Bypass only. Bypass still needs Settings › Permissions, and switching restarts Codex. |
+| Permission card | "Allow Codex to use …?". Allow once, reject once, and Allow for this session when Codex offers it. Never a lasting rule. |
+| Handoff | Summary or a clean start. The tick names OpenAI. A Codex account ranks on its limit windows. |
+| Busy | A resume another Codex client holds shows `CODEX_THREAD_BUSY`. |
+| Phone | The same gates, through `codexSessions`. |

@@ -285,7 +285,7 @@ describe('a Grok account never reaches a Claude path (no grok resolved)', () => 
     const startWith = vi.spyOn(runner, 'startWith');
     const before = readdirSync(h.home).sort();
     await expect(service.beginLogin({ provider: 'grok', alias: 'grok-new' })).rejects.toThrow(GROK_SIGN_IN_UNAVAILABLE);
-    await expect(service.beginLogin({ provider: 'codex' as never })).rejects.toThrow('Unknown provider "codex"');
+    await expect(service.beginLogin({ provider: 'gemini' as never })).rejects.toThrow('Unknown provider "gemini"');
     expect(readdirSync(h.home).sort()).toEqual(before);
     expect(start).not.toHaveBeenCalled();
     expect(startWith).not.toHaveBeenCalled();

@@ -46,6 +46,8 @@ export interface HandlerDeps {
   grokBinary?: () => BinaryInfo | undefined;
   /** The copilot CLI: undefined only when resolving it threw. `path: ''` still counts as resolved (Copilot sessions stay on). */
   copilotBinary?: () => BinaryInfo | undefined;
+  /** The codex CLI, the same way. */
+  codexBinary?: () => BinaryInfo | undefined;
   git: GitService;
   files: FileService;
   repos: RecentRepos;
@@ -252,9 +254,10 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
       async getInfo() {
         const grokBinary = d.grokBinary?.();
         const copilotBinary = d.copilotBinary?.();
+        const codexBinary = d.codexBinary?.();
         return {
           name: 'MuxCode' as const, version: d.electron.appVersion, platform: d.electron.platform, home: d.home, userDataDir: d.userData,
-          binary: d.binary(), ...(grokBinary ? { grokBinary } : {}), ...(copilotBinary ? { copilotBinary } : {}), settings: d.settings(), git: await git.info(),
+          binary: d.binary(), ...(grokBinary ? { grokBinary } : {}), ...(copilotBinary ? { copilotBinary } : {}), ...(codexBinary ? { codexBinary } : {}), settings: d.settings(), git: await git.info(),
         };
       },
       async updateSettings(patch) {
@@ -318,7 +321,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
         const project = store.getProject(conversation.projectId);
         const currentAccountId = store.currentAccountId(conversationId) ?? '';
         const live = sessions.liveState(conversationId);
-        // The model a target would run: on a Grok or Copilot session the conversation's own Claude model (D20, kept through the hop),
+        // The model a target would run: on a Grok, Copilot or Codex session the conversation's own Claude model (D20, kept through the hop),
         // which a Claude target runs and continueOn checks its blocks against — never the other engine's, which no Claude window or block
         // names. Grok's and Copilot's windows are not model-scoped, so their candidates rank the same either way.
         const offClaude = sessionProvider(live, store.latestSegment(conversationId), accounts.get(currentAccountId)) !== 'claude';
@@ -330,6 +333,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
           ...(d.grokBinary?.() !== undefined ? { grokSessions: true } : {}),
           // Absent means off. `path: ''` is still a resolved binary, so Copilot sessions stay on.
           copilotSessions: d.copilotBinary?.() !== undefined,
+          codexSessions: d.codexBinary?.() !== undefined,
         });
       },
     },

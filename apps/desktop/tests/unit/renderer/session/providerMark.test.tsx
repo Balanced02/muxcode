@@ -80,6 +80,8 @@ describe('segmentProviders', () => {
     expect(segmentProviders([], -1, 'claude')(0)).toBe('claude');
     const mixed = segmentProviders([1], 2, 'copilot', [2]);
     expect([0, 1, 2, 3].map((i) => mixed(i))).toEqual(['claude', 'grok', 'copilot', 'copilot']);
+    const withCodex = segmentProviders([1], 3, 'codex', [2], [3]);
+    expect([0, 1, 2, 3, 4].map((i) => withCodex(i))).toEqual(['claude', 'grok', 'copilot', 'codex', 'codex']);
   });
 });
 

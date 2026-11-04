@@ -126,6 +126,7 @@ export function modeDescriptionFor(m: PermissionMode, provider?: AgentProvider):
   const description = MODE_META[m].description;
   if (provider === 'grok' && PROVIDER_CAPS.grok.permissionModes[m] === 'restart') return `${description} Switching restarts Grok.`;
   if (provider === 'copilot' && PROVIDER_CAPS.copilot.permissionModes[m] === 'restart') return `${description} Switching restarts Copilot.`;
+  if (provider === 'codex' && PROVIDER_CAPS.codex.permissionModes[m] === 'restart') return `${description} Switching restarts Codex.`;
   return description;
 }
 

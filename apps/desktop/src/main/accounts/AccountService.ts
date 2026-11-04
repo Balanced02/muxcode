@@ -22,6 +22,10 @@
 // Copilot accounts persist apart too, in <userData>/copilot-accounts.json, for the same reason: an older build must not turn a Copilot
 // home into a Claude profile. `null` is ~/.copilot, never ~/.claude or ~/.grok. A Copilot sign-in is `copilot login --device-code`
 // (CopilotLoginRunner); success is the runner's exit 0. Nothing here probes Copilot, reads config.json, or runs `copilot logout`.
+// Codex accounts persist apart too, in <userData>/codex-accounts.json, and `null` is ~/.codex. Unlike Copilot a home can be asked who it is
+// (`account/read`, TF 13.3), so Codex follows the Grok rules: the injected `codexProbe` runs on import, after a sign-in and on refresh, and a
+// sign-in only counts once it finds one. A sign-in is `codex login` (CodexLoginRunner: the browser, or a device code on request). Removal
+// is an app-owned home only, with no `codex logout`. auth.json is only ever lstat'ed (codexAuthFileHeld); nothing here opens a home's files.
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -35,14 +39,18 @@ import type {
 import type { LoginAttemptInfo, ShellAliasPreview } from '@shared/ipc';
 import { ALIAS_RE, accountMonogram, signInLossLine } from '@shared/accounts';
 import {
-  runsOnAcp, COPILOT_NO_CODE_TO_PASTE, COPILOT_NO_DEFAULT, COPILOT_SIGN_IN_UNAVAILABLE, GROK_NO_CODE_TO_PASTE, GROK_NO_DEFAULT, GROK_SIGN_IN_UNAVAILABLE,
-  PROVIDER_CAPS, providerOf, type AgentProvider,
+  runsOnDriver, CODEX_NO_CODE_TO_PASTE, CODEX_NO_DEFAULT, CODEX_SIGN_IN_UNAVAILABLE, COPILOT_NO_CODE_TO_PASTE, COPILOT_NO_DEFAULT, COPILOT_SIGN_IN_UNAVAILABLE,
+  GROK_NO_CODE_TO_PASTE, GROK_NO_DEFAULT, GROK_SIGN_IN_UNAVAILABLE, PROVIDER_CAPS, providerOf, type AgentProvider,
 } from '@shared/providers';
 import { JsonStore } from '../store/jsonStore';
 import { credentialsServiceName, type KeychainProbe } from '../claude/keychain';
 import { commandsFromList, probeAccount, type ProbeResult } from '../claude/probe';
 import { MAX_TIMER_MS } from '../claude/ClaudeProcess';
-import { assertValidConfigDir, assertValidCopilotHome, assertValidGrokHome, buildChildEnv, homesOverlap } from '../env/childEnv';
+import { assertValidCodexHome, assertValidConfigDir, assertValidCopilotHome, assertValidGrokHome, buildChildEnv, homesOverlap } from '../env/childEnv';
+import { isCodexSignInUrl, type CodexLoginRunner } from '../codex/CodexLoginRunner';
+import { codexHomeKey, codexHomeMutex } from '../codex/homeMutex';
+import { codexAuthFileHeld, codexHomeDir } from '../codex/paths';
+import type { CodexProbeResult } from '../codex/probe';
 import { isCopilotDeviceUrl, type CopilotLoginRunner } from '../copilot/CopilotLoginRunner';
 import { copilotConfigFileHeld } from '../copilot/paths';
 import { isGrokVerificationUrl, type GrokLoginRunner } from '../grok/GrokLoginRunner';
@@ -54,11 +62,14 @@ import { parseGlobalConfig, readGlobalConfig, readProfileFlags, readTextOrNull }
 import { deriveAccountStatus, mergeIdentity, scanSystem } from './scanner';
 import { isValidEmailHint, type LoginRunner } from './LoginRunner';
 import { listMcpServers } from './mcp';
-import { accountKind, colorForIndex, copilotSlugForDir, grokSlugForDir, planLabel, proposeAlias, proposeCopilotAlias, proposeGrokAlias, slugForDir } from './naming';
+import {
+  accountKind, codexSlugForDir, colorForIndex, copilotSlugForDir, grokSlugForDir, planLabel, proposeAlias, proposeCodexAlias, proposeCopilotAlias,
+  proposeGrokAlias, slugForDir,
+} from './naming';
 import { APP_ALIAS_MARKER, findAliasLines, installShellAlias, previewShellAlias, rcFileFor, renameShellAlias, shellKind } from './shellAlias';
 import type { ActivityLog } from '../activity/ActivityLog';
 
-/** On-disk shape of accounts.json (Claude accounts), grok-accounts.json (Grok, each `provider: 'grok'`) and copilot-accounts.json. */
+/** On-disk shape of accounts.json (Claude accounts), grok-accounts.json (Grok, each `provider: 'grok'`), copilot-accounts.json and codex-accounts.json. */
 export interface AccountsFile {
   version: 1;
   accounts: Account[];
@@ -66,12 +77,17 @@ export interface AccountsFile {
 
 export interface AccountPatch { alias?: string; color?: string; tierWeight?: number }
 
-export interface BeginLoginOptions { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' }
+export interface BeginLoginOptions {
+  alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' | 'codex';
+  /** Codex only: true is the device code, anything else the browser sign-in (TF 13.3: the device code needs a ChatGPT setting turned on). */
+  codexDeviceCode?: boolean;
+}
 
 export interface AccountServiceOptions {
   store: JsonStore<AccountsFile>;                       // <userData>/accounts.json: Claude accounts only
   grokStore?: JsonStore<AccountsFile>;                  // <userData>/grok-accounts.json: Grok accounts only; default: beside `store`
   copilotStore?: JsonStore<AccountsFile>;               // <userData>/copilot-accounts.json: Copilot accounts only; default: beside `store`
+  codexStore?: JsonStore<AccountsFile>;                 // <userData>/codex-accounts.json: Codex accounts only; default: beside `store`
   home: string;                                         // paths.homeDir()
   user: string;                                         // paths.osUser() (keychain account attribute)
   probeCwd: string;                                     // paths.probeDir()
@@ -120,6 +136,18 @@ export interface AccountServiceOptions {
   copilotBinary?: () => BinaryInfo | undefined;
   /** Runs `copilot login --device-code`. Without it no Copilot sign-in starts. Not Grok's runner, and not Grok's home mutex. */
   copilotLogin?: CopilotLoginRunner;
+  // ---- Codex (§2e). Probed like Grok, through the injected `codexProbe`. ----
+  /** The codex CLI: `path: ''` when none was found; undefined when none was resolved at all. Codex accounts that exist load either way. */
+  codexBinary?: () => BinaryInfo | undefined;
+  /** Runs `codex login`. Without it no Codex sign-in starts. */
+  codexLogin?: CodexLoginRunner;
+  /** Asks a home who it is (TF 13.3); AccountService runs it under the home's mutex. Without it every check reads as one that could not tell. */
+  codexProbe?: (o: { binary: string; configDir: string | null; accountId?: string }) => Promise<CodexProbeResult>;
+  /**
+   * Called with the usage of every Codex probe AccountService ran for an account (import, sign-in, refresh), after 'changed': services
+   * hands it to UsageMonitor, as onGrokProbe. A probe that read no usage is not reported.
+   */
+  onCodexProbe?: (accountId: AccountId, result: ProbeResult) => void;
 }
 
 /** `claude auth logout` gets this long (it POSTs a token revoke, TF 1.9). */
@@ -129,14 +157,20 @@ export const LOGOUT_TIMEOUT_MS = 30_000;
 export const GROK_ACCOUNTS_FILE = 'grok-accounts.json';
 /** The file Copilot accounts persist in, beside accounts.json. An older build never opens it. */
 export const COPILOT_ACCOUNTS_FILE = 'copilot-accounts.json';
+/** The file Codex accounts persist in, beside accounts.json. An older build never opens it. */
+export const CODEX_ACCOUNTS_FILE = 'codex-accounts.json';
 /** Why a Grok account cannot be checked, signed in again or removed when no grok was resolved at all (`grokBinary` undefined). */
 export const GROK_NOT_ENABLED = "There's no grok CLI to run";
 /** Why a Copilot account cannot be signed in when no copilot was resolved at all (`copilotBinary` undefined). */
 export const COPILOT_NOT_ENABLED = "There's no copilot CLI to run";
+/** Why a Codex account cannot be checked or signed in when no codex was resolved at all (`codexBinary` undefined). */
+export const CODEX_NOT_ENABLED = "There's no codex CLI to run";
 /** The Grok sign-in has nothing to paste: the code is typed at xAI (ipc.ts submitLoginCode); @shared/providers' constant. */
 export { GROK_NO_CODE_TO_PASTE };
 /** The Copilot sign-in has nothing to paste: the code is typed at GitHub; @shared/providers' constant. */
 export { COPILOT_NO_CODE_TO_PASTE };
+/** The Codex sign-in has nothing to paste: the code is typed at OpenAI; @shared/providers' constant. */
+export { CODEX_NO_CODE_TO_PASTE };
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const STATUSES: ReadonlySet<AccountStatus> = new Set<AccountStatus>(['ready', 'needs_signin', 'plaintext_credentials', 'subscription_overridden', 'duplicate', 'error']);
@@ -145,8 +179,8 @@ const SIGN_IN_LOSSES: ReadonlySet<string> = new Set<SignInLoss>(['revoked', 'exp
 
 interface LoginContext {
   attemptId: string;
-  /** 'grok': `grok login --device-auth`; 'copilot': `copilot login --device-code`; absent: Claude's `auth login`. */
-  provider?: 'grok' | 'copilot';
+  /** 'grok': `grok login --device-auth`; 'copilot': `copilot login --device-code`; 'codex': `codex login`; absent: Claude's `auth login`. */
+  provider?: 'grok' | 'copilot' | 'codex';
   configDir: string | null;
   alias?: string;
   emailHint?: string;
@@ -167,11 +201,15 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 /**
  * Who an account is signed in as, for duplicate detection. Claude: `accountUuid|organizationUuid` (no prefix). Grok: `grok:principalId|teamId`
- * (the same two fields, TF 10.3). Copilot: `copilot:accountUuid|organizationUuid`. A prefix keeps one provider's identity from colliding
- * with another's. No accountUuid: undefined.
+ * (the same two fields, TF 10.3). Copilot: `copilot:accountUuid|organizationUuid`. Codex: `codex:email|workspace`, as `account/read` names
+ * no account id (TF 13.3). A prefix keeps one provider's identity from colliding with another's. No accountUuid (Codex: no email): undefined.
  */
 function identityKey(a: Pick<Account, 'identity' | 'provider'>): string | undefined {
   const { identity } = a;
+  if (providerOf(a) === 'codex') {
+    const who = identity.accountUuid ?? identity.email?.toLowerCase();
+    return who ? `codex:${who}|${identity.organizationUuid ?? identity.organizationName ?? ''}` : undefined;
+  }
   if (!identity.accountUuid) return undefined;
   const key = `${identity.accountUuid}|${identity.organizationUuid ?? ''}`;
   const provider = providerOf(a);
@@ -180,13 +218,13 @@ function identityKey(a: Pick<Account, 'identity' | 'provider'>): string | undefi
   return key;
 }
 
-/** Claude 0, Grok 1, Copilot 2. A list with no Copilot account stays Claude then Grok, the same order as before Copilot. */
+/** Claude 0, Grok 1, Copilot 2, Codex 3. A list with no Copilot or Codex account stays Claude then Grok, the same order as before them. */
 function providerRank(a: Pick<Account, 'provider'>): number {
   const p = providerOf(a);
-  return p === 'claude' ? 0 : p === 'grok' ? 1 : 2;
+  return p === 'claude' ? 0 : p === 'grok' ? 1 : p === 'copilot' ? 2 : 3;
 }
 
-/** The same home of the same provider: an exact configDir AND the provider, since `null` is ~/.claude, ~/.grok or ~/.copilot. */
+/** The same home of the same provider: an exact configDir AND the provider, since `null` is ~/.claude, ~/.grok, ~/.copilot or ~/.codex. */
 function sameHome(a: Pick<Account, 'configDir' | 'provider'>, configDir: string | null, provider: AgentProvider): boolean {
   return a.configDir === configDir && providerOf(a) === provider;
 }
@@ -196,11 +234,16 @@ export function grokHomeBusyText(alias: string, doing: string): string {
   return `A Grok session is running on ${alias}. Stop its Grok sessions first: ${alias} ${doing} only while none runs.`;
 }
 
-const HOME_NAME: Record<AgentProvider, string> = { claude: 'Claude Code', grok: 'Grok', copilot: 'Copilot' };
+/** Why a Codex re-login waits: a session's engine runs in the account's home, and would stay on the old sign-in. */
+export function codexHomeBusyText(alias: string, doing: string): string {
+  return `A Codex session is running on ${alias}. Stop its Codex sessions first: ${alias} ${doing} only while none runs.`;
+}
+
+const HOME_NAME: Record<AgentProvider, string> = { claude: 'Claude Code', grok: 'Grok', copilot: 'Copilot', codex: 'Codex' };
 
 /**
  * Two accounts of different providers named one folder. A Grok home against a Claude account, and the reverse, keep their original
- * sentences. Any pair that includes Copilot names both providers instead.
+ * sentences. Any pair that includes Copilot or Codex names both providers instead.
  */
 function homeOverlapMessage(dir: string, provider: AgentProvider, otherAlias: string, other: AgentProvider): string {
   if (provider === 'grok' && other === 'claude') {
@@ -218,6 +261,8 @@ function homeOverlapMessage(dir: string, provider: AgentProvider, otherAlias: st
 const GROK_FLAGS: AccountFlags = Object.freeze({ plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false });
 /** A Copilot account's flags: all false. Copilot has no Claude keychain item and MuxCode does not read config.json. */
 const COPILOT_FLAGS: AccountFlags = Object.freeze({ plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false });
+/** A Codex account's flags: all false. Codex has no Claude keychain item and MuxCode never opens auth.json. */
+const CODEX_FLAGS: AccountFlags = Object.freeze({ plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false });
 
 /** A probe run before its account existed (an import, a new sign-in), its snapshot given the new account's id. */
 function stampedFor(r: GrokProbeResult, accountId: AccountId): GrokProbeResult {
@@ -226,6 +271,12 @@ function stampedFor(r: GrokProbeResult, accountId: AccountId): GrokProbeResult {
 
 /** A probe result that came from probeGrokAccount (UsageMonitor hands applyProbeResult whatever its probe returned). */
 const isGrokProbe = (r: ProbeResult): r is GrokProbeResult => (r as Partial<GrokProbeResult>).provider === 'grok';
+
+/** A Codex plan's badge: Claude's words where they are the same plan, else `planType` with a capital (`plus` -> `Plus`, TF 13.3). */
+function codexPlanLabel(identity: AccountIdentity): string | undefined {
+  const type = identity.subscriptionType?.trim();
+  return planLabel(identity) ?? (type ? `${type[0]!.toUpperCase()}${type.slice(1)}` : undefined);
+}
 
 /** `Claude Max` / `claude_max` / `max` -> `max` (auth status and initialize spell the subscription differently). */
 function normalizeSubscription(s: string | undefined): string | undefined {
@@ -305,6 +356,13 @@ function normalizeCopilotAccount(raw: unknown, index: number, now: number): Acco
   return a;
 }
 
+/** A codex-accounts.json entry: normalizeAccount, then `provider: 'codex'` whatever the entry said (the file is the provider). */
+function normalizeCodexAccount(raw: unknown, index: number, now: number): Account | undefined {
+  const a = normalizeAccount(raw, index, now);
+  if (a) a.provider = 'codex';
+  return a;
+}
+
 /**
  * What every read of an account returns: a copy, with a lost sign-in shown over the status a refresh derived (§5.6). `error` (an invalid
  * dir, a re-login as someone else) keeps its own wording; accounts.json keeps the derived status, so clearing the mark restores it.
@@ -324,16 +382,19 @@ export class AccountService extends EventEmitter {
   private readonly o: AccountServiceOptions;
   private readonly grokStore: JsonStore<AccountsFile>;
   private readonly copilotStore: JsonStore<AccountsFile>;
+  private readonly codexStore: JsonStore<AccountsFile>;
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly logins = new Map<string, LoginContext>();
   private lastScan?: ScanResult;
-  /** Every account, Claude then Grok then Copilot (`add` keeps that order). Persisted partitioned by provider (`persist`). */
+  /** Every account, Claude then Grok then Copilot then Codex (`add` keeps that order). Persisted partitioned by provider (`persist`). */
   private all: Account[] = [];
   /** grok-accounts.json as last loaded or handed to its store: the file is written only when the Grok accounts really changed. */
   private grokJson = JSON.stringify({ version: 1, accounts: [] });
   /** copilot-accounts.json as last loaded or handed to its store: written only when the Copilot accounts really changed. */
   private copilotJson = JSON.stringify({ version: 1, accounts: [] });
+  /** codex-accounts.json as last loaded or handed to its store: written only when the Codex accounts really changed. */
+  private codexJson = JSON.stringify({ version: 1, accounts: [] });
   /**
    * Hand-edited accounts.json entries `load` moved to grok-accounts.json while that file could not be written: accounts.json keeps them,
    * raw, until a write of grok-accounts.json succeeds (`confirmMoves`), so an account is always in at least one file on disk.
@@ -341,6 +402,8 @@ export class AccountService extends EventEmitter {
   private pendingMoves: unknown[] = [];
   /** The same for `provider: 'copilot'` entries moved to copilot-accounts.json (`confirmCopilotMoves`). Not mixed into `pendingMoves`. */
   private pendingCopilotMoves: unknown[] = [];
+  /** The same for `provider: 'codex'` entries moved to codex-accounts.json (`confirmCodexMoves`). */
+  private pendingCodexMoves: unknown[] = [];
 
   constructor(o: AccountServiceOptions) {
     super();
@@ -351,18 +414,22 @@ export class AccountService extends EventEmitter {
     this.copilotStore = o.copilotStore ?? new JsonStore<AccountsFile>({
       path: path.join(path.dirname(o.store.path), COPILOT_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }),
     });
+    this.codexStore = o.codexStore ?? new JsonStore<AccountsFile>({
+      path: path.join(path.dirname(o.store.path), CODEX_ACCOUNTS_FILE), defaults: () => ({ version: 1, accounts: [] }),
+    });
     this.now = o.now ?? Date.now;
     this.newId = o.newId ?? randomUUID;
     o.login.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
     o.grokLogin?.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
     o.copilotLogin?.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
+    o.codexLogin?.on('changed', (info: LoginAttemptInfo) => this.onLoginChanged(info));
   }
 
   private get accounts(): Account[] {
     return this.all;
   }
 
-  /** Adds a new account at the end of its provider's part: Claude, then Grok, then Copilot. */
+  /** Adds a new account at the end of its provider's part: Claude, then Grok, then Copilot, then Codex. */
   private add(a: Account): void {
     const rank = providerRank(a);
     const at = this.all.findIndex((x) => providerRank(x) > rank);
@@ -372,13 +439,14 @@ export class AccountService extends EventEmitter {
 
   /**
    * Hands each file its own accounts: accounts.json gets the Claude ones exactly as before (so its bytes are what an older build wrote
-   * and reads back), plus raw entries still waiting on grok-accounts.json or copilot-accounts.json. Each of those files is written only
-   * when its accounts changed — a Claude-only install never gets either file. Until a file is on disk, accounts.json keeps the raw
-   * entries `load` moved toward it.
+   * and reads back), plus raw entries still waiting on grok-accounts.json, copilot-accounts.json or codex-accounts.json. Each of those
+   * files is written only when its accounts changed — a Claude-only install never gets any of them. Until a file is on disk, accounts.json
+   * keeps the raw entries `load` moved toward it.
    */
   private persist(): void {
     const grok: AccountsFile = { version: 1, accounts: this.all.filter((a) => providerOf(a) === 'grok') };
     const copilot: AccountsFile = { version: 1, accounts: this.all.filter((a) => providerOf(a) === 'copilot') };
+    const codex: AccountsFile = { version: 1, accounts: this.all.filter((a) => providerOf(a) === 'codex') };
     if (this.pendingMoves.length > 0) {
       // A moved account forgotten since is not kept: the next load would bring it back.
       const ids = new Set(grok.accounts.map((a) => a.id));
@@ -388,9 +456,16 @@ export class AccountService extends EventEmitter {
       const ids = new Set(copilot.accounts.map((a) => a.id));
       this.pendingCopilotMoves = this.pendingCopilotMoves.filter((e) => isObject(e) && ids.has(e.id as string));
     }
+    if (this.pendingCodexMoves.length > 0) {
+      const ids = new Set(codex.accounts.map((a) => a.id));
+      this.pendingCodexMoves = this.pendingCodexMoves.filter((e) => isObject(e) && ids.has(e.id as string));
+    }
     this.o.store.set({
       version: 1,
-      accounts: [...this.all.filter((a) => providerOf(a) === 'claude'), ...this.pendingMoves as Account[], ...this.pendingCopilotMoves as Account[]],
+      accounts: [
+        ...this.all.filter((a) => providerOf(a) === 'claude'), ...this.pendingMoves as Account[], ...this.pendingCopilotMoves as Account[],
+        ...this.pendingCodexMoves as Account[],
+      ],
     });
     const json = JSON.stringify(grok);
     if (json !== this.grokJson) {
@@ -407,8 +482,16 @@ export class AccountService extends EventEmitter {
     } else if (this.copilotStore.isDirty) {
       this.copilotStore.scheduleSave();
     }
+    const codexJson = JSON.stringify(codex);
+    if (codexJson !== this.codexJson) {
+      this.codexJson = codexJson;
+      this.codexStore.set(codex);
+    } else if (this.codexStore.isDirty) {
+      this.codexStore.scheduleSave();
+    }
     if (this.pendingMoves.length > 0) void this.confirmMoves();
     if (this.pendingCopilotMoves.length > 0) void this.confirmCopilotMoves();
+    if (this.pendingCodexMoves.length > 0) void this.confirmCodexMoves();
   }
 
   /** Writes grok-accounts.json now; once it is on disk, accounts.json is rewritten without the entries `load` moved there. */
@@ -425,10 +508,18 @@ export class AccountService extends EventEmitter {
     this.persist();
   }
 
-  /** Refuses a Grok or Copilot account on a path that runs `claude` or reads a Claude profile and has no branch for it (shell aliases). */
+  /** Writes codex-accounts.json now; once it is on disk, accounts.json is rewritten without the entries `load` moved there. */
+  private async confirmCodexMoves(): Promise<void> {
+    if (!(await this.codexStore.flush().then(() => true, () => false)) || this.pendingCodexMoves.length === 0) return;
+    this.pendingCodexMoves = [];
+    this.persist();
+  }
+
+  /** Refuses a Grok, Copilot or Codex account on a path that runs `claude` or reads a Claude profile and has no branch for it (shell aliases). */
   private claudeOnly(a: Account, what: string): void {
     if (providerOf(a) === 'grok') throw new Error(`${a.alias} is a Grok account, and this build can't ${what} a Grok account yet`);
     if (providerOf(a) === 'copilot') throw new Error(`${a.alias} is a Copilot account, and this build can't ${what} a Copilot account yet`);
+    if (providerOf(a) === 'codex') throw new Error(`${a.alias} is a Codex account, and this build can't ${what} a Codex account yet`);
   }
 
   private get home(): string {
@@ -447,14 +538,14 @@ export class AccountService extends EventEmitter {
   }
 
   /**
-   * Loads accounts.json, grok-accounts.json and copilot-accounts.json into one list. Call once before anything else. Claude entries go
-   * through normalizeAccount exactly as before; Grok and Copilot entries get their provider from the file they are in. An accounts.json
-   * entry that says `provider: 'grok'` or `provider: 'copilot'` (hand-edited) is moved to that provider's file. A repeated id keeps its
-   * first entry: Claude, then Grok, then Copilot.
+   * Loads accounts.json, grok-accounts.json, copilot-accounts.json and codex-accounts.json into one list. Call once before anything else.
+   * Claude entries go through normalizeAccount exactly as before; the others get their provider from the file they are in. An accounts.json
+   * entry that says `provider: 'grok'`, `'copilot'` or `'codex'` (hand-edited) is moved to that provider's file. A repeated id keeps its
+   * first entry: Claude, then Grok, then Copilot, then Codex.
    */
   async load(): Promise<void> {
-    const [raw, grokRaw, copilotRaw] = (await Promise.all([
-      this.o.store.load(), this.grokStore.load(), this.copilotStore.load(),
+    const [raw, grokRaw, copilotRaw, codexRaw] = (await Promise.all([
+      this.o.store.load(), this.grokStore.load(), this.copilotStore.load(), this.codexStore.load(),
     ])) as unknown[];
     const entries = (file: unknown): unknown[] => (isObject(file) && Array.isArray(file.accounts) ? file.accounts : []);
     const now = this.now();
@@ -462,6 +553,7 @@ export class AccountService extends EventEmitter {
     const accounts: Account[] = [];
     const moved: unknown[] = [];
     const movedCopilot: unknown[] = [];
+    const movedCodex: unknown[] = [];
     for (const entry of entries(raw)) {
       if (isObject(entry) && entry.provider === 'grok') {
         moved.push(entry);
@@ -469,6 +561,10 @@ export class AccountService extends EventEmitter {
       }
       if (isObject(entry) && entry.provider === 'copilot') {
         movedCopilot.push(entry);
+        continue;
+      }
+      if (isObject(entry) && entry.provider === 'codex') {
+        movedCodex.push(entry);
         continue;
       }
       const a = normalizeAccount(entry, accounts.length, now);
@@ -490,7 +586,14 @@ export class AccountService extends EventEmitter {
       seen.add(a.id);
       copilot.push(a);
     }
-    this.all = [...accounts, ...grok, ...copilot];
+    const codex: Account[] = [];
+    for (const entry of [...entries(codexRaw), ...movedCodex]) {
+      const a = normalizeCodexAccount(entry, accounts.length + grok.length + copilot.length + codex.length, now);
+      if (!a || seen.has(a.id)) continue;
+      seen.add(a.id);
+      codex.push(a);
+    }
+    this.all = [...accounts, ...grok, ...copilot, ...codex];
     const nextGrok: AccountsFile = { version: 1, accounts: grok };
     this.grokJson = JSON.stringify(nextGrok);
     // A missing grok-accounts.json loads as its default, which equals an empty list: nothing is written for a Claude-only install.
@@ -499,18 +602,24 @@ export class AccountService extends EventEmitter {
     this.copilotJson = JSON.stringify(nextCopilot);
     // The same rule: a missing copilot-accounts.json is not created until a Copilot account exists.
     if (this.copilotJson !== JSON.stringify(copilotRaw)) this.copilotStore.set(nextCopilot);
+    const nextCodex: AccountsFile = { version: 1, accounts: codex };
+    this.codexJson = JSON.stringify(nextCodex);
+    // And for codex-accounts.json.
+    if (this.codexJson !== JSON.stringify(codexRaw)) this.codexStore.set(nextCodex);
     // A moved entry must be on disk in its new file before accounts.json is rewritten without it. If the write fails, accounts.json keeps
-    // it (pendingMoves / pendingCopilotMoves) through every later persist, until a retry of that file succeeds.
+    // it (pendingMoves / pendingCopilotMoves / pendingCodexMoves) through every later persist, until a retry of that file succeeds.
     const grokHeld = moved.length > 0 && !(await this.grokStore.flush().then(() => true, () => false));
     if (grokHeld) this.pendingMoves = moved;
     const copilotHeld = movedCopilot.length > 0 && !(await this.copilotStore.flush().then(() => true, () => false));
     if (copilotHeld) this.pendingCopilotMoves = movedCopilot;
-    if (grokHeld || copilotHeld) return;
+    const codexHeld = movedCodex.length > 0 && !(await this.codexStore.flush().then(() => true, () => false));
+    if (codexHeld) this.pendingCodexMoves = movedCodex;
+    if (grokHeld || copilotHeld || codexHeld) return;
     const next: AccountsFile = { version: 1, accounts };
     if (JSON.stringify(next) !== JSON.stringify(raw)) this.o.store.set(next);
   }
 
-  /** Every account: the Claude ones first, then the Grok ones, then the Copilot ones. */
+  /** Every account: the Claude ones first, then the Grok ones, then the Copilot ones, then the Codex ones. */
   list(): Account[] {
     return this.accounts.map(view);
   }
@@ -520,7 +629,7 @@ export class AccountService extends EventEmitter {
     return a ? view(a) : undefined;
   }
 
-  /** Exact byte-for-byte configDir match of that provider's accounts; null = the provider's default home (~/.claude, ~/.grok, ~/.copilot). */
+  /** Exact byte-for-byte configDir match of that provider's accounts; null = the provider's default home (~/.claude, ~/.grok, ~/.copilot, ~/.codex). */
   findByConfigDir(configDir: string | null, provider: AgentProvider = 'claude'): Account | undefined {
     const a = this.accounts.find((x) => sameHome(x, configDir, provider));
     return a ? view(a) : undefined;
@@ -533,6 +642,7 @@ export class AccountService extends EventEmitter {
     const scan = this.o.scan ?? scanSystem;
     const grokBinary = this.o.grokBinary?.();
     const copilotBinary = this.o.copilotBinary?.();
+    const codexBinary = this.o.codexBinary?.();
     const result = await scan({
       home: this.home, binary: this.o.binary(), baseEnv: this.o.baseEnv(), keychain: this.o.keychain, user: this.o.user,
       probeCwd: this.o.probeCwd, existingAccounts: this.list(), runAuthStatus: this.o.runAuthStatus, gitInfo: this.o.gitInfo,
@@ -542,9 +652,12 @@ export class AccountService extends EventEmitter {
       ...(grokBinary?.path ? { grok: true } : {}),
       // Copilot candidates only with a copilot found. The scan itself only lstats the home directory; nothing runs copilot.
       ...(copilotBinary?.path ? { copilot: true } : {}),
+      // Codex candidates only with a codex found, as importing one runs it. The scan itself only lstats the home; nothing runs codex.
+      ...(codexBinary?.path ? { codex: true } : {}),
     });
     if (grokBinary) result.grokBinary = grokBinary;
     if (copilotBinary) result.copilotBinary = copilotBinary;
+    if (codexBinary) result.codexBinary = codexBinary;
     this.lastScan = result;
     return result;
   }
@@ -571,6 +684,10 @@ export class AccountService extends EventEmitter {
         // Only a scan that found a grok offers the candidate; import runs grok there (D15), so it needs one to run.
         this.grokBinaryPath('import a Grok account');
         if (c.configDir !== null) assertValidGrokHome(c.configDir, this.home);
+      } else if (providerOf(c) === 'codex') {
+        // The same: import asks the home who it is, which runs codex there.
+        this.codexBinaryPath('import a Codex account');
+        if (c.configDir !== null) assertValidCodexHome(c.configDir, this.home);
       } else if (c.configDir !== null) {
         if (providerOf(c) === 'copilot') assertValidCopilotHome(c.configDir, this.home);
         else assertValidConfigDir(c.configDir, this.home);
@@ -598,6 +715,7 @@ export class AccountService extends EventEmitter {
 
     const shell = this.o.baseEnv().SHELL;
     const probed: { account: Account; result?: GrokProbeResult }[] = [];
+    const codexProbed: { account: Account; result?: CodexProbeResult }[] = [];
     for (const { s, c, existing } of plan) {
       if (providerOf(c) === 'grok') {
         probed.push(await this.importGrok(c, s, existing));
@@ -605,6 +723,10 @@ export class AccountService extends EventEmitter {
       }
       if (providerOf(c) === 'copilot') {
         await this.importCopilot(c, s, existing, scan.scannedAt);
+        continue;
+      }
+      if (providerOf(c) === 'codex') {
+        codexProbed.push(await this.importCodex(c, s, existing));
         continue;
       }
       if (existing) {
@@ -630,11 +752,13 @@ export class AccountService extends EventEmitter {
     this.recomputeDuplicates();
     this.changed();
     for (const { account, result } of probed) if (result) this.reportGrokProbe(account.id, result);
+    for (const { account, result } of codexProbed) if (result) this.reportCodexProbe(account.id, result);
     return this.list();
   }
 
-  /** The folder an account's home is: its configDir, else the provider's default (`<home>/.claude`, `<home>/.grok`, `<home>/.copilot`). */
+  /** The folder an account's home is: its configDir, else the provider's default (`<home>/.claude`, `.grok`, `.copilot`, `.codex`). */
   private homeDirOf(provider: AgentProvider, configDir: string | null): string {
+    if (provider === 'codex') return codexHomeDir(configDir, this.home);
     const name = provider === 'grok' ? '.grok' : provider === 'copilot' ? '.copilot' : '.claude';
     return configDir ?? path.join(this.home, name);
   }
@@ -648,7 +772,7 @@ export class AccountService extends EventEmitter {
   private async importGrok(c: ScanCandidate, s: { alias: string; color?: string }, existing: Account | undefined): Promise<{ account: Account; result?: GrokProbeResult }> {
     if (existing) {
       // No await between this check and the probe, which queues on the home's mutex at once (refreshGrok).
-      const result = this.grokHomeBusy(existing) ? undefined : await this.runGrokProbe(c.configDir, existing.id);
+      const result = this.homeBusy(existing) ? undefined : await this.runGrokProbe(c.configDir, existing.id);
       await this.applyAlias(existing, s.alias);
       delete existing.needsNaming;
       if (s.color !== undefined) existing.color = s.color;
@@ -694,6 +818,32 @@ export class AccountService extends EventEmitter {
     if (status !== 'ready' && c.warnings[0]) account.statusDetail = c.warnings[0];
     this.add(account);
     this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
+  }
+
+  /**
+   * One Codex candidate of an import, as importGrok: codex runs in the home now, once (codexProbe), and the account takes what it found. Never
+   * deleted later (`appOwned: false`, §0 rule 4). An account already imported whose home a live engine of this app holds is not probed.
+   */
+  private async importCodex(c: ScanCandidate, s: { alias: string; color?: string }, existing: Account | undefined): Promise<{ account: Account; result?: CodexProbeResult }> {
+    if (existing) {
+      const result = this.homeBusy(existing) ? undefined : await this.runCodexProbe(c.configDir, existing.id);
+      await this.applyAlias(existing, s.alias);
+      delete existing.needsNaming;
+      if (s.color !== undefined) existing.color = s.color;
+      for (const o of c.origins) if (!existing.origins.some((x) => sameOrigin(x, o))) existing.origins.push({ ...o });
+      if (result) this.applyCodexProbe(existing, result, true);
+      return { account: existing, ...(result ? { result } : {}) };
+    }
+    const result = await this.runCodexProbe(c.configDir);
+    const account: Account = {
+      id: this.newId(), alias: s.alias, color: s.color ?? colorForIndex(this.accounts.length), configDir: c.configDir,
+      origins: c.origins.map((o) => ({ ...o })), appOwned: false, identity: {}, kind: 'unknown', status: 'error', flags: { ...CODEX_FLAGS },
+      tierWeight: 1, addedAt: this.now(), monogram: accountMonogram(s.alias), provider: 'codex',
+    };
+    this.applyCodexProbe(account, result, true);
+    this.add(account);
+    this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
+    return { account, result };
   }
 
   private applyCandidate(a: Account, c: ScanCandidate, checkedAt: number): void {
@@ -858,7 +1008,7 @@ export class AccountService extends EventEmitter {
     }
   }
 
-  /** accounts.refresh: auth status + initialize probe; a Grok account: probeGrokAccount. A Copilot account only stamps lastCheckedAt. */
+  /** accounts.refresh: auth status + initialize probe; a Grok account: probeGrokAccount; a Codex account: codexProbe. A Copilot account only stamps lastCheckedAt. */
   async refresh(id: AccountId): Promise<Account> {
     const a = this.find(id);
     if (providerOf(a) === 'copilot') {
@@ -867,6 +1017,7 @@ export class AccountService extends EventEmitter {
       return view(a);
     }
     if (providerOf(a) === 'grok') return this.refreshGrok(a);
+    if (providerOf(a) === 'codex') return this.refreshCodex(a);
     const inspection = await this.inspect(a.configDir);
     const probe = inspection.status === 'needs_signin' || inspection.status === 'error' ? undefined : await this.runProbe(a.configDir);
     const current = this.accounts.find((x) => x.id === id);
@@ -881,7 +1032,7 @@ export class AccountService extends EventEmitter {
     this.grokBinaryPath(`check ${a.alias}`);
     // Never a second grok beside a live engine in the home (D14, as UsageMonitor's refresh): the account stays as it is. No await between
     // this check and the probe, which queues on the home's mutex at once, so an engine start cannot slip in before it.
-    if (this.grokHomeBusy(a)) return view(a);
+    if (this.homeBusy(a)) return view(a);
     const result = await this.runGrokProbe(a.configDir, a.id);
     const current = this.accounts.find((x) => x.id === a.id);
     if (!current) throw new Error(`Account ${a.id} was removed during refresh`);
@@ -900,7 +1051,7 @@ export class AccountService extends EventEmitter {
     return info.path;
   }
 
-  private grokHomeBusy(a: Account): boolean {
+  private homeBusy(a: Account): boolean {
     try {
       return this.o.homeBusy?.(a) === true;
     } catch (e) {
@@ -968,6 +1119,101 @@ export class AccountService extends EventEmitter {
     a.lastCheckedAt = this.now();
   }
 
+  private async refreshCodex(a: Account): Promise<Account> {
+    this.codexBinaryPath(`check ${a.alias}`);
+    if (this.homeBusy(a)) return view(a);
+    const result = await this.runCodexProbe(a.configDir, a.id);
+    const current = this.accounts.find((x) => x.id === a.id);
+    if (!current) throw new Error(`Account ${a.id} was removed during refresh`);
+    this.applyCodexProbe(current, result, true);
+    this.recomputeDuplicates();
+    this.changed();
+    this.reportCodexProbe(current.id, result);
+    return view(current);
+  }
+
+  /** The codex to run, or a refusal: none resolved at all, or none found (BinaryInfo.warning says why). `what` names the action. */
+  private codexBinaryPath(what?: string): string {
+    const info = this.o.codexBinary?.();
+    if (!info) throw new Error(what ? `${CODEX_NOT_ENABLED}, so MuxCode can't ${what}` : CODEX_NOT_ENABLED);
+    if (!info.path) throw new Error(info.warning ?? 'No codex binary was found.');
+    return info.path;
+  }
+
+  /**
+   * codexProbe for a home (never rejects), under its mutex: after a sign-in it waits for the login's app-server to exit, and a removal waits
+   * for it. `ok: false` with no sign-in found is a check that could not tell, not a signed-out home.
+   */
+  private async runCodexProbe(configDir: string | null, accountId?: AccountId): Promise<CodexProbeResult> {
+    try {
+      if (!this.o.codexProbe) throw new Error(CODEX_NOT_ENABLED);
+      const { codexProbe } = this.o;
+      const binary = this.codexBinaryPath();
+      return await codexHomeMutex.withHome(codexHomeKey(configDir), () => codexProbe({ binary, configDir, ...(accountId !== undefined ? { accountId } : {}) }));
+    } catch (e) {
+      return { ok: false, signedIn: false, error: errorMessage(e) };
+    }
+  }
+
+  /** Hands a probe's usage on, the snapshot given the account's id (an import or a new sign-in probes before the account exists). */
+  private reportCodexProbe(accountId: AccountId, result: CodexProbeResult): void {
+    if (!result.snapshot) return;
+    try {
+      this.o.onCodexProbe?.(accountId, { ok: result.ok, durationMs: 0, snapshot: { ...result.snapshot, accountId } });
+    } catch (e) {
+      console.error('AccountService: onCodexProbe failed', e);
+    }
+  }
+
+  /**
+   * What a Codex probe found, onto the account (the Grok rules, applyGrokProbe). `signedIn` false from a probe that ran reads `needs_signin`.
+   * A probe that could not tell (`ok` false and no sign-in found: a spawn failure, a timeout) changes nothing unless `explicit` (an import
+   * or a refresh the owner asked for), which then reads `error` with why: it must not sign a working account out. Otherwise the identity
+   * (TF 13.3), plan, kind and models. Flags stay all false. A home now signed in to another email is called out, as for Claude and Grok.
+   */
+  private applyCodexProbe(a: Account, r: CodexProbeResult, explicit: boolean): void {
+    a.flags = { ...CODEX_FLAGS };
+    if (!r.ok && !r.signedIn) {
+      if (!explicit) return;
+      a.status = 'error';
+      a.statusDetail = r.error ?? 'codex could not check this home';
+      a.lastCheckedAt = this.now();
+      return;
+    }
+    if (r.models && r.models.length > 0) {
+      a.models = r.models.map((m) => ({ ...m, ...(m.supportedEffortLevels ? { supportedEffortLevels: [...m.supportedEffortLevels] } : {}) }));
+      const version = this.o.codexBinary?.()?.version ?? undefined;
+      if (version) a.modelsCliVersion = version;
+      else delete a.modelsCliVersion;
+    }
+    a.lastCheckedAt = this.now();
+    if (!r.signedIn) {
+      a.status = 'needs_signin';
+      a.statusDetail = 'Not signed in to Codex';
+      return;
+    }
+    const before = a.identity.email;
+    if (r.identity && Object.keys(r.identity).length > 0) a.identity = { ...r.identity };
+    const plan = codexPlanLabel(a.identity);
+    if (plan !== undefined) a.planLabel = plan;
+    else delete a.planLabel;
+    a.kind = accountKind(a.identity);
+    a.status = 'ready';
+    delete a.statusDetail;
+    const now = a.identity.email;
+    if (before && now && before.toLowerCase() !== now.toLowerCase()) a.statusDetail = `The home is now signed in to a different OpenAI account (${now})`;
+  }
+
+  /** A Codex probe run elsewhere (UsageMonitor) onto its account, as applyProbeResult does for a Grok one: one that could not tell changes nothing. */
+  applyCodexProbeResult(id: AccountId, result: CodexProbeResult): void {
+    const a = this.accounts.find((x) => x.id === id);
+    if (!a || !result || providerOf(a) !== 'codex') return;
+    const was = JSON.stringify(a);
+    this.applyCodexProbe(a, result, false);
+    this.recomputeDuplicates();
+    if (JSON.stringify(a) !== was) this.changed();
+  }
+
   /**
    * A session turn on this account failed with `authentication_failed` (services.ts, SessionManager 'auth-failed'): persists
    * `signInLost` with the reason the CLI's text gave, so the account reads needs_signin through refreshes and restarts (TF 1.6). Emits
@@ -1004,8 +1250,9 @@ export class AccountService extends EventEmitter {
   applyProbeResult(id: AccountId, result: ProbeResult): void {
     const a = this.accounts.find((x) => x.id === id);
     if (!a || !result) return;
-    // A Copilot account has no probe. Ignore whatever was handed in so Claude models are never stamped onto it.
-    if (providerOf(a) === 'copilot') return;
+    // A Copilot account has no probe, and a Codex one's comes through applyCodexProbeResult. Ignore whatever was handed in so Claude models
+    // are never stamped onto either.
+    if (providerOf(a) === 'copilot' || providerOf(a) === 'codex') return;
     if (providerOf(a) === 'grok') {
       // Only a Grok probe speaks for a Grok home; one that could not tell (a timeout) leaves the account as it was.
       if (!isGrokProbe(result)) return;
@@ -1053,12 +1300,14 @@ export class AccountService extends EventEmitter {
 
   /**
    * accounts.removeAppOwned: appOwned only. `claude auth logout` with childEnv, then rm -rf the dir and its `.lock` sibling; a Grok home:
-   * `grok logout` with GROK_HOME set, then rm -rf the home (removeGrokHome). A Copilot home is removed with no logout and no config.json read.
+   * `grok logout` with GROK_HOME set, then rm -rf the home (removeGrokHome). A Copilot home is removed with no logout and no config.json read,
+   * a Codex home with no logout and nothing in it opened.
    */
   async removeAppOwned(id: AccountId): Promise<void> {
     const a = this.find(id);
     if (providerOf(a) === 'grok') return this.removeGrokHome(a);
     if (providerOf(a) === 'copilot') return this.removeCopilotHome(a);
+    if (providerOf(a) === 'codex') return this.removeCodexHome(a);
     if (!a.appOwned || a.configDir === null) {
       throw new Error(`${a.alias} was not created by MuxCode, so MuxCode will not log it out or delete it. Use Forget to remove it from the app.`);
     }
@@ -1130,6 +1379,29 @@ export class AccountService extends EventEmitter {
       throw new Error(`Refusing to remove ${dir}: it is now a symbolic link, not the directory MuxCode created`);
     }
     await fsp.rm(dir, { recursive: true, force: true });
+    const current = this.accounts.find((x) => x.id === a.id);
+    if (current) this.removeAccount(current, `Disconnected ${current.alias}`);
+    await this.clearDefaultIf(a.id);
+  }
+
+  /**
+   * A Codex account's removal: an app-owned home only, under the same guards as a Claude profile (inside HOME, not HOME, not now a symlink,
+   * no sign-in running), then rm -rf the home, under its mutex so no probe is writing there. No `codex logout`, and nothing in it is opened.
+   * An imported home is never deleted (§0 rule 4).
+   */
+  private async removeCodexHome(a: Account): Promise<void> {
+    if (!a.appOwned || a.configDir === null) {
+      throw new Error(`${a.alias} was not created by MuxCode, so MuxCode will not log it out or delete it. Use Forget to remove it from the app.`);
+    }
+    const dir = a.configDir;
+    assertValidCodexHome(dir, this.home);
+    const home = this.home;
+    if (dir === '/' || dir === home || home.startsWith(`${dir}/`)) throw new Error(`Refusing to delete ${dir}: it contains the home directory`);
+    if (this.signInRunning(dir, 'codex')) throw new Error(`A sign-in is running for ${a.alias}; cancel it first`);
+    if ((await fsp.lstat(dir).catch(() => undefined))?.isSymbolicLink()) {
+      throw new Error(`Refusing to remove ${dir}: it is now a symbolic link, not the directory MuxCode created`);
+    }
+    await codexHomeMutex.withHome(codexHomeKey(dir), () => fsp.rm(dir, { recursive: true, force: true }));
     const current = this.accounts.find((x) => x.id === a.id);
     if (current) this.removeAccount(current, `Disconnected ${current.alias}`);
     await this.clearDefaultIf(a.id);
@@ -1225,6 +1497,17 @@ export class AccountService extends EventEmitter {
     });
   }
 
+  /**
+   * A new Codex home `<newCodexAccountDirPrefix><slug>` (default `<home>/.codex-`), mode 0700, checked by assertValidCodexHome (absolute, not
+   * ~/.codex, not in another provider's home). Never an existing dir.
+   */
+  private async createCodexHomeDir(alias: string | undefined): Promise<string> {
+    return this.createHomeDir(alias, {
+      prefix: this.o.settings().newCodexAccountDirPrefix ?? `${this.home}/.codex-`, setting: 'newCodexAccountDirPrefix',
+      slug: (a, used) => codexSlugForDir(a ?? 'codex', used), validate: (dir) => assertValidCodexHome(dir, this.home),
+    });
+  }
+
   private async createHomeDir(alias: string | undefined, o: { prefix: string; setting: string; slug: (alias: string | undefined, used: string[]) => string;
     validate: (dir: string) => void }): Promise<string> {
     const prefix = o.prefix;
@@ -1260,20 +1543,25 @@ export class AccountService extends EventEmitter {
   /**
    * accounts.beginLogin: new account (creates dir 0700) or re-login of `reloginAccountId` in its existing dir. `provider: 'grok'`, or a
    * re-login of a Grok account: beginGrokLogin. `provider: 'copilot'`, or a re-login of a Copilot account: beginCopilotLogin, before any
-   * Claude path. A Copilot account is never handed to beginGrokLogin.
+   * Claude path; `provider: 'codex'`, or a re-login of a Codex account named by no provider: beginCodexLogin. A Copilot or Codex account is
+   * never handed to beginGrokLogin.
    */
   async beginLogin(opts: BeginLoginOptions): Promise<LoginAttemptInfo> {
     const o = opts ?? {};
-    if (o.provider !== undefined && !runsOnAcp(o.provider)) {
+    if (o.provider !== undefined && !runsOnDriver(o.provider)) {
       throw new Error(`Unknown provider ${JSON.stringify(o.provider)}`);
     }
     const relogin = o.reloginAccountId !== undefined ? this.find(o.reloginAccountId) : undefined;
+    if (o.provider === 'codex' || (o.provider === undefined && relogin !== undefined && providerOf(relogin) === 'codex')) {
+      return this.beginCodexLogin(o, relogin);
+    }
     if (o.provider === 'copilot' || (o.provider !== 'grok' && relogin !== undefined && providerOf(relogin) === 'copilot')) {
       return this.beginCopilotLogin(o, relogin);
     }
     if (o.provider === 'grok' || (relogin !== undefined && providerOf(relogin) === 'grok')) {
       // Explicit `provider: 'grok'` on a Copilot account must not reach beginGrokLogin (that refusal says "Claude").
       if (relogin && providerOf(relogin) === 'copilot') throw new Error(`${relogin.alias} is a Copilot account, not a Grok one`);
+      if (relogin && providerOf(relogin) === 'codex') throw new Error(`${relogin.alias} is a Codex account, not a Grok one`);
       return this.beginGrokLogin(o, relogin);
     }
     if (o.emailHint !== undefined && o.emailHint !== '' && !isValidEmailHint(o.emailHint)) {
@@ -1320,6 +1608,10 @@ export class AccountService extends EventEmitter {
       if (!this.o.copilotLogin) throw new Error(COPILOT_NOT_ENABLED);
       return this.o.copilotLogin;
     }
+    if (ctx?.provider === 'codex') {
+      if (!this.o.codexLogin) throw new Error(CODEX_NOT_ENABLED);
+      return this.o.codexLogin;
+    }
     return this.o.login;
   }
 
@@ -1338,7 +1630,7 @@ export class AccountService extends EventEmitter {
   private async beginCopilotLogin(o: BeginLoginOptions, relogin: Account | undefined): Promise<LoginAttemptInfo> {
     const runner = this.o.copilotLogin;
     if (relogin && providerOf(relogin) !== 'copilot') {
-      throw new Error(`${relogin.alias} is a ${providerOf(relogin) === 'grok' ? 'Grok' : 'Claude'} account, not a Copilot one`);
+      throw new Error(`${relogin.alias} is a ${PROVIDER_CAPS[providerOf(relogin)].name} account, not a Copilot one`);
     }
     if (!runner || !this.o.copilotBinary?.()) {
       if (relogin) throw new Error(`${COPILOT_NOT_ENABLED}, so MuxCode can't sign ${relogin.alias} in again`);
@@ -1354,6 +1646,34 @@ export class AccountService extends EventEmitter {
     if (o.alias !== undefined) this.assertAliasFree(o.alias);
     const configDir = await this.createCopilotHomeDir(o.alias);
     return this.track({ provider: 'copilot', configDir, alias: o.alias, createdDir: true }, runner.start({ configDir }));
+  }
+
+  /**
+   * A Codex sign-in: `codex login` in a new app-owned home `<newCodexAccountDirPrefix><slug>` (0700), or in a Codex account's own home for a
+   * re-login. The browser by default; `codexDeviceCode` asks for the device code, which needs a ChatGPT setting on (TF 13.3). Either needs a
+   * codex to run. A re-login waits for the home's sessions, which would stay on the sign-in it replaces.
+   */
+  private async beginCodexLogin(o: BeginLoginOptions, relogin: Account | undefined): Promise<LoginAttemptInfo> {
+    const runner = this.o.codexLogin;
+    if (relogin && providerOf(relogin) !== 'codex') {
+      throw new Error(`${relogin.alias} is a ${PROVIDER_CAPS[providerOf(relogin)].name} account, not a Codex one`);
+    }
+    if (!runner || !this.o.codexBinary?.()) {
+      if (relogin) throw new Error(`${CODEX_NOT_ENABLED}, so MuxCode can't sign ${relogin.alias} in again`);
+      throw new Error(CODEX_SIGN_IN_UNAVAILABLE);
+    }
+    this.codexBinaryPath();
+    const deviceCode = o.codexDeviceCode === true;
+    if (relogin) {
+      if (this.signInRunning(relogin.configDir, 'codex')) throw new Error(`A sign-in is already running for ${relogin.alias}`);
+      if (this.homeBusy(relogin)) throw new Error(codexHomeBusyText(relogin.alias, 'signs in again'));
+      if (relogin.configDir !== null) assertValidCodexHome(relogin.configDir, this.home);
+      return this.track({ provider: 'codex', configDir: relogin.configDir, reloginAccountId: relogin.id, createdDir: false },
+        runner.start({ configDir: relogin.configDir, deviceCode }));
+    }
+    if (o.alias !== undefined) this.assertAliasFree(o.alias);
+    const configDir = await this.createCodexHomeDir(o.alias);
+    return this.track({ provider: 'codex', configDir, alias: o.alias, createdDir: true }, runner.start({ configDir, deviceCode }));
   }
 
   /**
@@ -1373,7 +1693,7 @@ export class AccountService extends EventEmitter {
       if (this.signInRunning(relogin.configDir, 'grok')) throw new Error(`A sign-in is already running for ${relogin.alias}`);
       // `grok login` rewrites the home's sign-in file (TF 10.3). Beside a live engine — which holds the home's mutex only while it starts —
       // that is two processes on one sign-in (TF 10.11), and a different xAI account would leave the running session on it (D14).
-      if (this.grokHomeBusy(relogin)) throw new Error(grokHomeBusyText(relogin.alias, 'signs in again'));
+      if (this.homeBusy(relogin)) throw new Error(grokHomeBusyText(relogin.alias, 'signs in again'));
       if (relogin.configDir !== null) assertValidGrokHome(relogin.configDir, this.home);
       return this.track({ provider: 'grok', configDir: relogin.configDir, reloginAccountId: relogin.id, createdDir: false },
         runner.start({ configDir: relogin.configDir }));
@@ -1393,6 +1713,7 @@ export class AccountService extends EventEmitter {
       this.emitLogin(ctx);
       ctx.completing = (ctx.provider === 'grok' ? this.completeGrokLogin(ctx)
         : ctx.provider === 'copilot' ? this.completeCopilotLogin(ctx)
+        : ctx.provider === 'codex' ? this.completeCodexLogin(ctx)
         : this.completeLogin(ctx)).catch((e: unknown) => {
         ctx.info = { ...ctx.info, state: 'error', error: errorMessage(e) };
         this.emitLogin(ctx);
@@ -1548,6 +1869,58 @@ export class AccountService extends EventEmitter {
     this.emitLogin(ctx);
   }
 
+  /**
+   * After `codex login` exited 0: the probe must find the sign-in (TF 13.5: a signed-out home only fails later, in a turn). Then the account
+   * is created (`appOwned`, `needsNaming`, alias `codex-<slug>`) or, for a re-login, updated. A re-login that came back as another email
+   * fails and says so, as a Claude and a Grok one do, and so does one whose probe named no one: it cannot tell whose sign-in the home holds.
+   */
+  private async completeCodexLogin(ctx: LoginContext): Promise<void> {
+    const reloginOf = ctx.reloginAccountId !== undefined ? this.accounts.find((x) => x.id === ctx.reloginAccountId) : undefined;
+    const result = await this.runCodexProbe(ctx.configDir, reloginOf?.id);
+    if (!result.signedIn) {
+      throw new Error(`Sign-in finished, but codex reports no sign-in in this home${result.error ? `: ${result.error}` : ''}`);
+    }
+    const identity = result.identity ?? {};
+    let account: Account;
+    if (ctx.reloginAccountId !== undefined) {
+      const a = this.accounts.find((x) => x.id === ctx.reloginAccountId);
+      if (!a) throw new Error('The account was removed while signing in');
+      if (!result.identity) {
+        throw new Error(`Sign-in finished, but codex could not be checked${result.error ? `: ${result.error}` : ''}. Try Reconnect again.`);
+      }
+      const was = a.identity;
+      if (was.email && identity.email && was.email.toLowerCase() !== identity.email.toLowerCase()) {
+        // codex has already replaced the sign-in in this home: say so plainly (the Claude rule, TF 1.9).
+        a.status = 'error';
+        a.statusDetail = `The home is now signed in to a different OpenAI account (${identity.email}) instead of ${was.email}. Sign in again with the original account.`;
+        a.lastCheckedAt = this.now();
+        this.changed();
+        throw new Error(a.statusDetail);
+      }
+      this.applyCodexProbe(a, result, true);
+      delete a.signInLost;   // signed in again through MuxCode, as the same OpenAI account (§5.6)
+      account = a;
+    } else {
+      const taken = this.accounts.map((a) => a.alias);
+      const alias = ctx.alias !== undefined && !taken.includes(ctx.alias) ? ctx.alias : proposeCodexAlias({ configDir: ctx.configDir, identity }, taken);
+      account = {
+        id: this.newId(), alias, color: colorForIndex(this.accounts.length), configDir: ctx.configDir, origins: [{ kind: 'createdByApp' }],
+        appOwned: ctx.createdDir, identity: {}, kind: 'unknown', status: 'ready', flags: { ...CODEX_FLAGS }, tierWeight: 1, addedAt: this.now(),
+        monogram: accountMonogram(alias), provider: 'codex',
+        needsNaming: true,
+      };
+      this.applyCodexProbe(account, result, true);
+      this.add(account);
+    }
+    this.recomputeDuplicates();
+    this.o.activity?.add({ kind: 'account_connected', text: `Connected ${account.alias}`, accountId: account.id });
+    this.changed();
+    this.reportCodexProbe(account.id, result);
+    ctx.info = { ...ctx.info, state: 'success', accountId: account.id };
+    delete ctx.info.error;
+    this.emitLogin(ctx);
+  }
+
   /** Removes a dir created for a failed/cancelled attempt once the CLI has exited, if it still holds no credentials. */
   private cleanupLogin(ctx: LoginContext): Promise<void> {
     ctx.cleanup ??= (async () => {
@@ -1560,29 +1933,30 @@ export class AccountService extends EventEmitter {
       if (!st?.isDirectory()) return;
       const real = await fsp.realpath(dir).catch(() => dir);
       await fsp.rm(dir, { recursive: true, force: true });
-      // A Claude profile may have left a legacy `<dir>.lock` beside it; a Grok or Copilot home keeps its locks inside.
-      if (!runsOnAcp(ctx.provider)) await fsp.rm(`${real}.lock`, { recursive: true, force: true });
+      // A Claude profile may have left a legacy `<dir>.lock` beside it; a Grok, Copilot or Codex home keeps its locks inside.
+      if (!runsOnDriver(ctx.provider)) await fsp.rm(`${real}.lock`, { recursive: true, force: true });
     })().catch(() => undefined);
     return ctx.cleanup;
   }
 
   /**
    * Whether a dir holds a sign-in. Grok: `<dir>/auth.json` is there in any form (lstat only, never opened, §0 rule 1). Copilot:
-   * `<dir>/config.json` the same way (copilotConfigFileHeld; the file is never opened). An error other than "not there" counts as held,
-   * so a failed attempt's home is only removed when it surely holds none.
+   * `<dir>/config.json` the same way (copilotConfigFileHeld; the file is never opened). Codex: `<dir>/auth.json` the same way
+   * (codexAuthFileHeld). An error other than "not there" counts as held, so a failed attempt's home is only removed when it surely holds none.
    */
-  private async holdsCredentials(dir: string, provider?: 'grok' | 'copilot'): Promise<boolean> {
+  private async holdsCredentials(dir: string, provider?: 'grok' | 'copilot' | 'codex'): Promise<boolean> {
     if (provider === 'grok') {
       return fsp.lstat(path.join(dir, GROK_AUTH_FILE)).then(() => true, (e: NodeJS.ErrnoException) => e?.code !== 'ENOENT');
     }
     if (provider === 'copilot') return copilotConfigFileHeld(dir);
+    if (provider === 'codex') return codexAuthFileHeld(dir);
     const gc = parseGlobalConfig(await readTextOrNull(path.join(dir, '.claude.json')));
     if (gc && isObject(gc.oauthAccount)) return true;
     if (await fsp.access(path.join(dir, '.credentials.json')).then(() => true, () => false)) return true;
     return this.o.keychain.itemExists(credentialsServiceName(dir), this.o.user).catch(() => true);
   }
 
-  /** accounts.openLoginUrl: opens the captured sign-in URL with openExternal (Grok: x.ai only; Copilot: the GitHub device page only). */
+  /** accounts.openLoginUrl: opens the captured sign-in URL with openExternal (Grok: x.ai only; Copilot: the GitHub device page only; Codex: isCodexSignInUrl only). */
   async openLoginUrl(attemptId: string): Promise<void> {
     const ctx = this.logins.get(attemptId);
     if (ctx?.provider === 'copilot') {
@@ -1592,6 +1966,16 @@ export class AccountService extends EventEmitter {
       const url = runner.urlToOpen(attemptId);
       if (!url) throw new Error('The verification page is not known yet');
       if (!isCopilotDeviceUrl(url)) throw new Error('Refusing to open a verification page that is not the GitHub device page');
+      await this.o.openExternal(url);
+      return;
+    }
+    if (ctx?.provider === 'codex') {
+      const runner = this.runnerOf(ctx);
+      const attempt = runner.get(attemptId);
+      if (attempt && FINAL_LOGIN_STATES.has(attempt.state)) throw new Error('This sign-in attempt has already ended');
+      const url = runner.urlToOpen(attemptId);
+      if (!url) throw new Error('The sign-in page is not known yet');
+      if (!isCodexSignInUrl(url)) throw new Error("Refusing to open a sign-in page that is not OpenAI's");
       await this.o.openExternal(url);
       return;
     }
@@ -1613,11 +1997,12 @@ export class AccountService extends EventEmitter {
     await this.o.openExternal(url);
   }
 
-  /** accounts.submitLoginCode: manual paste fallback (`code#state`). A Grok attempt has none (typed at xAI); a Copilot attempt neither (typed at GitHub). */
+  /** accounts.submitLoginCode: manual paste fallback (`code#state`). A Grok attempt has none (typed at xAI); a Copilot attempt neither (typed at GitHub), nor a Codex one (typed at OpenAI). */
   async submitLoginCode(attemptId: string, code: string): Promise<void> {
     const provider = this.logins.get(attemptId)?.provider;
     if (provider === 'grok') throw new Error(GROK_NO_CODE_TO_PASTE);
     if (provider === 'copilot') throw new Error(COPILOT_NO_CODE_TO_PASTE);
+    if (provider === 'codex') throw new Error(CODEX_NO_CODE_TO_PASTE);
     this.o.login.submitCode(attemptId, code);
   }
 
@@ -1641,6 +2026,7 @@ export class AccountService extends EventEmitter {
     const a = this.find(accountId);
     if (providerOf(a) === 'grok') throw new Error(GROK_NO_DEFAULT);   // the words its greyed choice shows (defaultAccountUnavailable)
     if (providerOf(a) === 'copilot') throw new Error(COPILOT_NO_DEFAULT);
+    if (providerOf(a) === 'codex') throw new Error(CODEX_NO_DEFAULT);
     return this.o.updateSettings({ defaultAccountId: accountId });
   }
 
@@ -1673,8 +2059,8 @@ export class AccountService extends EventEmitter {
   /** accounts.mcpServers: listMcpServers for the account's profile (+ cwd); caches the cwd-less list in Account.mcpServers. */
   async mcpServers(accountId: AccountId, cwd?: string): Promise<McpServerInfo[]> {
     const a = this.find(accountId);
-    // listMcpServers reads a Claude profile. A Grok or Copilot `null` would read ~/.claude's. Those homes' own servers are not listed yet.
-    if (runsOnAcp(providerOf(a))) return [];
+    // listMcpServers reads a Claude profile. A Grok, Copilot or Codex `null` would read ~/.claude's. Those homes' own servers are not listed yet.
+    if (runsOnDriver(providerOf(a))) return [];
     const list = this.o.listMcpServers ?? listMcpServers;
     const servers = await list({ configDir: a.configDir, home: this.home, cwd });
     if (cwd === undefined) {
@@ -1691,7 +2077,8 @@ export class AccountService extends EventEmitter {
   async flush(): Promise<void> {
     if (this.pendingMoves.length > 0) await this.confirmMoves();
     if (this.pendingCopilotMoves.length > 0) await this.confirmCopilotMoves();
-    await Promise.all([this.o.store.flush(), this.grokStore.flush(), this.copilotStore.flush()]);
+    if (this.pendingCodexMoves.length > 0) await this.confirmCodexMoves();
+    await Promise.all([this.o.store.flush(), this.grokStore.flush(), this.copilotStore.flush(), this.codexStore.flush()]);
   }
 
   /** Cancels running logins and flushes. */

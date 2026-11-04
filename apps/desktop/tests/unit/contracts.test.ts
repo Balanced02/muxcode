@@ -85,6 +85,8 @@ import type * as GrokIds from '../../src/main/grok/ids';
 import type * as GrokMutex from '../../src/main/grok/homeMutex';
 import type * as GrokProbe from '../../src/main/grok/probe';
 import type * as GrokLogin from '../../src/main/grok/GrokLoginRunner';
+import type * as CodexLogin from '../../src/main/codex/CodexLoginRunner';
+import type * as CodexProbe from '../../src/main/codex/probe';
 import type * as CopilotLogin from '../../src/main/copilot/CopilotLoginRunner';
 import type * as GrokHistory from '../../src/main/grok/history';
 import type { AgentDriver, AgentEvent, AgentExit, SegmentReader } from '../../src/main/agent/types';
@@ -333,29 +335,31 @@ describe('ARCHITECTURE §2 domain (v2 additions)', () => {
 
 describe('ARCHITECTURE §2e providers', () => {
   it('matches', () => {
-    // Claude is the absence of a tag: only the literals 'grok' and 'copilot' are ever stored, so every Claude record stays byte-identical (§2e)
-    expectTypeOf<AgentProvider>().toEqualTypeOf<'claude' | 'grok' | 'copilot'>();
-    expectTypeOf<ProviderTagged>().toEqualTypeOf<{ provider?: 'grok' | 'copilot' }>();
-    expectTypeOf<Account['provider']>().toEqualTypeOf<'grok' | 'copilot' | undefined>();
-    expectTypeOf<Segment['provider']>().toEqualTypeOf<'grok' | 'copilot' | undefined>();
+    // Claude is the absence of a tag: only the literals 'grok', 'copilot' and 'codex' are ever stored, so every Claude record stays byte-identical (§2e)
+    expectTypeOf<AgentProvider>().toEqualTypeOf<'claude' | 'grok' | 'copilot' | 'codex'>();
+    expectTypeOf<ProviderTagged>().toEqualTypeOf<{ provider?: 'grok' | 'copilot' | 'codex' }>();
+    expectTypeOf<Account['provider']>().toEqualTypeOf<'grok' | 'copilot' | 'codex' | undefined>();
+    expectTypeOf<Segment['provider']>().toEqualTypeOf<'grok' | 'copilot' | 'codex' | undefined>();
     expectTypeOf<Segment['grokCwd']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<Segment['copilotCwd']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<Segment['codexCwd']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<Segment['claudeSessionId']>().toEqualTypeOf<string>();
     expectTypeOf<Segment['transcriptPath']>().toEqualTypeOf<string>();
     expectTypeOf<Conversation['agentSettings']>().toEqualTypeOf<{
       grok?: { model?: string; effort?: EffortLevel | null };
       copilot?: { model?: string; effort?: EffortLevel | null };
+      codex?: { model?: string; effort?: EffortLevel | null };
     } | undefined>();
     expectTypeOf<PermissionRequest['denyEndsTurn']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<PermissionRequest['fromSubagent']>().toEqualTypeOf<true | undefined>();
-    expectTypeOf<LiveSessionState['provider']>().toEqualTypeOf<'grok' | 'copilot' | undefined>();
+    expectTypeOf<LiveSessionState['provider']>().toEqualTypeOf<'grok' | 'copilot' | 'codex' | undefined>();
     expectTypeOf<LiveSessionState['inheritedPermissionMode']>().toEqualTypeOf<{ mode: PermissionMode; source: 'user' | 'project' } | undefined>();
-    expectTypeOf<UsageSnapshot['provider']>().toEqualTypeOf<'grok' | 'copilot' | undefined>();
+    expectTypeOf<UsageSnapshot['provider']>().toEqualTypeOf<'grok' | 'copilot' | 'codex' | undefined>();
     expectTypeOf<SwitchPreview['unavailableModes']>().toEqualTypeOf<Partial<Record<HandoffMode, string>> | undefined>();
     expectTypeOf<SwitchPreview['regenerateUnavailable']>().toEqualTypeOf<string | undefined>();
     expectTypeOf<SwitchPreview['crossesProvider']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<AccountModel['isDefault']>().toEqualTypeOf<true | undefined>();
-    expectTypeOf<ScanCandidate['provider']>().toEqualTypeOf<'grok' | 'copilot' | undefined>();
+    expectTypeOf<ScanCandidate['provider']>().toEqualTypeOf<'grok' | 'copilot' | 'codex' | undefined>();
     expectTypeOf<ScanResult['grokBinary']>().toEqualTypeOf<BinaryInfo | undefined>();
     expectTypeOf<ScanResult['copilotBinary']>().toEqualTypeOf<BinaryInfo | undefined>();
     expectTypeOf<AppInfo['grokBinary']>().toEqualTypeOf<BinaryInfo | undefined>();
@@ -366,9 +370,9 @@ describe('ARCHITECTURE §2e providers', () => {
       copilotBinary?: 'system' | 'custom'; customCopilotBinaryPath?: string; newCopilotAccountDirPrefix?: string }>();
     expectTypeOf<LoginAttemptInfo>().toEqualTypeOf<{
       attemptId: string; configDir: string; state: 'starting' | 'awaiting_browser' | 'awaiting_code' | 'verifying' | 'success' | 'error' | 'cancelled';
-      url?: string; error?: string; accountId?: string; provider?: 'grok' | 'copilot'; userCode?: string; outputTail?: string }>();
+      url?: string; error?: string; accountId?: string; provider?: 'grok' | 'copilot' | 'codex'; userCode?: string; outputTail?: string }>();
     expectTypeOf<Parameters<MuxApi['accounts']['beginLogin']>[0]>().toEqualTypeOf<{
-      alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' }>();
+      alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' | 'codex'; codexDeviceCode?: boolean }>();
     expectTypeOf<PermissionModes.ModeAvailability>().toEqualTypeOf<{ allowBypass: boolean; autoAvailable?: boolean; provider?: AgentProvider }>();
     expectTypeOf<Permissions.AcpOptionSuggestion>().toEqualTypeOf<{ type: 'acpOption'; optionId: string; name: string; destination: 'session' }>();
     expectTypeOf<typeof Permissions.ACP_OPTION_SUGGESTION>().toEqualTypeOf<'acpOption'>();
@@ -376,7 +380,7 @@ describe('ARCHITECTURE §2e providers', () => {
     expectTypeOf<typeof Providers.providerOf>().toEqualTypeOf<(x: ProviderTagged | null | undefined) => AgentProvider>();
     expectTypeOf<Providers.ModeSupport>().toEqualTypeOf<'live' | 'restart' | 'unsupported'>();
     expectTypeOf<ProviderCaps>().toEqualTypeOf<{
-      name: 'Claude' | 'Grok' | 'Copilot'; permissionModes: Readonly<Record<PermissionMode, Providers.ModeSupport>>;
+      name: 'Claude' | 'Grok' | 'Copilot' | 'Codex'; permissionModes: Readonly<Record<PermissionMode, Providers.ModeSupport>>;
       sendNow: boolean; images: boolean; ultracode: boolean; chrome: boolean; agentBrowser: boolean; computer: boolean; backgroundAgents: boolean;
       planCard: boolean; questionCard: boolean; denyEndsTurn: boolean; claudeTui: boolean; terminalCommand: boolean; regenerateOnTarget: boolean;
       renameInCli: boolean; autoCompactPct: boolean }>();
@@ -398,7 +402,7 @@ describe('ARCHITECTURE §2e providers', () => {
     expectTypeOf<typeof Providers.grokSlashRefusal>().toEqualTypeOf<(text: string) => string | undefined>();
     expectTypeOf<typeof Providers.grokMessageRefusal>().toEqualTypeOf<(text: string) => string | undefined>();
     expectTypeOf<typeof Providers.newSessionUnavailable>().toEqualTypeOf<
-      (account: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions?: boolean) => string | undefined>();
+      (account: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions?: boolean, codexSessions?: boolean) => string | undefined>();
     // The v1 limits' own words (§2e), apart from GROK_SESSIONS_UNAVAILABLE: no Grok default account, no routine on a Grok account.
     expectTypeOf<typeof Providers.defaultAccountUnavailable>().toEqualTypeOf<(account: ProviderTagged | null | undefined) => string | undefined>();
     expectTypeOf<typeof Providers.GROK_NO_DEFAULT>().toEqualTypeOf<"A Grok account can't be the default account yet">();
@@ -406,9 +410,9 @@ describe('ARCHITECTURE §2e providers', () => {
     expectTypeOf<typeof Providers.GROK_SESSIONS_UNAVAILABLE>().toEqualTypeOf<"Grok sessions need the grok CLI, which wasn't found on this Mac">();
     // Handoffs across providers (§2e, §5.16): the same gate, the mode and regenerate rules, the acknowledgement, and the copy both clients show.
     expectTypeOf<typeof Providers.handoffUnavailable>().toEqualTypeOf<
-      (from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions?: boolean) => string | undefined>();
+      (from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined, grokSessions: boolean, copilotSessions?: boolean, codexSessions?: boolean) => string | undefined>();
     expectTypeOf<typeof Providers.crossesProvider>().toEqualTypeOf<(from: ProviderTagged | null | undefined, to: ProviderTagged | null | undefined) => boolean>();
-    expectTypeOf<typeof Providers.PROVIDER_COMPANY>().toEqualTypeOf<Readonly<Record<AgentProvider, 'Anthropic' | 'xAI' | 'GitHub'>>>();
+    expectTypeOf<typeof Providers.PROVIDER_COMPANY>().toEqualTypeOf<Readonly<Record<AgentProvider, 'Anthropic' | 'xAI' | 'GitHub' | 'OpenAI'>>>();
     expectTypeOf<typeof Providers.summaryOnlyHandoff>().toEqualTypeOf<(from: AgentProvider | undefined, to: AgentProvider) => boolean>();
     expectTypeOf<typeof Providers.availableHandoffMode>().toEqualTypeOf<
       (mode: HandoffMode, unavailable: Partial<Record<HandoffMode, string>> | null | undefined) => HandoffMode>();
@@ -446,6 +450,12 @@ describe('ARCHITECTURE §2e providers', () => {
       },
       copilot: {
         name: 'Copilot',
+        permissionModes: { default: 'restart', acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', bypassPermissions: 'restart', dontAsk: 'unsupported' },
+        sendNow: false, images: true, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false, planCard: false,
+        questionCard: false, denyEndsTurn: false, claudeTui: false, terminalCommand: false, regenerateOnTarget: false, renameInCli: false, autoCompactPct: false,
+      },
+      codex: {
+        name: 'Codex',
         permissionModes: { default: 'restart', acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', bypassPermissions: 'restart', dontAsk: 'unsupported' },
         sendNow: false, images: true, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false, planCard: false,
         questionCard: false, denyEndsTurn: false, claudeTui: false, terminalCommand: false, regenerateOnTarget: false, renameInCli: false, autoCompactPct: false,
@@ -915,7 +925,7 @@ describe('ARCHITECTURE §5.3b Grok binary, paths, ids, home mutex / §5.4b AcpPr
       onStderr?: (text: string) => void;
       onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
       registry?: Proc.CliRegistrar;
-      sessionMeta?: 'grok' | 'plain' }>();
+      sessionMeta?: 'grok' | 'plain'; refusal?: (method: string, params: unknown) => string | undefined }>();
     type A = Acp.AcpProcess;
     expectTypeOf<typeof Acp.AcpProcess.spawn>().toEqualTypeOf<(o: Acp.AcpProcessOptions) => A>();
     expectTypeOf<A['request']>().toEqualTypeOf<<T = unknown>(method: string, params?: object, timeoutMs?: number) => Promise<T>>();
@@ -1033,7 +1043,8 @@ describe('ARCHITECTURE §5.6 accounts', () => {
       readFile?: (p: string) => Promise<string | null>;
       gitInfo?: () => Promise<GitInstallInfo>; discoverRepos?: () => Promise<{ repos: RecentRepo[]; reposRoot?: string }>;
       grok?: boolean;   // the stat-only default Grok home candidate (D15), only with a grok found
-      copilot?: boolean }>();   // the lstat-only default Copilot home candidate, only with a copilot found
+      copilot?: boolean;   // the lstat-only default Copilot home candidate, only with a copilot found
+      codex?: boolean }>();   // the same for Codex
     expectTypeOf<typeof Scanner.GROK_DEFAULT_CANDIDATE_KEY>().toEqualTypeOf<'grok:<default>'>();
     expectTypeOf<typeof Scanner.scanSystem>().toEqualTypeOf<(d: Scanner.ScanDeps) => Promise<ScanResult>>();
 
@@ -1048,7 +1059,7 @@ describe('ARCHITECTURE §5.6 accounts', () => {
 
     expectTypeOf<Accounts.AccountsFile>().toEqualTypeOf<{ version: 1; accounts: Account[] }>();
     expectTypeOf<Accounts.AccountPatch>().toEqualTypeOf<{ alias?: string; color?: string; tierWeight?: number }>();
-    expectTypeOf<Accounts.BeginLoginOptions>().toEqualTypeOf<{ alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' }>();
+    expectTypeOf<Accounts.BeginLoginOptions>().toEqualTypeOf<{ alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' | 'copilot' | 'codex'; codexDeviceCode?: boolean }>();
     expectTypeOf<typeof Accounts.GROK_ACCOUNTS_FILE>().toEqualTypeOf<'grok-accounts.json'>();
     expectTypeOf<typeof Accounts.COPILOT_ACCOUNTS_FILE>().toEqualTypeOf<'copilot-accounts.json'>();
     expectTypeOf<typeof Accounts.COPILOT_NOT_ENABLED>().toEqualTypeOf<"There's no copilot CLI to run">();
@@ -1057,6 +1068,7 @@ describe('ARCHITECTURE §5.6 accounts', () => {
       store: Store.JsonStore<Accounts.AccountsFile>;
       grokStore?: Store.JsonStore<Accounts.AccountsFile>;   // <userData>/grok-accounts.json (§2e); default: beside `store`
       copilotStore?: Store.JsonStore<Accounts.AccountsFile>;   // <userData>/copilot-accounts.json; default: beside `store`
+      codexStore?: Store.JsonStore<Accounts.AccountsFile>;     // <userData>/codex-accounts.json; default: beside `store`
       home: string; user: string; probeCwd: string;
       binary: () => BinaryInfo; baseEnv: () => Env; settings: () => AppSettings;
       keychain: Keychain.KeychainProbe; login: Login.LoginRunner; openExternal: (url: string) => Promise<void>;
@@ -1072,7 +1084,10 @@ describe('ARCHITECTURE §5.6 accounts', () => {
       homeMutex?: GrokMutex.HomeMutex; homeBusy?: (a: Account) => boolean;   // a Grok engine runs or starts in the home: no probe (D14)
       onGrokProbe?: (accountId: AccountId, result: GrokProbe.GrokProbeResult) => void;
       // Copilot: no probe. undefined copilotBinary = none resolved at all; `path: ''` = none found
-      copilotBinary?: () => BinaryInfo | undefined; copilotLogin?: CopilotLogin.CopilotLoginRunner }>();
+      copilotBinary?: () => BinaryInfo | undefined; copilotLogin?: CopilotLogin.CopilotLoginRunner;
+      codexBinary?: () => BinaryInfo | undefined; codexLogin?: CodexLogin.CodexLoginRunner;
+      codexProbe?: (o: { binary: string; configDir: string | null; accountId?: string }) => Promise<CodexProbe.CodexProbeResult>;
+      onCodexProbe?: (accountId: AccountId, result: Probe.ProbeResult) => void }>();
     type A = Accounts.AccountService;
     expectTypeOf<A>().toExtend<EventEmitter>();
     expectTypeOf<ConstructorParameters<typeof Accounts.AccountService>>().toEqualTypeOf<[o: Accounts.AccountServiceOptions]>();
@@ -1124,7 +1139,7 @@ describe('ARCHITECTURE §5.7 usage', () => {
     expectTypeOf<typeof Classify.parseIsoToMs>().toEqualTypeOf<(s: string | null | undefined) => number | null>();
 
     expectTypeOf<typeof Rank.rankAccounts>().toEqualTypeOf<(i: { accounts: Account[]; states: AccountUsageState[]; currentAccountId: string;
-      sessionModel?: string; now: number; allowedAccountIds?: string[]; grokSessions?: boolean; copilotSessions?: boolean }) => RankedCandidate[]>();
+      sessionModel?: string; now: number; allowedAccountIds?: string[]; grokSessions?: boolean; copilotSessions?: boolean; codexSessions?: boolean }) => RankedCandidate[]>();
     expectTypeOf<RankedCandidate['summaryOnly']>().toEqualTypeOf<true | undefined>();
     expectTypeOf<typeof Rank.blockAppliesToModel>().toEqualTypeOf<(block: LimitBlock, sessionModel?: string) => boolean>();
     expectTypeOf<typeof Rank.activeBlockFor>().toEqualTypeOf<
@@ -1140,7 +1155,7 @@ describe('ARCHITECTURE §5.7 usage', () => {
     expectTypeOf<ConstructorParameters<typeof Usage.UsageMonitor>>().toEqualTypeOf<[o: {
       accounts: () => Account[]; probe: (a: Account) => Promise<Probe.ProbeResult>; readCached: (a: Account) => Promise<UsageSnapshot | undefined>;
       settings: () => AppSettings; now?: () => number; setTimer?: typeof setTimeout;
-      grokProbes?: () => boolean; homeBusy?: (a: Account) => boolean }]>();   // Grok usage (§5.7, D14)
+      grokProbes?: () => boolean; codexProbes?: () => boolean; homeBusy?: (a: Account) => boolean }]>();   // Grok usage (§5.7, D14)
     expectTypeOf<U['start']>().toEqualTypeOf<() => void>();
     expectTypeOf<U['stop']>().toEqualTypeOf<() => void>();
     expectTypeOf<U['getAll']>().toEqualTypeOf<() => AccountUsageState[]>();
@@ -1180,7 +1195,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<Conversations.NewConversationInput>().toEqualTypeOf<{ projectId: string; cwd?: string; title?: string;
       model?: string; permissionMode: PermissionMode; origin: Conversation['origin']; initialAccountId?: AccountId; worktree?: WorktreeInfo;
       effort?: EffortLevel | null; ultracode?: boolean; chrome?: boolean; browserProfileId?: string; computer?: boolean; routineId?: string;
-      agentSettings?: { grok?: { model?: string; effort?: EffortLevel | null }; copilot?: { model?: string; effort?: EffortLevel | null } } }>();
+      agentSettings?: { grok?: { model?: string; effort?: EffortLevel | null }; copilot?: { model?: string; effort?: EffortLevel | null }; codex?: { model?: string; effort?: EffortLevel | null } } }>();
     expectTypeOf<Conversations.NewSegmentInput>().toEqualTypeOf<Omit<Segment, 'id' | 'index'>>();
     expectTypeOf<Conversations.ConversationStoreOptions>().toEqualTypeOf<{ dir: string; debounceMs?: number; now?: () => number; newId?: () => string;
       realpath?: (p: string) => Promise<string> }>();
@@ -1227,7 +1242,7 @@ describe('ARCHITECTURE §5.8 sessions', () => {
     expectTypeOf<Sessions.PermissionDecision>().toEqualTypeOf<Parameters<MuxApi['conversations']['respondPermission']>[2]>();
     expectTypeOf<Sessions.SessionManagerOptions>().toEqualTypeOf<{
       store: Conversations.ConversationStore; accounts: () => Account[]; binary: () => BinaryInfo; baseEnv: () => Env;
-      usage: Usage.UsageMonitor; index: Index.TranscriptIndex; home: string; copilotSessionsRoot: string;
+      usage: Usage.UsageMonitor; index: Index.TranscriptIndex; home: string; copilotSessionsRoot: string; codexSessionsRoot: string;
       git: Git.GitService; activity: Activity.ActivityLog; settings: () => AppSettings;
       now?: () => number; newId?: () => string;
       mcpServers?: (account: Account, cwd: string) => Promise<McpServerInfo[]>;
@@ -1240,7 +1255,8 @@ describe('ARCHITECTURE §5.8 sessions', () => {
       computer?: Sessions.SessionComputerHost;
       cliRegistry?: Pick<CliReg.CliRegistry, 'record' | 'forget' | 'reapLeftover'>;
       grokBinary?: () => BinaryInfo | undefined;
-      copilotBinary?: () => BinaryInfo | undefined }>();
+      copilotBinary?: () => BinaryInfo | undefined;
+      codexBinary?: () => BinaryInfo | undefined }>();
     expectTypeOf<Sessions.SessionBrowserHost>().toEqualTypeOf<{
       hasProfile(profileId: string): boolean;
       tools(): McpServer.McpTool[];

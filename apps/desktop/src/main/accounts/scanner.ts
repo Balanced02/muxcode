@@ -14,9 +14,12 @@
 //    home's mutex).
 // 7. with `copilot` (a copilot was found to run): the default Copilot home `<home>/.copilot`, and the COPILOT_HOME the login shell
 //    exports, each when lstat says it is a real directory. config.json is not looked at and no session files are counted.
+// 8. with `codex` (a codex was found to run): the default Codex home `<home>/.codex`, and the CODEX_HOME the login shell exports, each when
+//    lstat says it is a real directory. Nothing inside is opened or counted and nothing is spawned; who it is signed in as is asked when
+//    the owner picks Import (AccountService.importCandidates), which runs codex there (TF 13.2: every run writes into the home).
 //
 // A Claude candidate is keyed by its configDir (`<default>` for null); a Grok one by candidateKeyOf (`grok:<default>`, `grok:<dir>`),
-// a Copilot one the same way (`copilot:<default>`, `copilot:<dir>`), never a Claude key.
+// a Copilot or Codex one the same way (`copilot:<default>`, `codex:<dir>`), never a Claude key.
 
 import { execFile } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
@@ -27,13 +30,14 @@ import type {
   ScanResult, UsageSnapshot,
 } from '@shared/models';
 import { windowsFromUsageBody } from '@shared/usage/classify';
-import { candidateKeyOf, GROK_DEFAULT_CANDIDATE_KEY, providerOf } from '@shared/providers';
+import { candidateKeyOf, CODEX_DEFAULT_CANDIDATE_KEY, GROK_DEFAULT_CANDIDATE_KEY, providerOf } from '@shared/providers';
 import type { KeychainProbe } from '../claude/keychain';
 import { CLAUDE_SERVICE_RE, credentialsServiceName } from '../claude/keychain';
-import { assertValidConfigDir, assertValidCopilotHome, assertValidGrokHome, homesOverlap } from '../env/childEnv';
+import { assertValidCodexHome, assertValidConfigDir, assertValidCopilotHome, assertValidGrokHome, homesOverlap } from '../env/childEnv';
+import { CODEX_DEFAULT_HOME_NAME, codexHomeDir } from '../codex/paths';
 import { runAuthStatus } from './authStatus';
 import { identityFromOauthAccount, profileDir, readGlobalConfig, readProfileFlags, readTextOrNull, type GlobalConfigInfo } from './globalConfig';
-import { accountKind, planLabel, proposeAlias, proposeCopilotAlias, proposeGrokAlias } from './naming';
+import { accountKind, planLabel, proposeAlias, proposeCodexAlias, proposeCopilotAlias, proposeGrokAlias } from './naming';
 import { intendedDir, parseRcContent, RC_FILES } from './rcParser';
 
 export interface ScanDeps { home: string; binary: BinaryInfo; baseEnv: Record<string, string | undefined>; keychain: KeychainProbe;
@@ -50,6 +54,11 @@ export interface ScanDeps { home: string; binary: BinaryInfo; baseEnv: Record<st
    * config.json is not touched. Only with a copilot found (AccountService). Default false.
    */
   copilot?: boolean;
+  /**
+   * Look for Codex homes too: the default one and an exported CODEX_HOME (`baseEnv`), each a real directory (lstat only). Nothing inside is
+   * touched. Only with a codex found (AccountService), which import runs. Default false.
+   */
+  codex?: boolean;
 }
 
 /** Test seams beyond the contract's ScanDeps. */
@@ -68,6 +77,10 @@ export { GROK_DEFAULT_CANDIDATE_KEY };
 export const GROK_CANDIDATE_WARNING = 'Checked when imported: importing runs grok in this folder, and every run refreshes its sign-in file';
 /** And that MuxCode would share it with the owner's own `grok` (grok design §6 Discovery): not said of ~/.grok when the shell exports another. */
 export const GROK_SHARED_HOME_WARNING = 'Your own grok uses this home too: MuxCode would share its sign-in and its sessions';
+/** What a Codex candidate says before Import: nothing about it is known until codex runs there, and that run writes into it (TF 13.2). */
+export const CODEX_CANDIDATE_WARNING = 'Checked when imported: importing runs codex in this folder, and every run writes to it';
+/** And that MuxCode would share it with the owner's own codex or the ChatGPT app (TF 13.2): not said of ~/.codex when the shell exports another. */
+export const CODEX_SHARED_HOME_WARNING = 'Your own codex and the ChatGPT app use this home too: MuxCode would share its sign-in and its sessions';
 /** Cached usage older than this gets a "stale" warning (the CLI itself trusts the cache for up to 1 h, TF 4.3). */
 export const CACHED_USAGE_STALE_MS = 60 * 60 * 1000;
 
@@ -523,13 +536,28 @@ export async function scanSystemWith(d: ScanDeps, x: ScanExtras): Promise<ScanRe
     // (~/.copilot, ~/.claude, ~/.grok, a relative path…) adds nothing. Never a Copilot home in a Claude or Grok folder.
     const exported = exportedCopilotHome(d.baseEnv.COPILOT_HOME, home);
     const otherDirs = [
-      ...d.existingAccounts.filter((a) => providerOf(a) !== 'copilot').map((a) => a.configDir ?? path.join(home, providerOf(a) === 'grok' ? '.grok' : '.claude')),
-      ...candidates.filter((c) => providerOf(c) !== 'copilot').map((c) => c.configDir ?? path.join(home, providerOf(c) === 'grok' ? '.grok' : '.claude')),
+      ...d.existingAccounts.filter((a) => providerOf(a) !== 'copilot').map((a) => homeFolderOf(a, home)),
+      ...candidates.filter((c) => providerOf(c) !== 'copilot').map((c) => homeFolderOf(c, home)),
     ];
     const clear = exported !== undefined && !otherDirs.some((dir) => homesOverlap(exported, dir)) ? exported : undefined;
     for (const configDir of clear === undefined ? [null] : [null, clear]) {
       const copilot = await copilotHomeCandidate(home, configDir, d.existingAccounts, taken);
       if (copilot) candidates.push(copilot);
+    }
+  }
+
+  if (d.codex) {
+    // An exported CODEX_HOME is offered beside ~/.codex when it is a home of its own. One assertValidCodexHome refuses (~/.codex, ~/.claude,
+    // ~/.grok, ~/.copilot, a relative path…) adds nothing. Never a Codex home in another provider's folder: import would run codex there.
+    const exported = exportedCodexHome(d.baseEnv.CODEX_HOME, home);
+    const otherDirs = [
+      ...d.existingAccounts.filter((a) => providerOf(a) !== 'codex').map((a) => homeFolderOf(a, home)),
+      ...candidates.filter((c) => providerOf(c) !== 'codex').map((c) => homeFolderOf(c, home)),
+    ];
+    const clear = exported !== undefined && !otherDirs.some((dir) => homesOverlap(exported, dir)) ? exported : undefined;
+    for (const configDir of clear === undefined ? [null] : [null, clear]) {
+      const codex = await codexHomeCandidate(home, configDir, d.existingAccounts, taken, configDir !== null || exported === undefined);
+      if (codex) candidates.push(codex);
     }
   }
 
@@ -539,6 +567,13 @@ export async function scanSystemWith(d: ScanDeps, x: ScanExtras): Promise<ScanRe
   };
   if (repos.reposRoot !== undefined) result.reposRoot = repos.reposRoot;
   return result;
+}
+
+/** The folder an account or candidate names: its configDir, else its provider's default home under `home`. */
+function homeFolderOf(x: { configDir: string | null; provider?: ScanCandidate['provider'] }, home: string): string {
+  const provider = providerOf(x);
+  if (provider === 'codex') return codexHomeDir(x.configDir, home);
+  return x.configDir ?? path.join(home, provider === 'grok' ? '.grok' : provider === 'copilot' ? '.copilot' : '.claude');
 }
 
 // ---- Grok homes (D15) ----
@@ -634,6 +669,44 @@ async function copilotHomeCandidate(home: string, configDir: string | null, exis
     identity: {}, proposedAlias, kind: 'unknown', status: 'ready',
     flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false },
     sessionCount: 0, warnings: [],
+  };
+  if (existing) candidate.alreadyImportedAccountId = existing.id;
+  return candidate;
+}
+
+/** The CODEX_HOME the login shell exports, byte for byte, when it is a home of its own; else undefined. */
+function exportedCodexHome(value: string | undefined, home: string): string | undefined {
+  if (!value) return undefined;
+  try {
+    assertValidCodexHome(value, home);
+    return value;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A Codex home as a candidate, or undefined: `<home>/.codex` (configDir null, origin default) or an exported CODEX_HOME (origin
+ * discoveredDir). It must be a real directory (lstat: a symlink is not). That one lstat is all: auth.json, config.toml, sessions/ and the
+ * sqlite files are not looked at, and sessions are not counted. Status `ready` with the warnings; import finds out the rest.
+ */
+async function codexHomeCandidate(home: string, configDir: string | null, existingAccounts: Account[], taken: string[], shared: boolean):
+  Promise<ScanCandidate | undefined> {
+  const dir = configDir ?? path.join(home, CODEX_DEFAULT_HOME_NAME);
+  try {
+    if (!(await fsp.lstat(dir)).isDirectory()) return undefined;
+  } catch {
+    return undefined;
+  }
+  const existing = existingAccounts.find((a) => a.configDir === configDir && providerOf(a) === 'codex');
+  const proposedAlias = existing?.alias ?? proposeCodexAlias({ configDir, identity: {} }, taken);
+  if (!existing) taken.push(proposedAlias);
+  const candidate: ScanCandidate = {
+    provider: 'codex', key: configDir === null ? CODEX_DEFAULT_CANDIDATE_KEY : candidateKeyOf({ provider: 'codex', configDir }), configDir,
+    origins: [configDir === null ? { kind: 'default' } : { kind: 'discoveredDir' }], exists: true, keychainService: '',
+    identity: {}, proposedAlias, kind: 'unknown', status: 'ready',
+    flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false },
+    sessionCount: 0, warnings: shared ? [CODEX_CANDIDATE_WARNING, CODEX_SHARED_HOME_WARNING] : [CODEX_CANDIDATE_WARNING],
   };
   if (existing) candidate.alreadyImportedAccountId = existing.id;
   return candidate;

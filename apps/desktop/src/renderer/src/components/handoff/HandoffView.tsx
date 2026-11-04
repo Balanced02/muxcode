@@ -8,7 +8,7 @@ import {
 import { useEffect, useRef, type ComponentType, type ReactNode } from 'react';
 import type { Account, AccountUsageState, HandoffMode, HandoffPreview, Project, SwitchWarningKind } from '@shared/models';
 import { accountAvailability, orgLabel } from '@shared/accounts';
-import { crossProviderAckDetail, crossProviderModelLine, PROVIDER_CAPS, providerOf } from '@shared/providers';
+import { crossProviderAckDetail, crossProviderModelLine, PROVIDER_CAPS, providerOf, runsOnDriver } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { findModelOption, modelOptionName } from '../../lib/models';
 import { formatTokens, plural } from '../../lib/format';
@@ -46,9 +46,10 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
   const settings = useAppStore((s) => s.settings);
   const grokSessions = useAppStore((s) => s.appInfo?.grokBinary !== undefined);
   const copilotSessions = useAppStore((s) => s.appInfo?.copilotBinary !== undefined);
+  const codexSessions = useAppStore((s) => s.appInfo?.codexBinary !== undefined);
   const navigate = useUiStore((s) => s.navigate);
   const rootRef = useRef<HTMLDivElement>(null);
-  const blockerContext: BlockerContext = { target, source: from, grokSessions, copilotSessions, targetUsage, settings, project };
+  const blockerContext: BlockerContext = { target, source: from, grokSessions, copilotSessions, codexSessions, targetUsage, settings, project };
 
   useEffect(() => {
     void useHandoffStore.getState().open(conversationId, toAccountId);
@@ -164,8 +165,8 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
                 This session's project, repository and local context stay here. New requests in this session will run as {target.alias}.
                 {project ? ` Other sessions in ${project.name} keep the account they already use.` : ' Other sessions keep the account they already use.'}
               </p>
-              {/* A Grok side has no MCP servers MuxCode reads (its home is no Claude profile): no line saying they "stay the same". */}
-              {providerOf(from) !== 'grok' && providerOf(target) !== 'grok' && <McpLine preview={preview} />}
+              {/* A Grok, Copilot or Codex side has no MCP servers MuxCode reads (its home is no Claude profile): no line saying they "stay the same". */}
+              {!runsOnDriver(providerOf(from)) && !runsOnDriver(providerOf(target)) && <McpLine preview={preview} />}
             </div>
 
             <Availability draft={draft} target={target} project={project} conversationId={conversationId} />
@@ -179,7 +180,7 @@ export function HandoffView({ conversationId, toAccountId }: HandoffViewProps) {
                 targetAlias={target.alias}
                 regenerateBlocked={regenerateBlocker(target, targetUsage, undefined, {
                   crossOrg: requiresCrossOrgAck(preview, settings), acknowledged: draft.acknowledgeCrossOrg, ...(from ? { source: from } : {}),
-                  grokSessions, copilotSessions, ...(preview.regenerateUnavailable ? { unavailable: preview.regenerateUnavailable } : {}),
+                  grokSessions, copilotSessions, codexSessions, ...(preview.regenerateUnavailable ? { unavailable: preview.regenerateUnavailable } : {}),
                   crossesProvider: preview.crossesProvider === true,
                 })}
               />

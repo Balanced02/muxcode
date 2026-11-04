@@ -10,6 +10,7 @@
 //   - grok (TF 10.2): OTEL_* dropped too (the owner's DISABLE_TELEMETRY / DISABLE_ERROR_REPORTING opt-outs stay); GROK_HOME only for
 //     non-default accounts (exact string, validated), GROK_DISABLE_AUTOUPDATER=1, the ten Claude/Cursor compat cells `false`, and `false`
 //     for each GROK_TELEMETRY_* switch the owner's env turned off; never a CLAUDE_* key;
+//   - codex (TF 13.2): every CODEX_* key and OPENAI_API_KEY dropped too; CODEX_HOME only for non-default accounts (exact string, validated);
 // then BROWSER, and caller extras last.
 
 import fs from 'node:fs';
@@ -52,6 +53,12 @@ export const GROK_COMPAT_OFF: readonly string[] = [
 export const GROK_AUTOUPDATER_ENV = 'GROK_DISABLE_AUTOUPDATER';
 /** TF 10.2: macOS's `sun_path` is 104 bytes with its NUL, so `<GROK_HOME>/leader.sock` must be at most 103. */
 export const GROK_SOCKET_PATH_MAX_BYTES = 104;
+/**
+ * Also dropped for a Codex child: every `CODEX_*` key, `OPENAI_API_KEY`, which would bill a key instead of the account's sign-in, and
+ * `OPENAI_BASE_URL`, which could send the session somewhere else. Only a
+ * Codex child: a Claude child, a shell and git keep them, apart from `CODEX_HOME`, which no child inherits (DROPPED_KEYS).
+ */
+export const CODEX_ONLY_DROPPED_RE = /^(CODEX_|OPENAI_API_KEY$|OPENAI_BASE_URL$)/;
 /** Also dropped for `claude auth login`: they make the CLI wrap the sign-in URL in OSC-8 even on a pipe (TF 1.8 step 5). */
 export const LOGIN_DROPPED_KEYS: readonly string[] = ['TERM_PROGRAM', 'LC_TERMINAL', 'WT_SESSION', 'TERMINAL_EMULATOR', 'FORCE_HYPERLINK'];
 
@@ -200,6 +207,40 @@ export function assertValidCopilotHome(dir: string, home: string): void {
 }
 
 /**
+ * Throws unless `dir` is a usable exact CODEX_HOME, the Codex counterpart of assertValidCopilotHome: non-empty, no NUL, no `~` segment,
+ * absolute, no trailing slash; not `<home>/.codex` (that is the default home, configDir null); not HOME; not `<home>/.claude`, `<home>/.grok`
+ * or `<home>/.copilot` or inside one, and not a directory named as a Grok or Copilot home (`.grok*`, `.copilot*`): any codex started there
+ * writes its home tree into the folder (TF 13.2).
+ */
+export function assertValidCodexHome(dir: string, home: string): void {
+  const show = JSON.stringify(dir);
+  if (typeof dir !== 'string' || dir === '') {
+    throw new Error('CODEX_HOME must not be empty: use configDir null for the default Codex home');
+  }
+  if (dir.includes('\0')) throw new Error(`CODEX_HOME ${show} contains a NUL byte`);
+  if (dir.split('/').some((seg) => seg.startsWith('~'))) {
+    throw new Error(`CODEX_HOME ${show} contains '~': pass the expanded absolute path, byte for byte`);
+  }
+  if (!dir.startsWith('/')) throw new Error(`CODEX_HOME ${show} must be an absolute path`);
+  if (dir.length > 1 && dir.endsWith('/')) throw new Error(`CODEX_HOME ${show} must not end with '/'`);
+  const canonical = (p: string) => path.posix.normalize(p.normalize('NFC')).replace(/(.)\/+$/, '$1').toLowerCase();
+  const homeDir = home.replace(/(.)\/+$/, '$1');
+  if (canonical(dir) === canonical(`${homeDir}/.codex`)) {
+    throw new Error(`CODEX_HOME ${show} is <home>/.codex: use configDir null for the default Codex home`);
+  }
+  if (canonical(dir) === canonical(homeDir)) throw new Error(`CODEX_HOME ${show} is HOME itself`);
+  const banned: readonly [string, string][] = [[`${homeDir}/.claude`, '<home>/.claude'], [`${homeDir}/.grok`, 'a Grok home'], [`${homeDir}/.copilot`, 'a Copilot home']];
+  for (const [root, name] of banned) {
+    for (const c of new Set([canonical(root), canonical(realPathOf(root) ?? root)])) {
+      if (canonical(dir) === c || canonical(dir).startsWith(`${c}/`)) throw new Error(`CODEX_HOME ${show} is ${name} or inside it`);
+    }
+  }
+  const base = path.posix.basename(canonical(dir));
+  if (base.startsWith('.grok')) throw new Error(`CODEX_HOME ${show} is a Grok home`);
+  if (base.startsWith('.copilot')) throw new Error(`CODEX_HOME ${show} is a Copilot home`);
+}
+
+/**
  * Whether two absolute home folders are one, or one is inside the other, in any spelling: NFC, `//`, `/./`, a trailing slash and case (an
  * APFS volume is case-insensitive by default), by name and by real path. A Grok home and a Claude account's config dir must never overlap
  * (§5.2): grok writes its home tree into its GROK_HOME (TF 10.2), which would be a Claude profile the app did not create (§0 rule 4).
@@ -258,7 +299,7 @@ export function sanitizePath(path: string | undefined): string {   // ensure /us
 }
 
 /**
- * The env of one child. `account.provider` 'grok' builds a Grok child's (TF 10.2); 'copilot' a Copilot child's; anything else a Claude
+ * The env of one child. `account.provider` 'grok' builds a Grok child's (TF 10.2); 'copilot' a Copilot child's; 'codex' a Codex child's; anything else a Claude
  * child's, which is also the base of every child that is neither (git, the helper, a terminal's shell drop CLI_ONLY_KEYS after it).
  * `dropGithubTokens` unsets `GH_TOKEN` and `GITHUB_TOKEN` and is only for the Copilot children (ACP and `copilot login`): git, `gh` and
  * the owner's shell keep them.
@@ -268,11 +309,13 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
   const o = opts ?? {};
   const grok = account.provider === 'grok';
   const copilot = account.provider === 'copilot';
+  const codex = account.provider === 'codex';
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {
     if (typeof value !== 'string') continue;
     if (DROPPED_KEY_RE.test(key) || DROPPED_KEYS.includes(key)) continue;
     if (grok && GROK_ONLY_DROPPED_RE.test(key)) continue;
+    if (codex && CODEX_ONLY_DROPPED_RE.test(key)) continue;
     if (o.dropGithubTokens && (key === 'GH_TOKEN' || key === 'GITHUB_TOKEN')) continue;
     if (o.forLogin && LOGIN_DROPPED_KEYS.includes(key)) continue;
     env[key] = value;
@@ -301,6 +344,12 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
       assertValidCopilotHome(account.configDir, home);
       env.COPILOT_HOME = account.configDir;
     }
+  } else if (codex) {
+    // CODEX_HOME only for a non-default home (unset = ~/.codex, TF 13.2). Never CLAUDE_CONFIG_DIR, and none of Grok's compat cells.
+    if (account.configDir !== null) {
+      assertValidCodexHome(account.configDir, home);
+      env.CODEX_HOME = account.configDir;
+    }
   } else {
     if (account.configDir !== null) {
       assertValidConfigDir(account.configDir, home);
@@ -313,7 +362,7 @@ export function buildChildEnv(base: Record<string, string | undefined>, account:
   if (o.browserHelper !== undefined) env.BROWSER = o.browserHelper;
 
   if (o.extra) {
-    for (const key of ['CLAUDE_CONFIG_DIR', 'GROK_HOME', 'COPILOT_HOME']) {
+    for (const key of ['CLAUDE_CONFIG_DIR', 'GROK_HOME', 'COPILOT_HOME', 'CODEX_HOME']) {
       if (Object.prototype.hasOwnProperty.call(o.extra, key)) {
         throw new Error(`buildChildEnv: set ${key} through account.configDir, not extra (ARCHITECTURE §0 rule 2)`);
       }

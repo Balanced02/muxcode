@@ -46,7 +46,8 @@ function Part({ label, pct, bars }: { label: string; pct: number | null | undefi
 
 /**
  * Compact usage "5h 12% · wk 40%" with tiny bars, mono text-3 (DESIGN §6.2 / §6.7, MuxCode addition). A Grok account (`provider`, or a
- * snapshot tagged `provider: 'grok'`) has one window, its weekly credits: "wk 12%" alone (§2e).
+ * snapshot tagged `provider: 'grok'`) has one window, its weekly credits: "wk 12%" alone (§2e). A Codex account shows the windows its plan
+ * has, one or two (TF 13.11): "wk 12%" alone on a plan with only the weekly one.
  */
 export function UsageMini({ usage, provider, fiveHourPct, weekPct, bars = true, now, details = false, className }: UsageMiniProps) {
   const w = usageWindows(usage);
@@ -54,21 +55,20 @@ export function UsageMini({ usage, provider, fiveHourPct, weekPct, bars = true, 
   const five = fiveHourPct !== undefined ? fiveHourPct : windowPct(w.fiveHour, at);
   const week = weekPct !== undefined ? weekPct : windowPct(w.week, at);
   const credits = provider === 'grok' || usage?.snapshot?.provider === 'grok';
+  const codex = provider === 'codex' || usage?.snapshot?.provider === 'codex';
+  const showFive = !credits && (!codex || !!w.fiveHour || fiveHourPct !== undefined);
+  const showWeek = !codex || !!w.week || weekPct !== undefined || !showFive;
   const lines = details ? usageDetailLines(usage, at) : [];
   const mini = (
     <span
       className={cn('inline-flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] leading-none whitespace-nowrap text-text-3', className)}
-      aria-label={credits ? `Weekly credits ${formatPct(week)}` : `5-hour usage ${formatPct(five)}, weekly usage ${formatPct(week)}`}
+      aria-label={credits ? `Weekly credits ${formatPct(week)}` : [showFive && `5-hour usage ${formatPct(five)}`, showWeek && `weekly usage ${formatPct(week)}`].filter(Boolean).join(', ')}
       role="img"
       data-usage={credits ? 'credits' : undefined}
     >
-      {!credits && (
-        <>
-          <Part label="5h" pct={five} bars={bars} />
-          <span aria-hidden className="text-text-4">·</span>
-        </>
-      )}
-      <Part label="wk" pct={week} bars={bars} />
+      {showFive && <Part label="5h" pct={five} bars={bars} />}
+      {showFive && showWeek && <span aria-hidden className="text-text-4">·</span>}
+      {showWeek && <Part label="wk" pct={week} bars={bars} />}
     </span>
   );
   if (lines.length === 0) return mini;

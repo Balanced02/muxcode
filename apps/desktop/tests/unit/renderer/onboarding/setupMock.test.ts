@@ -2,10 +2,10 @@
 // AccountService-like validation it mirrors. Node environment, placeholder data only.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LoginAttemptInfo, MuxEvent } from '@shared/ipc';
-import { GROK_NO_CODE_TO_PASTE, GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
+import { CODEX_NO_CODE_TO_PASTE, CODEX_SIGN_IN_UNAVAILABLE, GROK_NO_CODE_TO_PASTE, GROK_SIGN_IN_UNAVAILABLE } from '@shared/providers';
 import { createMockContext } from '../../../../src/renderer/src/mock/context';
 import { createMockMux } from '../../../../src/renderer/src/mock/mockMux';
-import { createSetupMock } from '../../../../src/renderer/src/mock/setupMock';
+import { MOCK_CODEX_CODE, createSetupMock } from '../../../../src/renderer/src/mock/setupMock';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -22,6 +22,52 @@ function loginEvents(mux: { onEvent(cb: (e: MuxEvent) => void): () => void }) {
 const flush = async (ms: number) => {
   await vi.advanceTimersByTimeAsync(ms);
 };
+
+describe('setup mock: a Codex sign-in', () => {
+  const withCodex = () => {
+    const ctx = createMockContext({ loginDelayMs: 1000 });
+    ctx.data.codexBinary = { path: '/opt/homebrew/bin/codex', version: '0.166.0', source: 'system' };
+    return { ctx, mock: createSetupMock(ctx, {}) };
+  };
+
+  const contextLogins = (ctx: ReturnType<typeof createMockContext>) => {
+    const seen: LoginAttemptInfo[] = [];
+    ctx.addListener((e) => {
+      if (e.type === 'login.changed') seen.push(e.attempt);
+    });
+    return seen;
+  };
+
+  it('is refused without a codex resolved', async () => {
+    await expect(createSetupMock(createMockContext({}), {}).accounts!.beginLogin!({ provider: 'codex' })).rejects.toThrow(CODEX_SIGN_IN_UNAVAILABLE);
+  });
+
+  it('opens the browser page by default, has no code to paste, and connects an account with one usage window tagged codex', async () => {
+    vi.useFakeTimers();
+    const { ctx, mock } = withCodex();
+    const seen = contextLogins(ctx);
+    const info = await mock.accounts!.beginLogin!({ provider: 'codex' });
+    expect(info).toMatchObject({ provider: 'codex', configDir: '/Users/alex/.codex-personal' });
+    await flush(200);
+    const waiting = seen.at(-1)!;
+    expect(waiting.url).toContain('auth.openai.com/oauth');
+    expect(waiting.userCode).toBeUndefined();
+    await expect(mock.accounts!.submitLoginCode!(info.attemptId, 'x')).rejects.toThrow(CODEX_NO_CODE_TO_PASTE);
+    await flush(1000);
+    const id = seen.at(-1)!.accountId!;
+    expect(ctx.data.accounts.find((a) => a.id === id)).toMatchObject({ provider: 'codex', needsNaming: true });
+    expect(ctx.data.usage.find((u) => u.accountId === id)?.snapshot).toMatchObject({ provider: 'codex', windows: [{ key: 'seven_day' }] });
+  });
+
+  it('gives the device page and a code with codexDeviceCode', async () => {
+    vi.useFakeTimers();
+    const { ctx, mock } = withCodex();
+    const seen = contextLogins(ctx);
+    await mock.accounts!.beginLogin!({ provider: 'codex', codexDeviceCode: true });
+    await flush(200);
+    expect(seen.at(-1)).toMatchObject({ url: 'https://auth.openai.com/codex/device', userCode: MOCK_CODEX_CODE });
+  });
+});
 
 describe('setup mock: sign-in attempts', () => {
   it('publishes starting → awaiting_browser (https URL) → success, and rejects actions on the ended attempt', async () => {
@@ -139,7 +185,7 @@ describe('setup mock: sign-in attempts', () => {
     const mux = createMockMux({ loginDelayMs: 1000 });
     const seen = loginEvents(mux);
     await expect(mux.accounts.beginLogin({ provider: 'grok' })).rejects.toThrow(GROK_SIGN_IN_UNAVAILABLE);
-    await expect(mux.accounts.beginLogin({ provider: 'codex' as never })).rejects.toThrow('Unknown provider "codex"');
+    await expect(mux.accounts.beginLogin({ provider: 'junk' as never })).rejects.toThrow('Unknown provider "junk"');
     expect(seen).toEqual([]);
   });
 });

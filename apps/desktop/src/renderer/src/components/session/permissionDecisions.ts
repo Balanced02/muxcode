@@ -10,9 +10,9 @@ import type { PermissionRequest } from '@shared/models';
 import { computerCardModel, grantSuggestionFor } from '../../lib/computer';
 import { offersLastingRule, suggestionsHint, suggestionsLabel } from '@shared/permissions';
 import { PLAIN_DENY_MESSAGE, requestAsker, requestVerb } from '@shared/permissionRequest';
-import type { AgentProvider } from '@shared/providers';
+import { PROVIDER_CAPS, type AgentProvider } from '@shared/providers';
 import type { PermissionDecision } from '../../state/sessionStore';
-import { runsOnAcp } from '@shared/providers';
+import { runsOnDriver } from '@shared/providers';
 
 /** A plain deny's message (@shared's, the phone's too): on a Grok request it is no note, so nothing is sent next. */
 export const DENY_MESSAGE = PLAIN_DENY_MESSAGE;
@@ -28,7 +28,7 @@ export const KEEP_PLANNING_MESSAGE = 'Keep planning — refine the plan first.';
  * PermissionRequest.fromSubagent): its own title is the tool call's ("Execute `npm test`"), which the target row already says.
  */
 export function requestTitle(r: PermissionRequest, provider: AgentProvider = 'claude'): string {
-  if (runsOnAcp(provider)) return `Allow ${requestAsker(r, provider === 'copilot' ? 'Copilot' : 'Grok')} to use ${requestVerb(r)}?`;
+  if (runsOnDriver(provider)) return `Allow ${requestAsker(r, PROVIDER_CAPS[provider].name)} to use ${requestVerb(r)}?`;
   return r.title?.trim() || `Allow Claude to use ${requestVerb(r)}?`;
 }
 

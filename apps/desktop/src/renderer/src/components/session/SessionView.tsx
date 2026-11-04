@@ -102,6 +102,7 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
   const segments = conversation?.segments;
   const grokSegments = segments?.filter((s) => providerOf(s) === 'grok').map((s) => s.index).join(',') ?? '';
   const copilotSegments = segments?.filter((s) => providerOf(s) === 'copilot').map((s) => s.index).join(',') ?? '';
+  const codexSegments = segments?.filter((s) => providerOf(s) === 'codex').map((s) => s.index).join(',') ?? '';
   const latestSegment = segments?.reduce<Segment | undefined>((a, b) => (!a || b.index > a.index ? b : a), undefined);
   const latestIndex = latestSegment?.index ?? -1;
   const currentProvider = currentProviderOf(live, latestSegment, account);
@@ -111,9 +112,10 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
       providerAt: segmentProviders(
         grokSegments ? grokSegments.split(',').map(Number) : [], latestIndex, currentProvider,
         copilotSegments ? copilotSegments.split(',').map(Number) : [],
+        codexSegments ? codexSegments.split(',').map(Number) : [],
       ),
     }),
-    [conversationId, conversation?.cwd, userName, focusBanner, grokSegments, copilotSegments, latestIndex, currentProvider],
+    [conversationId, conversation?.cwd, userName, focusBanner, grokSegments, copilotSegments, codexSegments, latestIndex, currentProvider],
   );
 
   if (entry?.status === 'error' && !conversation) {

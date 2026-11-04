@@ -119,8 +119,8 @@ describe('migrateConversationsFile: provider fields', () => {
     }
     expect(load({ grok: { model: 'grok-4.5', effort: 'max', extra: 1 } }).agentSettings).toEqual({ grok: { model: 'grok-4.5', effort: 'max' } });
     expect(load({ grok: { model: 7, effort: 'medium' } }).agentSettings).toEqual({ grok: { effort: 'medium' } });
-    expect(load({ codex: { model: 'x' }, grok: { model: 'grok-4.5' } }).agentSettings).toEqual({ codex: { model: 'x' }, grok: { model: 'grok-4.5' } });
-    expect(load({ codex: 'not an object' }).agentSettings).toBeUndefined();
+    expect(load({ gemini: { model: 'x' }, grok: { model: 'grok-4.5' } }).agentSettings).toEqual({ gemini: { model: 'x' }, grok: { model: 'grok-4.5' } });
+    expect(load({ gemini: 'not an object' }).agentSettings).toBeUndefined();
   });
 });
 
@@ -190,7 +190,7 @@ describe('Conversation.agentSettings', () => {
     const b = store.createConversation({ projectId: harbor.id, permissionMode: 'default', origin: 'app', agentSettings: { grok: {} } });
     expect('agentSettings' in b).toBe(false);
     const junk = store.createConversation({ projectId: harbor.id, permissionMode: 'default', origin: 'app',
-      agentSettings: { codex: { model: 'x' } } as never });
+      agentSettings: { gemini: { model: 'x' } } as never });
     expect('agentSettings' in junk).toBe(false);
   });
 
@@ -199,7 +199,7 @@ describe('Conversation.agentSettings', () => {
     const c = store.createConversation({ projectId: harbor.id, permissionMode: 'default', origin: 'app' });
     const patch = (agentSettings: unknown) => store.updateConversation(c.id, { agentSettings } as ConversationPatch);
     expect(patch({ grok: { model: 'grok-4.5' } }).agentSettings).toEqual({ grok: { model: 'grok-4.5' } });
-    expect(patch({ grok: { model: 'grok-4.5', effort: null }, codex: { model: 'x' } }).agentSettings).toEqual({ grok: { model: 'grok-4.5', effort: null } });
+    expect(patch({ grok: { model: 'grok-4.5', effort: null }, gemini: { model: 'x' } }).agentSettings).toEqual({ grok: { model: 'grok-4.5', effort: null } });
     expect(patch('grok-4.7').agentSettings).toEqual({ grok: { model: 'grok-4.5', effort: null } });
     expect('agentSettings' in patch({ grok: { model: '' } })).toBe(false);
     patch({ grok: { effort: 'high' } });

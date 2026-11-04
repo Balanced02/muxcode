@@ -75,6 +75,10 @@ export const MOCK_GROK_MODELS: NonNullable<Account['models']> = [
   { value: 'grok-4.7', displayName: 'Grok 4.7', description: 'The default model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
   { value: 'grok-4.5', displayName: 'Grok 4.5', description: 'An older model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'] },
 ];
+/** The models a mock Codex home lists. `ultra` stays out: it is no EffortLevel (TF 13.8). */
+export const MOCK_CODEX_MODELS: NonNullable<Account['models']> = [
+  { value: 'gpt-5-codex', displayName: 'GPT-5 Codex', description: 'The default model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
+];
 /**
  * The `grok` scenario's Grok session (ARCHITECTURE §2e, DESIGN §6.22): "Reminder copy pass" in Tempo on grok-personal, one Grok segment,
  * a finished Write, and a second Write waiting on its permission card (Grok's deny ends the turn) — and ~/.claude's default mode
@@ -108,6 +112,8 @@ export interface MockData {
   grokBinary?: BinaryInfo;
   /** The copilot CLI when a caller set one. Absent means the resolve failed (no AppInfo.copilotBinary). */
   copilotBinary?: BinaryInfo;
+  /** The codex CLI when a caller set one. Absent means the resolve failed (no AppInfo.codexBinary). */
+  codexBinary?: BinaryInfo;
   git: GitInstallInfo;
   models: NonNullable<Account['models']>;
   /** Imported accounts (accounts.list). */
@@ -426,6 +432,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   const backgroundCounts = new Map<string, { running: number; total: number }>();
   let grokBinary: BinaryInfo | undefined;
   let copilotBinary: BinaryInfo | undefined;
+  let codexBinary: BinaryInfo | undefined;
 
   switch (scenario) {
     case 'default':
@@ -649,7 +656,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   };
 
   return {
-    scenario, settings, binary, ...(grokBinary ? { grokBinary } : {}), ...(copilotBinary ? { copilotBinary } : {}), git, models, accounts, machineProfiles, usage, projects, conversations, items,
+    scenario, settings, binary, ...(grokBinary ? { grokBinary } : {}), ...(copilotBinary ? { copilotBinary } : {}), ...(codexBinary ? { codexBinary } : {}), git, models, accounts, machineProfiles, usage, projects, conversations, items,
     discovered, live, changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts, browserProfiles, browserStatuses, remote, computer,
   };
 }

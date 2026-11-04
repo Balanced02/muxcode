@@ -6,18 +6,20 @@
 // The Grok variant (`provider: 'grok'`, or a re-login of a Grok account; DESIGN §6.5): `grok login --device-auth` runs in the account's
 // home (grok design D16): no email hint, SSO or pasted code; the waiting step shows the device code large in Geist Mono with Copy, the
 // verification page's link with Copy and Open (the system browser), and grok's own output, read-only — the sign-in is visible (TF 10.3).
+// The Codex variant (`provider: 'codex'`, or a re-login of a Codex account) opens at the browser sign-in, the attempt's own page; "Use a code
+// instead" ends that attempt and starts a device-code one, which also needs a ChatGPT setting, so the code carries that hint (TF 13.3).
 
 import {
   AlertTriangle, ArrowLeft, Check, ChevronRight, CircleAlert, CircleCheck, Copy, ExternalLink, Info, RotateCw, ShieldCheck,
 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, type FormEvent, type ReactNode } from 'react';
 import { accountMonogram } from '@shared/accounts';
-import { providerOf } from '@shared/providers';
+import { CODEX_DEVICE_CODE_HINT, providerOf } from '@shared/providers';
 import { cn } from '../../lib/cn';
 import { useAccount, useAccountsStore } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import {
-  ALIAS_EXAMPLES, COPILOT_ALIAS_EXAMPLES, GROK_ALIAS_EXAMPLES, isLoginEnded, loginStatusText, otherAliases, tildify, useSignInStore, validateAlias,
+  ALIAS_EXAMPLES, CODEX_ALIAS_EXAMPLES, COPILOT_ALIAS_EXAMPLES, GROK_ALIAS_EXAMPLES, isLoginEnded, loginStatusText, otherAliases, tildify, useSignInStore, validateAlias,
 } from '../../state/setupStore';
 import { Button } from '../ui/Button';
 import { Checkbox, Switch } from '../ui/Controls';
@@ -40,14 +42,15 @@ export interface SignInDialogProps {
    * or closing the dialog after the sign-in succeeded). Callers may close the dialog from it.
    */
   onSuccess?(accountId: string): void;
-  /** 'grok' or 'copilot': connect a new account of that provider (device code). A re-login or naming of one is that variant either way. */
-  provider?: 'grok' | 'copilot';
+  /** 'grok', 'copilot' or 'codex': connect a new account of that provider. A re-login or naming of one is that variant either way. */
+  provider?: 'grok' | 'copilot' | 'codex';
 }
 
 export function SignInDialog({ open, onOpenChange, reloginAccountId, namingAccountId, onSuccess, provider }: SignInDialogProps) {
   const step = useSignInStore((s) => s.step);
   const grok = useSignInStore((s) => s.provider === 'grok');
   const copilot = useSignInStore((s) => s.provider === 'copilot');
+  const codex = useSignInStore((s) => s.provider === 'codex');
   const relogin = useAccount(reloginAccountId);
   const wasOpen = useRef(false);
 
@@ -61,9 +64,10 @@ export function SignInDialog({ open, onOpenChange, reloginAccountId, namingAccou
       const accounts = useAccountsStore.getState().accounts;
       const target = accounts.find((a) => a.id === (reloginAccountId ?? namingAccountId));
       const accountProvider = providerOf(target);
-      // A Copilot relogin or naming account is Copilot's flow even when the overlay omitted provider. Never folded into Grok.
-      const flow: 'grok' | 'copilot' | undefined = provider === 'copilot' || accountProvider === 'copilot' ? 'copilot'
-        : provider === 'grok' || accountProvider === 'grok' ? 'grok' : undefined;
+      // A Copilot or Codex relogin or naming account is that provider's flow even when the overlay omitted provider. Never folded into Grok.
+      const flow: 'grok' | 'copilot' | 'codex' | undefined = provider === 'copilot' || accountProvider === 'copilot' ? 'copilot'
+        : provider === 'codex' || accountProvider === 'codex' ? 'codex'
+          : provider === 'grok' || accountProvider === 'grok' ? 'grok' : undefined;
       store.reset({
         reloginAccountId, namingAccountId, provider: flow,
         emailHint: flow ? undefined : accounts.find((a) => a.id === reloginAccountId)?.identity.email,
@@ -93,7 +97,7 @@ export function SignInDialog({ open, onOpenChange, reloginAccountId, namingAccou
       : step === 'success' ? (relogin ? `${relogin.alias} reconnected` : 'Account connected')
         : step === 'error' ? "Sign-in didn't finish"
           : relogin ? `Reconnect ${relogin.alias}`
-            : step === 'waiting' ? 'Finish signing in' : copilot ? 'Connect a Copilot account' : grok ? 'Connect a Grok account' : 'Connect a Claude account';
+            : step === 'waiting' ? 'Finish signing in' : copilot ? 'Connect a Copilot account' : codex ? 'Connect a Codex account' : grok ? 'Connect a Grok account' : 'Connect a Claude account';
 
   return (
     <Dialog
@@ -108,9 +112,9 @@ export function SignInDialog({ open, onOpenChange, reloginAccountId, namingAccou
       width={480}
       placement="center"
     >
-      <div className="flex flex-col p-7" data-testid="signin-dialog" data-step={step} data-provider={copilot ? 'copilot' : grok ? 'grok' : undefined}>
-        {step === 'intro' && (copilot ? <CopilotIntroStep relogin={relogin?.alias} onCancel={close} /> : grok ? <GrokIntroStep relogin={relogin?.alias} onCancel={close} /> : <IntroStep relogin={relogin?.alias} onCancel={close} />)}
-        {step === 'waiting' && (copilot ? <CopilotWaitingStep relogin={relogin?.alias} onCancel={close} /> : grok ? <GrokWaitingStep relogin={relogin?.alias} onCancel={close} /> : <WaitingStep relogin={relogin?.alias} onCancel={close} />)}
+      <div className="flex flex-col p-7" data-testid="signin-dialog" data-step={step} data-provider={copilot ? 'copilot' : codex ? 'codex' : grok ? 'grok' : undefined}>
+        {step === 'intro' && (copilot ? <CopilotIntroStep relogin={relogin?.alias} onCancel={close} /> : codex ? <CodexIntroStep relogin={relogin?.alias} onCancel={close} /> : grok ? <GrokIntroStep relogin={relogin?.alias} onCancel={close} /> : <IntroStep relogin={relogin?.alias} onCancel={close} />)}
+        {step === 'waiting' && (copilot ? <CopilotWaitingStep relogin={relogin?.alias} onCancel={close} /> : codex ? <CodexWaitingStep relogin={relogin?.alias} onCancel={close} /> : grok ? <GrokWaitingStep relogin={relogin?.alias} onCancel={close} /> : <WaitingStep relogin={relogin?.alias} onCancel={close} />)}
         {step === 'naming' && <NamingStep onSkip={close} />}
         {step === 'success' && <SuccessStep relogin={!!reloginAccountId} onDone={close} />}
         {step === 'error' && <ErrorStep relogin={!!reloginAccountId} onCancel={close} />}
@@ -605,6 +609,133 @@ function CopilotWaitingStep({ relogin, onCancel }: { relogin?: string; onCancel(
   );
 }
 
+// ---- Codex: explain, then the browser sign-in, or a device code on request (OpenAI) ---------------------------------------
+
+function CodexIntroStep({ relogin, onCancel }: { relogin?: string; onCancel(): void }) {
+  const begin = useSignInStore((s) => s.begin);
+  const onSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    void begin();
+  };
+  return (
+    <form onSubmit={onSubmit} noValidate>
+      <Header title={relogin ? `Reconnect ${relogin}` : 'Connect a Codex account'}>
+        {relogin
+          ? `Sign in again to reconnect ${relogin}. MuxCode runs Codex's own sign-in in its home; its sessions stay as they are.`
+          : 'MuxCode creates a separate Codex home for this account and runs Codex’s own sign-in in it.'}
+      </Header>
+      <div className="flex flex-col gap-4">
+        <Note icon={ShieldCheck}>
+          You sign in with ChatGPT in your browser. MuxCode never sees your password or tokens.
+        </Note>
+      </div>
+      <Actions>
+        <Button variant="secondary" size="lg" onClick={onCancel}>Cancel</Button>
+        <Button type="submit" variant="primary" size="lg" shortcut="↵" autoFocus>Continue</Button>
+      </Actions>
+    </form>
+  );
+}
+
+function CodexWaitingStep({ relogin, onCancel }: { relogin?: string; onCancel(): void }) {
+  const attempt = useSignInStore((s) => s.attempt);
+  const starting = useSignInStore((s) => s.starting);
+  const copied = useSignInStore((s) => s.copied);
+  const codeCopied = useSignInStore((s) => s.codeCopied);
+  const actionError = useSignInStore((s) => s.actionError);
+  const device = useSignInStore((s) => s.codexDeviceCode);
+  const openUrl = useSignInStore((s) => s.openUrl);
+  const copyLink = useSignInStore((s) => s.copyLink);
+  const copyCode = useSignInStore((s) => s.copyCode);
+  const useDeviceCode = useSignInStore((s) => s.useCodexDeviceCode);
+  const home = useAppStore((s) => s.appInfo?.home);
+  const url = attempt?.url;
+  const code = attempt?.userCode;
+  const verifying = attempt?.state === 'verifying';
+  const openRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!url) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || active.getAttribute('role') === 'dialog') openRef.current?.focus();
+  }, [url]);
+
+  return (
+    <div>
+      <Header title={relogin ? `Reconnect ${relogin}` : 'Finish signing in'}>
+        {device
+          ? 'Open the verification page, enter this code, and approve. This window updates by itself.'
+          : 'Open the sign-in page and sign in with ChatGPT. This window updates by itself.'}
+      </Header>
+
+      <div className="flex flex-col gap-4">
+        {device && (
+          <div className="flex flex-col items-center gap-2 rounded-input border border-border bg-surface-2 px-3.5 py-4" data-testid="codex-device-code">
+            <span className="text-[10.5px] leading-none font-semibold tracking-[0.06em] text-text-3 uppercase">Device code</span>
+            {code ? (
+              <span className="selectable font-mono text-[26px] leading-8 font-semibold tracking-[0.12em] text-text" aria-label={`Device code ${code}`}>{code}</span>
+            ) : (
+              <span className="flex h-8 items-center"><Spinner size={16} /></span>
+            )}
+            <Button variant="ghost" size="sm" icon={codeCopied ? Check : Copy} disabled={!code || verifying} onClick={() => void copyCode()}>
+              {codeCopied ? 'Copied' : 'Copy code'}
+            </Button>
+            <p className="text-center text-[11.5px] leading-[1.5] text-text-3" data-testid="codex-device-hint">{CODEX_DEVICE_CODE_HINT}</p>
+          </div>
+        )}
+
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-3 rounded-input border border-border bg-surface-2 px-3.5 py-3"
+          data-testid="signin-status"
+          data-state={attempt?.state ?? 'starting'}
+        >
+          <span className="flex size-7 shrink-0 items-center justify-center rounded-control bg-primary-soft text-primary"><Spinner size={14} /></span>
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] leading-5 font-medium text-text">{starting && !attempt ? loginStatusText(undefined, 'codex') : loginStatusText(attempt, 'codex')}</div>
+            {url && <div className="selectable truncate font-mono text-[11px] leading-4 text-text-3" title={url}>{url}</div>}
+            {attempt?.configDir && (
+              <div className="truncate font-mono text-[11px] leading-4 text-text-3" title={attempt.configDir}>Codex home {tildify(attempt.configDir, home)}</div>
+            )}
+          </div>
+        </div>
+
+        {!device && (
+          <button
+            type="button"
+            disabled={!attempt || verifying}
+            onClick={() => void useDeviceCode()}
+            className="-ml-1 inline-flex w-fit items-center gap-1.5 rounded-chip px-1 py-0.5 text-[12px] font-medium text-text-2 transition-colors duration-150 hover:text-text disabled:opacity-45"
+            data-testid="codex-use-code"
+          >
+            Use a code instead
+          </button>
+        )}
+
+        {actionError && (
+          <p role="alert" className="flex items-start gap-2 text-[12px] text-error-text">
+            <CircleAlert size={13} strokeWidth={2} aria-hidden className="mt-px shrink-0 text-error" />
+            <span className="selectable">{actionError}</span>
+          </p>
+        )}
+      </div>
+
+      <Actions align="between">
+        <Button variant="ghost" size="lg" onClick={onCancel} className="-ml-3">Cancel</Button>
+        <span className="flex items-center gap-2.5">
+          <Button variant="secondary" size="lg" icon={copied ? Check : Copy} disabled={!url || verifying} onClick={() => void copyLink()}>
+            {copied ? 'Copied' : 'Copy link'}
+          </Button>
+          <Button ref={openRef} variant="primary" size="lg" icon={ExternalLink} loading={!url && !verifying} disabled={!url || verifying} onClick={() => void openUrl()}>
+            {device ? 'Open verification page' : 'Open sign-in page'}
+          </Button>
+        </span>
+      </Actions>
+    </div>
+  );
+}
+
 // ---- Name this account (B GFAXV) -------------------------------------------------------------------------------------
 
 function NamingStep({ onSkip }: { onSkip(): void }) {
@@ -620,16 +751,17 @@ function NamingStep({ onSkip }: { onSkip(): void }) {
   const saveName = useSignInStore((s) => s.saveName);
   const account = useAccount(accountId);
   const accounts = useAccountsStore((s) => s.accounts);
-  // A Grok or Copilot home gets no shell alias (§5.6: shell aliases are Claude's in v1).
+  // A Grok, Copilot or Codex home gets no shell alias (§5.6: shell aliases are Claude's in v1).
   const grok = providerOf(account) === 'grok';
   const copilot = providerOf(account) === 'copilot';
-  const offerShellAliases = useAppStore((s) => s.settings?.offerShellAliases ?? true) && !grok && !copilot;
+  const codex = providerOf(account) === 'codex';
+  const offerShellAliases = useAppStore((s) => s.settings?.offerShellAliases ?? true) && !grok && !copilot && !codex;
   const home = useAppStore((s) => s.appInfo?.home);
 
   const taken = otherAliases(accounts, accountId);
   const aliasError = alias ? validateAlias(alias, taken) : undefined;
   const email = account?.identity.email;
-  const examples: readonly string[] = grok ? GROK_ALIAS_EXAMPLES : copilot ? COPILOT_ALIAS_EXAMPLES : ALIAS_EXAMPLES;
+  const examples: readonly string[] = grok ? GROK_ALIAS_EXAMPLES : copilot ? COPILOT_ALIAS_EXAMPLES : codex ? CODEX_ALIAS_EXAMPLES : ALIAS_EXAMPLES;
 
   // The preview follows the alias as it is typed (debounced), so the mono line always shows what would be appended.
   useEffect(() => {
@@ -782,8 +914,9 @@ function ErrorStep({ relogin, onCancel }: { relogin: boolean; onCancel(): void }
   const error = useSignInStore((s) => s.error);
   const grok = useSignInStore((s) => s.provider === 'grok');
   const copilot = useSignInStore((s) => s.provider === 'copilot');
+  const codex = useSignInStore((s) => s.provider === 'codex');
   const begin = useSignInStore((s) => s.begin);
-  const back = () => useSignInStore.setState({ step: 'intro', error: undefined });
+  const back = () => useSignInStore.setState({ step: 'intro', error: undefined, codexDeviceCode: false });
 
   return (
     <div className="flex flex-col" data-testid="signin-error">
@@ -797,7 +930,7 @@ function ErrorStep({ relogin, onCancel }: { relogin: boolean; onCancel(): void }
           <p className="mt-2 text-[12px] leading-[1.5] text-text-3">
             {/* A relogin can fail after the CLI stored another account's sign-in (a changed accountUuid, TF 1.9), so only a new
                 account can promise that nothing changed. */}
-            {relogin ? '' : 'No account was added. '}{grok || copilot ? 'Try again, or go back.' : 'Try again, or go back to check the email and SSO options.'}
+            {relogin ? '' : 'No account was added. '}{grok || copilot || codex ? 'Try again, or go back.' : 'Try again, or go back to check the email and SSO options.'}
           </p>
         </div>
       </div>

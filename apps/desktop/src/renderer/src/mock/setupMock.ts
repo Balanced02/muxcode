@@ -15,14 +15,16 @@
 // after the login delay like AccountService (a new app-owned home, needsNaming); there is no code to paste.
 // A Copilot sign-in (`provider: 'copilot'`, or a re-login of a Copilot account) is the same shape on GitHub's device page,
 // and only where data.copilotBinary is set (otherwise COPILOT_SIGN_IN_UNAVAILABLE). It writes no config.json and no usage snapshot.
+// A Codex sign-in (`provider: 'codex'`, or a re-login of a Codex account) needs data.codexBinary (otherwise CODEX_SIGN_IN_UNAVAILABLE):
+// the browser page by default, a device code with `codexDeviceCode`. A new account gets one weekly window, as the Pro plan showed (TF 13.11).
 
 import type { Account, ScanCandidate, ScanResult } from '@shared/models';
 import type { LoginAttemptInfo, MuxApi } from '@shared/ipc';
 import { ACCOUNT_COLORS, ALIAS_RE, accountMonogram } from '@shared/accounts';
-import { runsOnAcp, COPILOT_NO_CODE_TO_PASTE, COPILOT_SIGN_IN_UNAVAILABLE, GROK_NO_CODE_TO_PASTE, GROK_SIGN_IN_UNAVAILABLE, providerOf } from '@shared/providers';
+import { runsOnDriver, CODEX_NO_CODE_TO_PASTE, CODEX_SIGN_IN_UNAVAILABLE, COPILOT_NO_CODE_TO_PASTE, COPILOT_SIGN_IN_UNAVAILABLE, GROK_NO_CODE_TO_PASTE, GROK_SIGN_IN_UNAVAILABLE, providerOf } from '@shared/providers';
 import { parseHash } from '../lib/router';
 import type { MockContext } from './context';
-import { DAY, MIN, MOCK_GROK_MODELS, accountFlags, usageSnapshot } from './data';
+import { DAY, MIN, MOCK_CODEX_MODELS, MOCK_GROK_MODELS, accountFlags, usageSnapshot } from './data';
 
 /** The mock's device code, and grok login's text around it (TF 10.12, placeholders). */
 export const MOCK_GROK_CODE = 'MOCK-2468';
@@ -36,6 +38,11 @@ const MOCK_GROK_OUTPUT = [
 export const MOCK_COPILOT_CODE = 'ABCD-1234';
 const MOCK_COPILOT_URL = 'https://github.com/login/device';
 const MOCK_COPILOT_OUTPUT = `Open ${MOCK_COPILOT_URL} and enter code ${MOCK_COPILOT_CODE}`;
+
+/** The mock's Codex device code and its two pages (TF 13.3, placeholders). */
+export const MOCK_CODEX_CODE = 'WXYZ-5678';
+const MOCK_CODEX_DEVICE_URL = 'https://auth.openai.com/codex/device';
+const MOCK_CODEX_BROWSER_URL = 'https://auth.openai.com/oauth/authorize?client_id=mock';
 
 /** main's LoginRunner.isValidEmailHint: no whitespace/control characters, one `@`, no leading `-` (≤ 320 characters). */
 const EMAIL_HINT_RE = /^[^\s\x00-\x1f\x7f@-][^\s\x00-\x1f\x7f@]*@[^\s\x00-\x1f\x7f@]+$/;
@@ -128,6 +135,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
       scannedAt: ctx.now(), binary: data.binary, orphanKeychainServices: [], git: data.git, recentRepos: data.recentRepos, reposRoot: `${HOME}/Projects`,
       ...(data.grokBinary ? { grokBinary: data.grokBinary } : {}),
       ...(data.copilotBinary ? { copilotBinary: data.copilotBinary } : {}),
+      ...(data.codexBinary ? { codexBinary: data.codexBinary } : {}),
       candidates: [
         candidate(personal!, {
           authStatus: { loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: personal!.identity.email, subscriptionType: 'max', configDirectory: `${HOME}/.claude`, exitCode: 0 },
@@ -210,11 +218,30 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
       });
       attempt.accountId = id;
       ctx.logActivity({ kind: 'account_connected', text: `Connected ${alias}`, accountId: id });
+    } else if (attempt.provider === 'codex' && !relogin) {
+      // A new app-owned Codex home: `account/read`'s email and plan, needsNaming, and a usage snapshot tagged 'codex' (TF 13.3, 13.11).
+      const alias = attempt.alias!;
+      const id = `acc-${ctx.uuid().slice(0, 8)}`;
+      data.accounts.push({
+        id, alias, monogram: accountMonogram(alias), color: ACCOUNT_COLORS[data.accounts.length % ACCOUNT_COLORS.length]!, configDir: attempt.configDir,
+        origins: [{ kind: 'createdByApp' }], appOwned: true, provider: 'codex',
+        identity: { email: `${slugify(alias)}@example.com` }, planLabel: 'Pro', kind: 'personal', status: 'ready',
+        flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false }, tierWeight: 1,
+        models: MOCK_CODEX_MODELS, mcpServers: [], addedAt: ctx.now(), lastCheckedAt: ctx.now(), needsNaming: true,
+      });
+      data.usage.push({
+        accountId: id, probing: false,
+        snapshot: { provider: 'codex', accountId: id, source: 'probe', observedAt: ctx.now(),
+          windows: [{ key: 'seven_day', label: 'Weekly limit', usedPct: 0, resetsAt: ctx.now() + 6 * DAY }] },
+      });
+      attempt.accountId = id;
+      ctx.logActivity({ kind: 'account_connected', text: `Connected ${alias}`, accountId: id });
+      ctx.emitUsage();
     } else if (relogin) {
       relogin.status = 'ready';
       relogin.statusDetail = undefined;
       relogin.lastCheckedAt = ctx.now();
-      relogin.flags = { ...relogin.flags, keychainItem: !runsOnAcp(providerOf(relogin)) };   // a Grok home has no keychain item (TF 10.3)
+      relogin.flags = { ...relogin.flags, keychainItem: !runsOnDriver(providerOf(relogin)) };   // a Grok home has no keychain item (TF 10.3)
       attempt.accountId = relogin.id;
     } else {
       const alias = attempt.alias!;
@@ -293,7 +320,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
 
     accounts: {
       beginLogin: (opts) => {
-        if (opts.provider !== undefined && !runsOnAcp(opts.provider)) return ctx.fail(`Unknown provider ${JSON.stringify(opts.provider)}`);
+        if (opts.provider !== undefined && !runsOnDriver(opts.provider)) return ctx.fail(`Unknown provider ${JSON.stringify(opts.provider)}`);
         // Copilot before Grok: an omitted provider plus a Copilot account must not fall into Claude or Grok. Explicit 'grok' stays Grok.
         if (opts.provider === 'copilot' || (opts.provider !== 'grok' && opts.reloginAccountId !== undefined && providerOf(ctx.findAccount(opts.reloginAccountId)) === 'copilot')) {
           if (!data.copilotBinary) return ctx.fail(COPILOT_SIGN_IN_UNAVAILABLE);
@@ -320,6 +347,32 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
           if (knobs.login !== 'manual') attempt.timer = setTimeout(() => completeLogin(attempt), ctx.options.loginDelayMs);
           publishLogin(attempt);
           return ctx.reply({ attemptId, configDir, state: attempt.state, provider: 'copilot' });
+        }
+        // Codex the same way: an omitted provider plus a Codex account is Codex's flow. A browser page unless `codexDeviceCode` asks for a code.
+        if (opts.provider === 'codex' || (opts.provider !== 'grok' && opts.reloginAccountId !== undefined && providerOf(ctx.findAccount(opts.reloginAccountId)) === 'codex')) {
+          if (!data.codexBinary) return ctx.fail(CODEX_SIGN_IN_UNAVAILABLE);
+          const named = opts.reloginAccountId ? ctx.findAccount(opts.reloginAccountId) : undefined;
+          const relogin = providerOf(named) === 'codex' ? named : undefined;
+          if (relogin && [...logins.values()].some((a) => a.reloginAccountId === relogin.id && !ended(a))) {
+            return ctx.fail(`A sign-in is already running for ${relogin.alias}`);
+          }
+          const taken = new Set(data.accounts.map((a) => a.alias));
+          let alias = 'codex-personal';
+          for (let n = 2; taken.has(alias); n++) alias = `codex-${n}`;
+          const attemptId = ctx.uuid();
+          const configDir = relogin ? (relogin.configDir ?? `${HOME}/.codex`) : `${HOME}/.codex-${alias.replace(/^codex-/, '')}`;
+          const attempt: MockAttempt = { attemptId, configDir, state: 'starting', alias, reloginAccountId: relogin?.id, provider: 'codex' };
+          logins.set(attemptId, attempt);
+          setTimeout(() => {
+            if (attempt.state !== 'starting') return;
+            attempt.state = 'awaiting_browser';
+            attempt.url = opts.codexDeviceCode ? MOCK_CODEX_DEVICE_URL : MOCK_CODEX_BROWSER_URL;
+            if (opts.codexDeviceCode) attempt.userCode = MOCK_CODEX_CODE;
+            publishLogin(attempt);
+          }, 150);
+          if (knobs.login !== 'manual') attempt.timer = setTimeout(() => completeLogin(attempt), ctx.options.loginDelayMs);
+          publishLogin(attempt);
+          return ctx.reply({ attemptId, configDir, state: attempt.state, provider: 'codex' });
         }
         const grokRelogin = opts.reloginAccountId ? ctx.findAccount(opts.reloginAccountId) : undefined;
         if (opts.provider === 'grok' || providerOf(grokRelogin) === 'grok') {
@@ -385,6 +438,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
         const a = logins.get(attemptId);
         if (a?.provider === 'grok') return ctx.fail(GROK_NO_CODE_TO_PASTE);
         if (a?.provider === 'copilot') return ctx.fail(COPILOT_NO_CODE_TO_PASTE);
+        if (a?.provider === 'codex') return ctx.fail(CODEX_NO_CODE_TO_PASTE);
         if (!a || ended(a)) return ctx.fail('This sign-in has already ended');
         if (!code.trim()) return ctx.fail('Paste the code from the browser');
         a.state = 'verifying';
@@ -416,6 +470,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
         const a = ctx.findAccount(accountId);
         if (providerOf(a) === 'grok') return ctx.fail(`${a.alias} is a Grok account, and this build can't add a shell alias for a Grok account yet`);
         if (providerOf(a) === 'copilot') return ctx.fail(`${a.alias} is a Copilot account, and this build can't add a shell alias for a Copilot account yet`);
+        if (providerOf(a) === 'codex') return ctx.fail(`${a.alias} is a Codex account, and this build can't add a shell alias for a Codex account yet`);
         if (a.configDir === null) return ctx.reply(null);
         const name = aliasName ?? a.alias;
         return ctx.reply({ aliasName: name, line: aliasLine(name, a.configDir), file: `${HOME}/.zshrc`, alreadyPresent: a.shellAlias?.name === name });

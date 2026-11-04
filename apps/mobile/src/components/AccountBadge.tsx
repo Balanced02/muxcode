@@ -7,12 +7,13 @@
 // and its monogram is 8 / 10 / 12 / 13 — a ramp that flattens as the tile grows, which is why the named sizes carry measured
 // numbers rather than one multiplier. A bare number still works, and falls back to the formula.
 //
-// A Grok account's badge carries the provider pip on its bottom-right corner (DESIGN §2; providerPip.ts), as on the desktop.
+// A Grok, Copilot or Codex account's badge carries the provider pip on its bottom-right corner (DESIGN §2; providerPip.ts), as on the desktop.
 
 import { StyleSheet, View } from 'react-native';
 
 import { ACCOUNT_COLORS, accountMonogram } from '@shared/accounts';
 import type { Account } from '@shared/models';
+import { PROVIDER_CAPS } from '@shared/providers';
 
 import { useTheme } from '../theme/ThemeProvider';
 import { providerPipKind, providerPipMetrics } from './providerPip';
@@ -60,7 +61,7 @@ export function AccountBadge({ account, fallback = '··', size = 'md' }: Accoun
   return (
     <View
       accessible
-      accessibilityLabel={account ? `Account ${account.alias}${kind === 'grok' ? ' (Grok)' : kind === 'copilot' ? ' (Copilot)' : ''}` : 'Account unknown'}
+      accessibilityLabel={account ? `Account ${account.alias}${kind ? ` (${PROVIDER_CAPS[kind].name})` : ''}` : 'Account unknown'}
       style={[
         styles.badge,
         {
@@ -77,7 +78,7 @@ export function AccountBadge({ account, fallback = '··', size = 'md' }: Accoun
       </Text>
       {pip && (
         <View
-          testID={kind === 'copilot' ? 'provider-pip-copilot' : 'provider-pip'}
+          testID={kind === 'grok' ? 'provider-pip' : `provider-pip-${kind}`}
           style={[
             styles.pip,
             {
@@ -91,6 +92,9 @@ export function AccountBadge({ account, fallback = '··', size = 'md' }: Accoun
           )}
           {kind === 'copilot' && (
             <View style={{ width: inner, height: inner, borderRadius: 1, backgroundColor: theme.colours.text2 }} />
+          )}
+          {kind === 'codex' && (
+            <View style={{ width: inner, height: inner, borderRadius: 1, backgroundColor: theme.colours.text2, transform: [{ rotate: '45deg' }] }} />
           )}
         </View>
       )}

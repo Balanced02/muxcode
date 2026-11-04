@@ -67,6 +67,11 @@ export interface RemoteCatalogue {
    * Kept when getInfo fails. Absent before that call has said: a sheet treats Copilot as off.
    */
   copilotSessions?: boolean;
+  /**
+   * The Mac runs Codex sessions (`app.getInfo().codexBinary` is there, including an empty path). Same gate as grokSessions.
+   * Kept when getInfo fails. Absent before that call has said: a sheet treats Codex as off.
+   */
+  codexSessions?: boolean;
   /** When the cold sync last completed. Undefined before the first one: the phone has never seen this Mac's sessions. */
   syncedAt?: number;
 }

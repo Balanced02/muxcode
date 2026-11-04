@@ -39,6 +39,8 @@ export const ALIAS_EXAMPLES = ['claude', 'claude-work', 'claude-personal', 'clau
 export const GROK_ALIAS_EXAMPLES = ['grok', 'grok-work', 'grok-personal', 'grok-client'] as const;
 /** Name this account's example chips for a Copilot account. No shell alias, same as Grok. */
 export const COPILOT_ALIAS_EXAMPLES = ['copilot', 'copilot-work', 'copilot-personal', 'copilot-client'] as const;
+/** Name this account's example chips for a Codex account. No shell alias, same as Grok. */
+export const CODEX_ALIAS_EXAMPLES = ['codex', 'codex-work', 'codex-personal', 'codex-client'] as const;
 
 /**
  * Alias rule (ARCHITECTURE §2b ALIAS_RE + uniqueness). Returns the error text, or undefined when valid.
@@ -124,6 +126,7 @@ export function draftErrors(
 export function originLabel(c: Pick<ScanCandidate, 'origins' | 'configDir' | 'provider'>, home: string | undefined): string {
   if (providerOf(c) === 'grok') return c.configDir === null ? 'Default Grok home · ~/.grok' : `${tildify(c.configDir, home)} · Grok home`;
   if (providerOf(c) === 'copilot') return c.configDir === null ? 'Default Copilot home · ~/.copilot' : `${tildify(c.configDir, home)} · Copilot home`;
+  if (providerOf(c) === 'codex') return c.configDir === null ? 'Default Codex home · ~/.codex' : `${tildify(c.configDir, home)} · Codex home`;
   const alias = c.origins.find((o): o is Extract<AccountOrigin, { kind: 'shellAlias' }> => o.kind === 'shellAlias');
   if (c.configDir === null || c.origins.some((o) => o.kind === 'default')) return 'Default profile · ~/.claude';
   if (alias) return `alias ${alias.aliasName} in ${tildify(alias.file, home)}`;
@@ -514,8 +517,8 @@ export function stepForLogin(state: LoginState, relogin: boolean): SignInStep {
   }
 }
 
-/** Live status line in the waiting step; a Grok or Copilot attempt (device code) has its own words. */
-export function loginStatusText(attempt: Pick<LoginAttemptInfo, 'state' | 'url' | 'provider' | 'userCode'> | undefined, provider?: 'grok' | 'copilot'): string {
+/** Live status line in the waiting step; a Grok, Copilot or Codex attempt has its own words. */
+export function loginStatusText(attempt: Pick<LoginAttemptInfo, 'state' | 'url' | 'provider' | 'userCode'> | undefined, provider?: 'grok' | 'copilot' | 'codex'): string {
   if ((provider ?? attempt?.provider) === 'grok') {
     switch (attempt?.state) {
       case undefined:
@@ -552,6 +555,25 @@ export function loginStatusText(attempt: Pick<LoginAttemptInfo, 'state' | 'url' 
         return 'Sign-in cancelled';
     }
   }
+  if ((provider ?? attempt?.provider) === 'codex') {
+    switch (attempt?.state) {
+      case undefined:
+      case 'starting':
+        return 'Starting Codex sign-in…';
+      case 'awaiting_browser':
+      case 'awaiting_code':
+        if (attempt.userCode) return 'Waiting for you to confirm the code at OpenAI';
+        return attempt.url ? 'Waiting for you to finish signing in at OpenAI' : 'Preparing the sign-in page…';
+      case 'verifying':
+        return 'Checking the new sign-in…';
+      case 'success':
+        return 'Signed in';
+      case 'error':
+        return "Sign-in didn't finish";
+      case 'cancelled':
+        return 'Sign-in cancelled';
+    }
+  }
   switch (attempt?.state) {
     case undefined:
     case 'starting':
@@ -573,8 +595,10 @@ export function loginStatusText(attempt: Pick<LoginAttemptInfo, 'state' | 'url' 
 
 export interface SignInState {
   step: SignInStep;
-  /** 'grok' or 'copilot': device-code sign-in. No email hint, SSO or pasted code (DESIGN §6.5). */
-  provider?: 'grok' | 'copilot';
+  /** 'grok' or 'copilot': device-code sign-in. 'codex': browser sign-in, a device code on request. No email hint, SSO or pasted code (DESIGN §6.5). */
+  provider?: 'grok' | 'copilot' | 'codex';
+  /** A Codex attempt asked for a device code ("Use a code instead"), not the browser sign-in. Retry keeps it; Back drops it. */
+  codexDeviceCode: boolean;
   reloginAccountId?: AccountId;
   emailHint: string;
   /** Set when Continue was pressed with an unusable email hint (main would reject it). */
@@ -606,11 +630,13 @@ export interface SignInState {
 
   /** Fresh flow for a dialog that just opened. */
   /** `namingAccountId` (without a relogin) opens straight at Name this account for that connected account. */
-  reset(o?: { reloginAccountId?: AccountId; emailHint?: string; namingAccountId?: AccountId; provider?: 'grok' | 'copilot' }): void;
+  reset(o?: { reloginAccountId?: AccountId; emailHint?: string; namingAccountId?: AccountId; provider?: 'grok' | 'copilot' | 'codex' }): void;
   setEmailHint(v: string): void;
   setSso(v: boolean): void;
   /** accounts.beginLogin with the intro options (Retry calls it again). */
   begin(): Promise<void>;
+  /** A Codex attempt's "Use a code instead": ends the browser attempt, then starts one with a device code. */
+  useCodexDeviceCode(): Promise<void>;
   /** Apply a login.changed for the current attempt (the store subscribes itself; exposed for tests). */
   applyAttempt(attempt: LoginAttemptInfo): void;
   openUrl(): Promise<void>;
@@ -636,7 +662,8 @@ export interface SignInState {
 
 const initialSignIn = {
   step: 'intro' as SignInStep,
-  provider: undefined as 'grok' | 'copilot' | undefined,
+  provider: undefined as 'grok' | 'copilot' | 'codex' | undefined,
+  codexDeviceCode: false,
   reloginAccountId: undefined,
   emailHint: '',
   emailError: undefined,
@@ -760,13 +787,15 @@ export const useSignInStore = create<SignInState>()((set, get) => {
       ensureListener();
       // One start at a time (a repeated submit would spawn a second `auth login`; main rejects a second relogin for the same dir).
       if (get().starting) return;
-      const { emailHint, sso, reloginAccountId, attempt: previous, provider } = get();
-      // A relogin of a Copilot account is Copilot's flow even when the overlay omitted provider. Anything else that is not
-      // Grok or Copilot stays Claude's payload (no email hint or SSO is sent for Copilot).
+      const { emailHint, sso, reloginAccountId, attempt: previous, provider, codexDeviceCode } = get();
+      // A relogin of a Copilot or Codex account is that provider's flow even when the overlay omitted provider. Anything else that is
+      // not Grok, Copilot or Codex stays Claude's payload (no email hint or SSO is sent for them).
       const reloginAccount = reloginAccountId ? useAccountsStore.getState().accounts.find((a) => a.id === reloginAccountId) : undefined;
       const copilot = provider === 'copilot' || (provider !== 'grok' && providerOf(reloginAccount) === 'copilot');
       if (copilot && provider !== 'copilot') set({ provider: 'copilot' });
-      const emailError = provider === 'grok' || copilot ? undefined : emailHintError(emailHint);
+      const codex = provider === 'codex' || (provider !== 'grok' && !copilot && providerOf(reloginAccount) === 'codex');
+      if (codex && provider !== 'codex') set({ provider: 'codex' });
+      const emailError = provider === 'grok' || copilot || codex ? undefined : emailHintError(emailHint);
       if (emailError) {
         set({ step: 'intro', emailError });
         return;
@@ -784,7 +813,9 @@ export const useSignInStore = create<SignInState>()((set, get) => {
           ? { provider: 'grok', reloginAccountId }
           : copilot
             ? { provider: 'copilot', reloginAccountId }
-            : { emailHint: emailHint.trim() || undefined, sso: sso || undefined, reloginAccountId });
+            : codex
+              ? { provider: 'codex', reloginAccountId, ...(codexDeviceCode ? { codexDeviceCode: true } : {}) }
+              : { emailHint: emailHint.trim() || undefined, sso: sso || undefined, reloginAccountId });
         if (seq !== beginSeq) {
           // The dialog was closed or restarted meanwhile: this attempt is nobody's.
           if (!isLoginEnded(info.state)) void api.accounts.cancelLogin(info.attemptId).catch(() => undefined);
@@ -800,6 +831,13 @@ export const useSignInStore = create<SignInState>()((set, get) => {
         if (seq !== beginSeq) return;
         set({ starting: false, step: 'error', error: errorMessage(err) });
       }
+    },
+
+    async useCodexDeviceCode() {
+      // Awaited, not the fire-and-forget of begin: main allows one sign-in per home, so the browser attempt has to be gone first.
+      await get().cancel();
+      set({ codexDeviceCode: true });
+      await get().begin();
     },
 
     applyAttempt(incoming) {
@@ -823,7 +861,7 @@ export const useSignInStore = create<SignInState>()((set, get) => {
         case 'error':
           set({
             attempt, step: 'error', codeSubmitting: false,
-            error: attempt.error || (s.provider === 'grok' ? 'grok reported an error during sign-in.' : s.provider === 'copilot' ? 'copilot reported an error during sign-in.' : 'Claude Code reported an error during sign-in.'),
+            error: attempt.error || (s.provider === 'grok' ? 'grok reported an error during sign-in.' : s.provider === 'copilot' ? 'copilot reported an error during sign-in.' : s.provider === 'codex' ? 'Codex reported an error during sign-in.' : 'Claude Code reported an error during sign-in.'),
           });
           return;
         case 'cancelled':

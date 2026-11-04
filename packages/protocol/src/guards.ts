@@ -66,6 +66,8 @@ export const SETTINGS_NEVER = [
   'grokBinary', 'customGrokBinaryPath', 'newGrokAccountDirPrefix',
   // Which copilot runs and where a new Copilot home is created (ARCHITECTURE §2e): the same reasons as grokBinary.
   'copilotBinary', 'customCopilotBinaryPath', 'newCopilotAccountDirPrefix',
+  // Which codex runs and where a new Codex home is created (ARCHITECTURE §2e): the same reasons as grokBinary.
+  'codexBinary', 'customCodexBinaryPath', 'newCodexAccountDirPrefix',
 ] as const satisfies readonly (keyof AppSettings)[];
 
 type ClassifiedSetting = (typeof SETTINGS_FREE)[number] | (typeof SETTINGS_NEEDS_RULES)[number] | (typeof SETTINGS_NEVER)[number];

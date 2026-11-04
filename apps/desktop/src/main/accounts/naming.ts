@@ -182,6 +182,41 @@ export function copilotSlugForDir(alias: string, existing: string[]): string {
   }
 }
 
+const CODEX_PREFIX = 'codex-';
+
+/**
+ * Codex's alias style: the default home (`configDir` null, `~/.codex`) -> 'codex'; any other home -> 'codex-<slug>', the slug from the
+ * workspace name, else the email's domain label (not a public mailbox), else the home's folder name without `.codex-` / `codex-`, else
+ * 'personal'; then 'codex-2', 'codex-3', … on collision. Matches ALIAS_RE and is not in `taken`.
+ */
+export function proposeCodexAlias(i: { configDir: string | null; identity: AccountIdentity }, taken: string[]): string {
+  const used = new Set(taken);
+  const base = i.configDir === null ? 'codex' : `${CODEX_PREFIX}${identitySlug(i.identity ?? {}, i.configDir, /^\.?codex[-_]?/i, CODEX_PREFIX)}`;
+  if (ALIAS_RE.test(base) && !used.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const candidate = `${CODEX_PREFIX}${n}`;
+    if (!used.has(candidate)) return candidate;
+  }
+}
+
+/** slugForDir for a Codex home (`<newCodexAccountDirPrefix><slug>`): `codex-work` -> `work`, `codex` -> `account`; unique against `.codex-*`. */
+export function codexSlugForDir(alias: string, existing: string[]): string {
+  const stripped = /^codex$/i.test(alias) ? '' : alias.replace(/^codex[-_]/i, '');
+  const base = kebab(stripped, 40) || 'account';
+  const used = new Set<string>();
+  for (const e of existing) {
+    const name = e.split('/').filter(Boolean).pop() ?? e;
+    used.add(name);
+    const m = /^\.codex-(.+)$/.exec(name);
+    if (m) used.add(m[1]);
+  }
+  if (!used.has(base)) return base;
+  for (let n = 2; ; n++) {
+    const s = `${base}-${n}`;
+    if (!used.has(s)) return s;
+  }
+}
+
 function tierMultiplier(...tiers: (string | undefined)[]): string | undefined {
   for (const t of tiers) {
     const m = t ? /max_(\d+)x/i.exec(t) : null;

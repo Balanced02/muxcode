@@ -13,6 +13,14 @@ import { promptKind, questionsOf, requestTarget, requestVerb } from '@shared/per
 const req = (o: Partial<PermissionRequest> = {}): PermissionRequest => ({ requestId: 'r1', toolName: 'Bash', input: { command: 'npm test' }, toolUseId: 'toolu_1', ...o });
 
 describe('permissionDecisions', () => {
+  it('names the agent that asks on a driver session', () => {
+    const titled = req({ title: 'Execute `npm test`' });
+    expect(requestTitle(titled, 'codex')).toBe('Allow Codex to use Bash?');
+    expect(requestTitle(titled, 'copilot')).toBe('Allow Copilot to use Bash?');
+    expect(requestTitle(titled, 'grok')).toBe('Allow Grok to use Bash?');
+    expect(requestTitle(titled, 'claude')).toBe('Execute `npm test`');
+  });
+
   it('builds what the session card sends', () => {
     expect(allowDecision()).toEqual({ behavior: 'allow' });
     const suggestions = [{ type: 'addRules', rules: [{ toolName: 'Bash', ruleContent: 'npm test' }], behavior: 'allow', destination: 'localSettings' }];

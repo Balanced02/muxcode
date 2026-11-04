@@ -14,11 +14,12 @@ export function useGrokAccountsOffered(): BinaryInfo | undefined {
   return useAppStore((s) => s.appInfo?.grokBinary);
 }
 
-/** The menu's items; the Grok ones are disabled, with why, when no grok was found. Copilot is offered only when its CLI path is set. */
+/** The menu's items; the Grok ones are disabled, with why, when no grok was found. Copilot and Codex are offered only when their CLI path is set. */
 export function AddAccountMenuItems({ grokBinary }: { grokBinary?: BinaryInfo }) {
   const openSignIn = useUiStore((s) => s.openSignIn);
   const navigate = useUiStore((s) => s.navigate);
   const copilotReady = useAppStore((s) => !!s.appInfo?.copilotBinary?.path);
+  const codexReady = useAppStore((s) => !!s.appInfo?.codexBinary?.path);
   const noGrok = grokBinary ? (grokBinary.path ? undefined : grokBinary.warning ?? 'No grok was found on this Mac') : undefined;
   return (
     <>
@@ -47,6 +48,15 @@ export function AddAccountMenuItems({ grokBinary }: { grokBinary?: BinaryInfo })
           onSelect={() => openSignIn({ provider: 'copilot' })}
         >
           Add Copilot account
+        </DropdownMenuItem>
+      )}
+      {codexReady && (
+        <DropdownMenuItem
+          icon={KeyRound}
+          description="Sign in with ChatGPT in your browser, or with a device code"
+          onSelect={() => openSignIn({ provider: 'codex' })}
+        >
+          Add Codex account
         </DropdownMenuItem>
       )}
     </>

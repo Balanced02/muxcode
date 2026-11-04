@@ -29,14 +29,16 @@ export function UsageMeters({ accounts, usage, now }: {
         const av = accountAvailability(a, u, undefined, now);
         const credits = providerOf(a) === 'grok' || u?.snapshot?.provider === 'grok';
         const windows = usageWindows(u);
-        const pct = windowPct(credits ? windows.week : windows.fiveHour, now);
+        // A Codex plan may have only the weekly window (TF 13.11): the meter reads that one then.
+        const weekly = !credits && !windows.fiveHour && !!windows.week && (providerOf(a) === 'codex' || u?.snapshot?.provider === 'codex');
+        const pct = windowPct(credits || weekly ? windows.week : windows.fiveHour, now);
         const limited = av.kind === 'limited';
         const disconnected = av.kind === 'disconnected';
         const label = disconnected
           ? `${a.alias}, needs sign-in`
           : limited
             ? `${a.alias}, ${av.label.charAt(0).toLowerCase()}${av.label.slice(1)}`
-            : `${a.alias}, ${credits ? 'weekly credits' : '5-hour usage'} ${formatPct(pct)}`;
+            : `${a.alias}, ${credits ? 'weekly credits' : weekly ? 'weekly usage' : '5-hour usage'} ${formatPct(pct)}`;
         const lines = usageDetailLines(u, now);
         const near = pct !== null && pct >= NEAR_LIMIT_PCT;
         return (

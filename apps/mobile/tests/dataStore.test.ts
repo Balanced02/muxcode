@@ -86,6 +86,7 @@ describe('the cold sync', () => {
     expect(catalogue.syncedAt).toBe(5_000);
     expect(catalogue.grokSessions).toBe(false);   // app.getInfo carries no grokBinary: the Mac runs no Grok sessions
     expect(catalogue.copilotSessions).toBe(false);
+    expect(catalogue.codexSessions).toBe(false);
   });
 
   it('reads whether the Mac runs Grok and Copilot sessions from app.getInfo, and keeps each when that call fails', async () => {
@@ -105,6 +106,19 @@ describe('the cold sync', () => {
     await h.store.refresh();
     expect(h.store.catalogue().grokSessions).toBe(false);
     expect(h.store.catalogue().copilotSessions).toBe(true);
+  });
+
+  it('reads whether the Mac runs Codex sessions from app.getInfo, and keeps it when that call fails', async () => {
+    const h = harness();
+    (h.api.app.getInfo as unknown as { mockResolvedValue(v: unknown): void })
+      .mockResolvedValue({ settings: {}, codexBinary: { path: '', source: 'missing' } });
+    h.send({ type: 'welcome' });
+    await flush();
+    expect(h.store.catalogue().codexSessions).toBe(true);   // path: '' was resolved and not found; sessions stay on
+    expect(h.store.catalogue().copilotSessions).toBe(false);
+    (h.api.app.getInfo as unknown as { mockRejectedValue(e: unknown): void }).mockRejectedValue(new Error('nope'));
+    await h.store.refresh();
+    expect(h.store.catalogue().codexSessions).toBe(true);
   });
 
   it('keeps what it already had when one call fails, and does not claim a sync that did not happen', async () => {
