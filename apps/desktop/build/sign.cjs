@@ -57,7 +57,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { pickIdentity, describeCode, CS_RUNTIME } = require('./identity.cjs');
+const { pickIdentity, describeCode, teamRequirement, CS_RUNTIME } = require('./identity.cjs');
 const { assertAsarIntegrity, checkFuses, closeFuses, describeFuses } = require('./fuses.cjs');
 
 const HELPER_APP = 'MuxCode Computer Helper.app';
@@ -201,8 +201,13 @@ exports.default = async function sign(context) {
       temps.push(stage);
       const staged = path.join(stage, HELPER_APP);
       execFileSync('ditto', [BUILT_HELPER, staged], { stdio: 'inherit' });
-      codesign('--force', '--timestamp=none', '--options', 'runtime', '--entitlements', path.join(__dirname, 'computer-helper.entitlements'),
-        '--sign', identity.sign, staged);
+      const signHelper = (...extra) => codesign('--force', '--timestamp=none', '--options', 'runtime',
+        '--entitlements', path.join(__dirname, 'computer-helper.entitlements'), ...extra, '--sign', identity.sign, staged);
+      signHelper();
+      // An Apple Development default pins the certificate's name, not the team: sign again naming the team (teamRequirement).
+      const first = spawnSync('codesign', ['-d', '-r-', staged], { encoding: 'utf8' });
+      const pinned = teamRequirement(`${first.stdout ?? ''}${first.stderr ?? ''}`, describeCode(staged).teamIdentifier);
+      if (pinned) signHelper(`-r=${pinned}`);
       codesign('--verify', '--strict', staged);
       const described = describeCode(staged);
       assertHelperSignature({

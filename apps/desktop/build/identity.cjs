@@ -44,7 +44,22 @@ function describeCode(target) {
   };
 }
 
+/**
+ * The designated requirement to sign with so TCC grants survive rebuilds and certificate renewals: codesign's own default, with an
+ * Apple Development certificate's `certificate leaf[subject.CN] = "Apple Development: <person> (<id>)"` replaced by the team, the
+ * leaf's OU, as a Developer ID default already has it. Pure; `dr` is `codesign -d -r-`'s output after a first signing, `team` that
+ * signature's TeamIdentifier. Undefined when the default already names the team, or there is no team (ad hoc): sign as is.
+ */
+function teamRequirement(dr, team) {
+  const line = /designated => (.*)/.exec(dr)?.[1]?.trim();
+  if (!line || !team || team === 'not set' || !/^[A-Z0-9]{10}$/.test(team)) return undefined;
+  if (/certificate leaf\[subject\.OU\]\s*=/.test(line)) return undefined;
+  const pinned = /certificate leaf\[subject\.CN\]\s*=\s*"[^"]*"/;
+  if (!pinned.test(line)) return undefined;
+  return `designated => ${line.replace(pinned, `certificate leaf[subject.OU] = "${team}"`)}`;
+}
+
 /** CS_RUNTIME: the hardened runtime bit in a CodeDirectory's flags. */
 const CS_RUNTIME = 0x10000;
 
-module.exports = { codesigningIdentities, pickIdentity, describeCode, CS_RUNTIME };
+module.exports = { codesigningIdentities, pickIdentity, describeCode, teamRequirement, CS_RUNTIME };

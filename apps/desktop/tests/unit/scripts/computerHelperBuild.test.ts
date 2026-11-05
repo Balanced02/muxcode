@@ -78,6 +78,26 @@ describe('sign.cjs: the checks after signing', () => {
   });
 });
 
+describe('identity.cjs teamRequirement: grants keyed to the team, not to an Apple Development certificate\'s name', () => {
+  const { teamRequirement } = require(path.join(desktop, 'build/identity.cjs')) as { teamRequirement: (dr: string, team?: string) => string | undefined };
+  const dev = 'Executable=/x\ndesignated => identifier "app.muxcode.computer" and anchor apple generic and certificate leaf[subject.CN] = "Apple Development: Alex Doe (QWERT12345)" and certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */\n';
+
+  it('replaces the certificate\'s name with the team, and the result passes assertStableRequirement', () => {
+    const r = teamRequirement(dev, TEAM)!;
+    expect(r).toBe(`designated => identifier "app.muxcode.computer" and anchor apple generic and certificate leaf[subject.OU] = "${TEAM}" and certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */`);
+    expect(r).not.toContain('Alex Doe');
+    expect(() => sign.assertStableRequirement(r, false)).not.toThrow();
+    expect(() => sign.assertStableRequirement(dev, false)).toThrow(/doesn't name the team/);
+  });
+
+  it('leaves a requirement that already names the team, an ad-hoc one, and a bad team alone', () => {
+    expect(teamRequirement(`designated => identifier "app.muxcode.computer" and anchor apple generic and certificate leaf[subject.OU] = "${TEAM}"`, TEAM)).toBeUndefined();
+    expect(teamRequirement('designated => cdhash H"0123456789abcdef0123456789abcdef01234567"', 'not set')).toBeUndefined();
+    expect(teamRequirement(dev, 'not set')).toBeUndefined();
+    expect(teamRequirement(dev, 'abc" or true')).toBeUndefined();
+  });
+});
+
 describe('sign.cjs: the helper is a payload, never an app nested in MuxCode', () => {
   it('writes the payload where main reads it', () => {
     expect(sign.PAYLOAD).toEqual({ dir: PAYLOAD_DIR, zip: PAYLOAD_ZIP, manifest: PAYLOAD_MANIFEST });
