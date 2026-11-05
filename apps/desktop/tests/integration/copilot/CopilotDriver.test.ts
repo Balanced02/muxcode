@@ -151,9 +151,9 @@ describe('turns', () => {
     const prompt = sent().find((m) => m.method === 'session/prompt')!.params.prompt;
     expect(prompt).toEqual([{ type: 'text', text: 'hello copilot' }]);
     const file = r.d.transcriptPath!;
-    const lines = readFileSync(file, 'utf8');
+    // The log is appended in the background, so it can trail the turn's end.
+    const lines = await until(() => { const t = readFileSync(file, 'utf8'); return t.includes('echo: hello copilot') && t; });
     expect(lines).toContain('hello copilot');
-    expect(lines).toContain('echo: hello copilot');
     expect(r.tx.items.some((i) => i.kind === 'user' && i.text === 'hello copilot')).toBe(true);
     expect(r.tx.items.some((i) => i.kind === 'assistant_text' && i.text === 'echo: hello copilot')).toBe(true);
   });
