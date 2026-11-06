@@ -6,7 +6,8 @@
 //      bound at all (§4.3), and a switch that ran ahead of main would be a claim about this Mac's network that is not true.
 //   2. **A capability is the security boundary, the phone's biometrics are not** (§3.4). So arming one asks at this keyboard, says
 //      what it actually unlocks, and shows the countdown it turns itself off on.
-//   3. **Say what this cannot do.** No push (§6), and nothing works off this network (§5.4). Both read as bugs otherwise.
+//   3. **Say what this cannot do.** No push (§6), and off this network only over Tailscale, switched on here (§5.4, §5.6). Both read as
+//      bugs otherwise.
 
 import { MonitorSmartphone, QrCode, RefreshCw, Trash2 } from 'lucide-react';
 import { useState } from 'react';
@@ -57,10 +58,11 @@ export function RemoteSection() {
         <div className="flex flex-col gap-2 px-4 py-3.5">
           <StateLine state={state} status={status} />
           <p className="text-[11.5px] leading-relaxed text-text-3">
-            Only devices on this Wi-Fi network can reach this Mac, and alerts reach your phone only while its app is open and
+            {state.tailscale ? 'Devices on this Wi-Fi network and on your Tailscale network can reach this Mac' : 'Only devices on this Wi-Fi network can reach this Mac'}, and alerts reach your phone only while its app is open and
             connected — there is no push notification, so a session waiting for you simply waits.
           </p>
         </div>
+        <TailscaleRow state={state} />
         <div className="flex flex-wrap items-center gap-x-6 gap-y-3 px-4 py-3.5">
           <div className="min-w-[240px] flex-1">
             <div className="text-[13px] font-medium text-text">Pair a device</div>
@@ -148,7 +150,9 @@ function MasterSwitchRow({ state }: { state: RemoteState }) {
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-medium text-text">Remote control</div>
         <p className="mt-0.5 text-[12px] leading-relaxed text-text-2">
-          Your phone can control MuxCode over this Wi-Fi network. Nothing leaves your network.
+          {state.tailscale
+            ? 'Your phone can control MuxCode over this Wi-Fi network, or over Tailscale from anywhere.'
+            : 'Your phone can control MuxCode over this Wi-Fi network. Nothing leaves your network.'}
         </p>
       </div>
       {/* The test id sits on a wrapper because the switch is a Radix primitive shared across the app. */}
@@ -158,6 +162,42 @@ function MasterSwitchRow({ state }: { state: RemoteState }) {
           checked={state.enabled}
           disabled={switching}
           onCheckedChange={(v) => void useRemoteStore.getState().setEnabled(v)}
+        />
+      </span>
+    </div>
+  );
+}
+
+/** Reach from anywhere (REMOTE.md §5.6). Off by default, and it says what it costs: a lost phone is no longer stopped by distance. */
+function TailscaleRow({ state }: { state: RemoteState }) {
+  const switching = useRemoteStore((s) => s.switching);
+  const listening = state.phase === 'listening';
+  return (
+    <div className="flex items-start gap-3 px-4 py-3.5">
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-medium text-text">Reach over Tailscale</div>
+        <p className="mt-0.5 text-[12px] leading-relaxed text-text-2">
+          Your phone can reach this Mac from anywhere, while both are on your Tailscale network and this Mac is awake. A lost phone can then
+          reach it from anywhere too, so revoke it here if that happens.
+        </p>
+        {state.tailscale && listening && (
+          state.tailnetAddress ? (
+            <p data-testid="remote-tailscale-address" className="mt-1 text-[11.5px] leading-relaxed text-text-3">
+              Pair a new device while it's on Tailscale. On a paired one, type <span className="font-mono">{addressLabel(state.tailnetAddress, state.port)}</span> or pair again.
+            </p>
+          ) : (
+            <p role="status" data-testid="remote-tailscale-missing" className="mt-1 text-[11.5px] leading-relaxed text-warning">
+              Tailscale isn't running on this Mac.
+            </p>
+          )
+        )}
+      </div>
+      <span data-testid="remote-tailscale-switch" className="inline-flex pt-0.5">
+        <Switch
+          aria-label="Reach over Tailscale"
+          checked={state.tailscale}
+          disabled={switching}
+          onCheckedChange={(v) => void useRemoteStore.getState().setTailscale(v)}
         />
       </span>
     </div>

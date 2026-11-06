@@ -473,8 +473,8 @@ describe('ARCHITECTURE §4 IPC', () => {
     expect(new Set(IPC_CHANNELS).size).toBe(IPC_CHANNELS.length);
     const perGroup: Record<string, number> = {};
     for (const c of IPC_CHANNELS) perGroup[splitChannel(c).group] = (perGroup[splitChannel(c).group] ?? 0) + 1;
-    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 41, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 5, storage: 3, remote: 7, computer: 15, windows: 13 });
-    expect(IPC_CHANNELS).toHaveLength(165);
+    expect(perGroup).toEqual({ app: 7, setup: 3, accounts: 14, usage: 3, projects: 8, conversations: 41, git: 8, files: 9, activity: 1, routines: 5, browser: 21, prompts: 2, terminal: 5, storage: 3, remote: 8, computer: 15, windows: 13 });
+    expect(IPC_CHANNELS).toHaveLength(166);
     expectTypeOf<MuxLocalKey>().toEqualTypeOf<'onEvent' | 'pathForFile'>();
     expectTypeOf<MuxHandlers>().toEqualTypeOf<Omit<MuxApi, 'onEvent' | 'pathForFile'>>();
     expectTypeOf<MuxApi['onEvent']>().toEqualTypeOf<(cb: (e: MuxEvent) => void) => () => void>();

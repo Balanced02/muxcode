@@ -17,7 +17,7 @@ describe('settings defaults (§5.1c)', () => {
       worktreesRoot: `${HOME}/.muxcode/worktrees`, reposRoots: [`${HOME}/Projects`, `${HOME}/code`], rightPanelOpen: true, offerShellAliases: true,
       defaultEffort: null, claudeInChrome: false,
       // Remote control is off and the socket is unbound until the owner turns it on (docs/REMOTE.md §5.1).
-      remoteEnabled: false, remotePort: REMOTE_DEFAULT_PORT,
+      remoteEnabled: false, remotePort: REMOTE_DEFAULT_PORT, remoteTailscale: false,
       // All three events on, badge on, Glass / Tink (§5.8b).
       notifications: { approvals: true, turns: true, limits: true, badge: true, needsYouSound: 'Glass', doneSound: 'Tink' },
       // The Agents tab opens on the phase graph (DESIGN §6.1 "Agents view styles").

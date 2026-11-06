@@ -28,7 +28,7 @@ import {
 } from '@protocol/session';
 import type { ClientFrame, HostFrame } from '@protocol/frames';
 import type { RandomBytes } from '@protocol/noise/handshake';
-import { isPrivateAddress, type AddressPolicy } from './addresses';
+import { isPrivateAddress } from './addresses';
 import { bucketAddress, errorClass, type RemoteLogger } from './log';
 
 /**
@@ -118,14 +118,13 @@ export interface RemoteServerOptions {
    */
   port: number;
   reclaim?: PortReclaim;
-  address?: AddressPolicy;
   /**
-   * The allowlist itself, `isPrivateAddress` with `address` above unless it is given. Injectable for one reason: loopback is always
-   * allowed — it has to be, for the probe and the tests — so a test dialling 127.0.0.1 has no other way to watch a refusal happen
-   * over a real socket, and what is worth pinning here is *when* a peer is refused rather than which ranges are private
-   * (addresses.ts owns those, and addresses.test.ts spells them out).
+   * The allowlist itself, `isPrivateAddress` unless it is given. RemoteService gives `acceptsPeer`, which needs `local`, the address the
+   * socket reached, for Tailscale. A test gives one too: loopback is always allowed — it has to be, for the probe and the tests — so a test
+   * dialling 127.0.0.1 has no other way to watch a refusal happen over a real socket, and what is worth pinning here is *when* a peer is
+   * refused rather than which ranges are private (addresses.ts owns those, and addresses.test.ts spells them out).
    */
-  allowAddress?(address: string): boolean;
+  allowAddress?(address: string, local: string | undefined): boolean;
   randomBytes: RandomBytes;
   /** Called once a socket has produced its mode byte and first handshake message, and nothing sooner. */
   onHandshake(conn: RemoteConnection, offer: HandshakeOffer): void;
@@ -192,7 +191,7 @@ export class RemoteServer {
     // it, not in front of it. The same check runs again in `upgrade()` as the backstop.
     http.on('connection', (socket) => {
       const address = socket.remoteAddress ?? '';
-      if (this.allowed(address)) return;
+      if (this.allowed(address, socket.localAddress)) return;
       this.log({ at: this.now(), event: 'refused', net: bucketAddress(address), error: 'NotPrivate' });
       socket.destroy();
     });
@@ -293,7 +292,7 @@ export class RemoteServer {
   private upgrade(wss: WebSocketServer, req: IncomingMessage, socket: Duplex, head: Buffer): void {
     const address = req.socket.remoteAddress ?? '';
     const at = this.now();
-    if (!this.allowed(address)) {
+    if (!this.allowed(address, req.socket.localAddress)) {
       this.log({ at, event: 'refused', net: bucketAddress(address), error: 'NotPrivate' });
       socket.destroy();
       return;
@@ -354,8 +353,8 @@ export class RemoteServer {
   }
 
   /** The one allowlist, asked in two places: on the accept, and again at the upgrade. */
-  private allowed(address: string): boolean {
-    return this.o.allowAddress ? this.o.allowAddress(address) : isPrivateAddress(address, this.o.address ?? {});
+  private allowed(address: string, local: string | undefined): boolean {
+    return this.o.allowAddress ? this.o.allowAddress(address, local) : isPrivateAddress(address);
   }
 
   /**

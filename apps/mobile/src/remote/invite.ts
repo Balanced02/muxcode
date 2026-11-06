@@ -121,7 +121,7 @@ export function pairingFailureCopy(cause: LostCause): RefusalCopy {
       return {
         title: 'Your Mac could not be reached',
         detail:
-          'Nothing answered before this phone gave up. This phone and your Mac have to be on the same Wi-Fi, and some networks stop devices from seeing each other at all. It can also be that remote control was switched off at the Mac, if the answer was slow in coming. If you are on the right network and this is an iPhone, check that MuxCode is allowed to use the local network in Settings — the first time it asks is the only time.',
+          'Nothing answered before this phone gave up. This phone and your Mac have to be on the same Wi-Fi, or both on Tailscale with that switched on at the Mac, and some networks stop devices from seeing each other at all. It can also be that remote control was switched off at the Mac, if the answer was slow in coming. If you are on the right network and this is an iPhone, check that MuxCode is allowed to use the local network in Settings — the first time it asks is the only time.',
       };
     case 'version':
       return {

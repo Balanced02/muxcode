@@ -36,7 +36,8 @@ import { RemoteIdentity } from './identity';
 import { MsgIdCache, RemoteSession } from './RemoteSession';
 import { PairingManager, type PairingClaim } from './pairing';
 import { RemoteServer, type HandshakeOffer, type PortReclaim, type RemoteConnection } from './server';
-import { localAddresses, preferredAddress } from './addresses';
+import { networkInterfaces } from 'node:os';
+import { acceptsPeer, localAddresses, preferredAddress, tailnetAddresses, type AddressPolicy, type Interfaces } from './addresses';
 import { noAdvertiser, type Advertiser } from './advertise';
 import { consoleRemoteLogger, deviceRef, errorClass, type RemoteLogger } from './log';
 import { SecretsUnavailableError, ensureSecretDir, type SecretCrypto } from './secretFile';
@@ -83,6 +84,8 @@ export interface RemoteServiceOptions {
   advertiser?: Advertiser;
   /** How long the listener holds out for the configured port before taking another (`server.ts`). A test shortens it. */
   portReclaim?: PortReclaim;
+  /** This Mac's network interfaces. Injected so a test can give it a Tailscale address. Default: `os.networkInterfaces`. */
+  interfaces?(): Interfaces;
 }
 
 interface LiveDevice {
@@ -171,6 +174,31 @@ export class RemoteService {
     return this.state();
   }
 
+  /**
+   * Whether a phone may reach this Mac over Tailscale (§5.6). The accept reads the setting each time, so on takes effect at once. Either
+   * way the pairing on screen ends, as its QR names an address that just changed. Off also drops every phone, which is how one connected
+   * over Tailscale goes; those on the LAN reconnect by themselves.
+   */
+  async setTailscale(on: boolean): Promise<RemoteState> {
+    await this.o.updateSettings({ remoteTailscale: on });
+    this.pairing.cancel();
+    if (!on && this.server) {
+      for (const session of this.allSessions()) session.bye('policy', 'Tailscale access was switched off on your Mac.');
+      await this.unbind();
+      await this.bind();
+    }
+    this.emitState();
+    return this.state();
+  }
+
+  private interfaces(): Interfaces {
+    return (this.o.interfaces ?? networkInterfaces)();
+  }
+
+  private addressPolicy(): AddressPolicy {
+    return { tailscale: this.o.settings().remoteTailscale === true };
+  }
+
   /** `powerMonitor 'suspend'`: every phone is told why, so it can say "Your Mac is asleep" rather than spin (§9). */
   async suspend(): Promise<void> {
     if (!this.server) return;
@@ -222,6 +250,7 @@ export class RemoteService {
           randomBytes: this.random,
           now: this.now,
           log: this.log,
+          allowAddress: (remote, local) => acceptsPeer(remote, local, { tailscale: this.addressPolicy().tailscale === true, interfaces: () => this.interfaces() }),
           ...(this.o.portReclaim ? { reclaim: this.o.portReclaim } : {}),
           onHandshake: (conn, offer) => void this.handshake(conn, offer),
         });
@@ -293,13 +322,16 @@ export class RemoteService {
     const connected = new Set([...this.live].filter(([, d]) => d.sessions.size > 0).map(([id]) => id));
     const state: RemoteState = {
       enabled: this.o.settings().remoteEnabled === true,
-      host: bound ? preferredAddress() : '',
+      host: bound ? preferredAddress(this.addressPolicy(), this.interfaces()) : '',
       port: bound?.port ?? (this.o.settings().remotePort ?? REMOTE_DEFAULT_PORT),
-      addresses: bound ? localAddresses().map((a) => (a.family === 'ipv6' ? `[${a.address}]` : a.address)) : [],
+      addresses: bound ? localAddresses(this.addressPolicy(), this.interfaces()).map((a) => (a.family === 'ipv6' ? `[${a.address}]` : a.address)) : [],
+      tailscale: this.o.settings().remoteTailscale === true,
       phase: this.phase,
       devices: this.registry.views(connected),
     };
     if (this.lastError !== undefined) state.lastError = this.lastError;
+    const tailnet = state.tailscale && bound ? tailnetAddresses(this.interfaces()).find((a) => a.includes('.')) : undefined;
+    if (tailnet) state.tailnetAddress = tailnet;
     const attempt = this.pairing.current();
     if (attempt) {
       state.pairing = {
@@ -323,7 +355,7 @@ export class RemoteService {
     const bound = this.server?.listening;
     const identity = this.identity;
     if (!bound || !identity) throw new Error('Turn remote access on before pairing a device.');
-    const host = preferredAddress();
+    const host = preferredAddress(this.addressPolicy(), this.interfaces());
     if (host === '') throw new Error('This Mac is not on a network a phone could reach it on.');
 
     this.closePending(REMOTE_CLOSE.HANDSHAKE);

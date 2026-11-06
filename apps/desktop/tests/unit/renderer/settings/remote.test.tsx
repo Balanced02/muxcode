@@ -18,7 +18,7 @@ import { REMOTE_STATE_UNKNOWN, useRemoteStore } from '../../../../src/renderer/s
 import { installDomShims } from '../session/fixtures';
 
 const PORT = 7845;
-const OFF: RemoteState = { enabled: false, host: '', port: PORT, addresses: [], phase: 'off', devices: [] };
+const OFF: RemoteState = { enabled: false, host: '', port: PORT, addresses: [], tailscale: false, phase: 'off', devices: [] };
 
 const phone = (patch: Partial<RemoteDeviceView> = {}): RemoteDeviceView => ({
   id: 'dev-alex-iphone', name: "Alex's iPhone", platform: 'ios', app: '1.0.3 (42)',
@@ -459,5 +459,27 @@ describe('Settings › Remote control › Pair a device', () => {
     });
     expect(useRemoteStore.getState().pairError).toContain('Turn remote access on before pairing a device.');
     expect(useRemoteStore.getState().invite).toBeUndefined();
+  });
+
+  describe('Reach over Tailscale (§5.6)', () => {
+    it('is off until the owner turns it on, says what it costs, and the switch asks main', async () => {
+      applyState(listening());
+      render(<RemoteSection />);
+      const row = screen.getByTestId('remote-tailscale-switch');
+      expect(within(row).getByRole('switch', { name: 'Reach over Tailscale' }).getAttribute('aria-checked')).toBe('false');
+      expect(screen.getByTestId('remote-section').textContent).toContain('A lost phone can then reach it from anywhere too');
+      expect(screen.getByTestId('remote-section').textContent).toContain('Only devices on this Wi-Fi network can reach this Mac');
+    });
+
+    it("shows the address to type on a paired phone, and says so when Tailscale isn't up here", () => {
+      applyState(listening({ tailscale: true, tailnetAddress: '100.101.102.103' }));
+      const { unmount } = render(<RemoteSection />);
+      expect(screen.getByTestId('remote-tailscale-address').textContent).toContain(`100.101.102.103:${PORT}`);
+      expect(screen.getByTestId('remote-section').textContent).toContain('on your Tailscale network can reach this Mac');
+      unmount();
+      applyState(listening({ tailscale: true }));
+      render(<RemoteSection />);
+      expect(screen.getByTestId('remote-tailscale-missing').textContent).toContain("Tailscale isn't running on this Mac");
+    });
   });
 });

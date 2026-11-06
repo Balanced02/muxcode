@@ -932,6 +932,7 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     remote: {
       getState: async () => d.remote.state(),
       setEnabled: (on) => d.remote.setEnabled(on === true),
+      setTailscale: (on) => d.remote.setTailscale(on === true),
       beginPairing: async () => d.remote.beginPairing(),
       confirmPairing: (attemptId, sas) => d.remote.confirmPairing(String(attemptId ?? ''), String(sas ?? '')),
       devices: async () => d.remote.devices(),

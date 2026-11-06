@@ -16,6 +16,7 @@
 //
 // Placeholder data only (alex@example.com, Harbor/Tempo, /Users/alex).
 
+import type { Interfaces } from '../../../src/main/remote/addresses';
 import { createServer } from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -72,6 +73,8 @@ export interface StartRemoteOptions {
    * none, as in the graph under test (the setup sets `MUXCODE_MDNS=off`), so no test ever starts `dns-sd`.
    */
   advertiser?: Advertiser;
+  /** This Mac's network interfaces, for a `fake` service: how a test gives it a Tailscale address (REMOTE.md §5.6). */
+  interfaces?: () => Interfaces;
   /**
    * The secret crypto of a `fake` service (`encryptSecret` / `decryptSecret`, REMOTE.md §4.4). Default: the test double the graph was
    * built with. A locked one (`lockableSecretCrypto`) plays a Mac whose keychain is locked on this launch and not on the next.
@@ -260,6 +263,7 @@ export async function startHarness(o: HarnessOptions = {}): Promise<RemoteHarnes
               log: (line) => log.push(line),
               portReclaim: so.portReclaim ?? { retries: 0 },
               ...(so.advertiser ? { advertiser: so.advertiser } : {}),
+              ...(so.interfaces ? { interfaces: so.interfaces } : {}),
             })
           : services.remote;
       h.remote = remote;

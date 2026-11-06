@@ -797,6 +797,7 @@ export interface AppSettings {
   claudeInChrome?: boolean;        // default false: new sessions start with Claude in Chrome on (Conversation.chrome, TF 5.13)
   defaultBrowserProfileId?: string;   // new sessions drive this agent browser profile (Conversation.browserProfileId, §5.19); undefined: none
   remoteEnabled?: boolean;         // default false: the remote listener is bound only while this is on (docs/REMOTE.md §4.3, §5.1)
+  remoteTailscale?: boolean;       // default false: a phone may reach the listener over Tailscale, from anywhere (docs/REMOTE.md §5.6)
   remotePort?: number;             // default REMOTE_DEFAULT_PORT (7845); the app falls back to an ephemeral port when it is taken (§2.2)
   notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
   agentsView?: AgentsViewKind;     // default 'graph' (undefined reads as 'graph'): the view a session's Agents tab opens with (DESIGN §6.1)
@@ -889,6 +890,10 @@ export interface RemoteState {
   port: number;
   /** Every address the listener answers on, so the UI can offer the right one on a multi-homed Mac. */
   addresses: string[];
+  /** `AppSettings.remoteTailscale`: a phone may reach this Mac over Tailscale, from anywhere (docs/REMOTE.md §5.6). */
+  tailscale: boolean;
+  /** This Mac's Tailscale IPv4 address, while the switch is on and the listener bound. Absent with the switch on: Tailscale is not up here. */
+  tailnetAddress?: string;
   phase: 'off' | 'starting' | 'listening' | 'error';
   devices: RemoteDeviceView[];
   lastError?: string;

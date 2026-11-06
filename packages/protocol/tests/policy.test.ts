@@ -104,7 +104,7 @@ describe('what a phone may never reach', () => {
       'conversations:taskOutput',
       // The whole `remote` group: a stolen phone must never pair a second device or grant itself a capability (§1.4).
       'remote:beginPairing', 'remote:confirmPairing', 'remote:devices', 'remote:getState', 'remote:revokeDevice',
-      'remote:setCapabilities', 'remote:setEnabled',
+      'remote:setCapabilities', 'remote:setEnabled', 'remote:setTailscale',
       // A routine is the Mac's own timer: one created from a phone would outlive the device that asked for it (§0, §1.4).
       'routines:create', 'routines:update',
       'setup:completeOnboarding', 'setup:importCandidates', 'setup:scan',

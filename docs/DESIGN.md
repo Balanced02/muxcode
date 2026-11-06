@@ -1647,7 +1647,7 @@ copy must never soften them: the six digits are **compared, not secret**; the ca
 (§3.4); and while the app on the phone is closed, **nothing reaches it at all** (§6).
 - **Section** (`remote-section`, label "Remote control" over a bordered card of rows):
   - **Master switch** (`remote-switch`): "Remote control" 13/500 with "Your phone can control MuxCode over this Wi-Fi network. Nothing leaves your
-    network." It follows `remote.state` and never the click: disabled while the call is in flight, and a refusal is an error notice that leaves it
+    network.", or with Tailscale on "Your phone can control MuxCode over this Wi-Fi network, or over Tailscale from anywhere." It follows `remote.state` and never the click: disabled while the call is in flight, and a refusal is an error notice that leaves it
     where it was. Off unbinds the socket, so the row below it goes quiet rather than saying "refusing".
   - **State line** (`remote-address`), one of four: a `text-3` dot and "Off. Nothing is listening, so no phone can reach this Mac."; a 13 px spinner
     and "Starting…"; a `success` dot, "Listening on" and the mono `192.168.1.24:7845`; or the reason in `error` ("The remote listener could not
@@ -1656,6 +1656,11 @@ copy must never soften them: the six digits are **compared, not secret**; the ca
     router and it stops moving."
   - **What it is and is not**, 11.5 `text-3`, directly under the state and shown once: "Only devices on this Wi-Fi network can reach this Mac, and
     alerts reach your phone only while its app is open and connected — there is no push notification, so a session waiting for you simply waits."
+  - **Reach over Tailscale** row (`remote-tailscale-switch`, REMOTE.md §5.6): 13/500 over "Your phone can reach this Mac from anywhere, while both are on
+    your Tailscale network and this Mac is awake. A lost phone can then reach it from anywhere too, so revoke it here if that happens." Off by default.
+    While it is on and the listener up, 11.5 `text-3` "Pair a new device while it's on Tailscale. On a paired one, type `100.101.102.103:7845` or pair
+    again.", or in `warning` "Tailscale isn't running on this Mac." With it on, the line above reads "Devices on this Wi-Fi network and on your Tailscale
+    network can reach this Mac, and alerts…".
   - **Pair a device** row: a secondary **Pair a device** (`remote-pair`, QR icon) with "Show a code for 90 seconds, scan it with MuxCode on your
     phone, then type the six digits it shows. A new device can read your sessions and send prompts, and nothing more until you allow it below."
     Disabled unless the listener is listening, where the line reads "Turn remote control on first: there is nothing for a phone to connect to yet."

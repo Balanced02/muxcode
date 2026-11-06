@@ -639,7 +639,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   // Remote control starts off, because that is how the app ships: the listener is not bound until the owner turns it on
   // (REMOTE.md §4.3). The two devices stay listed either way — they live in the registry, not in the socket.
   const remote: RemoteState = {
-    enabled: false, host: '', port: MOCK_REMOTE_PORT, addresses: [], phase: 'off',
+    enabled: false, host: '', port: MOCK_REMOTE_PORT, addresses: [], tailscale: false, phase: 'off',
     devices: [
       {
         id: MOCK_REMOTE_DEVICE_IDS.phone, name: "Alex's iPhone", platform: 'ios', app: '1.0.3 (42)',

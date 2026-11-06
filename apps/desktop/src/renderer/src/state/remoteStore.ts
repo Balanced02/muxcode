@@ -15,7 +15,7 @@ import { api, errorMessage } from '../lib/api';
 import { useAppStore, type LoadStatus } from './appStore';
 
 /** What the section renders before `remote.getState()` answers: nothing is listening until main says so. */
-export const REMOTE_STATE_UNKNOWN: RemoteState = { enabled: false, host: '', port: 0, addresses: [], phase: 'off', devices: [] };
+export const REMOTE_STATE_UNKNOWN: RemoteState = { enabled: false, host: '', port: 0, addresses: [], tailscale: false, phase: 'off', devices: [] };
 
 export interface RemoteStoreState {
   state: RemoteState;
@@ -31,6 +31,7 @@ export interface RemoteStoreState {
   /** Apply a `remote.state` event. */
   apply(state: RemoteState): void;
   setEnabled(on: boolean): Promise<boolean>;
+  setTailscale(on: boolean): Promise<boolean>;
   beginPairing(): Promise<boolean>;
   /** The six digits the owner typed, compared at the Mac. True when the device was paired. */
   confirmPairing(sas: string): Promise<boolean>;
@@ -72,6 +73,22 @@ export const useRemoteStore = create<RemoteStoreState>()((set, get) => ({
       return true;
     } catch (err) {
       fail(on ? "Couldn't turn remote control on" : "Couldn't turn remote control off", err);
+      return false;
+    } finally {
+      set({ switching: false });
+    }
+  },
+
+  async setTailscale(on) {
+    if (get().switching) return false;
+    const before = get().state;
+    set({ switching: true });
+    try {
+      const next = await api.remote.setTailscale(on);
+      if (get().state === before) set({ state: next, status: 'ready' });
+      return true;
+    } catch (err) {
+      fail(on ? "Couldn't turn on Tailscale access" : "Couldn't turn off Tailscale access", err);
       return false;
     } finally {
       set({ switching: false });
