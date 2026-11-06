@@ -91,7 +91,7 @@ describe('OnboardingView: discovery', () => {
       kind: 'unknown', sessionCount: 3,
     });
     const found = scanResult([...scan().candidates, grok('grok:<default>', null), grok('grok:/Users/alex/grok-work', '/Users/alex/grok-work')], {
-      grokBinary: { path: '/Users/alex/.local/bin/grok', version: '1.0.62', source: 'system' },
+      grokBinary: { path: '/Users/alex/.local/bin/grok', version: '1.0.77', source: 'system' },
     });
     await renderScanned(found);
     const text = () => document.body.textContent ?? '';

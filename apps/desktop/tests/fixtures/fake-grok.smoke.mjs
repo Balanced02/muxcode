@@ -166,7 +166,7 @@ await test('--version prints the pinned version and writes nothing into its home
   const scratch = h.path('scratch-home');
   const r = await run(['--version'], { env: fakeGrokEnv(h.home, { grokHome: scratch }) });
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, 'grok 1.0.62 (fake)\n');
+  assert.equal(r.stdout, 'grok 1.0.77 (fake)\n');
   assert.equal(fs.existsSync(scratch), false);
 });
 
@@ -174,7 +174,7 @@ await test('version --json prints {currentVersion, channel} and creates docs/', 
   const h = home();
   const r = await run(['version', '--json'], { env: fakeGrokEnv(h.home) });
   assert.equal(r.code, 0);
-  assert.deepEqual(JSON.parse(r.stdout), { currentVersion: '1.0.62', channel: 'stable' });
+  assert.deepEqual(JSON.parse(r.stdout), { currentVersion: '1.0.77', channel: 'stable' });
   assert.ok(fs.existsSync(h.path('.grok/docs/user-guide')));
 });
 
@@ -331,7 +331,7 @@ await test('initialize: cached_token only when signed in; the probes; billing -3
   assert.equal(a.init.result.protocolVersion, 1);
   assert.equal(a.init.result._meta.defaultAuthMethodId, 'cached_token');
   assert.deepEqual(a.init.result.authMethods.map((m) => m.id), ['cached_token', 'grok.com']);
-  assert.equal(a.init.result.agentCapabilities.promptCapabilities.image, false);
+  assert.equal(a.init.result.agentCapabilities.promptCapabilities.image, true);
   assert.equal(a.init.result._meta.modelState.currentModelId, 'grok-4.7');
   const sub = await a.acp.request('_x.ai/auth/check_subscription', {});
   assert.equal(sub.result.authenticated, true);

@@ -202,7 +202,7 @@ describe('AccountSwitcher (mock backend)', () => {
     const info = useAppStore.getState().appInfo!;
     useAccountsStore.setState({ accounts: [...accounts, account('acc-grok', 'grok-team', { provider: 'grok' })] });
     try {
-      useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '/Users/alex/.local/bin/grok', version: '1.0.62', source: 'system' } } });
+      useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '/Users/alex/.local/bin/grok', version: '1.0.77', source: 'system' } } });
       renderOpen('conv-carer-home');
       await flush();
       expect(option('grok-team').getAttribute('aria-disabled')).toBeNull();
@@ -347,7 +347,7 @@ describe('AccountSwitcher (mock backend)', () => {
 
   it('with a grok found, Connect a Grok account… opens the Grok sign-in; without one it is not offered', async () => {
     const info = useAppStore.getState().appInfo!;
-    useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '/usr/local/bin/grok', version: '1.0.62', source: 'system' } } });
+    useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '/usr/local/bin/grok', version: '1.0.77', source: 'system' } } });
     const { input } = renderOpen('conv-carer-home');
     await flush();
     fireEvent.change(input, { target: { value: 'connect a grok' } });

@@ -179,7 +179,7 @@ await test('--version', async () => {
   const home = tempHome();
   const r = await run(['--version'], { env: fakeClaudeEnv(home) });
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, '2.1.316 (Claude Code)\n');
+  assert.equal(r.stdout, '2.1.319 (Claude Code)\n');
 });
 
 await test('auth status: signed out, signed in, custom dir, --text, logged-out marker', async () => {
@@ -383,10 +383,10 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(sysInit.model, 'claude-haiku-5-5');   // the id the alias runs, as the real CLI names it (TF 5.6)
   assert.equal(sysInit.permissionMode, 'default');
   assert.equal(sysInit.apiKeySource, 'none');
-  assert.equal(sysInit.claude_code_version, '2.1.316');
+  assert.equal(sysInit.claude_code_version, '2.1.319');
   assert.equal(sysInit.original_cwd, cwd);
   assert.deepEqual(sysInit.additional_directories, []);
-  assert.equal(init.response.claude_code_version, '2.1.316');
+  assert.equal(init.response.claude_code_version, '2.1.319');
   assert.equal(sysInit.memory_paths.auto, `${path.join(home, '.claude', 'projects', projectSlug(cwd), 'memory')}/`);
   assert.ok(t.includes('rate_limit_event'));
   const rle = frames.find((f) => f.type === 'rate_limit_event').rate_limit_info;
@@ -419,7 +419,7 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(asst.uuid, assistant[0].uuid);
   assert.equal(user.sessionId, sid);
   assert.equal(user.cwd, cwd);
-  assert.equal(user.version, '2.1.316');
+  assert.equal(user.version, '2.1.319');
   assert.equal(user.entrypoint, 'sdk-ts');
 
   const { code } = await p.closeAndWait();
@@ -1224,7 +1224,7 @@ await test("2.1.312's texts: a revoked, expired or failed sign-in, the Fable lim
   const env = (reason) => fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_STARTUP_FAILURE: reason, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1' } });
   const tooOld = await run(sessionArgs(), { env: env('cli_version_too_old'), cwd });
   assert.equal(tooOld.code, 1);
-  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.316\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
+  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.319\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
   const provider = await run(sessionArgs(), { env: env('provider_not_allowed'), cwd });
   assert.equal(provider.code, 1);
   const res = JSON.parse(provider.stdout.trim());
@@ -1371,13 +1371,13 @@ await test('capabilities: 2.1.312\'s lists; FAKE_CLAUDE_NO_SEND_NOW drops send n
   writeDefaultProfile(home);
   const cwd = project(home);
   const p = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd, stateEvents: false });
-  assert.deepEqual((await p.request('initialize', { perTaskStopAffordance: true })).response.capabilities, ['ui_surface_v1', 'mcp_call_result_not_for_model_v1']);
+  assert.deepEqual((await p.request('initialize', { perTaskStopAffordance: true })).response.capabilities, ['ui_surface_v1', 'mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1']);
   const from = p.frames.length;
   p.send(userFrame('hi', { uuid: crypto.randomUUID(), priority: 'later', origin: { kind: 'human' } }));
   const result = await p.frame((f) => f.type === 'result', 'result', from);
   const turn = p.frames.slice(from);
   assert.ok(turn.find((f) => f.subtype === 'init').capabilities.includes('interrupt_send_now_v1'));
-  assert.equal(turn.find((f) => f.subtype === 'init').capabilities.length, 14);
+  assert.equal(turn.find((f) => f.subtype === 'init').capabilities.length, 15);
   assert.ok(!turn.some((f) => f.subtype === 'session_state_changed'), 'no state events without the opt-in');
   assert.deepEqual(result.origin, { kind: 'human' });
   assert.equal(result.queued_turn_count, 0);

@@ -33,6 +33,7 @@
     "check:terminal": "npm run check:terminal -w apps/desktop",
     "bench:terminal": "npm run bench:terminal -w apps/desktop",
     "check:privacy": "node scripts/check-privacy.mjs",
+    "install:local": "bash scripts/install-local.sh",
     "check:privacy:worktree": "node scripts/check-privacy.mjs --worktree-only",
     "postinstall": "npm run postinstall -w apps/desktop --if-present",
     "clean": "node scripts/clean.mjs"

@@ -62,10 +62,10 @@ export function windowsFromGrokBilling(raw: unknown): { billing?: GrokBilling; w
   return { billing, windows: [{ key: 'seven_day', label: GROK_WEEKLY_CREDITS_LABEL, usedPct, resetsAt: b.periodEnd }] };
 }
 
-// ---- limits (TF 10.8: never observed on 1.0.62, so only a credits answer of 100 % makes one; grok design R3) ----
+// ---- limits (TF 10.8: never observed on 1.0.77, so only a credits answer of 100 % makes one; grok design R3) ----
 
 /**
- * The limit and capacity texts TF 10.8 found in the 1.0.62 binary: the sampling path's messages (what an ACP client would see) and the
+ * The limit and capacity texts TF 10.8 found in the 1.0.77 binary: the sampling path's messages (what an ACP client would see) and the
  * TUI's cards, with Grok's own U+2019 apostrophes. Any of them makes a turn a limit candidate; none of them says whose limit it is (a 503 or
  * 529 overload reads as a rate limit too, TF 10.8 hooks), so a candidate is the account's limit only when `_x.ai/billing` confirms it.
  */

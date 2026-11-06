@@ -40,7 +40,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const ENABLED = process.env.MUXCODE_LIVE === '1' && process.env.MUXCODE_LIVE_GROK === '1';
 /** The version TF §10 was verified on; another one warns and runs (owner decision). */
-const VERIFIED_VERSION = '1.0.62';
+const VERIFIED_VERSION = '1.0.77';
 const PROMPT_TIMEOUT_MS = 180_000;
 const STEP_TIMEOUT_MS = 600_000;
 /** Lowest first; the levels TF 10.5 lists across the docs and the menus. */

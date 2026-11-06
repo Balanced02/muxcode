@@ -222,7 +222,7 @@ export interface ProviderCaps {
   name: 'Claude' | 'Grok' | 'Copilot' | 'Codex';
   permissionModes: Readonly<Record<PermissionMode, ModeSupport>>;
   sendNow: boolean;            // grok false: ⌘↵ queues at the front and cancels the turn (SessionManager's send-now fallback)
-  images: boolean;             // grok true: image blocks are sent though initialize advertises promptCapabilities.image:false (TF 10.5)
+  images: boolean;             // grok true: image blocks are sent whatever initialize advertises for promptCapabilities.image (false on 1.0.62, true on 1.0.77; TF 10.5, 10.14)
   ultracode: boolean; chrome: boolean; agentBrowser: boolean; computer: boolean;
   backgroundAgents: boolean;   // the Agents tab, time limits, Stop chips
   planCard: boolean; questionCard: boolean;
@@ -364,7 +364,7 @@ const SUMMARY_OR_CLEAN: readonly HandoffMode[] = ['summary', 'clean'];
 
 /**
  * The handoff modes a move from `from` to `to` can use: Claude → Claude all three; any pair involving Grok `summary` and `clean` only
- * (Claude ↔ Grok full history is impossible on 1.0.62, TF 10.4; Grok → Grok's fork is deferred). `from` undefined = no segment yet.
+ * (Claude ↔ Grok full history is impossible on 1.0.77, TF 10.4; Grok → Grok's fork is deferred). `from` undefined = no segment yet.
  */
 export function handoffModes(from: AgentProvider | undefined, to: AgentProvider): readonly HandoffMode[] {
   return (from ?? 'claude') === 'claude' && to === 'claude' ? ALL_HANDOFF_MODES : SUMMARY_OR_CLEAN;
@@ -429,7 +429,7 @@ export function handoffModeUnavailableReason(mode: HandoffMode, from: AgentProvi
 /**
  * Slash commands MuxCode never sends to a Grok session (and leaves out of its "/" menu). `/always-approve` (alias `/yolo`) would turn on
  * always-approve while MuxCode shows Ask (TF 10.7); `/auto` (alias `/auto-review`) is the TUI's other permission toggle, Auto-review, a
- * classifier approving tools unasked — not in the ACP agent's list on 1.0.62, refused should a later one add it; `/login` and `/logout`
+ * classifier approving tools unasked — not in the ACP agent's list on 1.0.77, refused should a later one add it; `/login` and `/logout`
  * start or end a sign-in outside the visible dialog (TF 10.3); `/import-claude` copies a Claude profile's permissions, hooks and MCP servers
  * into the home (TF 10.7); `/settings` (aliases `/config`, `/preferences`, `/prefs`) edits them.
  */

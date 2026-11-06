@@ -611,7 +611,7 @@ describe.skipIf(!ENABLED)('Grok live suite: MuxCode against the real grok (TF 10
     pickModel(models);
     facts.picked = { model, effort: effort ?? null };
     writeFacts();
-    // A model that does not say it lacks effort lists its levels (TF 10.13: 1.0.62's `reasoningEfforts` are objects, which an older
+    // A model that does not say it lacks effort lists its levels (TF 10.13: 1.0.77's `reasoningEfforts` are objects, which an older
     // decoder read as none, so every Grok model lost its effort menu and the overlay named none while this suite stayed green).
     if (models.find((m) => m.value === model)?.supportsEffort !== false) {
       expect(effort, 'the probe listed no effort level for the picked model').toBeDefined();

@@ -17,7 +17,7 @@
 //   5. a model or effort the session did not open on (a resume, or an overlay a later CLI ignores) is set with set_config_option, which
 //      persists in the home (TF 10.5): only for a pick of the owner's that differs from the session's value (D20).
 // Turns: one `session/prompt` per batch, a text block per queued message and an image block per image @mention (TF 10.12: multi-block
-// prompts work; grok advertises promptCapabilities.image:false and still accepts image blocks, TF 10.5); every session update goes
+// prompts work; grok advertised promptCapabilities.image:false up to 1.0.62 (true on 1.0.77, TF 10.14) and still accepts image blocks, TF 10.5); every session update goes
 // through the ACP reducer (@shared/transcript/acp, grokToolView); the prompt's answer, which comes last (TF 10.5), ends the turn. A limit
 // candidate is confirmed with `_x.ai/billing` before it blocks the account (TF 10.8, R3); after each turn the credits are read again,
 // at most once a minute, and reported as a `usage` event. Cards: `session/request_permission` (its id may be 0) is a card whose Deny ends
@@ -339,7 +339,7 @@ function isSessionOption(o: AcpPermissionOption): boolean {
 }
 
 /**
- * `_x.ai/mcp/servers_updated`'s servers: names and status only, never a URL, a command or an env (§5.4c). 1.0.62 sends
+ * `_x.ai/mcp/servers_updated`'s servers: names and status only, never a URL, a command or an env (§5.4c). 1.0.77 sends
  * `{mcpServers:[…]}` (TF 10.5; every capture's list was empty, so an entry's `name` / `status` are unverified); `servers` is read only when
  * `mcpServers` is absent.
  */
@@ -686,7 +686,7 @@ export class GrokDriver implements GrokDriverApi {
   }
 
   private async setConfigOption(proc: AcpProcess, configId: 'model' | 'reasoning_effort', value: string): Promise<void> {
-    // A bare string: the object form the docs show is -32602 on 1.0.62 (TF 10.5).
+    // A bare string: the object form the docs show is -32602 on 1.0.77 (TF 10.5).
     const r = await proc.request('session/set_config_option', { sessionId: this.sid, configId, value }, GROK_CONFIG_TIMEOUT_MS);
     if (isObject(r) && Array.isArray(r.configOptions)) this.configOptions = r.configOptions;
     if (this.opened) this.showConfig();
@@ -734,7 +734,7 @@ export class GrokDriver implements GrokDriverApi {
       if (refused) throw new Error(refused);
     }
     // Before the turn: a missing or unreadable image fails the send and grok is not given one. The text stays whole so the transcript
-    // chips survive; the pixels ride beside it. grok advertises promptCapabilities.image:false and accepts the blocks (TF 10.5).
+    // chips survive; the pixels ride beside it. grok advertised promptCapabilities.image:false up to 1.0.62 (true on 1.0.77, TF 10.14) and accepts the blocks (TF 10.5).
     const blocks = parts.flatMap((p) => grokPromptBlocks(p.text, this.o.grokCwd));
     const t: TurnState = {
       promptIds: parts.map((p) => p.uuid), prompted: true, answered: false, signals: {}, reply: '', replyOpen: true, cancelSent: false,

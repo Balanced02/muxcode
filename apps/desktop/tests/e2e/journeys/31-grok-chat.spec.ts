@@ -44,7 +44,7 @@ let project: ProjectLite;
 let accounts: Record<string, AccountLite>;
 let session: ConversationLite;
 
-/** A Grok account as grok-accounts.json holds it (§2e, §5.6): the default home, signed in, the 1.0.62 lineup its last check listed. */
+/** A Grok account as grok-accounts.json holds it (§2e, §5.6): the default home, signed in, the 1.0.77 lineup its last check listed. */
 function seededGrokAccount(): Record<string, unknown> {
   const efforts = ['low', 'medium', 'high', 'xhigh'];
   return {

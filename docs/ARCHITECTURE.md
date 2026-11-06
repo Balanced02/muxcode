@@ -125,7 +125,7 @@ full history between Claude accounts, and with a summary or a clean start when t
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`), three + `@react-three/fiber` (the Agents tab's Office view, a lazy chunk loaded on first use, §6; React is pinned to 19.3.0 for it, BUILD-NOTES §1).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit` in the renderer, and `@xterm/headless` with `@xterm/addon-serialize` in main (the mirror a window takes a terminal over from, §5.9).
-- CLI: `@anthropic-ai/claude-agent-sdk@0.3.316` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.316; Sonnet 5.5 since 2.1.284) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
+- CLI: `@anthropic-ai/claude-agent-sdk@0.3.319` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.319; Sonnet 5.5 since 2.1.284) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
 - Grok: the Grok Build CLI is not bundled. MuxCode runs the owner's own install (`npm i -g @xai-official/grok`, its `grok-native` on the login-shell `PATH`, or Settings › Grok Build's custom path; §5.3b), verified on 1.0.62 (TF §10); another version warns and runs. It is driven over ACP (`grok agent --no-leader stdio`, §5.4b, §5.4c) with no SDK.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
@@ -2279,7 +2279,7 @@ Implemented behaviour:
 - **args:** `sessionArgs` appends `('--add-dir', d)*` after `--settings`. `sessionArgs`/`terminalArgs` throw when `sessionId` and `resume`
   are both set without `forkSession` (TF 3.4). `terminalArgs` order: `--resume`, `--fork-session`, `--session-id`, `--model`,
   `--permission-mode`, `--allow-dangerously-skip-permissions`?, `--settings`. No builder ever emits a system-prompt flag.
-- **startupFailure:** the SDK's `SDKStartupFailureReason` has 20 values on 2.1.314 and 2.1.316 (19 on 2.1.312, 17 on 2.1.292, 16 on 2.1.280 and 2.1.284; `sandbox_required_unavailable` is the one 2.1.314 added, and `org_config_required_unavailable` and `org_config_refused` the two 2.1.312 added, each worded on its own in `startupFailure.ts`, TF 5.15; `provider_not_allowed` was
+- **startupFailure:** the SDK's `SDKStartupFailureReason` has 22 values on 2.1.318 and 2.1.319 (20 on 2.1.314 and 2.1.316, 19 on 2.1.312, 17 on 2.1.292, 16 on 2.1.280 and 2.1.284; `config_file_invalid` and `initialize_not_first` are the two 2.1.318 added, `sandbox_required_unavailable` the one 2.1.314 added, and `org_config_required_unavailable` and `org_config_refused` the two 2.1.312 added, each worded on its own in `startupFailure.ts`, TF 5.15; `provider_not_allowed` was
   new on 2.1.292). Known reasons get their fix (§5.8); the policy group — `org_pin_api_key_conflict`, `provider_not_allowed` (managed settings'
   `allowedProviders` do not list the session's provider), `org_verify_failed`, `org_pin_mismatch`, `managed_settings_invalid`,
   `remote_settings_required_unavailable`, `gateway_signin_required`, `gateway_access_denied` — is "Your organisation's settings for this
@@ -2292,7 +2292,7 @@ Implemented behaviour:
   bypass mid-session (§5.8).
 
 ### 5.3b Grok: `grok/binary.ts`, `grok/paths.ts`, `grok/ids.ts`, `grok/homeMutex.ts`, `shared/grok/wire.ts`
-The Grok Build CLI 1.0.62 (TF §10; §2e). The app resolves the binary at every start, beside the claude one (§5.10
+The Grok Build CLI 1.0.77 (TF §10; §2e). The app resolves the binary at every start, beside the claude one (§5.10
 `Services.grokBinary`, sent as `AppInfo.grokBinary` by `app.getInfo` and shown in Settings › Grok Build), and Grok is on whenever it
 resolves with a path: the Grok probe (§5.5b), `grok login --device-auth` and `grok logout` (§5.6), and Grok sessions (§5.4c, §5.8).
 It resolves again when a Grok binary setting changes, and once more when the login-shell capture fell back (§5.2: a launch from Finder
@@ -2301,7 +2301,7 @@ then re-syncs its Grok accounts. A window reads `AppInfo` when it loads (and Set
 open keeps the earlier answer until it loads again: there is no event for it.
 ```ts
 // grok/binary.ts
-export const GROK_TESTED_VERSION = '1.0.62';                       // the version TF §10 was verified on
+export const GROK_TESTED_VERSION = '1.0.77';                       // the version TF §10 was verified on
 export const GROK_NATIVE_NAME = 'grok-native';                    // the npm package's Mach-O binary (TF 10.1)
 export const GROK_AGENT_ARGS: readonly string[];                  // exactly ['agent', '--no-leader', 'stdio'], frozen: no TUI, -p, -r or leader
 export const GROK_PATH_NOT_SEARCHED: string;                      // the warning when `searchPath` is false and nothing else named a grok
@@ -2389,7 +2389,7 @@ Implemented behaviour:
   The version comes only from `<bin> --version`, the one invocation that writes nothing into its home (TF 10.12), run with
   `grokVersionEnv`: `buildChildEnv(base, { configDir: null, provider: 'grok' }, { home })` (§5.2), then `GROK_HOME` pointed at
   `<userData>/grok-version-home`, a folder no account owns (it need not exist). A version other than `GROK_TESTED_VERSION` warns and runs
-  (owner decision): "MuxCode was tested with Grok 1.0.62; this grok is <v>. Sessions still run, but what it sends may differ." A
+  (owner decision): "MuxCode was tested with Grok 1.0.77; this grok is <v>. Sessions still run, but what it sends may differ." A
   `--version` that fails warns too. App code never runs grok with any argv but `GROK_AGENT_ARGS`, `--version`, the visible
   `login --device-auth` (GrokLoginRunner, §5.6) and `logout` (an app-owned home's removal, §5.6).
 - **Paths** (TF 10.4). A session folder is `<GROK_HOME|~/.grok>/sessions/<encodeURIComponent(cwd)>/<sessionId>/`, the cwd encoded exactly as
@@ -2685,7 +2685,7 @@ Implemented behaviour:
      own default is never clobbered (D20). A spawn error is `spawn` ("Could not start grok: …"): one Node throws at once, and a missing
      or non-executable binary (ENOENT, EACCES), which Node reports a tick later, after initialize was sent.
   3. `initialize` (`GROK_INITIALIZE_PARAMS`, 30 s): `protocolVersion` other than 1 is `protocol`; `_meta.defaultAuthMethodId` other than
-     `cached_token` is `auth_failed` + `signed_out`, and no session/* is sent (D13). A version other than 1.0.62 is a warn `notice` once
+     `cached_token` is `auth_failed` + `signed_out`, and no session/* is sent (D13). A version other than 1.0.77 is a warn `notice` once
      the session is open (owner decision: warn and run).
   4. Open, always with `_meta: { yoloMode: launched.yolo, autoMode: false }` (D11; yolo only for Bypass with the Settings opt-in, D10):
      `session/new {cwd: grokCwd, mcpServers: [], _meta: {sessionId, …}}` (60 s); or `session/resume {sessionId, cwd: grokCwd, mcpServers:
@@ -9586,7 +9586,7 @@ avif, bmp, tif, tiff), which the Grok driver reads and sends as an ACP image blo
   else "Enter an absolute path, e.g. /opt/homebrew/bin/grok"; the save sets `grokBinary: 'custom'`), then `app.getInfo` again so the
   grid shows what main resolved from `AppInfo.grokBinary`: In use (path, version, "MUXCODE_GROK_BIN override" for source `env`; "None"
   with `path: ''`, "—" with no `grokBinary`) and System (`systemPath`/`systemVersion`, or "Not found"), and its `warning` in a banner
-  "Check the grok binary" — the warn-and-run notice for a version other than 1.0.62, or why there is none. A phone never sets these
+  "Check the grok binary" — the warn-and-run notice for a version other than 1.0.77, or why there is none. A phone never sets these
   (SETTINGS_NEVER).
 - **Lasting answers and deliberate requests (renderer-session, renderer-switching; TF 5.5 · DESIGN §6.1, §6.8, §7).** The flags main
   copies onto a `PermissionRequest` decide two things on every card, the session's, a popped session's and the inbox's alike.
@@ -10615,12 +10615,12 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
 
 ## 7b. Fake Grok CLI for tests (`tests/fixtures/fake-grok.mjs`)
 
-An executable, dependency-free Node script that emulates the parts of the Grok Build CLI 1.0.62 MuxCode uses (TF §10; where the live
+An executable, dependency-free Node script that emulates the parts of the Grok Build CLI 1.0.77 MuxCode uses (TF §10; where the live
 capture, TF 10.12, differs from TF 10.5 it follows the capture), and that judges how MuxCode runs it: every way MuxCode could break a
 Grok rule ends the process with exit 97, so a test sees the break instead of a quiet success. Its header comment is the full
 reference (every env var, control file and scenario); `tests/fixtures/fake-grok.smoke.mjs` checks each rule fires
 (`tests/integration/grok/fakeGrokSmoke.test.ts` runs it inside `npm test`). Summary:
-- **Surface.** `--version` → `grok 1.0.62 (fake)`, writing nothing; `version [--json]` (creates `<home>/docs` like the real one);
+- **Surface.** `--version` → `grok 1.0.77 (fake)`, writing nothing; `version [--json]` (creates `<home>/docs` like the real one);
   `login --device-auth` (TF 10.12's device-code text on stderr; it waits for `<home>/.fake-approve` or `FAKE_GROK_LOGIN_AUTO_MS`, then writes
   a placeholder `auth.json`, `{}` in 0600, never a credential); `logout`; `agent --no-leader stdio`, the ACP server.
 - **Exit 3, the real-profile guard** (fake-claude's, for Grok): `GROK_HOME`, else `$HOME/.grok`, that is a `.grok*` folder directly under
@@ -13897,7 +13897,7 @@ on its own branch, each green with the Claude goldens byte-equal, behind `MUXCOD
   Claude and Cursor compatibility cell off through the env (D22: otherwise a Grok session loads the default Claude account's hooks, MCP
   servers, skills, rules and agents). `GROK_*`, `XAI_*`, `GROVE_*` and `CODEX_HOME` dropped from every child, shells included (D23).
   Ask only unless Bypass was proven — it was (TF 10.12), so Bypass sits behind the same Settings opt-in as Claude's (D10). Weekly credits
-  as the `seven_day` window (D9). Warn and run on a grok other than 1.0.62. The live Grok tests run in the default `~/.grok` and delete
+  as the `seven_day` window (D9). Warn and run on a grok other than 1.0.77. The live Grok tests run in the default `~/.grok` and delete
   only the sessions they create.
 - **Facts first (P0; TF §10).** TF §10 records Grok Build 1.0.62: install and binary, homes and the env a wrapper must strip and set,
   sign-in status and identity without reading credentials (`_x.ai/auth/*`, `_x.ai/billing`), sessions on disk, ACP methods and update
@@ -14105,3 +14105,16 @@ Remote control › **Reach over Tailscale** (`AppSettings.remoteTailscale`, off 
 - **Off** ends any open pairing, says `bye` to every phone and rebinds, which is how one on Tailscale goes; those on the LAN reconnect.
 - **Verification:** see the change's own commit. Not run: a real tailnet (Tailscale is not installed on the build Mac), so the accept on a real `utun`
   interface and the phone's connection across it are unproven, and iOS is untried (REMOTE.md §5.3, §5.6).
+
+### 9.79 CLI 2.1.319, Grok 1.0.77, and `npm run install:local` on main (2026-11-06)
+
+- **Claude Code pin 2.1.316 → 2.1.319** (SDK 0.3.319; sha256 and size match the manifest). Re-verified offline beside 2.1.316 (TF 8.4): `initialize`
+  and `system/init` gained only additive keys and `mcp_call_check_permissions_v1`; the lineup, the limit prefixes, `rate_limit_event`, `get_usage` and
+  the ultracode coupling held. `startupFailure` names `config_file_invalid` (22 reasons; `initialize_not_first` needs `--await-initialize`, which
+  MuxCode never passes). Reported, not tested: auto mode with telemetry off now asks or denies unless `CLAUDE_CODE_AUTO_MODE_SERVER=0`.
+- **Grok tested version 1.0.62 → 1.0.77** (`GROK_TESTED_VERSION`, TF 10.14). Offline, signed out, beside 1.0.62: everything held but ACP's
+  `promptCapabilities.image`, now true, which MuxCode does not read. Everything signed in is the owner's live suite.
+- **`npm run install:local`** (scripts/install-local.sh, install-local-apply.sh): brought from the office branch, unchanged. It builds, checks the
+  signature and the computer helper, and swaps `/Applications/MuxCode.app` from a detached worker, so it runs from a session inside MuxCode.
+- **Verification:** in the change's commit. Not run: E2E, `npm run test:live`, the Grok live suite on 1.0.77.
+

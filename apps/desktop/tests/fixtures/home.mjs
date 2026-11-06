@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 export const FIXTURES_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const FAKE_CLAUDE_BIN = path.join(FIXTURES_DIR, 'fake-claude.mjs');
-export const FAKE_CLAUDE_VERSION = '2.1.316';   // what fake-claude.mjs reports: the pinned CLI (TF header)
+export const FAKE_CLAUDE_VERSION = '2.1.319';   // what fake-claude.mjs reports: the pinned CLI (TF header)
 
 // ---------------------------------------------------------------------------------------------------------------
 // basics
@@ -472,7 +472,7 @@ export function stripOsc8(s) {
 //   grokHome    a Grok home on disk: <home>/.grok for configDir null (GROK_HOME unset), else the exact GROK_HOME string
 
 export const FAKE_GROK_BIN = path.join(FIXTURES_DIR, 'fake-grok.mjs');
-export const FAKE_GROK_VERSION = '1.0.62';   // what fake-grok.mjs reports: the version TF §10 was verified on
+export const FAKE_GROK_VERSION = '1.0.77';   // what fake-grok.mjs reports: the version TF §10 was verified on
 /** Every Claude and Cursor compat cell (TF 10.2); a Grok child gets each one `false` (D22). */
 export const GROK_COMPAT_CELLS = ['CLAUDE', 'CURSOR'].flatMap((v) => ['AGENTS', 'HOOKS', 'MCPS', 'RULES', 'SKILLS'].map((c) => `GROK_${v}_${c}_ENABLED`));
 

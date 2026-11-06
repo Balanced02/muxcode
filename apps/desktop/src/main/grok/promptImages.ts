@@ -1,4 +1,4 @@
-// Image blocks for a Grok session/prompt (ARCHITECTURE §5.4c). grok's initialize advertises promptCapabilities.image:false
+// Image blocks for a Grok session/prompt (ARCHITECTURE §5.4c). grok's initialize advertised promptCapabilities.image:false up to 1.0.62 (true on 1.0.77, TF 10.14)
 // (TF 10.5) and still accepts inline { type:'image', mimeType, data } blocks. Each image @mention is read here and sent beside
 // the original text, so the transcript chips stay. A failure throws before the turn starts. Sync, so GrokDriver.prompt stays sync.
 

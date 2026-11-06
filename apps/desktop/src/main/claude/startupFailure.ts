@@ -2,7 +2,7 @@
 // CLAUDE_CODE_STARTUP_FAILURE_RESULTS, so a stream-json CLI that cannot start writes one zeroed `result` before it exits — before any
 // `initialize` answer — with `startup_failure_reason` naming why (the SDK's SDKStartupFailureReason: 16 values on 2.1.280 and 2.1.284, 17
 // on 2.1.292, which adds provider_not_allowed; 19 on 2.1.312, which adds org_config_required_unavailable and org_config_refused; 20 on
-// 2.1.314, which adds sandbox_required_unavailable).
+// 2.1.314, which adds sandbox_required_unavailable; 22 on 2.1.318, which adds config_file_invalid and initialize_not_first).
 // Without the variable the same failures print stderr and exit 1, and the user saw the last three stderr lines: for the remote kill
 // switch that is "To update, please run: / claude update / …", advice that cannot update the binary MuxCode ships.
 //
@@ -117,6 +117,10 @@ export function startupFailureMessage(f: StartupFailure, env: Record<string, str
       // 2.1.314 (TF 5.15): a working sandbox is required (a setting, usually the organisation's) and cannot run in this session (bubblewrap
       // missing, or the platform unsupported). Its own sentence, not the policy group's: the policy is not what is wrong, the sandbox is.
       return withDetail("Claude Code requires a sandbox here and can't run one in this session. Make a sandbox available, or ask your administrator to change the requirement.", firstLine(f, env));
+    case 'config_file_invalid':
+      // 2.1.318 (TF 5.15): a configuration file read at start-up is not valid JSON; the CLI's first line names the file and, for the global
+      // one, how to restore it. It is a file on this Mac, not the organisation's policy.
+      return withDetail("Claude Code can't start: one of its configuration files isn't valid JSON. Repair or remove that file, then try again.", firstLine(f, env));
     default:
       if (POLICY_REASONS.has(f.reason)) {
         return withDetail("Your organisation's settings for this account stopped Claude Code from starting.", firstLine(f, env));

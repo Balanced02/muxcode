@@ -86,7 +86,7 @@ const describe = (e: unknown): string => (e instanceof Error ? e.message : Strin
  * `initialize._meta.modelState` (TF 10.5) as AccountModel rows: `{ value: modelId, displayName: name, description, supportsEffort:
  * _meta.supportsReasoningEffort, supportedEffortLevels: reasoningEfforts ∩ EffortLevel, isDefault }`. Rows without a string modelId are
  * skipped; a non-object is undefined. Only read from a signed-in home (a signed-out one lists a shorter catalog, TF 10.5). A
- * `reasoningEfforts` entry is an object `{id, value, label, description, default}` on 1.0.62 (TF 10.13); a bare string is read too.
+ * `reasoningEfforts` entry is an object `{id, value, label, description, default}` on 1.0.77 (TF 10.13); a bare string is read too.
  */
 export function grokModelsFromState(state: unknown): AccountModel[] | undefined {
   if (!isObject(state) || !Array.isArray(state.availableModels)) return undefined;

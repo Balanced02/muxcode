@@ -28,7 +28,7 @@ import { childPtyFactory, waitFor, type ChildPtyFactory } from '../../unit/main/
 const PRINCIPAL_A = '00000000-0000-7000-8000-00000000000a';
 const PRINCIPAL_B = '00000000-0000-7000-8000-00000000000b';
 const CODE = 'WXYZ-1234';
-const GROK_BIN: BinaryInfo = { path: FAKE_GROK_BIN, version: '1.0.62', source: 'env' };
+const GROK_BIN: BinaryInfo = { path: FAKE_GROK_BIN, version: '1.0.77', source: 'env' };
 
 let h: TempHome;
 let userData: string;
@@ -278,7 +278,7 @@ describe('import (D15): grok runs in the home once, under its mutex', () => {
     expect(a).toMatchObject({
       alias: 'grok', configDir: null, appOwned: false, origins: [{ kind: 'default' }], status: 'ready', kind: 'personal', planLabel: 'SuperGrok',
       identity: { email: 'alex@example.com', accountUuid: PRINCIPAL_A, displayName: 'Alex Example', subscriptionType: 'SuperGrok' },
-      flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false }, modelsCliVersion: '1.0.62',
+      flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false }, modelsCliVersion: '1.0.77',
     });
     expect(a.models?.map((m) => m.value)).toEqual(['grok-4.7', 'grok-4.7-build-fast', 'grok-4.6', 'grok-4.5']);
     expect(a.models?.[0]).toMatchObject({ displayName: 'Grok 4.7', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], isDefault: true });

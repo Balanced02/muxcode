@@ -1118,7 +1118,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Then (B `ry65w`):** Connect more accounts — the list of connected accounts plus "Add account", which opens the OAuth sign-in dialog and then Name this account (B `GFAXV`). The name step shows alias example chips and an optional "Add `claude-client` alias to ~/.zshrc" checkbox with a mono preview of the line.
 - **The flow waits for the user.** No background event or timer moves a step on or closes the dialog; a background click does not dismiss Name this account. Its footer reads "You can rename it later in Accounts." with **Skip** (keeps the proposed alias; Esc does the same) and **Add account**.
 - **Grok** (MuxCode addition; ARCHITECTURE §2e, §5.6; whenever main resolved a grok, found or not: `ScanResult.grokBinary`).
-  - **Discovery** adds rows after the Claude accounts: **Grok Build CLI** (the mono path and `v1.0.62`, Found; "Not found. Install it
+  - **Discovery** adds rows after the Claude accounts: **Grok Build CLI** (the mono path and `v1.0.77`, Found; "Not found. Install it
     with npm i -g @xai-official/grok to add Grok accounts." and a Missing badge when there is none, and then no Grok account rows; Check
     details when it warns, e.g. another version) and a **Grok account** row per signed-in home: the default one ("Default Grok home · ~/.grok ·
     checked when imported") and the `GROK_HOME` the login shell exports ("~/grok-work · Grok home · checked when imported"), the session
@@ -2450,7 +2450,7 @@ row ("Absolute path to a grok executable, outside any Grok home."): the same 300
 /opt/homebrew/bin/grok"). Then the two-line grid: **In use** — the mono path, its version in `text-2`, and "MUXCODE_GROK_BIN override" in
 `warning` when the env names it; "None" when no grok was found, "—" when main resolved none at all — and **System** — the PATH's
 grok-native and its version in `text-3`, or "Not found". Main's warning sits under them in a `warning` Banner titled "Check the grok
-binary": the warn-and-run notice for a version other than the tested one ("MuxCode was tested with Grok 1.0.62; this grok is 1.0.70.
+binary": the warn-and-run notice for a version other than the tested one ("MuxCode was tested with Grok 1.0.77; this grok is 1.0.70.
 Sessions still run, but what it sends may differ."), or why there is none ("No grok-native was found on the login-shell PATH. Install it
 with `npm i -g @xai-official/grok`."). Nothing here is settable from a phone.
 

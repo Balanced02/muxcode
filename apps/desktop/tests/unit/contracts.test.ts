@@ -900,7 +900,7 @@ describe('ARCHITECTURE §5.3b Grok binary, paths, ids, home mutex / §5.4b AcpPr
       (settings: AppSettings, o: GrokBinary.ResolveGrokBinaryOptions) => Promise<BinaryInfo>>();
     expectTypeOf<typeof GrokBinary.resolveGrokBinaryWith>().toEqualTypeOf<(settings: AppSettings, d: GrokBinary.GrokBinaryDeps) => Promise<BinaryInfo>>();
     expectTypeOf<typeof GrokBinary.parseGrokVersion>().toEqualTypeOf<(stdout: string) => string | null>();
-    expectTypeOf<typeof GrokBinary.GROK_TESTED_VERSION>().toEqualTypeOf<'1.0.62'>();
+    expectTypeOf<typeof GrokBinary.GROK_TESTED_VERSION>().toEqualTypeOf<'1.0.77'>();
     expectTypeOf<typeof GrokBinary.GROK_AGENT_ARGS>().toEqualTypeOf<readonly string[]>();
     expectTypeOf<typeof GrokBinary.GROK_PATH_NOT_SEARCHED>().toEqualTypeOf<string>();
     expectTypeOf<typeof GrokBinary.grokVersionEnv>().toEqualTypeOf<(base: Env, home: string, scratchHome: string) => Record<string, string>>();
@@ -1116,7 +1116,7 @@ describe('ARCHITECTURE §5.6 accounts', () => {
   });
 });
 
-// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.316). `satisfies` fails the typecheck if they differ
+// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.319). `satisfies` fails the typecheck if they differ
 // from sdk.d.ts.
 const SDK_PREFIXES = [
   "You've hit your", "You've reached your", "You're out of usage credits", 'Your org is out of usage · add funds to continue',

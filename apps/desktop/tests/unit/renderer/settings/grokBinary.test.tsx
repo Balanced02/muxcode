@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 // Settings › Grok Build (DESIGN §6.22, ARCHITECTURE §5.3b): the grok in use beside the Claude binary — its path and version, the PATH's,
-// the MUXCODE_GROK_BIN override — the resolve's warning (the warn-and-run notice for a version other than 1.0.62, or why there is none),
+// the MUXCODE_GROK_BIN override — the resolve's warning (the warn-and-run notice for a version other than 1.0.77, or why there is none),
 // and System / Custom with the custom path saved on blur. Placeholder paths only; the store's AppInfo stands in for main's resolve.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -18,7 +18,7 @@ const BASE: AppSettings = {
   offerShellAliases: true, defaultEffort: null,
 };
 const NATIVE = '/Users/alex/.npm-global/lib/node_modules/@xai-official/grok/bin/grok-native';
-const TESTED: BinaryInfo = { path: NATIVE, version: '1.0.62', source: 'system', systemPath: NATIVE, systemVersion: '1.0.62' };
+const TESTED: BinaryInfo = { path: NATIVE, version: '1.0.77', source: 'system', systemPath: NATIVE, systemVersion: '1.0.77' };
 
 beforeAll(installDomShims);
 beforeEach(() => {
@@ -52,7 +52,7 @@ describe('Settings › Grok Build', () => {
     const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
     expect(titles.slice(0, 2)).toEqual(['Claude Code', 'Grok Build']);
     expect(grid().textContent).toContain('~/.npm-global/lib/node_modules/@xai-official/grok/bin/grok-native');
-    expect(within(grid()).getAllByText('1.0.62')).toHaveLength(2);
+    expect(within(grid()).getAllByText('1.0.77')).toHaveLength(2);
     expect(within(section()).getByRole('radio', { name: 'System' }).getAttribute('aria-checked')).toBe('true');
     expect(within(section()).queryByRole('radio', { name: 'Bundled' })).toBeNull();   // no grok ships with MuxCode
     expect(within(section()).queryByText('Check the grok binary')).toBeNull();
@@ -60,7 +60,7 @@ describe('Settings › Grok Build', () => {
   });
 
   it('another version runs with the warn-and-run notice main wrote', () => {
-    const warning = 'MuxCode was tested with Grok 1.0.62; this grok is 1.0.70. Sessions still run, but what it sends may differ.';
+    const warning = 'MuxCode was tested with Grok 1.0.77; this grok is 1.0.70. Sessions still run, but what it sends may differ.';
     renderSettings({ ...TESTED, version: '1.0.70', systemVersion: '1.0.70', warning });
     expect(within(grid()).getAllByText('1.0.70')).toHaveLength(2);
     expect(within(section()).getByText('Check the grok binary')).toBeTruthy();
@@ -75,7 +75,7 @@ describe('Settings › Grok Build', () => {
   });
 
   it('names a MUXCODE_GROK_BIN override; with no resolve at all it shows a dash', () => {
-    renderSettings({ path: '/Users/alex/muxcode/tests/fixtures/fake-grok.mjs', version: '1.0.62', source: 'env' });
+    renderSettings({ path: '/Users/alex/muxcode/tests/fixtures/fake-grok.mjs', version: '1.0.77', source: 'env' });
     expect(within(section()).getByText('MUXCODE_GROK_BIN override')).toBeTruthy();
     cleanup();
     renderSettings(undefined);
@@ -84,7 +84,7 @@ describe('Settings › Grok Build', () => {
 
   it('Custom with no path saved only switches; a path is saved on blur with grokBinary custom and the resolve read again', async () => {
     const update = vi.spyOn(api.app, 'updateSettings').mockImplementation(async (patch) => ({ ...BASE, ...patch }) as AppSettings);
-    const resolved: BinaryInfo = { path: '/opt/grok/grok-native', version: '1.0.62', source: 'custom', systemPath: NATIVE, systemVersion: '1.0.62' };
+    const resolved: BinaryInfo = { path: '/opt/grok/grok-native', version: '1.0.77', source: 'custom', systemPath: NATIVE, systemVersion: '1.0.77' };
     const getInfo = vi.spyOn(api.app, 'getInfo').mockResolvedValue(info(resolved, { ...BASE, grokBinary: 'custom', customGrokBinaryPath: '/opt/grok/grok-native' }));
     renderSettings(TESTED);
     await act(async () => {
@@ -114,7 +114,7 @@ describe('Settings › Grok Build', () => {
   it('back to System saves it and reads the resolve again', async () => {
     const update = vi.spyOn(api.app, 'updateSettings').mockImplementation(async (patch) => ({ ...BASE, ...patch }) as AppSettings);
     const getInfo = vi.spyOn(api.app, 'getInfo').mockResolvedValue(info(TESTED, BASE));
-    renderSettings({ path: '/opt/grok/grok-native', version: '1.0.62', source: 'custom' }, { grokBinary: 'custom', customGrokBinaryPath: '/opt/grok/grok-native' });
+    renderSettings({ path: '/opt/grok/grok-native', version: '1.0.77', source: 'custom' }, { grokBinary: 'custom', customGrokBinaryPath: '/opt/grok/grok-native' });
     expect(within(section()).getByRole('textbox', { name: 'Custom grok path' })).toBeTruthy();
     await act(async () => {
       fireEvent.click(within(section()).getByRole('radio', { name: 'System' }));

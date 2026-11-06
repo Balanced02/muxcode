@@ -419,7 +419,7 @@ describe('handoff store + HandoffView (mock backend)', () => {
       const accounts = useAccountsStore.getState().accounts;
       const info = useAppStore.getState().appInfo!;
       useAccountsStore.setState({ accounts: [...accounts, grok] });
-      useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '/Users/alex/.local/bin/grok', version: '1.0.62', source: 'system' } } });
+      useAppStore.setState({ appInfo: { ...info, grokBinary: { path: '/Users/alex/.local/bin/grok', version: '1.0.77', source: 'system' } } });
       window.location.hash = `#/s/${CONV}/handoff/acc-grok`;
       restore = () => {
         useAccountsStore.setState({ accounts });

@@ -29,7 +29,7 @@ let grokHome: string;
 let log: string;
 let wire: string;
 
-/** A Grok account the way grok-accounts.json gives it (§5.6): the default home, signed in, the 1.0.62 lineup its probe listed. */
+/** A Grok account the way grok-accounts.json gives it (§5.6): the default home, signed in, the 1.0.77 lineup its probe listed. */
 function grokAccount(id: string, alias: string): Account {
   return {
     id, alias, color: '#4E9F72', configDir: null, origins: [{ kind: 'default' }], appOwned: false, identity: { email: 'alex@example.com' },
@@ -48,7 +48,7 @@ beforeEach(async () => {
   grokHome = addGrokHome(H.home, null).dir;
   grok = grokAccount('acc-grok', 'grok');
   H.accounts.push(grok);
-  H.grokBinary = { path: FAKE_GROK_BIN, version: '1.0.62', source: 'env' };
+  H.grokBinary = { path: FAKE_GROK_BIN, version: '1.0.77', source: 'env' };
   log = H.h.path('grok.log');
   wire = H.h.path('grok-wire.log');
   Object.assign(H.extraEnv, { FAKE_GROK_LOG: log, FAKE_GROK_WIRE_LOG: wire, FAKE_GROK_EOF_EXIT_MS: '50' });
@@ -133,7 +133,7 @@ describe('create, start, send', () => {
     expect(H.log()).toEqual([]);
   });
 
-  it("the Grok home's MCP servers reach the session state from `_x.ai/mcp/servers_updated {mcpServers}` (1.0.62's key)", async () => {
+  it("the Grok home's MCP servers reach the session state from `_x.ai/mcp/servers_updated {mcpServers}` (1.0.77's key)", async () => {
     H.extraEnv.FAKE_GROK_MCP_SERVERS = JSON.stringify([{ name: 'docs', status: 'connected' }, { name: 'tracker', status: 'needs-auth' }]);
     const id = await grokSession();
     await sendAndSettle(id, 'hello grok', 1);
