@@ -4,9 +4,10 @@ Remote control lets the owner drive **their own** MuxCode from **their own** pho
 answer a permission request, send a prompt, switch accounts when one hits a limit. A phone becomes a second client of the same
 `MuxApi` the renderer uses (§4 of `ARCHITECTURE.md`), narrowed by a policy table and gated by per-device capabilities.
 
-**Remote control is LAN-only.** The desktop app runs a WebSocket server on the local network and the phone connects straight to it,
-over the same Wi-Fi. There is no hosted relay, no server to deploy, no account anywhere and no monthly bill — and, as the honest
-price of that, no access away from home and no push notifications (§5, §6, §9).
+**Remote control is LAN-only by default.** The desktop app runs a WebSocket server on the local network and the phone connects straight to it,
+over the same Wi-Fi. There is no hosted relay, no server to deploy, no account of ours and no monthly bill — and, as the honest
+price of that, no push notifications, and no access away from home unless the owner switches on **Reach over Tailscale** (§5.6), which
+needs Tailscale on the Mac and the phone (§5, §6, §9).
 
 **This document is the contract.** Phases 0–5 (§8) are built, with two exceptions: the phone's sealed offline cache (§0, §2.5, §4.4) and its local
 notifications (§6) are specified here and **not built yet**, and the phone has three tabs (Sessions, Inbox and Settings), not the four §7 lists.
@@ -29,10 +30,10 @@ CLI process, owns every credential, and makes every decision. The phone sends `M
 
 - **Not a cloud service, and not a hosted one either.** There is no relay, no server to run, no sign-up, no multi-tenancy and no
   bill. One Mac listening on one port, up to eight of its owner's devices, and no third party in the path — so no byte of remote
-  control leaves the network the Mac is on.
-- **Not remote access from anywhere.** Same network or nothing. Away from home the phone shows what it last saw and every control is
-  disabled; the Mac is simply unreachable. Tailscale or a future optional relay would restore it with no protocol change (§5.6), and
-  neither is built.
+  control leaves the network the Mac is on, unless the owner switches on Tailscale, whose tunnel then carries the same sealed frames (§5.6).
+- **Not remote access from anywhere, by default.** Same network or nothing: away from home the phone shows what it last saw and every control
+  is disabled, and the Mac is simply unreachable. **Reach over Tailscale** restores it with no protocol change (§5.6). A relay would too, and is
+  not built.
 - **Not a pager.** With no server there is no push, so alerts exist only while the app is open and connected (§6). A phone in a
   pocket will not tell the owner that a session is waiting for an approval.
 - **Not a second implementation of anything.** The phone does not parse CLI frames, does not run `transcript/reducer.ts`, and has no
@@ -105,7 +106,8 @@ mode, write a permission rule into an account's profile, open a browser window, 
 itself anything.
 
 **Being LAN-only is a speed bump, not a control.** A phone lost in a city cannot reach the Mac at all, which is genuine containment
-and worth saying. Do not lean on it: the same phone holds the Wi-Fi credential and rejoins the network automatically the moment it is
+and worth saying. With Tailscale switched on that containment is gone: while the phone stays on the tailnet it reaches the Mac from anywhere, so
+Revoke (and removing it from the tailnet) is what is left, and `shell` and `bypass` deserve a second thought. Do not lean on it: the same phone holds the Wi-Fi credential and rejoins the network automatically the moment it is
 back in range, so a thief who is in the house — or who returns to the street outside it — is on the network. The control is
 **Revoke** at the Mac (§4.3), which deletes the key and cannot be waited out.
 
@@ -209,8 +211,8 @@ nothing else to run, and nothing to deploy.
   an RFC1918 private address (`10/8`, `172.16/12`, `192.168/16`), link-local (`169.254/16`), or an IPv6 unique-local or link-local
   address (`fc00::/7`, `fe80::/10`); the same check runs again at the upgrade as a backstop. Nothing a refused peer sent is parsed or
   answered, not even a 404. That makes "LAN-only" true at the socket rather than only in prose: if the Mac ever sits on a public IP,
-  the port is not an internet service. The CGNAT range `100.64.0.0/10` is refused by default and is exactly the one line a Tailscale
-  mode would relax (§5.6).
+  the port is not an internet service. Tailscale's ranges, `100.64.0.0/10` and `fd7a:115c:a1e0::/48` (inside `fc00::/7`), are carved out of that
+  list and refused unless the owner switches Tailscale on, and then only on this Mac's own Tailscale address (§5.6).
 - **Refused browsers.** A WebSocket is exempt from the same-origin policy, so a page the owner opens could otherwise dial the port
   and read the connection-id prelude — a fingerprint that would let a drive-by page sweep the LAN for MuxCode. An upgrade carrying
   `Sec-Fetch-*` (forbidden headers, so script can neither forge nor remove them) is dropped. `Origin` is deliberately not the key:
@@ -504,7 +506,7 @@ discriminate by argument:
   phone that could silence them — or turn them all on at 3 a.m. — would be deciding what the owner hears in a room it is not in;
   `agentPageSnapshots`, because it decides whether the Mac loads web pages on its own (ARCHITECTURE §5.8f), and a phone never shows the
   pictures, so it has no reason to switch it; and
-  the listener's own two, `remoteEnabled` and `remotePort`, because a device that could patch the port could move the listener out from
+  the listener's own three, `remoteEnabled`, `remotePort` and `remoteTailscale`, because a device that could patch the port could move the listener out from
   under the owner and one that could patch the switch could keep it bound (they are also `remote:*` channels, and §1.4 puts that whole
   group out of reach). Those three lists cover every field of `AppSettings` as it stands: an `Exclude<>` check in `guards.ts` fails
   `npm run typecheck` until a new field is put in one of them, and an unlisted field is refused at runtime as well.
@@ -837,19 +839,29 @@ The door is deliberately left open, and it costs nothing today, because **the pr
 authenticates the Mac's static key rather than a name or an address; the record layer needs an ordered byte stream and nothing else;
 resumption is resync-always, so a transport that drops a connection is already the normal case, not an exception.
 
-- **Tailscale, or any WireGuard mesh, is the zero-code option.** The Mac keeps the same listener and the phone connects to the Mac's
-  tailnet address instead of its LAN address. The only change inside MuxCode is allowing `100.64.0.0/10` in §2.2's address check,
-  behind a setting that says plainly what it does. That restores access away from home with no new protocol, no server of ours, and a
-  mesh the owner already trusts or would not have installed.
+- **Tailscale is built: Settings › Remote control › Reach over Tailscale** (`AppSettings.remoteTailscale`, off by default, and never settable from
+  a phone, §3.3). The Mac keeps the same listener and the phone connects to the Mac's tailnet address instead of its LAN address, with no new
+  protocol, no server of ours, and a mesh the owner already trusts or would not have installed. What it took:
+  - **The address check.** `100.64.0.0/10` is also the carrier-grade NAT range: a Mac on a phone hotspot can hold such an address on Wi-Fi, with strangers
+    behind the same carrier. So allowing the range is not enough. A peer in either Tailscale range is accepted only with the switch on AND on one of this
+    Mac's own Tailscale addresses, which are those ranges on a `utun` interface, read from the accepted socket's local address (`acceptsPeer`). Noise
+    still decides everything after that: a tailnet peer without a paired key gets a handshake it cannot finish.
+  - **The address the phone keeps.** With the switch on, the pairing QR carries the Tailscale address first, so a phone paired on Tailscale keeps working
+    on any network, at home too, and must have Tailscale on while it pairs. A phone paired already takes the address as a typed one (it shows under the
+    switch), or pairs again. A browse never finds a Mac over the tunnel, as DNS-SD does not cross it; a Tailscale address rarely moves.
+  - **Switching it.** On takes effect at the next accept. Either way an open pairing ends, since its QR names an address that changed. Off says `bye` to
+    every phone and rebinds, which is how one on Tailscale goes; those on the LAN reconnect.
+  - **Limits.** The Mac must be awake, as ever (§9). A phone has one VPN slot. `.local`, multicast and the "address it connected from" read as Tailscale's.
+    Android's blanket cleartext permission covers the tunnel (§5.3); iOS's `NSAllowsLocalNetworking` is not known to cover `100.64/10` and is untried.
+    Written and tested with no real tailnet: the accept on a real `utun` interface and the phone across it wait for the owner's first run.
 - **An optional relay** would be a byte pipe that holds no key and understands nothing — the shape the previous version of this
   document specified in detail, parked in §8.1 rather than deleted. The app-facing change is a second entry in a transport list ("on this
   network" or "through `<host>`") and a QR that carries a relay host instead of an address. What comes back with it is the hostile-relay
   column of §1.1, including the metadata it sees and its ability to delay an approval until the Mac refuses it as stale.
-- **Either one brings back push** (§6), because a push notification needs a server that holds an APNs key and that Apple's gateway
-  will talk to.
+- **Only a server brings back push** (§6): a push notification needs something that holds an APNs or FCM key, so Tailscale alone does not.
 
-Both are out of scope until the LAN version has been lived with. Adding either is a phase, not a redesign: no frame changes, no policy
-changes, one transport seam and one Settings row.
+The relay is out of scope until it is wanted. Adding it is a phase, not a redesign: no frame changes, no policy changes, one transport seam and one
+Settings row.
 
 ---
 
@@ -1224,7 +1236,7 @@ State these in the UI, not only here. A feature that looks broken is worse than 
   different answer and a `bye{reason:'sleep'}`, a timeout and an immediate failure distinguish them cheaply. The last of those is a
   group rather than a cause: React Native reports one opaque error, so the phone names what it could be (nothing listening, no
   network on this phone, or the platform refusing a local connection — §5.3) and never asserts one of them. Tailscale restores
-  access with one setting and no protocol change, and is not built (§5.6).
+  access with one setting and no protocol change (§5.6).
 - **A sleeping Mac means no remote control.** A closed lid sleeps the Mac and no `powerSaveBlocker` changes that. The Mac sends
   `bye{reason:'sleep'}` on `powerMonitor 'suspend'` so the phone can say "Your Mac is asleep" with a last-connected time, and
   reconnects on `'resume'`. An optional "keep the Mac awake while a phone is connected" setting helps only with the lid open, and must
@@ -1293,14 +1305,13 @@ Apple enrolment and nothing else.
   it buys obscurity and nothing more, since §1.1 does not rely on the port being secret.
 - **Eight paired devices, or fewer?** Multiple devices (a phone plus a tablet, or a spare) is the thing that most resembles account
   sharing if a device ever leaves the owner's hands. Being LAN-only makes a stray device less *reachable*, not less trusted.
-- **Tailscale mode, or an optional relay, later?** §5.6 costs one address range behind a setting for the first and a phase for the
-  second. The question is whether access away from home is wanted enough to give up "it cannot be reached from outside this network" as
-  a property.
+- **An optional relay, later?** §5.6 costs a phase, and is what push would need. Tailscale is decided (§11.2).
 - **Staying awake.** Is the owner willing to run a clamshell or caffeinated setup when they expect to use this, or does the app ship
   the "keep the Mac awake" setting and accept that it only helps with the lid open?
 
 ### 11.2 Decided
 
+- **Access away from home: Tailscale, switched on by the owner** (2026-11-01, §5.6). Off by default; "it cannot be reached from outside this network" stays true until it is on.
 - **iOS and Android both.** Android is built: a universal release APK from `npm run apk -w apps/mobile`, signed with the debug keystore, for
   the owner's own devices (§7). Android costs no FCM service account because there is no push at all.
 - **Advertise over DNS-SD: yes.** Decided on 2026-10-22, after paired phones kept losing a Mac whose address had moved — a new lease,

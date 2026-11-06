@@ -52,7 +52,7 @@ export const SETTINGS_NEEDS_RULES = [
  */
 export const SETTINGS_NEVER = [
   'claudeBinary', 'customBinaryPath', 'newAccountDirPrefix', 'worktreesRoot', 'reposRoots', 'onboardingComplete',
-  'remoteEnabled', 'remotePort',
+  'remoteEnabled', 'remotePort', 'remoteTailscale',
   // Notifications are how the Mac gets the owner's attention while they are away from it. A phone that could silence them — or
   // turn them all on at 3 a.m. — would be deciding what the owner hears in a room it is not in (REMOTE.md §3.3).
   'notifications',

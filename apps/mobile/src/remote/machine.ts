@@ -322,7 +322,7 @@ const CAUSE_COPY: Readonly<Record<LostCause, { title: string; detail: string; to
   unreachable: {
     title: 'Your Mac could not be reached',
     detail:
-      'Nothing answered before this phone gave up. Most often that is the network: remote control works only while this phone and your Mac are on the same Wi-Fi, some networks stop devices from seeing each other at all — a café, a hotel, a guest network — and a VPN on either device routes the Mac out of reach. It can also be MuxCode being closed or remote control switched off, if the answer was slow in coming. On an iPhone, a refused Local Network permission looks exactly like this too.',
+      'Nothing answered before this phone gave up. Most often that is the network: remote control works only while this phone and your Mac are on the same Wi-Fi, or both on Tailscale with that switched on at the Mac, and some networks stop devices from seeing each other at all — a café, a hotel, a guest network — and a VPN on either device routes the Mac out of reach. It can also be MuxCode being closed or remote control switched off, if the answer was slow in coming. On an iPhone, a refused Local Network permission looks exactly like this too.',
     tone: 'warning',
   },
   refused: {

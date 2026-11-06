@@ -314,6 +314,7 @@ export interface MuxApi {
     // grant itself a capability, so this group only ever runs for a window on the Mac.
     getState(): Promise<RemoteState>;
     setEnabled(on: boolean): Promise<RemoteState>;                     // the master switch: binds or unbinds the socket (§4.3)
+    setTailscale(on: boolean): Promise<RemoteState>;                   // reach over Tailscale (§5.6); off drops every phone, the LAN's reconnect
     beginPairing(): Promise<RemotePairingInvite>;                      // opens a single-use 90 s window; replaces any open one
     confirmPairing(attemptId: string, sas: string): Promise<RemoteState>;   // the six digits the owner TYPED; a mismatch burns the attempt (§4.2)
     devices(): Promise<RemoteDeviceView[]>;
@@ -617,6 +618,7 @@ export const IPC_CHANNELS = [
 
   'remote:getState',
   'remote:setEnabled',
+  'remote:setTailscale',
   'remote:beginPairing',
   'remote:confirmPairing',
   'remote:devices',

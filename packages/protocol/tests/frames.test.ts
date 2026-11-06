@@ -195,6 +195,7 @@ describe('the remote view types', () => {
       enabled: true,
       host: '192.168.1.24',
       port: 7845,
+      tailscale: false,
       addresses: ['192.168.1.24', 'tempo.local'],
       phase: 'listening',
       devices: [{ id: 'dev-1', name: 'Alex iPhone', platform: 'ios', pairedAt: 1_700_000_000_000, connected: true, caps: noCaps(), notify: true }],

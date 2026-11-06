@@ -315,6 +315,7 @@ export const REMOTE_POLICY = {
   // bit, which would make every other line of this table decorative (REMOTE.md §1.4).
   'remote:getState': { mode: 'never', reason: NEVER.remoteGroup },
   'remote:setEnabled': { mode: 'never', reason: NEVER.remoteGroup },
+  'remote:setTailscale': { mode: 'never', reason: NEVER.remoteGroup },
   'remote:beginPairing': { mode: 'never', reason: NEVER.remoteGroup },
   'remote:confirmPairing': { mode: 'never', reason: NEVER.remoteGroup },
   'remote:devices': { mode: 'never', reason: NEVER.remoteGroup },

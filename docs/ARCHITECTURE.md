@@ -865,6 +865,7 @@ export interface AppSettings {
   rightPanelOpen: boolean;         // default true
   offerShellAliases: boolean;      // default true
   remoteEnabled?: boolean;         // default false: the LAN listener is bound only while this is on (§5.20, docs/REMOTE.md §4.3)
+  remoteTailscale?: boolean;       // default false: a phone may reach the listener over Tailscale, from anywhere (docs/REMOTE.md §5.6)
   remotePort?: number;             // default 7845; an ephemeral port is used instead when that one is taken (docs/REMOTE.md §2.2)
   notifications?: NotificationSettings;   // Settings › Notifications (§5.8b); every field defaulted by main/settings.ts
   agentsView?: AgentsViewKind;     // default 'graph' (undefined reads as 'graph'): the view a session's Agents tab opens with (DESIGN §6.1)
@@ -1880,6 +1881,7 @@ export interface MuxApi {
   remote: {                                                            // §5.20, docs/REMOTE.md — every channel is `never` remotely
     getState(): Promise<RemoteState>;
     setEnabled(on: boolean): Promise<RemoteState>;                     // the master switch: binds or unbinds the listening socket
+    setTailscale(on: boolean): Promise<RemoteState>;                   // reach over Tailscale (docs/REMOTE.md §5.6); off drops every phone, the LAN's reconnect
     beginPairing(): Promise<RemotePairingInvite>;                      // a single-use 90 s window; the renderer draws the QR from `url`
     confirmPairing(attemptId: string, sas: string): Promise<RemoteState>;   // the six digits the owner TYPED; a mismatch burns the attempt
     devices(): Promise<RemoteDeviceView[]>;
@@ -1960,7 +1962,7 @@ The preload builds `window.mux` generically from `IPC_CHANNELS`, so adding a met
 to `IPC_CHANNELS` (the typecheck enforces it) and a handler in main; the preload needs no change. Only a new preload-local member
 (`MuxLocalKey`) needs preload code. Channel counts, pinned by `tests/unit/contracts.test.ts` (which fails before this line can drift again):
 app 7, setup 3, accounts 14, usage 3, projects 8, conversations 41, git 8, files 9, activity 1, routines 5, browser 21, prompts 2,
-terminal 5, storage 3, remote 7, computer 15, windows 13 — 165 channels (`windows.popOutProject`, `windows.dockProject` and
+terminal 5, storage 3, remote 8, computer 15, windows 13 — 166 channels (`windows.popOutProject`, `windows.dockProject` and
 `windows.focusProject`, the project windows of §2d and §5.10, are the newest; before them `conversations.taskOutput`, §5.8, and
 `windows.setInterruptible`, Session › Interrupt greyed while nothing runs, §5.10). (The `windows` group and `terminal.adopt` are the session windows,
 §2d, §5.10; with them came four events, `windows.changed`, `window.navigate`, `window.quitRefused` and `settings.changed`, three additive
@@ -2052,13 +2054,14 @@ export interface RemotePairingState {                                 // the att
 export interface RemoteState {                                        // what Settings renders and what `remote.state` carries
   enabled: boolean;                                                   // AppSettings.remoteEnabled: off means the socket is not bound
   host: string; port: number; addresses: string[];                    // '' / [] while not listening; port may be the ephemeral fallback
+  tailscale: boolean; tailnetAddress?: string;                        // AppSettings.remoteTailscale; this Mac's Tailscale IPv4, absent while Tailscale is not up here
   phase: 'off' | 'starting' | 'listening' | 'error';
   devices: RemoteDeviceView[]; lastError?: string; pairing?: RemotePairingState;
 }
 export interface RemotePairingInvite { attemptId: string; url: string; expiresAt: number }   // `muxcode://pair?v=1&h=&p=&s=&k=`
 ```
 
-- **The seven channels** are listed in §4 above, and **every one of them is `never` in `REMOTE_POLICY`**: a stolen phone can neither
+- **The eight channels** are listed in §4 above, and **every one of them is `never` in `REMOTE_POLICY`**: a stolen phone can neither
   pair a second device nor arm its own capability (REMOTE.md §1.4). They only ever run for a window on the Mac.
 - **`remote.state` is the truth.** Main emits one on every change — binding, a device connecting or going, a claim arriving, a
   capability armed or expired, a revocation — and the renderer's store applies it rather than predicting it (§6.15). The two
@@ -7734,7 +7737,7 @@ a right click and injected ⌘S / ⌘P / ⌘W / ⌘Q — those are not measured 
 **`docs/REMOTE.md` is the contract.** Read §1 and §3 of it before touching anything here. What follows is only the module shape;
 every rule, threat and number lives there.
 
-Remote control is **LAN-only**: the desktop app runs a WebSocket listener on the local network and the owner's phone connects
+Remote control is **LAN-only unless the owner switches on Tailscale** (docs/REMOTE.md §5.6): the desktop app runs a WebSocket listener on the local network and the owner's phone connects
 straight to it over `ws://`, with Noise authenticating and encrypting above the socket. There is no relay, no hosted service and no
 push. The listener is not bound at all unless `settings.remoteEnabled` is on.
 
@@ -7790,6 +7793,7 @@ export class RemoteService {
                                           // remoteMdns the advertiser's env, spawn, ps and kill)
   start(): Promise<void>;                 // load the registry, expire capabilities, revoke the 30-days-idle, bind when enabled
   setEnabled(on: boolean): Promise<RemoteState>;   // the master switch; off says `bye` to every phone, then unbinds
+  setTailscale(on: boolean): Promise<RemoteState>;   // stored; ends any open pairing; off says `bye` to every phone and rebinds (docs/REMOTE.md §5.6)
   suspend(): Promise<void>; resume(): Promise<void>;   // powerMonitor: "Your Mac went to sleep" rather than a dropped socket
   state(): RemoteState; devices(): RemoteDeviceView[];
   beginPairing(): RemotePairingInvite;    // opens the 90 s window, replacing any open one; throws when not listening
@@ -14084,3 +14088,20 @@ changelog entry). Re-verified offline, 2.1.312 against 2.1.314 and 2.1.314 again
   the known `interactive.test.ts` case, and four cases that fail on main without this change since the Copilot merge (`providers.test.ts`, two in
   `agentSeam.pin.test.ts`, `grokHandoff.test.ts`); mobile 626/626, protocol 294/294; `check-privacy` clean with `--allow-missing-denylist`. Not run: E2E,
   `npm run test:live`, and the Office checks.
+
+### 9.78 Remote control over Tailscale (2026-11-01)
+
+The owner wanted the phone to work away from home. REMOTE.md §5.6 already named the cheapest way, and it needs no server: a switch, Settings ›
+Remote control › **Reach over Tailscale** (`AppSettings.remoteTailscale`, off by default, `remote.setTailscale`, `never` on a phone, and
+`remoteTailscale` is a `SETTINGS_NEVER` key, so a phone cannot widen its own reach). No frame, no protocol change, nothing to deploy.
+
+- **Not simply allowing `100.64.0.0/10`.** That is also the carrier-grade NAT range, so a Mac on a phone hotspot can hold such an address on Wi-Fi. A peer
+  in Tailscale's ranges is accepted only with the switch on AND on this Mac's own Tailscale address, on a `utun` interface (`addresses.ts acceptsPeer`,
+  given the socket's local address).
+- **A gap closed.** `fd7a:115c:a1e0::/48` lies inside `fc00::/7`, which the allowlist accepted, so a tailnet peer could reach the listener over IPv6 with no
+  switch at all. It is refused now unless the switch is on.
+- **The address.** With the switch on, the QR and the state lead with the Tailscale address, so a phone paired on it keeps working on any network, at
+  home too. A phone already paired takes it as a typed address, or pairs again. DNS-SD does not cross the tunnel; a Tailscale address rarely changes.
+- **Off** ends any open pairing, says `bye` to every phone and rebinds, which is how one on Tailscale goes; those on the LAN reconnect.
+- **Verification:** see the change's own commit. Not run: a real tailnet (Tailscale is not installed on the build Mac), so the accept on a real `utun`
+  interface and the phone's connection across it are unproven, and iOS is untried (REMOTE.md §5.3, §5.6).

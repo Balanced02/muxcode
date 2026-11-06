@@ -143,7 +143,7 @@ export function refusedNoteProblem(request: Pick<PermissionRequest, 'denyEndsTur
 export function notConnectedProblem(): AnswerProblem {
   return {
     title: 'Not connected to your Mac',
-    detail: 'Nothing was sent. This phone answers only while it is on the same Wi-Fi as your Mac and the app is open there.',
+    detail: 'Nothing was sent. This phone answers only while it can reach your Mac, on the same Wi-Fi or over Tailscale, and the app is open there.',
     retry: true,
   };
 }

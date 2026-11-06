@@ -71,6 +71,15 @@ export function createRemoteMock(ctx: MockContext): MuxApi['remote'] {
       return ctx.reply(data.remote);
     },
 
+    setTailscale: (on) => {
+      data.remote.tailscale = on === true;
+      if (data.remote.tailscale) data.remote.tailnetAddress = '100.101.102.103';
+      else delete data.remote.tailnetAddress;
+      endAttempt();
+      emit();
+      return ctx.reply(data.remote);
+    },
+
     beginPairing: () => {
       if (data.remote.phase !== 'listening') return ctx.fail('Turn remote access on before pairing a device.');
       endAttempt();

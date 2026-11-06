@@ -32,6 +32,7 @@ export function defaultSettings(home: string, exists: (p: string) => boolean): A
     claudeInChrome: false,           // new sessions start with Claude in Chrome off (Conversation.chrome, TF 5.13)
     remoteEnabled: false,            // remote control is off until the owner turns it on; the socket is not bound at all (REMOTE.md §5.1)
     remotePort: REMOTE_DEFAULT_PORT,
+    remoteTailscale: false,          // off: nothing outside this network reaches the listener, and the address check refuses Tailscale's ranges (REMOTE.md §5.6)
     notifications: { ...NOTIFICATION_DEFAULTS },   // all three events on, badge on, Glass / Tink (§5.8b)
     agentsView: 'graph',             // the Agents tab opens on the phase graph (DESIGN §6.1 "Agents view styles")
     graphMouseWheel: 'zoom',         // a plain mouse-wheel notch zooms the Agents graph; a trackpad still pans (DESIGN §6.1 Zoom)
@@ -101,6 +102,7 @@ export function migrateSettings(raw: unknown, defaults: AppSettings): AppSetting
   if (bool(r.claudeInChrome)) out.claudeInChrome = r.claudeInChrome;
   if (typeof r.defaultBrowserProfileId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(r.defaultBrowserProfileId)) out.defaultBrowserProfileId = r.defaultBrowserProfileId;
   if (bool(r.remoteEnabled)) out.remoteEnabled = r.remoteEnabled;
+  if (bool(r.remoteTailscale)) out.remoteTailscale = r.remoteTailscale;
   // Never a privileged port: a listener below 1024 would need root, and REMOTE.md §2.2 rules the whole range out.
   if (num(r.remotePort) && Number.isInteger(r.remotePort) && r.remotePort >= 1024 && r.remotePort <= 65535) out.remotePort = r.remotePort;
   out.notifications = migrateNotifications(r.notifications, defaults.notifications ?? NOTIFICATION_DEFAULTS);

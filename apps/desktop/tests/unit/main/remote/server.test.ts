@@ -187,12 +187,14 @@ describe('what the listener refuses before the handshake', () => {
     // The allowlist has to be injected: loopback is always private (the probe and these tests need it), so this is the only way to
     // watch a refusal happen over a real socket. What is pinned is *when* it happens — addresses.test.ts owns which ranges count.
     const seen: string[] = [];
+    const locals: (string | undefined)[] = [];
     const server = new RemoteServer({
       port: 0,
       randomBytes: (n) => new Uint8Array(n).fill(4),
       onHandshake: () => undefined,
-      allowAddress: (address) => {
+      allowAddress: (address, local) => {
         seen.push(address);
+        locals.push(local);
         return false;
       },
     });
@@ -209,6 +211,7 @@ describe('what the listener refuses before the handshake', () => {
     });
     expect(answered).toBe('');                       // no status line, no headers, nothing
     expect(seen.length).toBeGreaterThan(0);          // and the check ran on the accept, not on the upgrade
+    expect(locals[0]).toMatch(/127\.0\.0\.1$/);       // with the address the socket reached, which the Tailscale check rests on (§5.6)
   });
 
   it('refuses an upgrade a browser built, so a page the owner opens cannot fingerprint the Mac', async () => {
