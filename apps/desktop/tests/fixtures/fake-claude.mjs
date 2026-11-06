@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.316 (the pin; most shapes were first taken from 2.1.273
+// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.319 (the pin; most shapes were first taken from 2.1.273
 // and re-checked since, TF header) that MuxCode uses.
 // Contract: docs/ARCHITECTURE.md §7. Shapes: docs/technical-findings.md (TF) §1.6, §1.8, §3.2-3.4, §4.2-4.3, §5.3-5.6, §5.14, §5.15.
 //
 // Surface
-//   --version | -v                          -> "2.1.316 (Claude Code)"
+//   --version | -v                          -> "2.1.319 (Claude Code)"
 //   auth status [--text]                    TF 1.6 (exit 0 logged in, 1 not)
 //   auth login [--claudeai|--console] [--email e] [--sso]   TF 1.8 (127.0.0.1 /callback listener, BROWSER <autoUrl>, stdin code#state)
 //   auth logout                             removes oauthAccount (+ account caches) from the global config
@@ -208,7 +208,7 @@
 //
 // Turns, priorities and stopping (stream-json; as probed on 2.1.292 and 2.1.284, TF 5.4 and 5.8)
 //   capabilities: system/init carries 2.1.312's list (INIT_CAPABILITIES, interrupt_send_now_v1 among them), the initialize answer
-//     ['ui_surface_v1', 'mcp_call_result_not_for_model_v1'] and claude_code_version. FAKE_CLAUDE_NO_SEND_NOW=1 stands for an older CLI: no interrupt_send_now_v1, and "now" never moves a tool.
+//     ['ui_surface_v1', 'mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1'], hook_on_failure_supported and claude_code_version. FAKE_CLAUDE_NO_SEND_NOW=1 stands for an older CLI: no interrupt_send_now_v1, and "now" never moves a tool.
 //   user frames queue by `priority`: now < next (the default) < later, first-in-first-out within one; a frame with a uuid gets
 //     command_lifecycle {command_uuid, state} queued / started / completed, or cancelled when an interrupt or a "now" message ended its
 //     turn. A "now" frame while a turn runs ends that turn: with origin {kind:'human'} and no slash command (2.1.292) a running `bash`
@@ -238,7 +238,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
-const VERSION = '2.1.316';
+const VERSION = '2.1.319';
 const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 const MANUAL_REDIRECT = 'https://platform.claude.com/oauth/code/callback';
 const OAUTH_SCOPES =
@@ -1429,8 +1429,9 @@ const INIT_CAPABILITIES = [
   'interrupt_receipt_v1', 'interrupt_cancel_queued_v1', 'interrupt_send_now_v1', 'interrupt_requeue_taken_v1', 'msg_lifecycle_v1',
   'request_marker_lists_v1', 'ask_user_question_unanswered_v1', 'lifecycle_wakeup_source_v1', 'sdk_mcp_tools_list_changed',
   'sdk_mcp_manifests', 'mcp_read_resource_v1', 'mcp_tool_ui_meta_v1', 'ui_surface_v1', 'mcp_call_result_not_for_model_v1',
+  'mcp_call_check_permissions_v1',   // 2.1.319 (TF 8.4): mcp_call's check_permissions; MuxCode reads none of them
 ];
-const INITIALIZE_CAPABILITIES = ['ui_surface_v1', 'mcp_call_result_not_for_model_v1'];
+const INITIALIZE_CAPABILITIES = ['ui_surface_v1', 'mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1'];
 const sendNowOn = () => !envTruthy(env.FAKE_CLAUDE_NO_SEND_NOW);
 /** session_state_changed only when the env opts in (TF 5.3): MuxCode's never does. */
 const stateEventsOn = () => envTruthy(env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS) || envTruthy(env.CLAUDE_CODE_SDK_READS_SESSION_STATE);
@@ -1707,7 +1708,8 @@ class Engine {
       permissionMode: S.permissionMode,
       slash_commands: [...new Set([...commandList(this.args).map((c) => c.name), ...SLASH_COMMANDS])],
       apiKeySource: acct.apiKeySource ?? 'none',
-      ultrathink_available: false,   // 2.1.316 (TF 8.4): as read signed out; MuxCode reads it nowhere
+      ultrathink_available: false,   // since 2.1.316 (TF 8.4): as read signed out; MuxCode reads it nowhere
+      ultrathink_typed_raises: false,   // since 2.1.319 (TF 8.4): not read
       claude_code_version: VERSION,
       original_cwd: S.cwd,
       additional_directories: [...(this.args.multi['--add-dir'] ?? [])],
@@ -3923,6 +3925,7 @@ function streamJsonMode(args) {
           id,
           {
             claude_code_version: VERSION,
+            hook_on_failure_supported: true,   // 2.1.319 (TF 8.4): not read
             commands: commandList(args),
             agents: [{ name: 'general-purpose', description: 'General-purpose agent' }],
             output_style: 'default',
@@ -4080,7 +4083,7 @@ function streamJsonMode(args) {
           applied: {
             model: S.model, effort: appliedEffort(S.model, S.effortLevel), advisor: null, ultracode: requested && available,
             ...(ultracodeBlock() === 'reject' ? {} : { ultracodeRequested: requested, ultracodeAvailable: available }),
-            ultrathinkAvailable: false,   // 2.1.316 (TF 8.4)
+            ultrathinkAvailable: false,   // since 2.1.316 (TF 8.4)
           },
         });
       }

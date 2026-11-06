@@ -67,10 +67,10 @@ export const MOCK_CHROME_CONVERSATION_ID = 'conv-onboarding-copy';
 export const MOCK_GROK_ACCOUNT_ID = 'acc-grok-personal';
 /** The grok the `grok` scenario resolved (AppInfo.grokBinary, ScanResult.grokBinary; §5.3b): the npm package's grok-native. */
 export const MOCK_GROK_BINARY: BinaryInfo = {
-  path: '/opt/homebrew/lib/node_modules/@xai-official/grok/bin/grok-native', version: '1.0.62', source: 'system',
-  systemPath: '/opt/homebrew/lib/node_modules/@xai-official/grok/bin/grok-native', systemVersion: '1.0.62',
+  path: '/opt/homebrew/lib/node_modules/@xai-official/grok/bin/grok-native', version: '1.0.77', source: 'system',
+  systemPath: '/opt/homebrew/lib/node_modules/@xai-official/grok/bin/grok-native', systemVersion: '1.0.77',
 };
-/** Grok 1.0.62's signed-in lineup (TF 10.5), as AccountService maps it (grok/probe.ts grokModelsFromState). */
+/** Grok 1.0.77's signed-in lineup (TF 10.5), as AccountService maps it (grok/probe.ts grokModelsFromState). */
 export const MOCK_GROK_MODELS: NonNullable<Account['models']> = [
   { value: 'grok-4.7', displayName: 'Grok 4.7', description: 'The default model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
   { value: 'grok-4.5', displayName: 'Grok 4.5', description: 'An older model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'] },
@@ -190,7 +190,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   };
   const binary: BinaryInfo = {
     path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',
-    version: '2.1.316',
+    version: '2.1.319',
     source: 'bundled',
     systemPath: `${HOME}/.local/bin/claude`,
     systemVersion: '2.1.284',
@@ -552,7 +552,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
         identity: { accountUuid: '00000000-0000-7000-8000-00000000c001', email: 'grok@example.com', displayName: 'Alex Example', subscriptionType: 'SuperGrok' },
         planLabel: 'SuperGrok', kind: 'personal', status: 'ready',
         flags: { plaintextCredentials: false, apiKeyOverride: false, policyLimits: false, keychainItem: false },
-        tierWeight: 1, models: MOCK_GROK_MODELS, modelsCliVersion: '1.0.62', addedAt: t0 - 3 * DAY, lastCheckedAt: t0 - 12 * MIN,
+        tierWeight: 1, models: MOCK_GROK_MODELS, modelsCliVersion: '1.0.77', addedAt: t0 - 3 * DAY, lastCheckedAt: t0 - 12 * MIN,
       });
       usage.push({
         accountId: MOCK_GROK_ACCOUNT_ID, probing: false, nextProbeAt: t0 + 18 * MIN,

@@ -81,7 +81,7 @@ afterEach(async () => {
 
 /**
  * A grok the PATH would offer: `<outside>/npm/bin/grok` linked to `<outside>/npm/lib/grok/bin/grok-native`, as `npm i -g` lays the real one
- * out (TF 10.1). A shell script, so it needs no node: each run appends its argv to `ran`, and `--version` answers as grok 1.0.62.
+ * out (TF 10.1). A shell script, so it needs no node: each run appends its argv to `ran`, and `--version` answers as grok 1.0.77.
  */
 function grokStub(): { bin: string; native: string; ran: string } {
   const lib = path.join(outside, 'npm', 'lib', 'grok', 'bin');
@@ -90,7 +90,7 @@ function grokStub(): { bin: string; native: string; ran: string } {
   fs.mkdirSync(bin, { recursive: true });
   const native = path.join(lib, 'grok-native');
   const ran = path.join(outside, 'grok-stub-ran');
-  fs.writeFileSync(native, `#!/bin/sh\necho "$@" >> '${ran}'\necho 'grok 1.0.62 (stub)'\n`, { mode: 0o755 });
+  fs.writeFileSync(native, `#!/bin/sh\necho "$@" >> '${ran}'\necho 'grok 1.0.77 (stub)'\n`, { mode: 0o755 });
   fs.symlinkSync(path.relative(bin, native), path.join(bin, 'grok'));
   return { bin, native, ran };
 }
@@ -111,7 +111,7 @@ describe('Services.grokBinary', () => {
     const found = await resolveGrokBinary(s.settings(), {
       baseEnv: baseEnv(), home: h.home, scratchHome: path.join(userData, 'grok-version-home'), searchPath: true,
     });
-    expect(found).toMatchObject({ path: stub.native, version: '1.0.62', source: 'system', systemPath: stub.native });
+    expect(found).toMatchObject({ path: stub.native, version: '1.0.77', source: 'system', systemPath: stub.native });
     expect(fs.readFileSync(stub.ran, 'utf8')).toBe('--version\n');
   });
 
@@ -119,7 +119,7 @@ describe('Services.grokBinary', () => {
     const stub = grokStub();
     process.env.MUXCODE_GROK_BIN = stub.native;
     s = await start();
-    expect(s.grokBinary()).toEqual({ path: stub.native, version: '1.0.62', source: 'env' });
+    expect(s.grokBinary()).toEqual({ path: stub.native, version: '1.0.77', source: 'env' });
     expect(fs.readFileSync(stub.ran, 'utf8')).toBe('--version\n');
     await s.dispose();
     s = undefined;
@@ -128,7 +128,7 @@ describe('Services.grokBinary', () => {
     s = await start();
     expect(fs.existsSync(stub.ran)).toBe(false);
     await s.updateSettings({ grokBinary: 'custom', customGrokBinaryPath: stub.native });
-    expect(s.grokBinary()).toMatchObject({ path: stub.native, version: '1.0.62', source: 'custom' });
+    expect(s.grokBinary()).toMatchObject({ path: stub.native, version: '1.0.77', source: 'custom' });
     expect(fs.readFileSync(stub.ran, 'utf8')).toBe('--version\n');
   });
 
@@ -136,10 +136,10 @@ describe('Services.grokBinary', () => {
     process.env.MUXCODE_GROK_BIN = FAKE_GROK_BIN;
     const log = path.join(outside, 'grok.log');
     s = await start({ extraEnv: { FAKE_GROK_LOG: log } });
-    expect(s.grokBinary()).toEqual({ path: FAKE_GROK_BIN, version: '1.0.62', source: 'env' });
+    expect(s.grokBinary()).toEqual({ path: FAKE_GROK_BIN, version: '1.0.77', source: 'env' });
     // §4 AppInfo.grokBinary: what a window (or the phone, `app:getInfo` is allow) reads, the Claude binary beside it unchanged.
     const info = await s.handlersFor('window-1').app.getInfo();
-    expect(info.grokBinary).toEqual({ path: FAKE_GROK_BIN, version: '1.0.62', source: 'env' });
+    expect(info.grokBinary).toEqual({ path: FAKE_GROK_BIN, version: '1.0.77', source: 'env' });
     expect(info.binary).toMatchObject({ path: FAKE_CLAUDE_BIN, version: '2.1.292' });
     const [line] = readGrokLog(log);
     expect(line).toMatchObject({ event: 'start', argv: ['--version'], grokHome: path.join(userData, 'grok-version-home'), leakedKeys: [], compatOff: true });
@@ -209,7 +209,7 @@ describe('Services.grokBinary', () => {
       expect(fs.existsSync(stub.ran)).toBe(false);
       slow.release();
       await waitFor(() => s!.grokBinary()?.path === stub.native, 'grok resolved on the retried env');
-      expect(s!.grokBinary()).toEqual({ path: stub.native, version: '1.0.62', source: 'system', systemPath: stub.native, systemVersion: '1.0.62' });
+      expect(s!.grokBinary()).toEqual({ path: stub.native, version: '1.0.77', source: 'system', systemPath: stub.native, systemVersion: '1.0.77' });
       expect(slow.searched).toEqual([LAUNCHD_PATH, `${stub.bin}:${LAUNCHD_PATH}`]);
       expect(s!.baseEnv().PATH).toBe(`${stub.bin}:${LAUNCHD_PATH}`);
       expect(fs.readFileSync(stub.ran, 'utf8')).toBe('--version\n');

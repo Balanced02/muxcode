@@ -17,7 +17,7 @@ import type { AppSettings, BinaryInfo } from '@shared/models';
 import { buildChildEnv } from '../env/childEnv';
 
 /** The version TF §10 was verified on (TF 10.1). */
-export const GROK_TESTED_VERSION = '1.0.62';
+export const GROK_TESTED_VERSION = '1.0.77';
 /** The npm package's Mach-O binary that `grok` on PATH links to (TF 10.1). */
 export const GROK_NATIVE_NAME = 'grok-native';
 /** The only argv app code ever gives grok for a session or a probe: no TUI, `-p`, `-r` or leader (D30, TF 10.2, TF 10.3). */
@@ -27,7 +27,7 @@ export const GROK_PATH_NOT_SEARCHED = "MuxCode runs with a home that isn't yours
   + 'Set MUXCODE_GROK_BIN, or a custom path in Settings › Grok Build.';
 const VERSION_TIMEOUT_MS = 10_000;
 
-/** Parses `grok 1.0.62 (1474f9cbdd91)` -> `1.0.62` (TF 10.1). */
+/** Parses `grok 1.0.77 (1474f9cbdd91)` -> `1.0.77` (TF 10.1). */
 export function parseGrokVersion(stdout: string): string | null {
   const m = /^grok (\d+\.\d+\.\d+)/.exec(stdout.trimStart());
   return m ? m[1]! : null;

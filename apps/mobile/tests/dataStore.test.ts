@@ -92,7 +92,7 @@ describe('the cold sync', () => {
   it('reads whether the Mac runs Grok and Copilot sessions from app.getInfo, and keeps each when that call fails', async () => {
     const h = harness();
     (h.api.app.getInfo as unknown as { mockResolvedValue(v: unknown): void })
-      .mockResolvedValue({ settings: {}, grokBinary: { path: '/opt/grok-native', version: '1.0.62', source: 'system' } });
+      .mockResolvedValue({ settings: {}, grokBinary: { path: '/opt/grok-native', version: '1.0.77', source: 'system' } });
     h.send({ type: 'welcome' });
     await flush();
     expect(h.store.catalogue().grokSessions).toBe(true);

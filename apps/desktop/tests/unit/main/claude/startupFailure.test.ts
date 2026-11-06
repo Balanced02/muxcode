@@ -1,6 +1,6 @@
 // Start-up failures in plain words (src/main/claude/startupFailure.ts; TF 5.15). The `errors[]` texts are the ones CLI 2.1.284 wrote in
 // a lab (a scratch profile; the proxy and the folder are placeholders), or the kill switch's and provider_not_allowed's (2.1.292) texts
-// read from the binary; org_config_required_unavailable and org_config_refused (2.1.312) and sandbox_required_unavailable (2.1.314) are described by the SDK (TF 5.15), their texts not captured.
+// read from the binary; org_config_required_unavailable and org_config_refused (2.1.312) and sandbox_required_unavailable (2.1.314) and config_file_invalid (2.1.318) are described by the SDK (TF 5.15), their texts not captured.
 import { describe, expect, it } from 'vitest';
 import { startupFailureMessage, startupFailureOf } from '../../../../src/main/claude/startupFailure';
 
@@ -99,6 +99,16 @@ describe('startupFailureMessage', () => {
     expect(startupFailureMessage({ reason: 'sandbox_required_unavailable', errors: ['Sandbox unavailable token=fakeSandboxValue1\nmore'] }))
       .toBe(`${text} Claude Code said: Sandbox unavailable token=[redacted]`);
     expect(startupFailureOf(zeroed('sandbox_required_unavailable', ['x']))).toEqual({ reason: 'sandbox_required_unavailable', errors: ['x'] });
+  });
+
+  it('says what to do for the 2.1.318 config_file_invalid reason: a configuration file is not valid JSON, so repair or remove it', () => {
+    const text = "Claude Code can't start: one of its configuration files isn't valid JSON. Repair or remove that file, then try again.";
+    expect(startupFailureMessage({ reason: 'config_file_invalid', errors: [] })).toBe(text);
+    expect(startupFailureMessage({ reason: 'config_file_invalid', errors: ['Invalid JSON in /Users/alex/.claude.json token=fakeCfgValue123\nmore'] }))
+      .toBe(`${text} Claude Code said: Invalid JSON in /Users/alex/.claude.json token=[redacted]`);
+    expect(startupFailureOf(zeroed('config_file_invalid', ['x']))).toEqual({ reason: 'config_file_invalid', errors: ['x'] });
+    // initialize_not_first needs --await-initialize, which MuxCode never passes: it takes the CLI's own line.
+    expect(startupFailureMessage({ reason: 'initialize_not_first', errors: ['The first line was not initialize'] })).toBe('The first line was not initialize');
   });
 
   it("says an unknown reason with the CLI's first line, redacted (the env's secret values too), else the reason itself", () => {

@@ -25,7 +25,7 @@ describe('mapping helpers', () => {
       { value: 'grok-4.7', displayName: 'Grok 4.7', description: 'The default model', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh'], isDefault: true },
       { value: 'grok-4.5', supportsEffort: false },
     ]);
-    // 1.0.62's shape (TF 10.13): each effort an object, its `value` the level.
+    // 1.0.77's shape (TF 10.13): each effort an object, its `value` the level.
     expect(grokModelsFromState({
       availableModels: [{ modelId: 'grok-4.5', _meta: { supportsReasoningEffort: true, reasoningEfforts: [
         { id: 'xhigh', value: 'xhigh', label: 'Extra High', default: false }, { id: 'high', value: 'high', label: 'High', default: true },
@@ -84,7 +84,7 @@ describe('probeGrokAccount against fake-grok', () => {
     addGrokHome(h.home, null, { identity: { email: 'alex@example.com', principalId: '00000000-0000-7000-8000-00000000000a', isTeamPrincipal: true, teamId: 'team-1', teamName: 'Acme Ltd' } });
     const r = await probe(null);
     expect(r).toMatchObject({
-      provider: 'grok', ok: true, signedIn: true, status: 'ready', kind: 'organization', planLabel: 'SuperGrok', cliVersion: '1.0.62',
+      provider: 'grok', ok: true, signedIn: true, status: 'ready', kind: 'organization', planLabel: 'SuperGrok', cliVersion: '1.0.77',
       identity: { email: 'alex@example.com', accountUuid: '00000000-0000-7000-8000-00000000000a', organizationUuid: 'team-1', organizationName: 'Acme Ltd' },
       account: { email: 'alex@example.com', organization: 'Acme Ltd', subscriptionType: 'SuperGrok' },
       snapshot: { provider: 'grok', accountId: 'g1', source: 'probe', windows: [{ key: 'seven_day', label: 'Weekly credits', usedPct: 12 }] },

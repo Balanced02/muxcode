@@ -124,7 +124,7 @@ describe('start', () => {
     for (const refused of ['always-approve', 'auto', 'login', 'logout', 'import-claude', 'settings', 'config']) expect(names).not.toContain(refused);
     expect(r.d.models().map((m) => [m.value, m.isDefault ?? false])).toEqual([['grok-4.7', true], ['grok-4.7-build-fast', false], ['grok-4.6', false], ['grok-4.5', false]]);
     expect(of(r.events, 'mcp_servers')).toEqual([{ type: 'mcp_servers', servers: [] }]);   // _x.ai/mcp/servers_updated after the open
-    expect(of(r.events, 'notice')).toEqual([]);   // 1.0.62: no version warning
+    expect(of(r.events, 'notice')).toEqual([]);   // 1.0.77: no version warning
     expect(r.d.exited).toBe(false);
     expect(r.d.pid).toBeGreaterThan(0);
   });
@@ -217,11 +217,11 @@ describe('start', () => {
     expect(readGrokLog(log)).toEqual([]);
   });
 
-  it('another CLI version than 1.0.62 warns once the session is open, and runs (owner decision, TF 10.1)', async () => {
+  it('another CLI version than 1.0.77 warns once the session is open, and runs (owner decision, TF 10.1)', async () => {
     const r = await started({ extra: { FAKE_GROK_AGENT_VERSION: '1.0.70' } });
     expect(r.d.agentVersion).toBe('1.0.70');
     expect(of(r.events, 'notice')).toEqual([
-      { type: 'notice', level: 'warn', text: 'Grok 1.0.70 is not the version MuxCode was tested with (1.0.62); some things may not show as expected.' },
+      { type: 'notice', level: 'warn', text: 'Grok 1.0.70 is not the version MuxCode was tested with (1.0.77); some things may not show as expected.' },
     ]);
     expect((await turn(r, 'hi')).end.isError).toBe(false);
   });
@@ -394,7 +394,7 @@ describe('turns', () => {
     expect(end.transient).toBeUndefined();
   });
 
-  it("the home's MCP servers: `_x.ai/mcp/servers_updated {mcpServers}` (1.0.62's key) reaches mcp_servers, names and status only", async () => {
+  it("the home's MCP servers: `_x.ai/mcp/servers_updated {mcpServers}` (1.0.77's key) reaches mcp_servers, names and status only", async () => {
     const r = await started({ extra: { FAKE_GROK_MCP_SERVERS: JSON.stringify([
       { name: 'docs', status: 'connected', command: '/usr/local/bin/docs-mcp', env: { TOKEN: 'fake-not-a-token' } },
       { name: 'tracker', status: 'Failed', url: 'https://mcp.example.com' }, { status: 'connected' },
@@ -402,7 +402,7 @@ describe('turns', () => {
     expect(of(r.events, 'mcp_servers')).toEqual([{ type: 'mcp_servers', servers: [
       { name: 'docs', source: 'unknown', status: 'connected' }, { name: 'tracker', source: 'unknown', status: 'failed' },
     ] }]);
-    // The key 1.0.62 sends wins; `servers` is only a fallback for a frame without it.
+    // The key 1.0.77 sends wins; `servers` is only a fallback for a frame without it.
     expect(mcpServersOf({ mcpServers: [{ name: 'a' }], servers: [{ name: 'b' }] }).map((x) => x.name)).toEqual(['a']);
     expect(mcpServersOf({ servers: [{ name: 'b' }] }).map((x) => x.name)).toEqual(['b']);
     expect(mcpServersOf({ mcpServers: 'nope' })).toEqual([]);

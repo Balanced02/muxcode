@@ -66,7 +66,7 @@ export function responseError(m: JsonRpcResponse): JsonRpcErrorObject | undefine
 
 // ---- ACP shapes MuxCode reads (TF 10.5, TF 10.12) ----
 
-/** `session/request_permission` options: `allow_once | allow_always | reject_once | reject_always` on 1.0.62; any other kind is kept. */
+/** `session/request_permission` options: `allow_once | allow_always | reject_once | reject_always` on 1.0.77; any other kind is kept. */
 export interface AcpPermissionOption { optionId: string; name: string; kind: string }
 /** The client's answer to `session/request_permission`. */
 export type AcpPermissionOutcome = { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' };

@@ -80,7 +80,7 @@ beforeEach(async () => {
       GIT_CONFIG_GLOBAL: gitFx.gitconfig, GIT_CONFIG_NOSYSTEM: '1',
     },
     resolveBinary: async () => ({ path: FAKE_CLAUDE_BIN, version: '2.1.292', source: 'env' }),
-    resolveGrokBinary: async () => ({ path: FAKE_GROK_BIN, version: '1.0.62', source: 'env' }),
+    resolveGrokBinary: async () => ({ path: FAKE_GROK_BIN, version: '1.0.77', source: 'env' }),
     gitBinaryDeps: { developerToolsInstalled: async () => true },
     probeDir: path.join(userData, 'probe'), loginDir: path.join(userData, 'login'),
     gitWatch: () => () => {}, ptySpawn: pty.spawn, storeDebounceMs: 5,
@@ -161,7 +161,7 @@ async function writeCard(id: string, text: string): Promise<PermissionRequest> {
 describe('a phone and a Grok session', () => {
   it('the phone learns Grok sessions are on, creates one on the Grok account and sends to it', async () => {
     const info = await viaPhone<{ grokBinary?: unknown }>('app:getInfo');
-    expect(info.grokBinary).toEqual({ path: FAKE_GROK_BIN, version: '1.0.62', source: 'env' });
+    expect(info.grokBinary).toEqual({ path: FAKE_GROK_BIN, version: '1.0.77', source: 'env' });
     const id = await phoneSession();
     const conv = s.store.getConversation(id)!;
     expect(conv.segments).toEqual([expect.objectContaining({ provider: 'grok', accountId: 'acc-grok', grokCwd: conv.cwd })]);

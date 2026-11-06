@@ -104,7 +104,7 @@ fails over on its own. It works for chat sessions and for the Claude TUI running
 ### Grok Build sessions
 
 MuxCode also runs xAI's Grok Build CLI. Install it (`npm i -g @xai-official/grok`) and MuxCode finds `grok` on your login shell's
-`PATH`; Settings › Grok Build shows the binary and version in use, or takes a custom path. It was tested with Grok 1.0.62: another
+`PATH`; Settings › Grok Build shows the binary and version in use, or takes a custom path. It was tested with Grok 1.0.77: another
 version still runs, with a warning there.
 
 - **Accounts.** Each Grok account is one Grok home (`GROK_HOME`). First launch (or **Add account › Import an existing Grok home…**, the
@@ -525,7 +525,7 @@ docs                contracts, specs and verified CLI behaviour
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): the contracts, including domain types, the IPC API and module APIs.
 - [`docs/DESIGN.md`](docs/DESIGN.md): the UI spec (dark-first, Geist Sans and Geist Mono), and the source of truth for the UI.
 - [`docs/technical-findings.md`](docs/technical-findings.md): verified facts about the Claude Code CLI (keychain naming, the
-  environment recipe, resume and fork, rate-limit frames, the control protocol), and in §10 the same for the Grok Build CLI 1.0.62
+  environment recipe, resume and fork, rate-limit frames, the control protocol), and in §10 the same for the Grok Build CLI 1.0.77
   (homes, ACP, sessions, permissions, billing).
 - [`docs/REMOTE.md`](docs/REMOTE.md): the remote-control contract, covering the wire protocol, the policy and capabilities,
   pairing, the LAN transport and the threat model. Phases 0 to 5 are built, apart from the phone's offline cache and local notifications; the later phases are still open.

@@ -153,11 +153,11 @@ describe('probeAccount', () => {
     // A start-up failure the CLI names (TF 5.15; buildChildEnv asks for it) is the probe's error in plain words, not the stderr tail.
     const tooOld = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: null, cwd: probeCwd, usage: true,
       baseEnv: baseEnv({ FAKE_CLAUDE_STARTUP_FAILURE: 'cli_version_too_old' }) });
-    expect(tooOld).toMatchObject({ ok: false, error: "MuxCode's built-in Claude Code (2.1.316) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again." });
+    expect(tooOld).toMatchObject({ ok: false, error: "MuxCode's built-in Claude Code (2.1.319) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again." });
     // A custom claude is updated where it lives: the probe says which one, not "Update MuxCode".
     const customTooOld = await probeAccount({ binary: FAKE_CLAUDE_BIN, binarySource: 'custom', configDir: null, cwd: probeCwd, usage: true,
       baseEnv: baseEnv({ FAKE_CLAUDE_STARTUP_FAILURE: 'cli_version_too_old' }) });
-    expect(customTooOld.error).toBe(`The Claude Code at ${FAKE_CLAUDE_BIN} (2.1.316) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`);
+    expect(customTooOld.error).toBe(`The Claude Code at ${FAKE_CLAUDE_BIN} (2.1.319) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`);
     // provider_not_allowed (2.1.292): the organisation's policy, with the CLI's first line naming the providers it allows.
     const provider = await probeAccount({ binary: FAKE_CLAUDE_BIN, configDir: null, cwd: probeCwd, usage: true,
       baseEnv: baseEnv({ FAKE_CLAUDE_STARTUP_FAILURE: 'provider_not_allowed' }) });

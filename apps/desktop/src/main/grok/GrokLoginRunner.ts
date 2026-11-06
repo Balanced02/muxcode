@@ -12,7 +12,7 @@
 //     <code>
 //   …
 //   Waiting for authorization...
-// — and 1.0.62 also opens that URL in the default browser by itself, through LaunchServices; BROWSER is not consulted (TF 10.12), so no
+// — and 1.0.77 also opens that URL in the default browser by itself, through LaunchServices; BROWSER is not consulted (TF 10.12), so no
 // helper can catch it. The code is uppercase letters and digits in hyphenated groups.
 //
 // States: starting (waiting for the home or the text) -> awaiting_browser (URL and code known) -> success | error | cancelled. Success =

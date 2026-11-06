@@ -8,13 +8,21 @@ This is the implementation reference for a macOS app that manages several Claude
   the real-account checks on 2.1.284 on 2026-09-30, an offline pass against CLI 2.1.292 on 2026-10-07, and an offline pass against CLI 2.1.312 on 2026-10-28, and a short offline one against CLI 2.1.314 on 2026-10-30 (see "Which CLI a fact was
   verified against" below).
 - **Targets:**
-  - claude CLI **2.1.316**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
-    `64c327e92b2c5e0f78c0a980c5a518121e1f0d140ca771ca5dd4488d1a2dcb3f`, 310,114,176 bytes. The SDK's `manifest.json` agrees (`version`
+  - claude CLI **2.1.319**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+    `1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd`, 321,995,200 bytes. The SDK's `manifest.json` agrees (`version`
+    2.1.319, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-11-05T19:38:09Z, `commit`
+    fbdd7e02e8530e4c2ade8cc67d30104e53d2c8f2), `--version` prints `2.1.319 (Claude Code)` under a scratch `HOME` and `CLAUDE_CONFIG_DIR`, and
+    `codesign --verify --strict` passes (identifier `com.anthropic.claude-code`, team Q6L2SF6YDW, signed 2026-11-05). [E] The binary grew by
+    11.9 MB over 2.1.316's. `@anthropic-ai/claude-agent-sdk` **0.3.319** ships that same binary (§5.19); its `engines.node` (`>=18.14.0`) and
+    peers are unchanged. 2.1.317 and 2.1.318 were published with changelog entries and never pinned. In `package-lock.json` only the SDK and its
+    eight platform packages moved.
+  - **The step before it, 2.1.316** (the pin from 2026-10-31 to 2026-11-06): the binary
+    sha256 `64c327e92b2c5e0f78c0a980c5a518121e1f0d140ca771ca5dd4488d1a2dcb3f`, 310,114,176 bytes. The SDK's `manifest.json` agrees (`version`
     2.1.316, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-30T23:47:48Z, `commit`
     cd7ceb459c6864567b16a11f60101b24421475c1), `--version` prints `2.1.316 (Claude Code)` under a scratch `HOME` and `CLAUDE_CONFIG_DIR`,
     and `codesign --verify --strict` passes. [E] `@anthropic-ai/claude-agent-sdk` **0.3.316** ships that same binary (§5.19). 2.1.315 was
     published with no changelog entry and was never pinned. In `package-lock.json` only the SDK and its eight platform packages moved.
-  - **The step before it, 2.1.314** (never merged as the pin): the binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+  - **Before that, 2.1.314** (never merged as the pin): the binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
     `21d6e7b9a6f07b4cfcb7df13760b3b72aa25e084e13a5354413382987ba832ed`, 278,848,096 bytes. The SDK's `manifest.json` agrees (`version`
     2.1.314, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-29T23:00:10Z, `commit`
     5c99a5b6399766569a32979c715862fdb61c7efa, `manifestSignatureEnforcement` `"flag"`), `--version` prints `2.1.314 (Claude Code)` under a
@@ -45,7 +53,7 @@ This is the implementation reference for a macOS app that manages several Claude
   - **The pin most of this document was written against:** claude CLI **2.1.273** (native binary
     `~/.local/share/claude/versions/2.1.273`, sha256 `953e9880dbcb0b70f31c1f508de6a3fd389753d131688557fd992da9184693fb`, 212,228,880 bytes)
     with `@anthropic-ai/claude-agent-sdk` **0.3.273**.
-- **Grok Build CLI:** §10 covers Grok Build CLI **1.0.62** (`@xai-official/grok`), verified 2026-10-21.
+- **Grok Build CLI:** §10 covers Grok Build CLI **1.0.77** (`@xai-official/grok`), verified 2026-10-21 on 1.0.62 and re-verified offline on 2026-11-06 on 1.0.77 (§10.14).
 - **Which CLI a fact was verified against.** Unless a section says otherwise, a fact here was verified on **2.1.273** and carried forward.
   Re-verified against the pinned **2.1.280** on 2026-09-22, with real accounts: §1.3 and §1.5 (the keychain rule and the child-env recipe,
   end to end through `buildChildEnv()` on two profiles rather than at the argv level — the fake-`security` matrix of §8.4 item 1 was not
@@ -95,6 +103,7 @@ This is the implementation reference for a macOS app that manages several Claude
   `ok`, and its `result` frame's `modelUsage` named `claude-sonnet-5-5` (its `system/init` model and the full `modelUsage` key list were
   not kept). Still not exercised: the limited path (§4.2); and case f — a Sonnet 5.5 turn, then its full-history fork onto the other
   organisation, recording what that switch does to Sonnet 5.5's thinking (summary item 5, §3.4) — has not run.
+- **Moved past 2.1.316 to the pin 2.1.319 on 2026-11-06, offline** [E][S]: the same checks, §8.4's 2.1.316 → 2.1.319 pass. All held; the protocol gained `hook_on_failure_supported`, the capability `mcp_call_check_permissions_v1` and `ultrathink_typed_raises`; the start-up failure enum grew to 22.
 - **Moved past 2.1.314 to the pin 2.1.316 on 2026-10-31, offline** [E][S]: the same checks, §8.4's 2.1.314 → 2.1.316 pass. 2.1.314, on 2026-10-30: A small release (no 2.1.313 on npm). Checked, signed out under `env -i` with a
   scratch `HOME` and `CLAUDE_CONFIG_DIR`: the binary against the manifest (the header), and `initialize` and `system/init` (keys,
   capabilities, model lineup), which are **identical** to 2.1.312's; the SDK's type diff (§5.19, §5.15). **Changed** — one start-up failure
@@ -1083,7 +1092,7 @@ in the lab). MuxCode keys on `error`, which every such frame has (`classify.ts`,
 - "weekly limit" texts also appear with `out_of_credits`.
 - Seen variants: `You've hit your session limit · resets 3pm (UTC)`, `… your weekly limit resets Sep 14 at 9pm (…)`, `You've hit your weekly limit · resets Aug 10 at 9pm (…)`, `You've reached your Fable limit. Switch to another model, or manage usage credits at …`. On 2.1.292 the links in them read `https://claude.ai/…` [S].
 - The legacy formats `Claude AI usage limit reached|<epoch>` and `5-hour limit reached` exist nowhere.
-- **Since 2.1.312** the `five_hour` label is "5-hour limit" (`You've hit your 5-hour limit · resets …`; the changelog, and the 2.1.316 binary's map [S]); `classify.ts` matches both, as older CLIs and transcripts keep the old one. The other labels are unchanged.
+- **Since 2.1.312** the `five_hour` label is "5-hour limit" (`You've hit your 5-hour limit · resets …`; the changelog, and the 2.1.316 and 2.1.319 binaries' map [S]); `classify.ts` matches both, as older CLIs and transcripts keep the old one. The other labels are unchanged.
 - Label map `o$` until then: `five_hour` → "session limit", `seven_day` → "weekly limit", `seven_day_opus` → "Opus limit", `seven_day_sonnet` → "Sonnet limit", `seven_day_overage_included` → "Fable limit", `overage` → "usage credit limit".
 
 **SDK prefix constants.** [S]
@@ -2977,7 +2986,7 @@ kind of thing a host either uses or trips over later.
   bubblewrap is missing or the platform is not supported; make the sandbox available or have the requirement changed") [S]. Its `errors[]`
   text was not captured. MuxCode gives it its own sentence, not the policy group's, since what is wrong is the sandbox: "Claude Code requires
   a sandbox here and can't run one in this session. Make a sandbox available, or ask your administrator to change the requirement.", then
-  the CLI's first line, redacted (`startupFailure.ts`). The fake CLI emits it by name with a synthetic text. 0.3.314 also words the
+  the CLI's first line, redacted (`startupFailure.ts`). The fake CLI emits it by name with a synthetic text. **22 on 2.1.318**, which adds `config_file_invalid` ("a configuration file read at start-up is not valid JSON; `errors` names the file and, for the global configuration file, how to restore or repair it" [S]; MuxCode: "Claude Code can't start: one of its configuration files isn't valid JSON. Repair or remove that file, then try again." plus the CLI's first line, redacted) and `initialize_not_first` (only with `--await-initialize`, which MuxCode never passes; it shows the CLI's own line). Their `errors[]` texts were not captured. 0.3.314 also words the
   `errors` field's doc as "the failure message" rather than "the same text as stderr" [S]; MuxCode reads `errors[0]` either way. Two cautions
   for a host that sets it: `errors[]` echoes the environment verbatim (a proxy URL's password with it), and the kill switch's text is five
   stderr lines. **MuxCode sets it** (since 2026-09-29, `buildChildEnv`; ARCHITECTURE §5.2, §5.8): the failed start's error is the reason in
@@ -3876,6 +3885,27 @@ passes). What matters to MuxCode:
   starts); MuxCode uses neither `prewarm()` nor `claim()`.
 - `package.json` (header): `engines.node` `>=18.14.0` and renamed `core-*.mjs` chunks, which `electron-builder.yml` already leaves out.
 
+**SDK 0.3.319 (type diff 0.3.316 → 0.3.319)** [S], from `sdk.d.ts`, `sdk-tools.d.ts` and `core.d.ts` (the last identical) and the changelog's 2.1.317 to 2.1.319 sections.
+No exported name was removed. `USAGE_LIMIT_ERROR_PREFIXES` is the same twelve strings, the `five_hour` label map still says "5-hour limit", and
+`rate_limit_event`, `get_usage` and the model lineup did not change. What matters to MuxCode:
+- `SDKStartupFailureReason` grows from 20 to **22** values: `config_file_invalid` (a configuration file read at start-up is not valid JSON; `errors` names it)
+  and `initialize_not_first` (only with `--await-initialize`, which MuxCode never passes). MuxCode gives the first its own sentence (§5.15) and shows the CLI's own line for the second.
+- New `SDKSessionWritesLostMessage` (`system/session_writes_lost`: a full disk or quota lost transcript lines or `~/.claude.json` changes, sent once as
+  the CLI exits 0; `error_code` `ENOSPC` | `EDQUOT`, `lost`, `transcript_session_ids`) and a control request `set_has_subscribers`. MuxCode reads neither: it ignores unknown `system`
+  subtypes (so a lost write is still silent in the chat), and the second needs `CLAUDE_CODE_STREAM_EVENT_HOLD_MS`, which it never sets.
+- `initialize` gains `hook_on_failure_supported`; hook matchers gain `onFailure: 'continue' | 'block'`; `mcp_call` gains `check_permissions` (the capability
+  `mcp_call_check_permissions_v1`); the file-read answer gains `lossy`; `result` gains `credential_expires_at` (also in `claude auth status` as `loginExpiresAt`);
+  `interrupt`'s `still_queued` also covers a user message already taken. None is read by MuxCode.
+- Settings: `permissions.denyInsteadOfPrompting` (a call that would prompt is denied at once and the turn goes on; a terminal and subagent setting, the
+  type text says it is what `--permission-prompts none` sets), `workingDirectoriesAsGiven` (host-sent only), `disableReplyCheck`,
+  `disableWindowsBashCommandSplit`. MuxCode sets none. `setMcpServers` text: a `.mcp.json` or local server of the session's folder now stays up when omitted.
+- Behaviours from the changelog worth knowing: the Bash tool asks before `which` with flags outside a lookup set; `/model` groups older models under "More models"
+  (terminal only); a subagent on another model than the main one uses that model's saved effort level, not the session's; `claude -p` in auto mode exits 1 when
+  actions were refused for lack of a safety check; auto mode with telemetry or feature flags off now asks or denies unless `CLAUDE_CODE_AUTO_MODE_SERVER=0`.
+  MuxCode's env recipe (`buildChildEnv`) sets neither variable and keeps `DISABLE_TELEMETRY`, so a session started with the owner's opt-outs on can see auto mode's
+  server check unavailable (asks or refusals); this was not exercised offline.
+- `sdk-tools.d.ts`: Artifact `page_token`/`next_page_token`, a search result's `timedOut`, a task result's `description`; the `file_unchanged` Read result variant was removed.
+
 **SDK 0.3.316 (type diff 0.3.314 → 0.3.316)** [S]. Additive and small: `initialize`'s `pending_elicitation_requests` (MCP elicitations not yet answered, beside `pending_permission_requests`, for a client that joins late), `permissions.blockReadsExemptPaths` (read only from `--settings` and host-sent settings: paths `blockReadsOutsideWorkingDirectories` lets through; it allows nothing by itself), and wording: the default of `bashEditDiffEnabled`, "routine" becoming "scheduled task" in two descriptions, and the removal of `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE` from the write-block's memory exemption text. The startup-failure enum (20), the limit prefixes and the `rate_limit_event` and `get_usage` shapes are unchanged. MuxCode reads none of the new fields.
 
 **Limit resets, undocumented** [S] (2026-10-31, the 2.1.312 and 2.1.316 binaries, read only; not in the changelog or `sdk.d.ts`). A hidden `/limit-reset` (`local-jsx`, argument `[fable|full|5-hour|weekly]`) spends a server-side grant from a `cedar_ember` block of the usage endpoint (`resets_left`, `clears`, `gives_back_weekly`, `usable_now`, `weekly_resets_at`, `cooldown_until`); the basic offer reads "reset your 5-hour limit now · uses weekly limit · 1/week". Hidden `/low-priority` (`local`, `supportsNonInteractive: false`) reads "Continue now at lower priority after reaching your 5-hour limit". Both sit behind per-account flags. Neither is available as a chat command to a stream-json host [I], and whether `get_usage` carries `cedar_ember` was not checked. MuxCode uses neither.
@@ -4277,6 +4307,19 @@ xhigh, the binary's schema text [S]). `pending_elicitation_requests` appeared in
 running when the CLI exits by itself (no self-exit could be produced offline), MuxCode's own `initialize` with both in-process servers (§5.14),
 a successful login, the E2E suite, anything on a real account, and the Office checks (`tests/live/office`), the owner's on every CLI bump.
 
+**What the 2.1.316 → 2.1.319 pass (2026-11-06) ran**, offline and on both binaries side by side (2.1.316 unpacked from its npm tarball into a scratch
+directory), every process under `env -i` with a scratch `HOME`, `CLAUDE_CONFIG_DIR` and `TMPDIR`, `USER=alex`, a `PATH` of fake `security`, `open` and
+`osascript` (log argv, exit 44) then `/usr/bin:/bin`, `ANTHROPIC_API_KEY=sk-dummy` against a mock Messages API on 127.0.0.1, no credentials.
+**All held.** `initialize` and `system/init` (keys, capabilities, the five-model lineup `default`, `opus`, `fable`, `sonnet`, `haiku`, each with every effort level
+and `supportsThinkingOff`; 23 tools; `get_settings` and `get_context_usage` keys; the unknown-subtype error): additive only, `initialize` gains
+`hook_on_failure_supported: true` and the capability `mcp_call_check_permissions_v1` (also in `system/init`'s 15 capabilities), `system/init` gains
+`ultrathink_typed_raises` (the SDK marks it `@internal`). §5.10's coupling table on Fable (13 requests): the same `effort`, `ultracode` and
+`ultracodeRequested` at every step as on 2.1.316 and as the 2.1.284 column. The `set_model` rows with Haiku 4.5 named by id and the mock (sonnet, Haiku 4.5, opus,
+paired, sonnet, Haiku 4.5, sonnet): identical. A `settings.json` of `{"ultracode": true}` on `--model haiku`: medium / on, as before. Item 1 in short: both
+binaries ask `security find-generic-password -a alex -w -s Claude Code-<sha256(config dir)[:8]>` and the `Claude Code-credentials-<same>` twin, and nothing else (the 28-line
+matrix was not rerun). **Not run:** item 3's writer/reader pairs, §5.4's stdin close and SIGTERM, a successful login, MuxCode's own `initialize` with both
+in-process servers (§5.14), the E2E suite, anything on a real account, and the Office checks (`tests/live/office`), the owner's on every CLI bump.
+
 **`permissions.blockWritesOutsideWorkingDirectories`, new in 2.1.314** [E] (2026-10-30, the same lab; a cwd that is a git worktree, one
 `--add-dir`, a mock that scripts each tool call, about 45 calls in each of 30 sessions on 2.1.314 with the key on and off, and 15 on 2.1.312, which
 ignores it: 630 comparable rows, no difference). MuxCode does not set it yet. In `acceptEdits`, `bypassPermissions`, `dontAsk` and `default`:
@@ -4375,7 +4418,7 @@ Operational rules:
 
 ---
 
-## 10. Grok Build CLI 1.0.62
+## 10. Grok Build CLI 1.0.77
 
 Grok Build is xAI's coding CLI, `grok`. This section is what a wrapper needs to drive it next to Claude Code: one `GROK_HOME` per
 Grok account, ACP over stdio, and how sign-in state, sessions and limits look from outside. Verified on 2026-10-21 against 1.0.62.
@@ -5704,6 +5747,65 @@ prompts took the run past the suite's cap of six, so the cap is nine.
   MuxCode drew the card from whatever tool it got. A failing step 3 alone is worth re-running before it is read as a regression.
 
 Re-run the suite on every Grok CLI bump.
+
+### 10.14 Re-verified on 1.0.77 (offline, 2026-11-06)
+
+MuxCode's tested Grok moved from 1.0.62 to 1.0.77 (npm `latest` that day; `alpha` was 1.0.78). Everything here is [E]: both binaries
+(1.0.62 and 1.0.77, side by side) ran under `env -i` with a scratch `HOME` and a scratch `GROK_HOME`, no credentials, `PATH=/usr/bin:/bin`,
+`GROK_DISABLE_AUTOUPDATER=1`, and no process left running. Nothing touched a real home, and no model endpoint was called.
+
+**How the binary ships.** `@xai-official/grok` is a launcher only (5 files: `bin/grok`, `bin/grok-bootstrap.js`, `bin/postinstall.js`,
+README, package.json). The Mach-O comes from the optional platform package (`@xai-official/grok-darwin-arm64`, same version), as
+`bin/grok.br`, brotli-compressed, which `postinstall.js` decompresses into `<GROK_HOME>/bin/grok-<version>` and `grok-native` [S]. The
+launcher's `postinstall.js` and `grok-bootstrap.js` are byte-identical on 1.0.62 and 1.0.77, so the install layout of §10.1 is
+unchanged [S] (postinstall was not run). The 1.0.77 binary is 185 MB (1.0.62: 176 MB), signed with the hardened runtime.
+
+**Held (same bytes or same shape as 1.0.62):**
+- `--version` prints `grok 1.0.77 (50ca579fa996)`, so `parseGrokVersion` reads it; the flag still writes nothing into an empty `HOME`.
+  `version --json` is `{currentVersion:"1.0.77 (50ca579fa996)", channel:"unknown"}` (the version string carries the hash, as on 1.0.62).
+- A fresh `GROK_HOME` after `initialize`, `session/new`, `session/list` and `session/load` holds the same entries as on 1.0.62
+  (`.config-init.lock`, `.metadata_version`, `README.md`, `agent_id`, `config.toml` with the one `[marketplace]` line, `docs/`,
+  `installed-plugins/`, `logs/`, `managed_config.lock`, `sessions/`; no `auth.json`). Nothing under `HOME`.
+- `grok agent --no-leader stdio`: ACP `protocolVersion` 1 accepted; `authMethods` is only `grok.com`; `_meta.defaultAuthMethodId` is
+  `null`; `agentCapabilities` keeps `loadSession`, `mcpCapabilities {http, sse}`, `sessionCapabilities {list, resume, close}`, `auth {}`
+  and the same `_meta` (`x.ai/fs_notify`, `x.ai/hooks`, `x.ai/capabilities`); the result `_meta` still has `agentVersion`, `agentId`,
+  `modelState`, `mcpServers`, `availableCommands` (`compact`, `always-approve`, `context`, `session-info`, `deep-research`, `workflow`,
+  `goal`: no `auto`, `auto-review`, `login` or `logout`), `grokShell:true`, `x.ai/mcp/sdk`, `x.ai/pluginDirs`.
+- Signed-out behaviour (TF 10.3), identical: `_x.ai/auth/check_subscription` is `{authenticated:false, meta:null}`; `_x.ai/auth/info` has the
+  same keys, all `null` (and `teamBlockedReasons:[]`); `_x.ai/billing` is `-32000 "Authentication required"` with data
+  `"Authentication required to fetch billing data"`; `x.ai/billing` without the underscore is `-32601`; `session/new` is
+  `-32000 "Authentication required"` with data `"no auth method id provided"`, after the `_x.ai/session/setup` phases (`auth`,
+  `resolve_workspace`, `folder_trust`, `plugin_registry`, `mcp_merge`, `persistence_init`; 1.0.77 sends `spawn_session_actor` before
+  the refusal, 1.0.62 after it: notification order is not relied on). None of it started a sign-in. So a signed-out home is still told
+  from a signed-in one by `check_subscription` and `authMethods`, and MuxCode's probe needs no change.
+- `session/list` signed out: `{sessions:[], _meta:{x.ai/facets, x.ai/partial}}`. `session/load` of an unknown id: `-32603 "Path not
+  found."` `FS_NOT_FOUND`, as on 1.0.62.
+- `modelState` signed out: the same two-model list (`grok-4.6` default, `grok-4.5`) on both versions; each model's `_meta` has
+  `supportsReasoningEffort`, `reasoningEffort` and `reasoningEfforts` as objects `{id, value, label, description, default}`
+  (TF 10.13's shape; `xhigh` is listed for `grok-4.6`).
+- `grok login` still takes `--device-auth` (alias `--device-code`) and `--oauth`.
+
+**Changed (small):**
+- **`agentCapabilities.promptCapabilities.image` is `true` on 1.0.77** (it was `false` on 1.0.62, TF 10.5). MuxCode never read it and
+  sends inline image blocks either way; the fake now advertises `true`.
+- `session/prompt` with an id the process has not loaded: data `"unknown session id: session x is not loaded in this process; call
+  session/load or session/resume first"` (1.0.62: `"unknown session id"`), still `-32602`. MuxCode matches on the code.
+- `_x.ai/mcp/servers_updated` can arrive again after the first answer (an extra empty `{mcpServers:[]}`); the same `mcpServers` key.
+- `grok agent` and `grok agent stdio` may print `A new version of Grok Build is available: <current> -> <latest> [<channel>]` on stderr at
+  startup (18-sandbox.md) [D]; not seen with `GROK_DISABLE_AUTOUPDATER=1`. stderr is only logged.
+- `login --help` words `--oauth` as "Force browser (loopback) login instead of device-code authentication", which hints that a plain
+  `grok login` may now prefer the device code [I]. MuxCode always passes `--device-auth`.
+- The bundled user guide gained `28-moving-from-rhai-workflows.md` and many edits. Those that touch MuxCode [D]: `grok usage` with no
+  session id prints the plan's usage limit, on the "daemon route" (a TUI-side background service, not `agent stdio`); `--permission-mode
+  plan` exists for the TUI and `-p` while `grok agent stdio` ignores `plan`; a `~/` prefix in a permission pattern now names the home; a
+  worktree also applies the main checkout's `deny` and `ask` rules; headless `--add-dir`. The npm package ships no release notes and the
+  docs.x.ai changelog URL tried answered 404, so nothing beyond the bundled guide and these runs is known about 1.0.63 to 1.0.76.
+
+**Not run (needs a signed-in home; the owner's `MUXCODE_LIVE=1 MUXCODE_LIVE_GROK=1 npx vitest run tests/live/grokLive.test.ts` and
+`grokCapture.test.ts`):** model calls and turn streams, permission request shapes and `yoloMode`/`autoMode` on `session/new`, the
+`session/set_config_option` value shape, session files on disk and fork/resume, `_x.ai/billing` and limits (§10.8), `auth.json`
+rewrites, `grok login --device-auth` (it contacts the auth server), the leader, `authenticate`, image blocks in a real turn, and the
+`_x.ai/*` notifications a turn emits. Treat those §10 facts as verified on 1.0.62 only until the live suite is re-run on 1.0.77.
 
 ---
 

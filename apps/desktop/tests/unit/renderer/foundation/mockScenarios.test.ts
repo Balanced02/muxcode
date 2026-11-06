@@ -35,7 +35,7 @@ describe('mock scenarios', () => {
     const usage = (await mux.usage.getAll()).find((u) => u.accountId === grok.id)!;
     expect(usage.snapshot).toMatchObject({ provider: 'grok', windows: [{ key: 'seven_day', label: 'Weekly credits', usedPct: 23 }] });
     expect((await availability(mux))['grok-personal']).toBe('available');
-    expect((await mux.app.getInfo()).grokBinary).toMatchObject({ version: '1.0.62', source: 'system' });
+    expect((await mux.app.getInfo()).grokBinary).toMatchObject({ version: '1.0.77', source: 'system' });
     expect((await createMockMux().app.getInfo()).grokBinary).toBeUndefined();
   });
 

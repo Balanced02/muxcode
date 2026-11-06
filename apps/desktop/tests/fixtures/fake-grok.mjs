@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// fake-grok.mjs: a dependency-free emulation of the parts of the Grok Build CLI 1.0.62 MuxCode uses, and a strict judge of how MuxCode
+// fake-grok.mjs: a dependency-free emulation of the parts of the Grok Build CLI 1.0.77 MuxCode uses, and a strict judge of how MuxCode
 // runs it. Contract: docs/ARCHITECTURE.md §7b. Shapes: docs/technical-findings.md (TF) §10.1–10.5, 10.7, 10.8 and 10.12; where the
 // live capture (TF 10.12) differs from TF 10.5 it wins: every session update is nested as `params.update.sessionUpdate`,
 // `agent_thought_chunk` is emitted, `session/resume` takes load's params, `yoloMode` is honoured on new, resume and load.
 //
 // Surface
-//   --version                         -> "grok 1.0.62 (fake)"; writes nothing (TF 10.12)
+//   --version                         -> "grok 1.0.77 (fake)"; writes nothing (TF 10.12)
 //   version [--json]                  -> the text, or {"currentVersion","channel"}; creates <home>/docs like the real one (TF 10.1)
 //   login --device-auth|--device-code device flow (TF 10.12's text, on stderr): waits for <home>/.fake-approve (or FAKE_GROK_LOGIN_AUTO_MS),
 //                                     then writes a placeholder auth.json (0600, "{}") and the identity, prints "✓ Signed in as <email>",
@@ -48,7 +48,7 @@
 //   .fake-login-identity.json  what the next successful login signs in as (copied to .fake-identity.json)
 //   .fake-billing.json   {pct, periodType, startMs, endMs, prepaidBalance, error: 'meter_unavailable' | 'crash' (exits 70 with billing
 //                        unanswered)}; default 12 % weekly (limit: 100, overload: 40)
-//   .fake-models.json    the model list [{modelId, name, description?}] (default the 1.0.62 signed-in lineup)
+//   .fake-models.json    the model list [{modelId, name, description?}] (default the 1.0.77 signed-in lineup)
 //   .fake-model, .fake-effort  the model and effort a set_config_option / set_model persisted in the home (TF 10.5; tests assert
 //                        MuxCode only writes them on a user pick)
 //   .fake-approve, .fake-login-deny  answer a waiting login
@@ -64,17 +64,17 @@
 //   TF 10.12 never saw; for decoder tests only), FAKE_GROK_PROTOCOL_VERSION, FAKE_GROK_CLOSE_MS (session/close reply, default 30),
 //   FAKE_GROK_SLOW_MS (default 150), FAKE_GROK_WRITE_FILE (default probe.txt), FAKE_GROK_EDIT_FILE (default src/app.ts),
 //   FAKE_GROK_LIMIT_AS=error (limit/overload end the prompt with a JSON-RPC error instead of a result), FAKE_GROK_EXIT_ON_START=<code>
-//   (+ FAKE_GROK_EXIT_MESSAGE), FAKE_GROK_ALLOWED_ROOT, FAKE_GROK_AGENT_VERSION (initialize's `_meta.agentVersion`, default 1.0.62),
+//   (+ FAKE_GROK_EXIT_MESSAGE), FAKE_GROK_ALLOWED_ROOT, FAKE_GROK_AGENT_VERSION (initialize's `_meta.agentVersion`, default 1.0.77),
 //   FAKE_GROK_EXIT_AFTER_OPEN=<code> (exit with it right after answering session/new and its after-phases; with
 //   FAKE_GROK_HOLD_PIPES_MS=<ms> a grandchild keeps stdout and stderr open that long, so the client sees the exit long before the close),
-//   FAKE_GROK_MCP_SERVERS (a JSON array: `_x.ai/mcp/servers_updated`'s `mcpServers`, default [], the only shape 1.0.62 sent).
+//   FAKE_GROK_MCP_SERVERS (a JSON array: `_x.ai/mcp/servers_updated`'s `mcpServers`, default [], the only shape 1.0.77 sent).
 //   GROK_CONFIG          the overlay MuxCode starts a session's model and effort with (TF 10.12): exactly
 //                        `{"models":{"default"?,"default_reasoning_effort"?}}` is honoured by session/new (a listed model, an offered
 //                        level) and written nowhere (.fake-model / .fake-effort stay as they are); any other value is a leaked key.
 //
 // ACP (one JSON-RPC 2.0 object per line; the agent's own request ids start at 0, TF 10.5)
 //   initialize                   authMethods and _meta.defaultAuthMethodId ('cached_token' | null) follow the home; modelState, the
-//                                commands (with /always-approve, /auto, /login, /logout, /import-claude, /settings, /config), promptCapabilities.image:false
+//                                commands (with /always-approve, /auto, /login, /logout, /import-claude, /settings, /config), promptCapabilities.image
 //                                (advertised; session/prompt still accepts image blocks and does not echo their bytes)
 //   _x.ai/auth/check_subscription, _x.ai/auth/info, _x.ai/billing   TF 10.3 / 10.8 shapes; billing is -32000 signed out
 //   session/new                  honours _meta.sessionId (any UUID; -32602 otherwise); opens on GROK_CONFIG's model and effort, else
@@ -88,7 +88,7 @@
 //                                model_changed; resume_unsupported answers resume -32601
 //   session/prompt               one at a time per session; text and resource blocks are echoed. An image block
 //                                ({type:'image', mimeType starting with 'image/', non-empty data}) is accepted and not echoed.
-//                                Anything else is -32602. initialize still advertises promptCapabilities.image:false. Order (TF 10.5):
+//                                Anything else is -32602. initialize still advertises promptCapabilities.image. Order (TF 10.5):
 //                                sessions/changed (working, yolo), queue/changed ×2, models/update, settings/update,
 //                                announcements/update, the scenario's frames, response_completed, turn_completed, prompt_complete,
 //                                sessions/changed (idle), the result
@@ -118,7 +118,7 @@
 //   FAKE_GROK_BACKGROUND_MS an empty one that long after the answer) · turn_error (a reply, then a JSON-RPC -32603 with no limit signal) ·
 //   no_access (settings/update allow_access:false) · unprompted (ok, then 40 ms after the answer a turn grok starts by itself: a
 //   message and its turn_completed, no prompt) · plan_mode (current_mode_update plan, then ok) · auto_mode (current_mode_update auto,
-//   never seen on 1.0.62, then ok) · model_switch (config_option_update to
+//   never seen on 1.0.77, then ok) · model_switch (config_option_update to
 //   grok-4.6 and low, then ok) · login_refused (login_refused with a remedy, then -32000 on the prompt)
 //
 // Placeholders only (ARCHITECTURE §0 rule 9). Everything is written under the temp HOME / GROK_HOME the guard allows.
@@ -132,7 +132,7 @@ import { spawn } from 'node:child_process';
 const env = process.env;
 const ARGV = process.argv.slice(2);
 const HOME = env.HOME || os.homedir();
-const VERSION = '1.0.62';
+const VERSION = '1.0.77';
 const GROK_HOME_SET = env.GROK_HOME !== undefined && env.GROK_HOME !== '';
 const GROK_HOME = GROK_HOME_SET ? env.GROK_HOME : path.join(HOME, '.grok');
 const COMPAT_CELLS = ['CLAUDE', 'CURSOR'].flatMap((v) => ['AGENTS', 'HOOKS', 'MCPS', 'RULES', 'SKILLS'].map((c) => `GROK_${v}_${c}_ENABLED`));
@@ -146,7 +146,7 @@ const EFFORTS = ['xhigh', 'high', 'medium', 'low'];
 const LIMIT_TEXT = 'You’ve hit the rate limit for your plan. Upgrade your account or try again later.';
 const OVERLOAD_TEXT = 'Grok is temporarily overloaded. Please try again in a moment. (HTTP 529).';
 
-/** FAKE_GROK_MCP_SERVERS (a JSON array) else []: 1.0.62's `_x.ai/mcp/servers_updated` carries `{mcpServers}` (every capture's empty). */
+/** FAKE_GROK_MCP_SERVERS (a JSON array) else []: 1.0.77's `_x.ai/mcp/servers_updated` carries `{mcpServers}` (every capture's empty). */
 function mcpServerList() {
   try {
     const v = JSON.parse(env.FAKE_GROK_MCP_SERVERS ?? '[]');
@@ -438,7 +438,7 @@ function modelList() {
   const base = Array.isArray(custom) && custom.length ? custom : signedIn() ? SIGNED_IN_MODELS : SIGNED_OUT_MODELS;
   return base.map((m) => ({
     modelId: m.modelId, name: m.name ?? m.modelId, description: m.description ?? '',
-    // TF 10.13: each effort is an object on 1.0.62, not a bare string.
+    // TF 10.13: each effort is an object on 1.0.77, not a bare string.
     _meta: {
       totalContextTokens: 256000, supportsReasoningEffort: true, reasoningEffort: 'high',
       reasoningEfforts: EFFORTS.map((e) => ({ id: e, value: e, label: e, description: '', default: e === 'high' })), contextWindows: [256000, 500000],
@@ -470,7 +470,7 @@ const COMMANDS = [
   { name: 'model', description: 'Switch the model', input: { hint: 'model id' } },
   { name: 'effort', description: 'Set the reasoning effort', input: { hint: 'low|medium|high|xhigh' } },
   { name: 'always-approve', description: 'Toggle always-approve mode', input: { hint: 'on|off' } },
-  // The TUI's Auto-review toggle and a /settings alias: not in 1.0.62's ACP list (TF 10.7), advertised here so the filter is exercised.
+  // The TUI's Auto-review toggle and a /settings alias: not in 1.0.77's ACP list (TF 10.7), advertised here so the filter is exercised.
   { name: 'auto', description: 'Toggle Auto-review (classifier approves safe tools)' },
   { name: 'config', description: 'Open the settings' },
   { name: 'login', description: 'Sign in' },
@@ -740,7 +740,7 @@ function initializeMethod(params) {
     protocolVersion: version,
     agentCapabilities: {
       loadSession: true,
-      promptCapabilities: { image: false, audio: false, embeddedContext: true },
+      promptCapabilities: { image: true, audio: false, embeddedContext: true },
       mcpCapabilities: { http: true, sse: true },
       sessionCapabilities: { list: {}, resume: {}, close: {} },
       auth: {},
@@ -1428,7 +1428,7 @@ const SCENARIOS = {
     return SCENARIOS.ok(turn, texts);
   },
   async auto_mode(turn, texts) {
-    // Never seen on 1.0.62 (only `plan` was, TF 10.7): a later grok moving the session to Auto-review by itself.
+    // Never seen on 1.0.77 (only `plan` was, TF 10.7): a later grok moving the session to Auto-review by itself.
     emitUpdate('session/update', turn.s.sid, { sessionUpdate: 'current_mode_update', currentModeId: 'auto' }, frameMeta(turn));
     return SCENARIOS.ok(turn, texts);
   },
@@ -1481,7 +1481,7 @@ async function sessionPrompt(params) {
     if (b?.type === 'text' && typeof b.text === 'string') texts.push(b.text);
     else if (b?.type === 'resource' || b?.type === 'resource_link') texts.push(String(b.resource?.text ?? b.uri ?? ''));
     else if (b?.type === 'image' && typeof b.mimeType === 'string' && b.mimeType.startsWith('image/') && typeof b.data === 'string' && b.data.length > 0) {
-      // Accepted and not echoed. grok advertises promptCapabilities.image:false and still takes inline image blocks.
+      // Accepted and not echoed. grok 1.0.77 advertises promptCapabilities.image:true (false on 1.0.62) and takes inline image blocks.
     }
     else throw new RpcError(-32602, 'Invalid params', `unsupported prompt block ${JSON.stringify(b?.type)}`);
   }
@@ -1729,7 +1729,7 @@ function serve() {
     buf = '';
     if (broken) return;
     failPendingPermission();
-    // A turn still running stops writing too (EOF mid-stream is untested on 1.0.62, TF 10.12).
+    // A turn still running stops writing too (EOF mid-stream is untested on 1.0.77, TF 10.12).
     for (const s of sessions.values()) if (s.turn) silent = true;
     setTimeout(() => finish(0), EOF_EXIT_MS);
   });

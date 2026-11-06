@@ -40,13 +40,13 @@ function deps(o: {
 
 describe('parseGrokVersion', () => {
   it.each([
-    ['grok 1.0.62 (1474f9cbdd91)\n', '1.0.62'],
-    ['grok 1.0.62 (fake)\n', '1.0.62'],
+    ['grok 1.0.77 (1474f9cbdd91)\n', '1.0.77'],
+    ['grok 1.0.77 (fake)\n', '1.0.77'],
     ['  grok 1.1.0\n', '1.1.0'],
     ['grok 10.20.300-beta', '10.20.300'],
-    ['1.0.62', null],
-    ['Grok 1.0.62', null],
-    ['grok version 1.0.62', null],
+    ['1.0.77', null],
+    ['Grok 1.0.77', null],
+    ['grok version 1.0.77', null],
     ['', null],
   ])('%j -> %j', (stdout, version) => {
     expect(parseGrokVersion(stdout)).toBe(version);
@@ -56,7 +56,7 @@ describe('parseGrokVersion', () => {
 describe('the managed copy in a Grok home', () => {
   it.each([
     ['/Users/alex/.grok/bin/grok', true],
-    ['/Users/alex/.grok/bin/grok-1.0.62', true],
+    ['/Users/alex/.grok/bin/grok-1.0.77', true],
     ['/Users/alex/.grok-work/bin/grok', true],
     ['/Volumes/x/custom-home/bin/grok', true],          // an exported GROK_HOME
     ['/Volumes/x/custom-home/bin/../bin/grok', true],
@@ -89,12 +89,12 @@ describe('resolveGrokBinaryWith', () => {
     const { d } = deps({ files: { '/opt/homebrew/bin/grok': NPM_NATIVE }, versions: { '/opt/grok-native': '1.0.70' } });
     const info = await resolveGrokBinaryWith(settings({ grokBinary: 'custom', customGrokBinaryPath: '/opt/grok-native' }), d);
     expect(info).toMatchObject({ path: '/opt/grok-native', source: 'custom', version: '1.0.70', systemPath: NPM_NATIVE, systemVersion: GROK_TESTED_VERSION });
-    expect(info.warning).toMatch(/tested with Grok 1\.0\.62; this grok is 1\.0\.70/);
+    expect(info.warning).toMatch(/tested with Grok 1\.0\.77; this grok is 1\.0\.70/);
   });
 
   it('a custom path in a Grok home (lexically or by realpath) is refused and the PATH is used', async () => {
     for (const custom of ['/Users/alex/.grok/bin/grok', '/opt/link-to-managed']) {
-      const { d } = deps({ files: { '/opt/homebrew/bin/grok': NPM_NATIVE, '/opt/link-to-managed': '/Users/alex/.grok/bin/grok-1.0.62' } });
+      const { d } = deps({ files: { '/opt/homebrew/bin/grok': NPM_NATIVE, '/opt/link-to-managed': '/Users/alex/.grok/bin/grok-1.0.77' } });
       const info = await resolveGrokBinaryWith(settings({ grokBinary: 'custom', customGrokBinaryPath: custom }), d);
       expect(info.path).toBe(NPM_NATIVE);
       expect(info.source).toBe('system');
@@ -121,8 +121,8 @@ describe('resolveGrokBinaryWith', () => {
       pathEnv: '/Users/alex/.grok/bin:relative/bin::/Volumes/x/h/bin:/usr/local/bin:/opt/homebrew/bin',
       grokHomes: ['/Volumes/x/h'],
       files: {
-        '/Users/alex/.grok/bin/grok': '/Users/alex/.grok/bin/grok-1.0.62',
-        '/Volumes/x/h/bin/grok': '/Volumes/x/h/bin/grok-1.0.62',
+        '/Users/alex/.grok/bin/grok': '/Users/alex/.grok/bin/grok-1.0.77',
+        '/Volumes/x/h/bin/grok': '/Volumes/x/h/bin/grok-1.0.77',
         '/usr/local/bin/grok': '/usr/local/lib/some-wrapper.sh',
         '/opt/homebrew/bin/grok': NPM_NATIVE,
       },
