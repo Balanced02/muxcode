@@ -14,9 +14,6 @@ Paths are relative to the repository root.
 
 - [Where to start](#where-to-start)
 - [How to propose work](#how-to-propose-work)
-- [A team of agents (not built)](#a-team-of-agents-not-built)
-  - [A way to land it in small steps](#a-way-to-land-it-in-small-steps)
-  - [Constraints and open questions](#constraints-and-open-questions)
 - [More features wanted](#more-features-wanted)
   - [Distribution and platforms](#distribution-and-platforms)
   - [The phone](#the-phone)
@@ -31,7 +28,6 @@ Paths are relative to the repository root.
 |---|---|
 | An hour or an afternoon | A [good first contribution](#good-first-contributions): 1 (a unit test for `killProcessGroup`), 2 (remove the unused `cmdk` dependency) or 4 (declare the supported Node and npm versions). Each has a "done when". |
 | A week | One S or M item from [More features wanted](#more-features-wanted), for example the pure firing-rule module for [phone notifications while connected](#the-phone) (M), or the version-compare slice of [warning when a session runs on an untested CLI](#distribution-and-platforms). Say in an issue which one you are taking. |
-| An opinion about the team of agents | Answer one of the [open design questions](docs/TEAM-OF-AGENTS.md#open-design-questions) in an issue, for example how role instructions reach a session when MuxCode never sends a custom system prompt (question 1). No code is needed. |
 | A Linux or Windows machine | Run `npm run typecheck` and the unit suite there and report what fails (see [Windows and Linux](#distribution-and-platforms)). |
 
 Most code work needs an Apple Silicon Mac ([CONTRIBUTING.md](CONTRIBUTING.md#set-up)). No Claude account is needed for most of it.
@@ -39,8 +35,8 @@ Most code work needs an Apple Silicon Mac ([CONTRIBUTING.md](CONTRIBUTING.md#set
 ## How to propose work
 
 - **Small fixes go straight to a pull request.** A typo, a documentation correction or a failing test.
-- **Anything larger starts as an issue with a short design note.** That means a new feature, a new IPC channel group, a change to a
-  contract, or anything in [the team-of-agents proposal](#a-team-of-agents-not-built). The note can be brief. It should say:
+- **Anything larger starts as an issue with a short design note.** That means a new feature, a new IPC channel group or a change to
+  a contract. The note can be brief. It should say:
   1. the problem, and who has it;
   2. what you propose to build, and what you would leave out;
   3. which modules, IPC channels and documents change (ARCHITECTURE.md, DESIGN.md, technical-findings.md and the remote policy
@@ -54,96 +50,10 @@ Most code work needs an Apple Silicon Mac ([CONTRIBUTING.md](CONTRIBUTING.md#set
 - **Ideas and design feedback count.** An issue that describes a problem well is useful even if you do not write the code. Design
   conversation happens in issues.
 - **Security problems do not go in issues.** If you find a way to get past a rule in this repository, report it privately as
-  described in [SECURITY.md](SECURITY.md). Design questions about the team idea are welcome as issues. Issues follow the
-  no-personal-data rule too: use placeholders in notes, logs and screenshots.
+  described in [SECURITY.md](SECURITY.md). Issues follow the no-personal-data rule too: use placeholders in notes, logs and
+  screenshots.
 - **Every pull request follows [CONTRIBUTING.md](CONTRIBUTING.md#submitting-a-pull-request):** one change, tests for what changed,
   docs updated with the code, the checks run, and a plain account of what you ran and could not test.
-
-## A team of agents (not built)
-
-> **Not built.** Nothing in this section exists in MuxCode today, and there is no settled design. It describes a direction, not a
-> specification, written so that contributors can start from a shared picture and argue with it. The full proposal, with the evidence,
-> the open questions and the constraints, is in [docs/TEAM-OF-AGENTS.md](docs/TEAM-OF-AGENTS.md). A MuxCode team is not Anthropic's Team
-> plan and not a Claude Code feature: it would be MuxCode's own layer above ordinary sessions.
-
-Today, when several sessions work on one feature, you are the message bus. You carry the requirements from one session to the next and
-notice which one is blocked. The idea is that MuxCode would carry the messages and the bookkeeping, and you would keep the decisions.
-
-A full path from an idea to reviewed code, run by a team of agents with a human in charge:
-
-1. You give a **product manager** agent a feature to build.
-2. The product manager writes the **product requirements document** (PRD) and hands it to the engineering team.
-3. Engineering writes the **technical design document** (TDD).
-4. The TDD goes to a **scrum master** agent, which creates the tickets.
-5. **Engineer** agents are started, assigned tickets, and build them.
-6. **Other engineer agents review** the work.
-
-```mermaid
-flowchart TB
-    feature["You give a feature"] --> pm
-    subgraph team["The team, with your review gates"]
-        pm["Product manager writes the PRD"] --> gate1["You review the PRD"]
-        gate1 --> eng["Engineering writes the TDD"]
-        eng --> gate2["You review the TDD"]
-        gate2 --> sm["Scrum master creates the tickets"]
-        sm --> build["Engineers build the tickets"]
-        build --> review["Other engineers review"]
-        review -->|changes needed| build
-    end
-    review -->|approved| result["You look at the result"]
-    pause["You can pause everything and ask, at any time"] -.-> team
-```
-
-*The diagram is the plan, not the state of the code. The feature would be off by default, and the review gates on.*
-
-What would make it a team, and not just several sessions:
-
-- **You stay in charge.** Any agent can pause and ask you, through the cards, Mission Control, macOS notifications and the phone's
-  Approvals inbox that exist today, and you can pause every session at any time. No global pause exists yet, so it is step 1 below. Nothing approves on your
-  behalf: a message from one agent never carries an approval.
-- **The team talks.** Agents message and query each other, and hold standups, even when their sessions run on different accounts.
-  MuxCode would relay the messages between separate CLI processes, and no credential, environment variable or config directory would
-  ever move between accounts. Everything an agent writes is untrusted content and carries no authority.
-- **You assign the accounts.** Each role runs on an account you gave it. Nothing rotates accounts to get around a limit: a limited role
-  stops and asks you.
-- **Budgets, a kill switch and an audit log** ship with the feature, not after it.
-
-**What exists, and what is missing.** MuxCode can already create a session on a chosen account, send to it, queue and interrupt, show
-its live state, host an in-process MCP server (the agent browser), start a session in its own git worktree, run a scheduler, and reach
-a human through cards, Mission Control, notifications and the phone's Approvals inbox. It has no roles, tickets, messaging between
-agents, global pause, budgets, or review-and-merge for a branch, and its in-process tool hook is specific to the browser. The
-evidence, with the files to read first, is in
-[What MuxCode already has to build on](docs/TEAM-OF-AGENTS.md#what-muxcode-already-has-to-build-on) and
-[What is missing](docs/TEAM-OF-AGENTS.md#what-is-missing).
-
-### A way to land it in small steps
-
-Each step should be useful on its own, so it can land without the ones after it. Every step updates ARCHITECTURE.md, DESIGN.md, the
-mock backend, the remote policy table and the tests in the same pull request, as
-[CONTRIBUTING.md](CONTRIBUTING.md#3-contracts-live-in-the-docs-and-change-with-the-code) asks.
-
-| Step | What lands | Useful without the later steps because |
-|---|---|---|
-| 1. Pause and ask (M) | A global pause (a menu item, a shortcut and a Mission Control action) that stops new sends, interrupts running turns, records what was running and lets you resume, kept in `SessionManager` so it does not depend on team code. Mission Control's inbox already answers pending cards from one queue without opening the session; what the team adds to it (and to the phone's Approvals inbox) is grouping by role and ticket. | Anyone running many sessions gets a stop control. |
-| 2. A general in-process tool hook (M) | Make the browser-only wiring in `SessionManager.ts` host more than one in-process server, key approvals on the tool's origin, and give unknown in-process tools their own card wording and phone presentation. No behaviour change for the browser. First verify `mcp_server.source` on the pinned CLI with a live in-process tool call and record it in TF; it has so far been read only from the type declaration (TF §5.6 and the header). Until then the name check plus the real-tool-list check in ARCHITECTURE §5.19 is the guard. | It unblocks any future in-app tool, not only a team's. |
-| 3. Messaging between sessions (L) | A team tool server with tools to list agents, send a message, ask a question and read messages. MuxCode relays it, labels the sender from its own records, refuses delivery to a limited, archived or terminal-held session with a clear result, applies the organisation check and the project's account list, and adds hop and rate limits, a cap on live agents, a persisted queue and an append-only log. The fake CLI gains the ability to script calls to any server's tools. | Two sessions you started by hand, on different accounts, can consult each other. |
-| 4. Roles and templates (M) | Saved roles: model, effort, permission mode, the account you assign, a brief, and per-agent turn or budget caps (`--max-turns`, `--max-budget-usd`, TF §5.2). A saved role may not store Bypass; that mode is chosen for each launch, and only while the Settings switch is on. The route for the brief is [an open question](docs/TEAM-OF-AGENTS.md#open-design-questions). | The same saved setup is a session template, wanted anyway (see [Sessions, git, review and usage](#sessions-git-review-and-usage)). |
-| 5. Tickets and a board (L) | A `Ticket` type in `packages/shared`, a persisted store, an IPC group with policy entries, a ticket board in Mission Control (a view beside its inbox and its board of sessions) and a read-only phone view. Assigning a ticket starts or feeds a session in its own worktree. | A board of work you hand to sessions yourself. |
-| 6. Review and merge support (M) | A base-to-branch diff and a merge into an integration branch in `GitService`, never a push, and a review panel for a finished worktree. | It is the worktree review queue listed under [Sessions, git, review and usage](#sessions-git-review-and-usage). |
-| 7. The pipeline (L) | An `OrchestratorService` that runs product manager, TDD, scrum master, engineers and reviewers, with human gates that are on at every stage by default (you may loosen a stage's gate, but no setting lets an agent answer a permission prompt for another), and standups built from the log. It also needs a small `awaitTurn` helper, since `send` does not wait for the turn to end. Off by default. | It is the team feature itself, so nothing comes after it. |
-
-### Constraints and open questions
-
-The hard rules in [CLAUDE.md](CLAUDE.md) and [CONTRIBUTING.md](CONTRIBUTING.md#4-the-hard-rules) apply to all of it. Beyond them, the
-proposal suggests that you assign every account, that a limit stops the role and asks you instead of moving work, that no agent answers
-a permission prompt for another, and that unattended team runs are off by default. Running agents unattended, on one account or
-several, is a use that [the README's note on Anthropic's terms](README.md#a-note-on-anthropics-terms) does not cover, and MuxCode makes
-no claim that it fits any plan, so check the terms that apply to you first. The full list, with each item marked as an existing rule or
-a proposal, is in
-[Constraints any work here must respect](docs/TEAM-OF-AGENTS.md#constraints-any-work-here-must-respect).
-
-Eight [open design questions](docs/TEAM-OF-AGENTS.md#open-design-questions) are waiting for an answer, for example how role
-instructions reach a session when MuxCode never sends a custom system prompt. Answering one in an issue is a contribution.
 
 ## More features wanted
 
@@ -232,9 +142,9 @@ build, and the APK is signed with a debug keystore.
 - **A review queue for session worktrees (L).** Sessions can start in a worktree, and Mission Control's inbox lists them under READY
   TO REVIEW with their changed files and a commit box, but there is no review of the branch. `WorktreeInfo.baseBranch` is stored and
   never used to diff, the diff is working tree against `HEAD` only,
-  and there is no merge or apply flow. Needs a base-to-branch diff in `GitService` and a review panel. Also step 6 of
-  [the team-of-agents plan](#a-way-to-land-it-in-small-steps). *Start here:* `apps/desktop/src/main/git/GitService.ts`,
-  `apps/desktop/src/renderer/src/components/mission/inbox/cards/ReviewCard.tsx`, `packages/shared/src/models.ts`.
+  and there is no merge or apply flow. Needs a base-to-branch diff in `GitService` and a review panel. *Start here:*
+  `apps/desktop/src/main/git/GitService.ts`, `apps/desktop/src/renderer/src/components/mission/inbox/cards/ReviewCard.tsx`,
+  `packages/shared/src/models.ts`.
 - **Git push, pull requests and CI status (M).** `git.commit` never pushes, and `GitService` has no push, fetch, checkout, stash or
   hosting code. Prefer the user's own `git` and `gh` and never store a hosting token. Every new channel needs a remote policy entry,
   and status polling should be opt-in because the README promises no telemetry. *Start here:* `packages/shared/src/ipc.ts`,

@@ -538,21 +538,7 @@ account for most of it, because the tests run against a fake CLI and the UI runs
 lists what is wanted, what already exists to build on and where to start, and [CONTRIBUTING.md](CONTRIBUTING.md) is the how-to. For
 anything larger than a small fix, open an issue with a short design note first.
 
-### The big idea: a team of agents (not built)
-
-The largest open idea is an orchestration layer for a whole team of agents. You hand a product manager agent a feature. It writes the
-requirements, engineering writes the technical design, a scrum master turns that into tickets, engineers are started and assigned to
-build them, and other engineers review the work. You can pause every session at any time so that the agents bring their questions back
-to you, and between them the agents message, query and hold standups with one another, even when their sessions run on different
-accounts. MuxCode would relay the messages without moving any credential, and each role would run on an account that you assign.
-
-**None of this exists today, and there is no settled design.** [CONTRIBUTIONS.md](CONTRIBUTIONS.md#a-team-of-agents-not-built) has the
-plan in small steps, each useful on its own, and [docs/TEAM-OF-AGENTS.md](docs/TEAM-OF-AGENTS.md) has the evidence, the open questions
-and the constraints proposed for it: that you assign every account, that nothing moves work between accounts on its own, and that no
-agent approves another agent's permission request. Running agents unattended, on one account or several, would be a use that
-[the note on Anthropic's terms](#a-note-on-anthropics-terms) does not cover, so check those terms first.
-
-### Also wanted
+### Wanted
 
 - **A release people can download,** without redistributing the Claude Code binary.
   [Distribution and platforms](CONTRIBUTIONS.md#distribution-and-platforms)
