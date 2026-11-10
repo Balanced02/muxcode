@@ -4,7 +4,7 @@
 
 import { create } from 'zustand';
 import type { Account, AccountAvailabilityInfo, AccountUsageState } from '@shared/models';
-import { accountAvailability } from '@shared/accounts';
+import { accountAvailability, signInEndsSoon } from '@shared/accounts';
 import { defaultAccountUnavailable, handoffUnavailable, providerOf, summaryOnlyHandoff } from '@shared/providers';
 import { fuzzyScoreFields } from '../components/palette/fuzzy';
 
@@ -95,8 +95,9 @@ export function accountMatchScore(query: string, a: Account): number {
  * The account to suggest for continuing a session (palette meta, the switcher's initial highlight, the local fallback of "Continue
  * session with another account"): one the "This session" scope can pick (not the current one, not limited or disconnected, allowed by
  * the project, and no Grok account on either side unless `grokSessions`), the session's own provider before another's (a Claude session
- * is never pointed at Grok while a Claude account can take it, §5.7), available before near-limit, then the lowest weekly usage (unknown
- * counts as 50 %). undefined when none is. A suggestion only: the owner still picks it and the mode (§0 rule 7).
+ * is never pointed at Grok while a Claude account can take it, §5.7), then, as rankAccounts does, an account whose sign-in the CLI dates
+ * to end within a day, or to have ended, after the others (signInEndsSoon, TF 1.6), available before near-limit, then the lowest weekly
+ * usage (unknown counts as 50 %). undefined when none is. A suggestion only: the owner still picks it and the mode (§0 rule 7).
  */
 export function bestSwitchTarget(i: {
   accounts: readonly Account[];
@@ -112,12 +113,17 @@ export function bestSwitchTarget(i: {
 }): Account | undefined {
   const allowed = i.allowedAccountIds;
   const current = i.accounts.find((a) => a.id === i.currentAccountId);
+  const now = i.now ?? Date.now();
   const candidates = i.accounts
     .filter((a) => a.id !== i.currentAccountId && (!allowed || allowed.includes(a.id)) && !handoffUnavailable(current, a, i.grokSessions === true, i.copilotSessions === true, i.codexSessions === true))
-    .map((a) => ({ a, av: accountAvailability(a, i.usage[a.id], i.currentAccountId ?? '', i.now), cross: Number(providerOf(a) !== providerOf(current)) }))
+    .map((a) => ({
+      a, av: accountAvailability(a, i.usage[a.id], i.currentAccountId ?? '', now), cross: Number(providerOf(a) !== providerOf(current)),
+      ending: Number(signInEndsSoon(a, now)),
+    }))
     .filter((x) => x.av.kind === 'available' || x.av.kind === 'near_limit');
   const week = (a: Account) => i.usage[a.id]?.snapshot?.windows.find((w) => w.key === 'seven_day')?.usedPct ?? 50;
-  candidates.sort((x, y) => x.cross - y.cross || (x.av.kind === y.av.kind ? 0 : x.av.kind === 'available' ? -1 : 1) || week(x.a) - week(y.a));
+  candidates.sort((x, y) => x.cross - y.cross || x.ending - y.ending || (x.av.kind === y.av.kind ? 0 : x.av.kind === 'available' ? -1 : 1)
+    || week(x.a) - week(y.a));
   return candidates[0]?.a;
 }
 

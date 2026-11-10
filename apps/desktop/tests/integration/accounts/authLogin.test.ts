@@ -48,6 +48,7 @@ describe('runAuthStatus', () => {
     writeDefaultProfile(h.home, { account: { email: 'alex@example.com', orgType: 'claude_max' } });
     const s = await runAuthStatus({ binary: FAKE_CLAUDE_BIN, configDir: null, baseEnv: baseEnv(), cwd });
     expect(s).toMatchObject({ loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email: 'alex@example.com', subscriptionType: 'max', exitCode: 0 });
+    expect(s.loginExpiresAt).toBe(Date.parse('2099-06-15T12:00:00.000Z'));   // 2.1.318+: the fake's placeholder end, as epoch ms (TF 1.6)
     expect(s.error).toBeUndefined();
     const line = readInvocationLog(logFile).filter((l) => l.argv.join(' ') === 'auth status').pop()!;
     expect(line.leakedKeys).toEqual([]);
@@ -59,6 +60,7 @@ describe('runAuthStatus', () => {
     const work = addProfile(h.home, 'status-out', { account: { email: 'work@example.com' }, loggedOut: true });
     const s = await runAuthStatus({ binary: FAKE_CLAUDE_BIN, configDir: work.dir, baseEnv: baseEnv(), cwd });
     expect(s).toMatchObject({ loggedIn: false, authMethod: 'none', exitCode: 1, configDirectory: work.dir, projectsDirectory: path.join(work.dir, 'projects') });
+    expect(s.loginExpiresAt).toBeNull();
     expect(readInvocationLog(logFile).pop()!.CLAUDE_CONFIG_DIR).toBe(work.dir);
   });
 
@@ -102,6 +104,14 @@ describe('runAuthStatus', () => {
     expect(parseAuthStatusOutput('noise\n{"loggedIn":true,"subscriptionType":null,"projectsDirectory":null,"extra":1}\n', 0))
       .toEqual({ loggedIn: true, exitCode: 0, projectsDirectory: null });
     expect(parseAuthStatusOutput('Not logged in.', 1)).toEqual({ loggedIn: false, exitCode: 1, error: 'unparsable auth status output' });
+  });
+
+  it("reads 2.1.318's loginExpiresAt as epoch ms: null stays null, a value that is no instant is left out (TF 1.6)", () => {
+    const parse = (v: string) => parseAuthStatusOutput(`{"loggedIn":true,"loginExpiresAt":${v}}`, 0);
+    expect(parse('"2026-12-09T15:45:00.000Z"')).toEqual({ loggedIn: true, exitCode: 0, loginExpiresAt: Date.UTC(2026, 11, 9, 15, 45) });
+    expect(parse('null')).toEqual({ loggedIn: true, exitCode: 0, loginExpiresAt: null });
+    for (const v of ['"soon"', '1800000000000', '{}']) expect(parse(v)).toEqual({ loggedIn: true, exitCode: 0 });
+    expect(parseAuthStatusOutput('{"loggedIn":true}', 0)).toEqual({ loggedIn: true, exitCode: 0 });   // a CLI before 2.1.318
   });
 });
 

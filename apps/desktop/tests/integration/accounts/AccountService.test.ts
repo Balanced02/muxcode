@@ -14,8 +14,8 @@ import { credentialsServiceName, type KeychainProbe } from '../../../src/main/cl
 import { JsonStore } from '../../../src/main/store/jsonStore';
 import { defaultSettings } from '../../../src/main/settings';
 import {
-  addProfile, aliasLine as rcAliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, readInvocationLog, setLoggedOut, writeDefaultProfile,
-  writeRcFile, type TempHome,
+  addProfile, aliasLine as rcAliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, readInvocationLog, setLoggedOut, setLoginExpiresAt,
+  writeDefaultProfile, writeRcFile, type TempHome,
 } from '../../fixtures/home.mjs';
 
 const USER = 'alex';
@@ -419,6 +419,79 @@ describe('a lost sign-in (signInLost, §5.6)', () => {
     await waitForLogin(bad.attemptId, (e) => e.state === 'error');
     expect(service.get(workAcc.id)).toMatchObject({ status: 'error', signInLost: { reason: 'expired' } });
     expect(service.get(workAcc.id)!.statusDetail).toMatch(/^Signed in as someone\.else@example\.com instead of work@acme\.example/);
+  });
+});
+
+describe("the sign-in's end (signInEndsAt, §5.6, TF 1.6)", () => {
+  const PLACEHOLDER = Date.parse('2099-06-15T12:00:00.000Z');   // the fake CLI's default loginExpiresAt
+  const onDisk = () => (JSON.parse(readFileSync(path.join(userData, 'accounts.json'), 'utf8')) as AccountsFile).accounts;
+
+  it("comes from auth status on import and refresh; a refresh that knows no date keeps the last one; it survives a restart", async () => {
+    const { work, def, workAcc } = await importTypical();
+    expect(def.signInEndsAt).toBe(PLACEHOLDER);
+    expect(workAcc.signInEndsAt).toBe(PLACEHOLDER);
+    setLoginExpiresAt(work.dir, '2027-02-10T09:30:00.000Z');
+    expect((await service.refresh(workAcc.id)).signInEndsAt).toBe(Date.UTC(2027, 1, 10, 9, 30));
+    setLoginExpiresAt(work.dir, 'none');                                // a login the CLI cannot date: unknown, never "cleared"
+    expect((await service.refresh(workAcc.id)).signInEndsAt).toBe(Date.UTC(2027, 1, 10, 9, 30));
+    setLoggedOut(work.dir, true);                                       // signed out: the date stays beside needs_signin
+    expect(await service.refresh(workAcc.id)).toMatchObject({ status: 'needs_signin', signInEndsAt: Date.UTC(2027, 1, 10, 9, 30) });
+    await service.flush();
+    expect(onDisk().find((a) => a.id === workAcc.id)?.signInEndsAt).toBe(Date.UTC(2027, 1, 10, 9, 30));
+    const restarted = makeService();
+    await restarted.load();
+    expect(restarted.get(workAcc.id)?.signInEndsAt).toBe(Date.UTC(2027, 1, 10, 9, 30));
+    await restarted.dispose();
+  });
+
+  it("a session result's date (noteSignInEnd) is stored when it moved; anything else is ignored", async () => {
+    const { workAcc } = await importTypical();
+    const before = changedCount;
+    service.noteSignInEnd(workAcc.id, Date.UTC(2027, 1, 1));
+    expect(changedCount).toBe(before + 1);
+    expect(service.get(workAcc.id)?.signInEndsAt).toBe(Date.UTC(2027, 1, 1));
+    service.noteSignInEnd(workAcc.id, Date.UTC(2027, 1, 1));            // every result carries it: no event for the same date
+    service.noteSignInEnd(workAcc.id, Number.NaN);
+    service.noteSignInEnd('acc-unknown', Date.UTC(2027, 1, 1));
+    expect(changedCount).toBe(before + 1);
+    expect(service.get(workAcc.id)?.signInEndsAt).toBe(Date.UTC(2027, 1, 1));
+    // Hand-edited accounts.json: a non-number is dropped on load.
+    writeFileSync(path.join(userData, 'accounts.json'), JSON.stringify({ version: 1, accounts: [
+      { id: 'a1', alias: 'claude-work', configDir: '/Users/alex/.claude-work', status: 'ready', signInEndsAt: '2027-02-01' },
+      { id: 'a2', alias: 'claude-ops', configDir: '/Users/alex/.claude-ops', status: 'ready', signInEndsAt: 5 },
+    ] }));
+    const s = makeService();
+    await s.load();
+    expect(s.get('a1')!.signInEndsAt).toBeUndefined();
+    expect(s.get('a2')!.signInEndsAt).toBe(5);
+    await s.dispose();
+  });
+
+  it("a re-login through MuxCode replaces the old login's date, and drops it when the new login has none", async () => {
+    await service.dispose();
+    service = makeService({ FAKE_LOGIN_AUTO_COMPLETE_MS: '200', FAKE_LOGIN_EMAIL: 'work@acme.example', FAKE_LOGIN_ORG: 'Acme Ltd', FAKE_LOGIN_ORG_TYPE: 'claude_team' });
+    await service.load();
+    const { work, workAcc } = await importTypical();
+    service.noteSignInEnd(workAcc.id, Date.UTC(2026, 10, 1));            // the old login's end, already past
+    setLoginExpiresAt(work.dir, '2027-03-01T00:00:00.000Z');
+    const first = await service.beginLogin({ reloginAccountId: workAcc.id });
+    await waitForLogin(first.attemptId, (e) => e.state === 'success');
+    expect(service.get(workAcc.id)?.signInEndsAt).toBe(Date.UTC(2027, 2, 1));
+    setLoginExpiresAt(work.dir, 'none');
+    const second = await service.beginLogin({ reloginAccountId: workAcc.id });
+    await waitForLogin(second.attemptId, (e) => e.state === 'success');
+    expect(service.get(workAcc.id)!.signInEndsAt).toBeUndefined();
+  });
+
+  it('Grok, Copilot and Codex accounts never take one', async () => {
+    writeFileSync(path.join(userData, 'grok-accounts.json'), JSON.stringify({ version: 1, accounts: [
+      { id: 'g1', alias: 'grok', configDir: null, status: 'ready', provider: 'grok' },
+    ] }));
+    const s = makeService();
+    await s.load();
+    s.noteSignInEnd('g1', Date.UTC(2027, 1, 1));
+    expect(s.get('g1')!.signInEndsAt).toBeUndefined();
+    await s.dispose();
   });
 });
 

@@ -1,9 +1,10 @@
 // Accounts (DESIGN §6.7; C GGacX table, B SPkXQ row menu, B NR8vN empty state): header counts + Add account; one row per account
-// with monogram, mono alias (inline rename), default star, email, availability badge, usage mini, MCP chips (+N), sessions, projects
-// and actions (rename, reconnect, set default, disconnect, more). Disconnect never logs out an imported profile (ARCHITECTURE §0 rule 4);
-// an app-created one can be logged out and deleted after typing its alias. Footer: keychain note. An account whose naming step was
-// interrupted (Account.needsNaming) gets a "Name <alias>" banner that opens SignInDialog at Name this account; the row menu offers
-// "Add shell alias…" (ShellAliasDialog) when the profile has no shell alias and is not the default profile.
+// with monogram, mono alias (inline rename), default star, email, availability badge (a lost sign-in's reason, or the sign-in's end
+// date, under it), usage mini, MCP chips (+N), sessions, projects and actions (rename, reconnect, set default, disconnect, more).
+// Disconnect never logs out an imported profile (ARCHITECTURE §0 rule 4); an app-created one can be logged out and deleted after typing
+// its alias. Footer: keychain note. An account whose naming step was interrupted (Account.needsNaming) gets a "Name <alias>" banner
+// that opens SignInDialog at Name this account; the row menu offers "Add shell alias…" (ShellAliasDialog) when the profile has no shell
+// alias and is not the default profile.
 // Grok accounts (ARCHITECTURE §2e) share the list: the monogram's Grok pip, "email · tier", the Usage column's weekly credits with their
 // reset, MCP "—", no plaintext badge, no default star (a Grok account can't be the default in v1). With a grok resolved (AppInfo.grokBinary)
 // Add account opens a choice: Claude account (OAuth sign-in) or Grok account (device code), the latter disabled with why when none was
@@ -16,7 +17,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { Account, AccountUsageState, Project, SessionSummary } from '@shared/models';
-import { accountAvailability, signInLossLine } from '@shared/accounts';
+import { accountAvailability, signInEndInfo, signInLossLine } from '@shared/accounts';
 import { defaultAccountUnavailable, providerOf, runsOnDriver } from '@shared/providers';
 import { api, errorMessage } from '../../lib/api';
 import { cn } from '../../lib/cn';
@@ -290,6 +291,7 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
         : a.identity.email ?? (a.configDir ? tildify(a.configDir, home) : 'Default profile');
   const plaintextNote = plaintextCredentialsNote(a.flags, a.provider);
   const lostSignIn = signInLossLine(a);   // DESIGN §6.7: a turn found the sign-in dead; ↻ Reconnect signs in again
+  const signInEnd = signInEndInfo(a, now);   // DESIGN §6.7: when the CLI dates the sign-in's end (TF 1.6); amber from 10 days out
   // A Grok account can't be the default account in v1 (§2e); the star says why.
   const noDefault = defaultAccountUnavailable(a);
   // Grok's one window is its weekly credits. A Codex plan has one window or two (TF 13.11): the longer one's reset, whichever it has.
@@ -325,6 +327,15 @@ function AccountRow({ account: a, accounts, usage, isDefault, projects, summarie
         {lostSignIn && (
           <span data-testid="account-signin-reason" className="max-w-full truncate text-[11px] leading-[14px] text-warning">
             {lostSignIn}
+          </span>
+        )}
+        {signInEnd && (
+          <span
+            data-testid="account-signin-ends"
+            title={signInEnd.detail}
+            className={cn('max-w-full truncate text-[11px] leading-[14px]', signInEnd.tone === 'warning' ? 'text-warning' : 'text-text-3')}
+          >
+            {signInEnd.label}
           </span>
         )}
         {plaintextNote && (

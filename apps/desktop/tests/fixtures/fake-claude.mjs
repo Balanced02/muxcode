@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.319 (the pin; most shapes were first taken from 2.1.273
+// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.321 (the pin; most shapes were first taken from 2.1.273
 // and re-checked since, TF header) that MuxCode uses.
 // Contract: docs/ARCHITECTURE.md §7. Shapes: docs/technical-findings.md (TF) §1.6, §1.8, §3.2-3.4, §4.2-4.3, §5.3-5.6, §5.14, §5.15.
 //
 // Surface
-//   --version | -v                          -> "2.1.319 (Claude Code)"
+//   --version | -v                          -> "2.1.321 (Claude Code)"
 //   auth status [--text]                    TF 1.6 (exit 0 logged in, 1 not)
 //   auth login [--claudeai|--console] [--email e] [--sso]   TF 1.8 (127.0.0.1 /callback listener, BROWSER <autoUrl>, stdin code#state)
 //   auth logout                             removes oauthAccount (+ account caches) from the global config
@@ -18,7 +18,7 @@
 // Profile resolution (TF 1.1)
 //   configDir    = CLAUDE_CONFIG_DIR (non-empty) else $HOME/.claude
 //   globalConfig = <configDir>/.config.json if present, else default: $HOME/.claude.json, custom: <configDir>/.claude.json
-//   logged in    = oauthAccount present AND <configDir>/.fake-logged-out absent
+//   logged in    = oauthAccount present AND <configDir>/.fake-logged-out absent AND the login not ended (.fake-auth-failure time_limit)
 //   subscription = <configDir>/.fake-subscription, else organizationType claude_max->max, claude_team->team,
 //                  claude_enterprise->enterprise, anything else->pro
 //
@@ -94,7 +94,7 @@
 //                       monotonic per task; a starting task joins the level before its task_started; a task ends with task_updated
 //                       (completed | killed, end_time) -> task_notification -> background_tasks_changed, stop_task included.
 //   .fake-usage.json    get_usage response (beats FAKE_USAGE_JSON); a bare rate_limits object is wrapped automatically
-//   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON); default: the 2.1.312 lineup (loadModels)
+//   .fake-models.json   initialize/list_models models array (beats FAKE_MODELS_JSON); default: the 2.1.321 lineup (loadModels)
 //   .fake-max-effort    organisation effort cap (low|medium|high|xhigh|max; beats FAKE_CLAUDE_MAX_EFFORT): get_settings applies at most it
 //   .fake-hooks.json    hooks the profile has (beats FAKE_CLAUDE_HOOKS, JSON), reported as 2.1.284 reports them (TF 5.3; loadHooks):
 //                       { "userPromptSubmit": { "block": "<reason>" } } the prompt never runs: system/informational (level warning,
@@ -108,17 +108,21 @@
 //                       { "stop": { "continue": false, "stopReason": "<r>" } } the result carries terminal_reason stop_hook_prevented;
 //                             only the transcript's hook_stopped_continuation attachment names <r>
 //
-// Models (2.1.312, TF 5.6): the lineup is default / opus (Opus 5.5), Fable, sonnet (Sonnet 5.5) and haiku (Haiku 5.5), each row naming the id
-//   it runs (resolvedModel) and every row carrying supportsThinkingOff:false. It is 2.1.312's but for Fable, which keeps 2.1.280's
-//   claude-fable-5-1[1m] value because many tests pin it: a real 2.1.312 lists Fable signed out as `fable` (resolvedModel claude-fable-5-1;
-//   2.1.284 listed claude-fable-5-1, and a 2.1.284 subscriber seven older rows besides, TF 5.6). A session runs the RESOLVED id: --model /
+// Models (2.1.321, TF 5.6): the lineup is default / opus (Opus 5.5), fable (Fable 5.2), sonnet (Sonnet 5.5) and haiku (Haiku 5.5), each row
+//   naming the id it runs (resolvedModel) and every row carrying supportsThinkingOff:false. `fable` runs claude-fable-5-2 on 2.1.321 (its row
+//   captured signed out, TF 5.6); 2.1.292 to 2.1.319 ran claude-fable-5-1 there, 2.1.284 listed claude-fable-5-1 itself and 2.1.280
+//   claude-fable-5-1[1m], and a 2.1.284 subscriber seven older rows besides (TF 5.6). A stored claude-fable-5-1[1m] or claude-fable-5-1 is no
+//   row's value or resolvedModel in that lineup (a probe's catalog), so it runs as given: still Fable 5.1. A session on it lists a row of its
+//   own, as 2.1.321 does: "Fable 5.1" (value and resolvedModel the id, no price, no fast mode) right after the Fable row (modelsFor; captured
+//   for claude-fable-5-1, the same rule read from the binary for its [1m] form). A session runs the RESOLVED id: --model /
 //   set_model `sonnet` runs claude-sonnet-5-5 and system/init, get_settings.applied.model and the transcript's assistant records say so;
 //   `opus[1m]` runs claude-opus-5-5[1m]; no model runs the plan default, claude-opus-5-5. A value no row resolves runs as given
-//   (`sonnet-5-5` is no alias). Each id has its own window and default effort (MODEL_CATALOG): 1M and medium for Opus 5.5 and Sonnet 5.5,
-//   1M and high for Sonnet 5 and Fable, 200k (ASSUMED, not measured) and medium for Haiku 5.5, 200k and high for an unknown id, 1M for any
-//   `[1m]` id. Haiku 5.5 lists all five effort levels (so it can run ultracode); Haiku 4.5 (2.1.292's `haiku`) is only reachable by naming
-//   claude-haiku-4-5-20251001: as on the real CLI, a row for it is appended (initialize / list_models of a session on that id) with no effort
-//   fields, and ultracode is unavailable there. Tests that need a model without effort or xhigh name that id, or use FAKE_MODELS_JSON.
+//   (`sonnet-5-5` is no alias). Each id has its own window and default effort (MODEL_CATALOG): 1M and medium for Opus 5.5, Sonnet 5.5 and
+//   Fable 5.2, 1M and high for Sonnet 5 and Fable 5.1, 200k (ASSUMED, not measured) and medium for Haiku 5.5, 200k and high for an unknown id,
+//   1M for any `[1m]` id. Haiku 5.5 lists all five effort levels (so it can run ultracode); Haiku 4.5 (2.1.292's `haiku`) is only
+//   reachable by naming claude-haiku-4-5-20251001: as on the real CLI, a row for it is appended (initialize / list_models of a session on that
+//   id) with no effort fields, and ultracode is unavailable there. Tests that need a model without effort or xhigh name that id, or use
+//   FAKE_MODELS_JSON.
 //
 // Effort (verified against the pinned 2.1.273): --effort <low|medium|high|xhigh|max> (an unknown value warns on stderr and is ignored);
 //   control request apply_flag_settings { settings: { effortLevel } } (null resets to the model's default, an unknown value is ignored);
@@ -143,8 +147,15 @@
 //   the ultracode flag, so applied.ultracode follows the new model's availability with nothing else sent (TF 5.10's set_model rows).
 //   .fake-subscription  subscription type string
 //   .fake-logged-out    marker: treat the profile as signed out
-//   .fake-auth-failure  revoked | expired | failed (beats FAKE_CLAUDE_AUTH_FAILURE; default revoked): which of 2.1.292's texts a signed-in
-//                       profile's `auth_failed` turn carries (authFailedText), always with error authentication_failed
+//   .fake-auth-failure  revoked | expired | failed | time_limit (beats FAKE_CLAUDE_AUTH_FAILURE; default revoked): which of 2.1.292's
+//                       texts a signed-in profile's `auth_failed` turn carries (authFailedText), always with error authentication_failed.
+//                       time_limit is instead 2.1.318's ended login, which the CLI blanks (TF 1.6): the stored claude.ai login no longer
+//                       counts (auth status: loggedIn false, authMethod none, loginExpiresAt null, exit 1), and every turn, any scenario,
+//                       fails with the time-limit text an SDK host gets, refused before any request (no request id, api_error_status
+//                       null, no credential_expires_at). A key or token in the env still signs in; `auth login` clears it
+//   .fake-login-expires-at  an ISO instant, or `none` (beats FAKE_CLAUDE_LOGIN_EXPIRES_AT; default FAKE_LOGIN_EXPIRES_AT): when the
+//                       stored claude.ai login ends (2.1.318+, TF 1.6), as `auth status` loginExpiresAt and every result's
+//                       credential_expires_at say it (loginExpiresAt), for a claude.ai login only; `none` is a login the CLI cannot date
 //   .fake-permission-flags  comma list (beats FAKE_CLAUDE_PERMISSION_FLAGS; re-read per ask) of the TF 5.5 flags the `permission`
 //                       scenario's Write ask, the `plan` scenario's ExitPlanMode ask and every SDK server tool ask (sdkToolCall) carry, as
 //                       2.1.292 emits them: `suppress` suppress_always_allow_rule; `default_to_no` default_to_no WITH suppress and
@@ -238,7 +249,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
-const VERSION = '2.1.319';
+const VERSION = '2.1.321';
 const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 const MANUAL_REDIRECT = 'https://platform.claude.com/oauth/code/callback';
 const OAUTH_SCOPES =
@@ -308,17 +319,45 @@ function parseIsoMs(s) {
   return Number.isFinite(t) ? t : null;
 }
 
+/** <configDir>/.fake-auth-failure, else FAKE_CLAUDE_AUTH_FAILURE: revoked | expired | failed | time_limit (see authFailedText). */
+function authFailureKind() {
+  return (readText(path.join(CONFIG_DIR, '.fake-auth-failure')) ?? env.FAKE_CLAUDE_AUTH_FAILURE ?? '').trim();
+}
+
 /**
- * A signed-in profile's `auth_failed` text, in a session that is not interactive (TF 1.6), as <configDir>/.fake-auth-failure, else
- * FAKE_CLAUDE_AUTH_FAILURE, picks: `revoked` (the default) a revoked token (the terminal says "OAuth token revoked · Please run /login"),
- * `expired` a session the CLI could not refresh (the terminal: "Login expired · Please run /login"), `failed` any other 401, here the
- * API's "Invalid bearer token" (the terminal: "Please run /login · API Error: 401 Invalid bearer token").
+ * A signed-in profile's `auth_failed` text, in a session that is not interactive (TF 1.6), as authFailureKind picks it: `revoked` (the
+ * default) a revoked token (the terminal says "OAuth token revoked · Please run /login"), `expired` a session the CLI could not refresh
+ * (the terminal: "Login expired · Please run /login"), `failed` any other 401, here the API's "Invalid bearer token" (the terminal: "Please
+ * run /login · API Error: 401 Invalid bearer token"). `time_limit` is no text of a signed-in profile: it ends the login (loadAccount,
+ * LOGIN_TIME_LIMIT_TEXT); a key or token from the env that is sent instead gets the revoked text here.
  */
 function authFailedText() {
-  const kind = (readText(path.join(CONFIG_DIR, '.fake-auth-failure')) ?? env.FAKE_CLAUDE_AUTH_FAILURE ?? '').trim();
+  const kind = authFailureKind();
   if (kind === 'expired') return 'Failed to authenticate: OAuth session expired and could not be refreshed';
   if (kind === 'failed') return 'Failed to authenticate. API Error: 401 Invalid bearer token';
   return 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.';
+}
+
+/**
+ * 2.1.318's text for a stored claude.ai login whose refresh chain ended, as an SDK host (CLAUDE_CODE_ENTRYPOINT sdk-ts, MuxCode's) gets it
+ * (TF 1.6; other hosts: "Failed to authenticate: this login reached its time limit · Sign in again to continue"; the terminal: "Login
+ * reached its time limit · Please run /login"). The CLI says it before any request: it blanked the stored login when the chain ended.
+ */
+const LOGIN_TIME_LIMIT_TEXT = 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign '
+  + 'in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs';
+
+/** The fake's default sign-in end: a fixed placeholder far ahead, so no test's account reads as ending unless it asks to (TF 1.6). */
+const FAKE_LOGIN_EXPIRES_AT = '2099-06-15T12:00:00.000Z';
+
+/**
+ * When the stored claude.ai login ends (2.1.318+, TF 1.6): <configDir>/.fake-login-expires-at, else FAKE_CLAUDE_LOGIN_EXPIRES_AT, else
+ * FAKE_LOGIN_EXPIRES_AT; `none` is a login the CLI cannot date (null in `auth status`, no credential_expires_at on results). Only a stored
+ * claude.ai login has one: null for a signed-out profile, an API key or a token from the env.
+ */
+function loginExpiresAt(acct) {
+  if (!acct.oauthLoggedIn || acct.tokenOverride) return null;
+  const v = (readText(path.join(CONFIG_DIR, '.fake-login-expires-at')) ?? env.FAKE_CLAUDE_LOGIN_EXPIRES_AT ?? FAKE_LOGIN_EXPIRES_AT).trim();
+  return v && v !== 'none' ? v : null;
 }
 
 function readText(p) {
@@ -614,12 +653,15 @@ function loadAccount() {
   const subscriptionType = subFile && subFile.trim() ? subFile.trim() : deriveSubscription(oa?.organizationType);
   const apiKeySource = env.ANTHROPIC_API_KEY ? 'ANTHROPIC_API_KEY' : undefined;
   const tokenOverride = env.ANTHROPIC_AUTH_TOKEN ? 'ANTHROPIC_AUTH_TOKEN' : env.CLAUDE_CODE_OAUTH_TOKEN ? 'CLAUDE_CODE_OAUTH_TOKEN' : undefined;
+  // 2.1.318's ended login (TF 1.6): the CLI blanked the stored tokens, so the login no longer counts and has no date.
+  const loginEnded = !!oa && !loggedOutMarker && authFailureKind() === 'time_limit';
   return {
     gcPath,
     gc,
     oa,
-    loggedIn: (!!oa && !loggedOutMarker) || !!apiKeySource || !!tokenOverride,
-    oauthLoggedIn: !!oa && !loggedOutMarker,
+    loggedIn: (!!oa && !loggedOutMarker && !loginEnded) || !!apiKeySource || !!tokenOverride,
+    oauthLoggedIn: !!oa && !loggedOutMarker && !loginEnded,
+    loginEnded,
     subscriptionType,
     apiKeySource,
     tokenOverride,
@@ -798,19 +840,19 @@ function loadModels() {
     }
   }
   if (Array.isArray(m)) return m;
-  // The CLI 2.1.312 lineup (TF 5.6), each row with the id it runs (resolvedModel): Opus 5.5 on `default` and `opus` (the row 2.1.283
-  // renamed from `opus[1m]` "Opus (1M context)"), Sonnet 5.5 on `sonnet`, Haiku 5.5 on `haiku` — but for Fable, which keeps the `[1m]`
-  // value real accounts listed on 2.1.280, since many tests pin it; 2.1.312 lists `fable` (resolvedModel claude-fable-5-1) signed out,
-  // 2.1.284 listed `claude-fable-5-1`, signed out and for a subscriber, and a subscriber seven older rows besides (TF 5.6). Verified with
-  // the binary signed out, where the rows also carry a "· $x/$y per Mtok" price the subscriber lineup of 2.1.280 did not: every row lists
-  // low..max with adaptive thinking and auto mode (Haiku 5.5 too, since 2.1.312), the Opus rows fast mode too, and every row (2.1.312)
-  // supportsThinkingOff:false.
+  // The CLI 2.1.321 lineup (TF 5.6), each row with the id it runs (resolvedModel): Opus 5.5 on `default` and `opus` (the row 2.1.283
+  // renamed from `opus[1m]` "Opus (1M context)"), Fable 5.2 on `fable` (Fable 5.1 there from 2.1.292 to 2.1.319; 2.1.284 listed
+  // `claude-fable-5-1`, signed out and for a subscriber, and a subscriber seven older rows besides, TF 5.6), Sonnet 5.5 on `sonnet`, Haiku
+  // 5.5 on `haiku`. Verified with the 2.1.312 binary signed out, where the rows also carry a "· $x/$y per Mtok" price the subscriber lineup
+  // of 2.1.280 did not: every row lists low..max with adaptive thinking and auto mode (Haiku 5.5 too, since 2.1.312), the Opus rows fast
+  // mode too, and every row (2.1.312) supportsThinkingOff:false. The Fable 5.2 row is 2.1.321's, captured signed out (1M, $8/$40 per Mtok,
+  // low..max, fast mode, default effort medium; TF 5.6).
   const effort = { supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true, supportsAutoMode: true, supportsThinkingOff: false };
   const opus = 'Opus 5.5 · Best for everyday, complex tasks · $4/$20 per Mtok';
   return [
     { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Use the default model (currently Opus 5.5) · $4/$20 per Mtok', ...effort, supportsFastMode: true },
     { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: opus, ...effort, supportsFastMode: true },
-    { value: 'claude-fable-5-1[1m]', resolvedModel: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks · $10/$50 per Mtok', ...effort },
+    { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable', description: 'Fable 5.2 · Most capable for your hardest and longest-running tasks · $8/$40 per Mtok', ...effort, supportsFastMode: true },
     { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok', ...effort },
     { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Haiku 5.5 · Fastest for quick answers · $0.10/$0.50 per Mtok ($0.50/$2.50 for prompts over 100k)', ...effort },
   ];
@@ -821,10 +863,30 @@ const LEGACY_HAIKU = 'claude-haiku-4-5-20251001';
 const legacyHaikuRow = () => ({
   value: LEGACY_HAIKU, resolvedModel: LEGACY_HAIKU, displayName: 'Haiku 4.5', description: 'Haiku 4.5 · Fastest for quick answers', supportsThinkingOff: false,
 });
-/** The lineup plus, when the session model names Haiku 4.5, its appended row (de-duped by value). */
+/**
+ * Fable 5.1, which 2.1.321's `fable` no longer runs: a session on its id (or the id's [1m] form) gets this row of its own (TF 5.6). Captured
+ * for claude-fable-5-1: the catalog's name, its description without a price, low..max, no fast mode.
+ */
+const FABLE_5_1 = 'claude-fable-5-1';
+const fable51Row = (value) => ({
+  value, resolvedModel: value, displayName: 'Fable 5.1', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks',
+  supportsEffort: true, supportedEffortLevels: [...EFFORT_LEVELS], supportsAdaptiveThinking: true, supportsAutoMode: true, supportsThinkingOff: false,
+});
+/**
+ * The lineup plus the row a session's own model adds, as 2.1.321 adds it: Haiku 4.5's appended (de-duped by value), or Fable 5.1's right
+ * after the last Fable row (the end when there is none) unless a row already names that id by value or resolvedModel, `[1m]` aside.
+ */
 function modelsFor(model) {
   const models = loadModels();
-  return model === LEGACY_HAIKU && !models.some((m) => m?.value === LEGACY_HAIKU) ? [...models, legacyHaikuRow()] : models;
+  if (model === LEGACY_HAIKU) return models.some((m) => m?.value === LEGACY_HAIKU) ? models : [...models, legacyHaikuRow()];
+  const base = (v) => String(v ?? '').replace(ONE_M, '');
+  if (typeof model !== 'string' || base(model) !== FABLE_5_1) return models;
+  if (models.some((m) => base(m?.value) === FABLE_5_1 || base(m?.resolvedModel) === FABLE_5_1)) return models;
+  let at = models.length;
+  models.forEach((m, i) => {
+    if (/^fable(\[1m\])?$/i.test(String(m?.value ?? '')) || String(m?.resolvedModel ?? m?.value ?? '').includes('claude-fable-')) at = i + 1;
+  });
+  return [...models.slice(0, at), fable51Row(model), ...models.slice(at)];
 }
 
 /** The hooks the header's .fake-hooks.json describes (beats FAKE_CLAUDE_HOOKS); {} when none or unreadable. Read on every turn. */
@@ -842,14 +904,16 @@ function loadHooks() {
 
 /**
  * What each model id runs with on 2.1.284 and 2.1.312 (TF 5.6, measured through get_settings and get_context_usage): its context window and its
- * default effort. Sonnet 5.5, Opus 5.5 and Haiku 5.5 default to medium, Sonnet 5 and Fable to high; the 1M models need no `[1m]`. An id not here
+ * default effort. Sonnet 5.5, Opus 5.5 and Haiku 5.5 default to medium, Sonnet 5 and Fable 5.1 to high; the 1M models need no `[1m]`. Fable 5.2
+ * (2.1.321's `fable`) is 1M and medium, measured the same way on 2.1.321, where a stored Fable 5.1 still runs 1M and high. An id not here
  * (`sonnet-5-5`, which is no alias, or a model this CLI does not know) runs with the unknown-model defaults: 200k and high.
  */
 const MODEL_CATALOG = {
   'claude-opus-5-5': { window: 1_000_000, defaultEffort: 'medium' },
   'claude-sonnet-5-5': { window: 1_000_000, defaultEffort: 'medium' },
   'claude-sonnet-5': { window: 1_000_000, defaultEffort: 'high' },
-  'claude-fable-5-1': { window: 1_000_000, defaultEffort: 'high' },
+  'claude-fable-5-2': { window: 1_000_000, defaultEffort: 'medium' },
+  'claude-fable-5-1': { window: 1_000_000, defaultEffort: 'high' },   // what a stored claude-fable-5-1[1m] or claude-fable-5-1 still runs
   'claude-haiku-5-5': { window: 200_000, defaultEffort: 'medium' },   // the window is ASSUMED (not measured on 2.1.312)
   'claude-haiku-4-5-20251001': { window: 200_000, defaultEffort: null },
 };
@@ -903,8 +967,8 @@ function modelRowFor(model) {
 }
 
 /**
- * get_settings applied.effort: the session level (none: the model's own default — medium for Opus 5.5 and Sonnet 5.5, high for Fable and
- * Sonnet 5 and an unknown id, MODEL_CATALOG) downgraded for the model, then capped by the organisation.
+ * get_settings applied.effort: the session level (none: the model's own default — medium for Opus 5.5, Sonnet 5.5 and Fable 5.2, high for
+ * Fable 5.1, Sonnet 5 and an unknown id, MODEL_CATALOG) downgraded for the model, then capped by the organisation.
  */
 function appliedEffort(model, sessionLevel) {
   const row = modelRowFor(model);
@@ -1429,7 +1493,7 @@ const INIT_CAPABILITIES = [
   'interrupt_receipt_v1', 'interrupt_cancel_queued_v1', 'interrupt_send_now_v1', 'interrupt_requeue_taken_v1', 'msg_lifecycle_v1',
   'request_marker_lists_v1', 'ask_user_question_unanswered_v1', 'lifecycle_wakeup_source_v1', 'sdk_mcp_tools_list_changed',
   'sdk_mcp_manifests', 'mcp_read_resource_v1', 'mcp_tool_ui_meta_v1', 'ui_surface_v1', 'mcp_call_result_not_for_model_v1',
-  'mcp_call_check_permissions_v1',   // 2.1.319 (TF 8.4): mcp_call's check_permissions; MuxCode reads none of them
+  'mcp_call_check_permissions_v1',   // since 2.1.319 (TF 8.4): mcp_call's check_permissions; MuxCode reads none of them
 ];
 const INITIALIZE_CAPABILITIES = ['ui_surface_v1', 'mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1'];
 const sendNowOn = () => !envTruthy(env.FAKE_CLAUDE_NO_SEND_NOW);
@@ -1794,6 +1858,10 @@ class Engine {
       if (input.human) frame.origin = { kind: 'human' };
     }
     if (this.host.queuedHuman) frame.queued_turn_count = this.host.queuedHuman();
+    // 2.1.318+ (TF 1.6): the stored claude.ai login's end, read as the result is written; absent for an API key, a token or no date.
+    const acct = loadAccount();
+    const ends = acct.apiKeySource ? null : loginExpiresAt(acct);
+    if (ends) frame.credential_expires_at = ends;
     Object.assign(frame, extra);
     frame.uuid = uuid();
     return frame;
@@ -2318,10 +2386,11 @@ class Engine {
     const S = this.S;
     // MuxCode goes by `error: 'authentication_failed'`; the text only tells it why (TF 1.6). A profile with no credential at all (no
     // oauthAccount, or the .fake-logged-out marker, and no key or token in the env) is told so without an API call: no request id and a
-    // null api_error_status. An API key's 401 (the API's "invalid x-api-key") has 2.1.292's own text; an OAuth login's or a token's,
-    // authFailedText's.
+    // null api_error_status; so is a login 2.1.318 ended (time_limit), in its own words. An API key's 401 (the API's "invalid x-api-key")
+    // has 2.1.292's own text; an OAuth login's or a token's, authFailedText's.
     const sent = acct.loggedIn;
-    const text = !sent ? 'Not logged in · Please run /login' : acct.apiKeySource ? 'Invalid API key · Fix external API key' : authFailedText();
+    const unsent = acct.loginEnded ? LOGIN_TIME_LIMIT_TEXT : 'Not logged in · Please run /login';
+    const text = !sent ? unsent : acct.apiKeySource ? 'Invalid API key · Fix external API key' : authFailedText();
     const requestId = sent ? `req_${rand(12)}` : undefined;
     const message = {
       id: uuid(),
@@ -3925,7 +3994,7 @@ function streamJsonMode(args) {
           id,
           {
             claude_code_version: VERSION,
-            hook_on_failure_supported: true,   // 2.1.319 (TF 8.4): not read
+            hook_on_failure_supported: true,   // since 2.1.319 (TF 8.4): not read
             commands: commandList(args),
             agents: [{ name: 'general-purpose', description: 'General-purpose agent' }],
             output_style: 'default',
@@ -4308,6 +4377,8 @@ function authStatus(args) {
   } else {
     status = { loggedIn: false, authMethod: 'none', apiProvider: 'firstParty', analyticsDisabled: false, projectsDirectory, configDirectory: CONFIG_DIR };
   }
+  // 2.1.318+ (TF 1.6): always present, null when no stored claude.ai login can be dated.
+  status.loginExpiresAt = loginExpiresAt(acct);
   if (args.has('--text')) {
     if (!status.loggedIn) out('Not logged in. Run claude auth login to authenticate.\n');
     else if (acct.tokenOverride) out(`Auth token: ${acct.tokenOverride}\n`);
@@ -4411,6 +4482,9 @@ async function authLogin(args) {
     } catch {
       /* absent */
     }
+    // A new login replaces one 2.1.318 ended (TF 1.6); a turn-text choice (revoked, expired, failed) stays.
+    const failure = path.join(CONFIG_DIR, '.fake-auth-failure');
+    if (readText(failure)?.trim() === 'time_limit') fs.rmSync(failure, { force: true });
     out('Login successful.\n');
     server?.close();
     finish(0);

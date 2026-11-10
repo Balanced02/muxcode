@@ -190,7 +190,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   };
   const binary: BinaryInfo = {
     path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',
-    version: '2.1.319',
+    version: '2.1.321',
     source: 'bundled',
     systemPath: `${HOME}/.local/bin/claude`,
     systemVersion: '2.1.284',
@@ -198,9 +198,9 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   const git: GitInstallInfo = { installed: true, version: '2.50.1', userName: 'Alex Example', userEmail: 'alex@example.com' };
 
   // ---- accounts ----------------------------------------------------------------------------------------------
-  // The fake CLI's `initialize` lineup (tests/fixtures/fake-claude.mjs returns the same, with prices): CLI 2.1.312's (TF 5.6) — Opus 5.5
-  // on `default` and `opus` (the row 2.1.283 renamed from `opus[1m]`), Sonnet 5.5 on `sonnet`, Haiku 5.5 on `haiku` (Haiku 4.5 until
-  // 2.1.312), each row naming the id it runs (`resolvedModel`) — but for Fable, which keeps 2.1.280's `claude-fable-5-1[1m]` value because many tests pin it; 2.1.284 lists
+  // The fake CLI's `initialize` lineup (tests/fixtures/fake-claude.mjs returns the same, with prices): CLI 2.1.321's (TF 5.6) — Opus 5.5
+  // on `default` and `opus` (the row 2.1.283 renamed from `opus[1m]`), Fable 5.2 on `fable` (Fable 5.1 until 2.1.321), Sonnet 5.5 on
+  // `sonnet`, Haiku 5.5 on `haiku` (Haiku 4.5 until 2.1.312), each row naming the id it runs (`resolvedModel`); 2.1.284 lists
   // `claude-fable-5-1`, and a subscriber seven older rows besides. The Team profile has no Fable here so that a model one account lacks
   // has a screen and tests (the new-session picker's fallback, the handoff's warning); a real Team seat on 2.1.284 lists Fable and the
   // seven older rows like a Max account (TF 5.6). Effort support as initialize reports it: low..max on every row, Haiku 5.5's too.
@@ -208,7 +208,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   const models: NonNullable<Account['models']> = [
     { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks', ...effort },
     { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus', description: 'Opus 5.5 · Best for everyday, complex tasks', ...effort },
-    { value: 'claude-fable-5-1[1m]', resolvedModel: 'claude-fable-5-1[1m]', displayName: 'Fable', description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks', ...effort },
+    { value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable', description: 'Fable 5.2 · Most capable for your hardest and longest-running tasks', ...effort },
     { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks', ...effort },
     { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Haiku 5.5 · Fastest for quick answers', ...effort },
   ];
@@ -224,6 +224,8 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
       },
       planLabel: 'Max 20x', kind: 'personal', status: 'ready', flags: accountFlags(), tierWeight: 1, models,
       mcpServers: mcp('user', 'linear', 'github'),
+      // The claude.ai sign-in's end (CLI 2.1.318+, TF 1.6): inside the 10-day warning, so the Accounts row and the switcher show it amber.
+      signInEndsAt: t0 + 6 * DAY + 5 * HOUR,
       addedAt: t0 - 30 * DAY, lastCheckedAt: t0 - 4 * MIN,
     },
     {
@@ -238,6 +240,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
       planLabel: 'Team · 5x seat', kind: 'organization', status: 'ready', flags: accountFlags({ policyLimits: true }), tierWeight: 1, models: teamModels,
       mcpServers: mcp('user', 'linear', 'github', 'sentry'),
       shellAlias: { name: 'claude-work', file: `${HOME}/.zshrc`, line: 6, installedByApp: false },
+      signInEndsAt: t0 + 19 * DAY,   // far enough out to be a plain text-3 line
       addedAt: t0 - 30 * DAY, lastCheckedAt: t0 - 2 * MIN,
     },
     {
@@ -250,6 +253,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
       planLabel: 'Pro', kind: 'personal', status: 'ready', flags: accountFlags(), tierWeight: 1, models,
       mcpServers: mcp('user', 'figma'),
       shellAlias: { name: 'claude-client', file: `${HOME}/.zshrc`, line: 12, installedByApp: true },
+      signInEndsAt: t0 + 29 * DAY,   // signed in a day ago: about 30 days
       addedAt: t0 - 1 * DAY, lastCheckedAt: t0 - 9 * MIN,
     },
     {
@@ -319,7 +323,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
   let conversations: Conversation[] = [
     conv(MOCK_MAIN_CONVERSATION_ID, P.harbor, 'Carer home layout pass', A.claude, 2, { segments: carerSegments }),
     conv('conv-routine-editor', P.harbor, 'Routine editor work', A.work, 120),
-    conv('conv-availability', P.harbor, 'Availability sync fix', A.claude, 6, { worktree: availabilityWorktree, model: 'claude-fable-5-1[1m]', effort: 'max' }),
+    conv('conv-availability', P.harbor, 'Availability sync fix', A.claude, 6, { worktree: availabilityWorktree, model: 'fable', effort: 'max' }),
     conv('conv-onboarding-copy', P.harbor, 'Onboarding copy pass', A.client, 2 * 24 * 60, { chrome: true }),
     conv('conv-repeat-rules', P.tempo, 'Weekly repeat rules', A.claude, 1, { effort: 'high' }),
     conv('conv-calendar-import', P.tempo, 'Import from calendar', A.claude, 24 * 60, { browserProfileId: MOCK_BROWSER_PROFILE_IDS.harborTools }),

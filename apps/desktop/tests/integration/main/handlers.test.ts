@@ -19,8 +19,8 @@ import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import type { ShownNotification } from '../../../src/main/sessions/notifier';
 import {
-  addProfile, aliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, readInvocationLog, setAuthFailure, setScenario,
-  writeDefaultProfile, writeRcFile, writeTranscript, type ProfileInfo, type TempHome,
+  addProfile, aliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, readInvocationLog, setAuthFailure, setLoginExpiresAt,
+  setScenario, writeDefaultProfile, writeRcFile, writeTranscript, type ProfileInfo, type TempHome,
 } from '../../fixtures/home.mjs';
 import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
 import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/childPty';
@@ -32,7 +32,7 @@ const USER = 'alex';
 const TEAM_MODELS = [
   { value: 'default', resolvedModel: 'claude-opus-5-5', displayName: 'Default (recommended)', description: 'Opus 5.5 · Best for everyday, complex tasks' },
   { value: 'sonnet', resolvedModel: 'claude-sonnet-5-5', displayName: 'Sonnet', description: 'Sonnet 5.5 · Efficient for routine tasks' },
-  { value: 'haiku', resolvedModel: 'claude-haiku-4-5-20251001', displayName: 'Haiku', description: 'Haiku 4.5 · Fastest for quick answers' },
+  { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku', description: 'Haiku 5.5 · Fastest for quick answers' },   // Haiku 4.5 until 2.1.312
 ];
 const LEAK_BAIT = {
   CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_API_KEY: 'fake-not-a-key', AI_AGENT: 'claude',
@@ -313,7 +313,7 @@ describe('handlers', () => {
     const accounts = await api.accounts.list();
     // SPEC FEATURE 2: after initialize the probe also sends list_models and merges any models it advertises that initialize omitted
     // (the fake CLI's list_models appends a synthetic claude-opus-4-8 to each profile's lineup), so Account.models is the full catalog.
-    expect(accounts.find((a) => a.id === personal.id)?.models?.map((m) => m.value)).toEqual(['default', 'opus', 'claude-fable-5-1[1m]', 'sonnet', 'haiku', 'claude-opus-4-8']);
+    expect(accounts.find((a) => a.id === personal.id)?.models?.map((m) => m.value)).toEqual(['default', 'opus', 'fable', 'sonnet', 'haiku', 'claude-opus-4-8']);
     expect(accounts.find((a) => a.id === team.id)?.models?.map((m) => m.value)).toEqual(['default', 'sonnet', 'haiku', 'claude-opus-4-8']);
     // Sonnet 5.5 is the `sonnet` row's content on CLI 2.1.284 (TF 5.6): the probe keeps the id it runs, which names the row a live
     // session's system/init reports (the phone's Model sheet shows it), and the version its description carries.
@@ -415,6 +415,21 @@ describe('handlers', () => {
     expect(readInvocationLog(logFile).some((l) => l.argv[0] === 'auth' && l.argv[1] === 'login')).toBe(false);
   });
 
+  it("the sign-in's end: auth status dates it at import, a session's result moves it, and the account carries it (§5.6, TF 1.6)", async () => {
+    const { team } = await onboard();
+    expect((await api.accounts.list()).find((a) => a.id === team.id)?.signInEndsAt).toBe(Date.parse('2099-06-15T12:00:00.000Z'));
+    const project = await api.projects.add(repo);
+    setLoginExpiresAt(work.dir, '2027-01-20T10:00:00.000Z');            // renewed elsewhere: the next result says so, no refresh runs
+    const authStatusRuns = () => readInvocationLog(logFile).filter((l) => l.argv[0] === 'auth' && l.argv[1] === 'status').length;
+    const runs = authStatusRuns();
+    const conv = await api.conversations.create(project.id, { accountId: team.id });
+    await api.conversations.send(conv.id, 'Plan the berth report');
+    await waitFor(() => events.some((e) => e.type === 'accounts.changed' && e.accounts.find((a) => a.id === team.id)?.signInEndsAt === Date.UTC(2027, 0, 20, 10)),
+      'the result to date claude-work');
+    expect((await api.accounts.list()).find((a) => a.id === team.id)?.signInEndsAt).toBe(Date.UTC(2027, 0, 20, 10));
+    expect(authStatusRuns()).toBe(runs);
+  });
+
   it('a notice about a session reaches the windows with its conversationId: the relay passes it on (§5.10 session windows)', async () => {
     const { personal } = await onboard();
     const project = await api.projects.add(repo);
@@ -471,7 +486,7 @@ describe('handlers', () => {
     // The session's initialize (2.1.273 here, not 2.1.280) is the catalog now: no "Opus (1M context)" beside "Opus", which names the
     // stored opus[1m] (TF 5.6). The account stays active, so no probe would have replaced it while the session runs.
     const account = (await api.accounts.list()).find((a) => a.id === personal.id)!;
-    expect(account.models?.map((m) => m.value)).toEqual(['default', 'opus', 'claude-fable-5-1[1m]', 'sonnet', 'haiku']);
+    expect(account.models?.map((m) => m.value)).toEqual(['default', 'opus', 'fable', 'sonnet', 'haiku']);
     expect(account.modelsCliVersion).toBe('2.1.273');
     expect(modelLabel('opus[1m]', undefined, account.models)).toBe('Opus');
     // Display only: the stored model still reaches --model byte for byte.

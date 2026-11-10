@@ -6,7 +6,7 @@
 import { CornerDownLeft, FolderOpen, Info, MessageSquare, PencilLine, Plug, Plus, Settings2, UserRound, type LucideProps } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type { Account } from '@shared/models';
-import { ALIAS_RE } from '@shared/accounts';
+import { ALIAS_RE, signInEndInfo } from '@shared/accounts';
 import { api, errorMessage } from '../../lib/api';
 import { accountFill, accountStroke, accountText } from '../../lib/accountColor';
 import { cn } from '../../lib/cn';
@@ -416,6 +416,8 @@ function AccountRow({ id, index, row, scope, usage, missingModel, recommended, a
   const warn = availability.kind === 'limited' || availability.kind === 'disconnected' || availability.kind === 'near_limit';
   const pickLabel = scope === 'session' ? 'Continue here' : scope === 'project' ? 'Set project default' : 'Set default';
   const dimmed = !selectable && !isCurrent;
+  // DESIGN §6.2: only the warning (10 days out, TF 1.6) reaches this row; the Accounts page shows every known date.
+  const signInEnd = signInEndInfo(account);
   return (
     <div
       id={id}
@@ -466,6 +468,11 @@ function AccountRow({ id, index, row, scope, usage, missingModel, recommended, a
             {missingModel && (
               <span className="shrink-0 text-[10.5px] whitespace-nowrap text-warning" title={`${account.alias}'s model list has no ${missingModel}: the session continues on its default model`}>
                 No {missingModel}
+              </span>
+            )}
+            {signInEnd?.tone === 'warning' && (
+              <span className="shrink-0 text-[10.5px] whitespace-nowrap text-warning" title={signInEnd.detail} data-testid="switcher-signin-ends">
+                {signInEnd.label}
               </span>
             )}
           </span>

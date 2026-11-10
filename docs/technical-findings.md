@@ -5,10 +5,20 @@
 This is the implementation reference for a macOS app that manages several Claude subscription accounts for Claude Code and can continue a coding session on another account when one account hits its 5-hour or weekly limit.
 
 - **Date:** 2026-09-16, with a re-verification pass against CLI 2.1.280 on 2026-09-22, an offline one against CLI 2.1.284 on 2026-09-29,
-  the real-account checks on 2.1.284 on 2026-09-30, an offline pass against CLI 2.1.292 on 2026-10-07, and an offline pass against CLI 2.1.312 on 2026-10-28, and a short offline one against CLI 2.1.314 on 2026-10-30 (see "Which CLI a fact was
-  verified against" below).
+  the real-account checks on 2.1.284 on 2026-09-30, an offline pass against CLI 2.1.292 on 2026-10-07, and an offline pass against CLI 2.1.312 on 2026-10-28, and a short offline one against CLI 2.1.314 on 2026-10-30,
+  and offline ones against CLI 2.1.316 on 2026-10-31, 2.1.319 on 2026-11-06 and 2.1.321 on 2026-11-10, with the real-account checks on
+  2.1.321 the same day (see "Which CLI a fact was verified against" below).
 - **Targets:**
-  - claude CLI **2.1.319**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+  - claude CLI **2.1.321**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+    `abc9feeeca8091d51b623291e044cf0528c2f6b74e0c1d6ef671d52c73f7cd3c`, 323,686,048 bytes. The SDK's `manifest.json` agrees (`version`
+    2.1.321, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-11-09T17:01:59Z, `commit`
+    76bc735070b3499364675700dea5f5a133152e2e), `--version` prints `2.1.321 (Claude Code)` under a scratch `HOME` and `CLAUDE_CONFIG_DIR` (it
+    wrote nothing and made no keychain call), `get_binary_version` answers 2.1.321 (buildTime 2026-11-09T15:53:28Z), and
+    `codesign --verify --strict` passes (identifier `com.anthropic.claude-code`, team Q6L2SF6YDW, signed 2026-11-09). [E] The binary grew by
+    1.7 MB over 2.1.319's. `@anthropic-ai/claude-agent-sdk` **0.3.321** ships that same binary; its `engines.node` (`>=18.14.0`) and peers are
+    unchanged, and its type diff from 0.3.319 is wording only (§5.19). The changelog has no 2.1.320 entry. In `package-lock.json` only the SDK
+    and its eight platform packages moved.
+  - **The step before it, 2.1.319** (the pin from 2026-11-06 to 2026-11-10): the binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
     `1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd`, 321,995,200 bytes. The SDK's `manifest.json` agrees (`version`
     2.1.319, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-11-05T19:38:09Z, `commit`
     fbdd7e02e8530e4c2ade8cc67d30104e53d2c8f2), `--version` prints `2.1.319 (Claude Code)` under a scratch `HOME` and `CLAUDE_CONFIG_DIR`, and
@@ -16,7 +26,7 @@ This is the implementation reference for a macOS app that manages several Claude
     11.9 MB over 2.1.316's. `@anthropic-ai/claude-agent-sdk` **0.3.319** ships that same binary (§5.19); its `engines.node` (`>=18.14.0`) and
     peers are unchanged. 2.1.317 and 2.1.318 were published with changelog entries and never pinned. In `package-lock.json` only the SDK and its
     eight platform packages moved.
-  - **The step before it, 2.1.316** (the pin from 2026-10-31 to 2026-11-06): the binary
+  - **And before that, 2.1.316** (the pin from 2026-10-31 to 2026-11-06): the binary
     sha256 `64c327e92b2c5e0f78c0a980c5a518121e1f0d140ca771ca5dd4488d1a2dcb3f`, 310,114,176 bytes. The SDK's `manifest.json` agrees (`version`
     2.1.316, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-30T23:47:48Z, `commit`
     cd7ceb459c6864567b16a11f60101b24421475c1), `--version` prints `2.1.316 (Claude Code)` under a scratch `HOME` and `CLAUDE_CONFIG_DIR`,
@@ -103,6 +113,25 @@ This is the implementation reference for a macOS app that manages several Claude
   `ok`, and its `result` frame's `modelUsage` named `claude-sonnet-5-5` (its `system/init` model and the full `modelUsage` key list were
   not kept). Still not exercised: the limited path (§4.2); and case f — a Sonnet 5.5 turn, then its full-history fork onto the other
   organisation, recording what that switch does to Sonnet 5.5's thinking (summary item 5, §3.4) — has not run.
+- **Moved past 2.1.319 to the pin 2.1.321 on 2026-11-10, offline, then on real accounts** [E][B][S][R]: §8.4's 2.1.319 → 2.1.321 pass ran
+  items 1, 4 (signed out), 6 and 7 on both binaries side by side (2.1.319 unpacked from its npm tarball), under the 2.1.319 pass's rules
+  and with no outbound network at all, so every server feature flag sat at its built-in default. **Changed** — `fable` runs Fable 5.2, and
+  a session on a stored Fable 5.1 id lists a row of its own (§5.6); so §5.10's coupling table on `fable` reads medium where
+  `{effortLevel:null}` read high, its other 12 rows equal. `initialize` gains `other_hook_ask_outranks_host: true` (`@internal`; it
+  matters only to a host that registers hooks, and MuxCode registers none). The context estimates count tool definitions lower (21,303 to
+  15,332 tokens signed out). An AskUserQuestion answer that adds `afkTimeoutMs` is refused (the card's input never carried it, and MuxCode
+  echoes that input; §5.5). A background command's summary over 1,000 characters is trimmed in the transcript, its time-limit suffix kept
+  (§5.8). Mods Claude writes turn on without the question in `auto` and `bypassPermissions` and never load in `dontAsk` (read from the
+  binary, §5.9). **Held** — the keychain argv matrix (§1.3), `system/init` (31 keys, 15 capabilities, `interrupt_send_now_v1` and
+  `ask_user_question_unanswered_v1` among them), `get_settings`, `get_usage`, `list_models`, item 7's 18 `set_model` steps, the limit
+  prefixes, a stopped background command's time-limit suffix, the proxy and kill-switch texts `startupFailure.ts` reads, and MuxCode's own
+  `initialize` with both in-process servers (both `parked`, no `mcp_message`; §5.14). **Recorded** — 2.1.318's sign-in end
+  (`loginExpiresAt`, `credential_expires_at`) and its "login reached its time limit" texts (§1.6), the same on both. **Corrected** — the
+  MCP description cap is 4,096 characters (from 2.1.312 on), not 2,048 (§5.14), and `permissions.denyInsteadOfPrompting` reaches SDK hosts
+  too (§5.19). **On real accounts** [R], the same day: `npm run test:live` passed 6 of `realSetup`'s 7 cases on two real profiles (case f,
+  Sonnet 5.5, skipped); both list the same 14 model rows, a Fable 5.1 row among them, and `get_usage` answered on both (§5.6). **Not
+  run:** items 2 and 3 (and item 5 as a lab step; its type diff is §5.19's), a successful login and the date of a live login, the
+  terminal's time-limit text, the kill switch raised for real, case f and the limited path; §8.4 has the full list.
 - **Moved past 2.1.316 to the pin 2.1.319 on 2026-11-06, offline** [E][S]: the same checks, §8.4's 2.1.316 → 2.1.319 pass. All held; the protocol gained `hook_on_failure_supported`, the capability `mcp_call_check_permissions_v1` and `ultrathink_typed_raises`; the start-up failure enum grew to 22.
 - **Moved past 2.1.314 to the pin 2.1.316 on 2026-10-31, offline** [E][S]: the same checks, §8.4's 2.1.314 → 2.1.316 pass. 2.1.314, on 2026-10-30: A small release (no 2.1.313 on npm). Checked, signed out under `env -i` with a
   scratch `HOME` and `CLAUDE_CONFIG_DIR`: the binary against the manifest (the header), and `initialize` and `system/init` (keys,
@@ -163,6 +192,7 @@ This is the implementation reference for a macOS app that manages several Claude
 | **[R]** | Verified against real accounts and/or with real model calls |
 | **[E]** | Verified empirically with the real CLI, but with a fake `security` shim, mock API, dummy key, or throwaway dir |
 | **[S]** | Read from the CLI's embedded JS, `sdk.d.ts`/`sdk.mjs`, or app bundles (Conductor, Claude.app, a menu-bar usage app) |
+| **[B]** | Read in the CLI binary's embedded JS, as data and never run: [S] for the binary alone, the tag the lab passes use (§5.14's browser notes also use it for the SDK's source) |
 | **[D]** | Official docs (code.claude.com) or cited web sources |
 | **[I]** | Inference. Not verified. |
 | **LB** | Load-bearing: the app design depends on this |
@@ -180,11 +210,12 @@ A CLI update can change them. Section 8.4 lists the re-verification recipe.
 3. **Build every child environment explicitly.** Drop all inherited `CLAUDE*`/`ANTHROPIC_*` variables. Several of them silently override the account or break limit handling (`ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_RETRY_WATCHDOG`, `CLAUDE_CODE_PROJECT_DIR_NAME`, and others). [E][S] LB
 4. **Adding an account needs no TTY.** Run `CLAUDE_CONFIG_DIR=<new dir> claude auth login --claudeai`. The automatic URL can be intercepted through `BROWSER`, the manual URL is on stdout, and completion shows as exit 0 plus `Login successful.`. [E] LB
 5. **Cross-account continuation works [R] in both directions** (Max to Team and Team to Max). The recommended procedure: stop the old process, then from the original cwd run the target profile with `--resume <absolute transcript path> --fork-session --session-id <uuid>`. [R][E] LB
-   **Unverified for Sonnet 5.5** (2.1.284) [S]: its catalog entry carries `org_locked_thinking`, and the CLI records the credential's
-   organisation (`credential_org`) on the first subscriber turn and again whenever it changes. When it changes on a transcript with
-   thinking, it warns "Claude can't use thinking from another organization" — but only while the server gate `tengu_lexical_glade` is on
-   (off by default), so a missing warning proves nothing. The thinking of a Sonnet 5.5 session may therefore not survive a switch to
-   another organisation's account; the turn still runs (§3.4).
+   **Unverified for Sonnet 5.5** (2.1.284) [S], **and for Fable 5.2 and Haiku 5.5** (2.1.321) [B]: their catalog entries carry
+   `org_locked_thinking` (on 2.1.321 those three and Mythos 5.2 do, Haiku 5.5 since it arrived in 2.1.312; Opus 5.5 and Fable 5.1 do not),
+   and the CLI records the credential's organisation (`credential_org`) on the first subscriber turn and again whenever it changes. When it
+   changes on a transcript with thinking, it warns "Claude can't use thinking from another organization" — but only while the server gate
+   `tengu_lexical_glade` is on (off by default), so a missing warning proves nothing. The thinking of such a session may therefore not
+   survive a switch to another organisation's account; the turn still runs (§3.4).
 6. **Prompt cache is a per-org prefix cache with a 1h TTL.** The first turn on a new account re-writes the conversation part of the cache, not necessarily the whole prompt. **Corrected.** [R] LB
 7. **Limit detection:** on the stream, only `rate_limit_event` carries structured limit data. The terminal `result` is `{subtype:"success", is_error:true, api_error_status:429}`. Transcripts carry `quotaLimits`. Never decide from text alone. [R][S] LB
 8. **Per-account usage costs no model call.** Spawn that account's CLI in stream-json mode, send `initialize`, then `get_usage {skip_behaviors:true}`. `cachedUsageUtilization` in `.claude.json` is refreshed **only** by `get_usage` and `/usage`, never by normal turns. **Corrected.** [R][S] LB
@@ -477,7 +508,9 @@ identical on both binaries, and a made-up token still gives `loggedIn:true`. **R
 `HOME` and `CLAUDE_CONFIG_DIR`, a fake `security` exiting 44): the fresh-dir JSON below, exit 1 and empty stderr, the `--text` line and the
 side-effect files (`.claude.json`, `.claude.json.lock`, `backups/`) are unchanged. **Changed in 2.1.286** [D]: a Console sign-in's stored API
 key now reports `authMethod: "api_key"`, where it said `claude.ai`. MuxCode's own sign-ins use `--claudeai`; a discovered profile signed in
-with `--console` now reads `api_key` here (not exercised).
+with `--console` now reads `api_key` here (not exercised). **Re-verified on 2.1.319 and 2.1.321** [E] (2026-11-10, §8.4 item 1's lab, the
+same rules): exit 1, empty stderr, the side-effect files and the JSON are identical on both binaries, and the fresh-dir JSON now ends with
+`"loginExpiresAt": null` (2.1.318+; the sample below). The sign-in's end and a login whose refresh chain ended are below the list.
 A revoked token still reads `loggedIn:true` here, since nothing is sent to the server; only a turn finds out (`error:"authentication_failed"`,
 §4.2, whose 2.1.292 texts tell "OAuth token revoked" from "OAuth session expired and could not be refreshed" [S]).
 **Which text, on 2.1.292** [S][E] (2026-10-08, read in the binary, then run with `-p` stream-json in a scratch `HOME` and
@@ -486,7 +519,8 @@ Messages API answering 401; every case is `error:"authentication_failed"` with t
 and as the `is_error` result's `result`): a 403 "OAuth token has been revoked" or a 401 "OAuth access token has been revoked" gives "Failed
 to authenticate: OAuth token revoked. Please log in again or contact your administrator." in a session that is not interactive (the
 terminal: "OAuth token revoked · Please run /login"); a refresh token that is no longer valid (`OAuthRefreshDeadError`) gives "Failed to
-authenticate: OAuth session expired and could not be refreshed" ("Login expired · Please run /login"; read only, not run); any other
+authenticate: OAuth session expired and could not be refreshed" ("Login expired · Please run /login"; read only on 2.1.292, run on 2.1.319
+and 2.1.321 below); any other
 first-party 401/403 gives "Failed to authenticate. API Error: <status> <the API's message>" (the mock's "Invalid bearer token": "Failed to
 authenticate. API Error: 401 Invalid bearer token"; the terminal: "Please run /login · API Error: …"). "Not logged in · Please run /login"
 (in some hosts "Authentication required · Sign in again to continue") comes only when no usable credential was sent: the API's error names
@@ -499,10 +533,10 @@ Error: 401`"), a revoked login was not told apart at all. MuxCode reads only the
 
 - **Output format.** Stdout is JSON by default; `--text` gives human-readable output. Exit code is 0 when logged in, 1 when not. It takes about 0.15 s. [E]
 - **Locality.** It is a **local presence check only** and never contacts the server. A made-up token gives `loggedIn:true`, and so does merely having `ANTHROPIC_API_KEY` in the environment. [E][S] LB
-- **Fresh dir output** (stderr empty, exit 1). [E]
+- **Fresh dir output** (stderr empty, exit 1; `loginExpiresAt` since 2.1.318, re-checked on 2.1.319 and 2.1.321). [E]
   ```json
   {"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty", "analyticsDisabled": false,
-   "projectsDirectory": "<dir>/projects", "configDirectory": "<dir>"}
+   "projectsDirectory": "<dir>/projects", "configDirectory": "<dir>", "loginExpiresAt": null}
   ```
   `--text` prints `Not logged in. Run claude auth login to authenticate.`
 - **Logged-in output** adds `email`, `orgId`, `orgName` and `subscriptionType`, plus `apiKeySource` and `forcedLoginMethod` when relevant. [S]
@@ -514,6 +548,37 @@ Error: 401`"), a revoked login was not told apart at all. MuxCode reads only the
   - In a dir without `.claude.json`, it creates `.claude.json` (0600), a leftover `.claude.json.lock/` dir, and `backups/.claude.json.backup.<ms>`.
   - A second run did not rewrite `.claude.json`.
   - **Only run it on dirs that already exist as profiles.** [E]
+
+**The sign-in's end, 2.1.318+** [D][S][B][E]. `auth status` always carries `loginExpiresAt` (an ISO 8601 instant, or null), and every `result`
+the process numbers carries `credential_expires_at` (absent, never null, when no date is known; 2.1.318's changelog [D], the SDK 0.3.319+
+type [S]). For a stored claude.ai login it is the end of the login's **refresh chain** as stored at sign-in, which renewing the access token
+does not move: the server's date when it sent one, otherwise a **30-day estimate**, and the real end can be **up to 3 days earlier**. The
+server is not asked, so a login revoked early still shows its date, and a past date means the login has probably ended, not that it has (the
+SDK's `credential_expires_at` text [S]). `credential_expires_at` is absent for every other credential: an API key, a token from the
+environment, another provider [S]; it was absent from every lab result [E]. `auth status` writes the same date as `loginExpiresAt`, and
+null when there is none [B], as on a fresh dir [E]. The CLI works it out from the stored login itself, so a host reads a date, never a token.
+`claude -p` **text** output adds a one-line stderr warning from **10 days** before the date [D]; the changelog names no such warning for
+stream-json. Not measured on a live login: every lab run was signed out, on a dummy key or on a made-up login (none had a date), and the
+2026-11-10 `npm run test:live` on 2.1.321, whose scan runs `auth status` on every real profile it finds, keeps no date in its
+diagnostics, so a live login's date is still unrecorded (§8.4). MuxCode stores it as the account's `signInEndsAt` (ARCHITECTURE §5.6).
+
+**A login whose refresh chain ended, 2.1.318+** [B][E] (2026-11-10, identical on 2.1.319 and 2.1.321; a made-up plaintext
+`<config>/.credentials.json` holding the state, the fake `security` exiting 44, deleted after each run). When the chain ends the CLI
+**blanks the stored login** — `{…, refreshToken: "", accessToken: "", expiresAt: 0, loginEnded: "time_limit"}` [B] — so the state is
+local and every later start sees it. A turn on it is refused before any request: an `assistant` frame with `error:"authentication_failed"`,
+then an `is_error` result with the same text, `api_error_status: null`, no `request_id` and no `credential_expires_at`; the process exits
+1 when stdin closes [E]. The text (an `OAuthRefreshDeadError` with `reachedTimeLimit`) depends on the host:
+- not interactive, entrypoint `sdk-ts` (MuxCode's): "Failed to authenticate: this login reached its time limit and cannot be renewed. Run
+  \`claude auth login\` to sign in again, or use \`claude setup-token\` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs" [E];
+- not interactive, entrypoint `claude-desktop`, `claude-desktop-3p` or `local-agent`: "Failed to authenticate: this login reached its time
+  limit · Sign in again to continue" [E];
+- the terminal: "Login reached its time limit · Please run /login" [B] (it needs a pty; not run).
+
+The same blanked login without `loginEnded` gives "Failed to authenticate: OAuth session expired and could not be refreshed" [E]. `auth
+status` on either reads `loggedIn: false`, `authMethod: "none"`, `loginExpiresAt: null`, exit 1, and `initialize.account` is
+`{tokenSource: "none", apiProvider: "firstParty"}` [E]. Neither part of the SDK host's advice reaches a MuxCode session: a terminal's `claude auth login` signs in whichever profile
+its shell names, and `buildChildEnv` drops `CLAUDE_CODE_OAUTH_TOKEN` (§1.5). `signInLossFromText` reads the three texts as `expired`; its
+`\blogin reached its time limit\b` does not match a background command's "… was stopped after reaching its background time limit" [E].
 
 ### 1.7 Token refresh and concurrency
 
@@ -831,7 +896,7 @@ compaction had just restored, or did not save a turn's last response (2.1.288).
 | Resume by absolute path (no copy) | Appends **in place** to that file, keeps `session_id`, writes no transcript under the current profile. **Only when the basename is `<sessionId>.jsonl`.** Otherwise it creates `dirname/<sessionId>.jsonl` holding the whole re-serialized chain with `cwd` rewritten, and leaves the named file untouched. **Corrected** | [R] |
 | `--fork-session` | New id, new file in the **current** profile's `projects/<cwd-slug>/`. Chain records copied with `sessionId` **and `cwd`** rewritten (`promptId` differs on some; on 2.1.280 and 2.1.284 `version` is rewritten too [E]; on 2.1.292 and 2.1.312 the copies keep the source records' `version` [E], 2026-10-28). Uuids kept, no `forkedFrom`. Metadata records (`queue-operation`, `last-prompt`, `atis-latch`, custom titles) are not copied; fresh `ai-title`/`mode`/`atis-latch` are written. Source untouched. Works with a foreign path. | [R] by id; [E] mock API for foreign path |
 | `--fork-session --session-id <uuid>` | Caller chooses the fork's id. `--session-id` with `--resume` but without `--fork-session` fails: `Error: --session-id can only be used with --continue or --resume if --fork-session is also specified.` | [E] |
-| Thinking signatures | Not tied to an org. Team accepted Max-signed thinking blocks and vice versa, with exactly one API request. Control: a tampered signature got `400 … Invalid \`signature\` in \`thinking\` block`, then the CLI logged `[thinking] server rejected a thinking block; stripping all thinking blocks and retrying.` and added a `thinking_stripped` attachment. The strip-retry does **not** show in the result JSON. Mid-tool-loop switching is untested. **2.1.284, Sonnet 5.5** [S]: the `claude-sonnet-5-5` catalog entry is the only one whose `capabilities` list `org_locked_thinking` (the server can add a capability to a model too, `servedCapabilityLookup`). On a main-thread turn whose transcript has `thinking` or `redacted_thinking` blocks, when the credential's organisation differs from the last `credential_org` record, the model is org-locked and the gate `tengu_lexical_glade` is on (default off), the CLI adds a `warning` informational whose content is two lines, a title and a body joined by a newline (`\n`, not a dash): "Claude can't use thinking from another organization" and "Claude's earlier thinking was written while you were signed in to another organization, so Claude can't use it now. It isn't deleted: resume this session signed in to that organization to use it again. Claude's next responses may be slower and use more tokens because it has to reread this session and generate new thinking. See docs for more: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking" (telemetry `context_credential_org_change {warned}`; re-read 2026-09-30, both copies in the binary). Match it on the title line, as `tests/live/realSetup.test.ts` does. So the result above may not hold for Sonnet 5.5. Only that file's case f records it (a Sonnet 5.5 turn forked onto the other profile), and case f runs only under `MUXCODE_LIVE_SONNET=1` as well: a plain `npm run test:live` skips it, and it has not run (the header; ARCHITECTURE §9.55). The 2026-09-30 real-account fork across organisations on 2.1.284 ran on haiku, which has no thinking (§3.5). | [R]; [S] for 2.1.284 |
+| Thinking signatures | Not tied to an org. Team accepted Max-signed thinking blocks and vice versa, with exactly one API request. Control: a tampered signature got `400 … Invalid \`signature\` in \`thinking\` block`, then the CLI logged `[thinking] server rejected a thinking block; stripping all thinking blocks and retrying.` and added a `thinking_stripped` attachment. The strip-retry does **not** show in the result JSON. Mid-tool-loop switching is untested. **2.1.284, Sonnet 5.5** [S]: the `claude-sonnet-5-5` catalog entry is the only one whose `capabilities` list `org_locked_thinking` (the server can add a capability to a model too, `servedCapabilityLookup`). On a main-thread turn whose transcript has `thinking` or `redacted_thinking` blocks, when the credential's organisation differs from the last `credential_org` record, the model is org-locked and the gate `tengu_lexical_glade` is on (default off), the CLI adds a `warning` informational whose content is two lines, a title and a body joined by a newline (`\n`, not a dash): "Claude can't use thinking from another organization" and "Claude's earlier thinking was written while you were signed in to another organization, so Claude can't use it now. It isn't deleted: resume this session signed in to that organization to use it again. Claude's next responses may be slower and use more tokens because it has to reread this session and generate new thinking. See docs for more: https://platform.claude.com/docs/en/build-with-claude/preserved-thinking" (telemetry `context_credential_org_change {warned}`; re-read 2026-09-30, both copies in the binary). Match it on the title line, as `tests/live/realSetup.test.ts` does. So the result above may not hold for Sonnet 5.5. Only that file's case f records it (a Sonnet 5.5 turn forked onto the other profile), and case f runs only under `MUXCODE_LIVE_SONNET=1` as well: a plain `npm run test:live` skips it, and it has not run (the header; ARCHITECTURE §9.55). The 2026-09-30 real-account fork across organisations on 2.1.284 ran on haiku, which has no thinking (§3.5). **2.1.321** [B] (read 2026-11-10 in the 2.1.319 and 2.1.321 binaries, and the 2.1.312 one for Haiku): Fable 5.2's entry (`claude-fable-5-2`, what `fable` runs) carries `org_locked_thinking` too, and so do Haiku 5.5's (since 2.1.312) and Mythos 5.2's; Opus 5.5's and Fable 5.1's do not. The warning's title, its gate and the `credential_org` logic are unchanged. So since 2.1.312 the live suite's fork across organisations (case d, on `haiku`, which is Haiku 5.5 with adaptive thinking) runs on an org-locked model too; whether its tiny turns wrote any thinking is not recorded. | [R]; [S] for 2.1.284; [B] for 2.1.321 |
 | Prompt cache | **Corrected**: a per-org prefix cache, `ephemeral_1h`. First turn on Team read 13,607 (shared system/tools prefix) and wrote 9,485. Switching back to Max within the TTL read 22,239 (its earlier conversation prefix) and wrote 4,405. `diagnostics.cache_miss_reason:{type:"previous_message_not_found"}` appears even with 60–96% cache reads, so it is **not** a full-miss indicator. Estimate switch cost from `usage.cache_creation_input_tokens`. | [R] |
 | Environment re-read | On resume the CLI appends delta attachments: `session_context {context:{userEmail}, changed:true, reason:"session_start"}`, `instructions` (CLAUDE.md added or removed), `mcp_instructions_delta`, `deferred_tools_delta`, and `environment` when cwd differs. The same account with the same config writes **no** `session_context` delta. The result JSON has no account field. | [R] |
 | API-error tail | If the last assistant record is an API error, the CLI appends synthetic `user: "Continue from where you left off."` and `assistant: "No response requested."` before the new prompt (2.1.280: resume and fork [E]). **2.1.284 no longer does** [E][S]: the pair is only added when `CLAUDE_CODE_RESUME_INTERRUPTED_TURN` is set (`if(w\|\|!D)…`), which MuxCode never passes; its own "Continue from where you left off." (§3.5 step 4) is unaffected, and the reducer still reads the pair in older transcripts. New in 2.1.284 [S]: a `tool_use` with no recorded result gets the placeholder `[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown…]`, in a fork `[Tool call result not in this copy: …]`. | [E] |
@@ -864,7 +929,7 @@ Inputs: source segment `S {accountS, sid, transcriptPath (absolute, basename <si
    - the session's `cwd` (from `system/init.cwd` or the transcript's `cwd` field, realpath'd).
 3. **Stop S cleanly.** [S][E]
    1. If a turn is running, send `interrupt` and wait for `result` or `session_state_changed{state:"idle"}`.
-   2. Close stdin. An idle CLI exits 0.
+   2. Close stdin. An idle CLI exits 0, or 1 when its last turn was an error result (§5.4), such as the limit that prompted the move [I].
    3. Wait for the pid to be gone.
    4. Check every managed profile's `sessions/*.json` for `sessionId == sid` with a live pid (`kill(pid,0)`; compare `procStart` to rule out pid reuse [I]). The CLI's own guard does not protect across profiles (3.9).
 4. **Spawn on T** with cwd = S's cwd and env = `childEnv(T)`:
@@ -1482,7 +1547,8 @@ note and vanished on reload, and the rest never showed.
   - `rate_limit_event` and `system/*` frames have no fixed position. [R]
   - A `result` ends a turn, but informational frames can follow it.
 - **Exit.** Closing stdin while idle exits 0. [R] More exactly (2.1.280 and 2.1.284 [E]): the exit code follows the last `result` — 1 after an
-  error turn, 0 otherwise.
+  error turn, 0 otherwise. Seen again on 2.1.319 and 2.1.321 [E] (2026-11-10): a session whose last turn was the signed-out "Not logged in"
+  or a login whose time limit ended (§1.6) exits 1 on the close, one whose last turn succeeded exits 0.
   - **2.1.292 waits for a background shell** [E][S] (2026-10-07; mock API, scratch profile, fake `security`). After stdin closes, the CLI
     does not exit while a main-agent background shell runs and that shell's background time limit is ahead (flag `tengu_tidy_sloth`,
     default on): it holds until the limit (30 min by default for a stream-json session), and with no limit up to the 10-minute ceiling it
@@ -1564,6 +1630,19 @@ type PermissionResult =
     ("…running in don't ask mode"); `auto` may deny it through the classifier, otherwise asks. No CLI-side timeout on `can_use_tool`.
   - **MuxCode** renders a question card and answers with `answers` (ARCHITECTURE §5.8 · §6); a Skip is an allow with no answers.
   - **2.1.284** [S]: the three answer texts and the `CLAUDE_CODE_QUESTION_EXTENDED` gate (dropped by `buildChildEnv`) are unchanged.
+  - **`afkTimeoutMs`, 2.1.319 and 2.1.321** [E][B] (2026-11-10, §8.4's lab: a mock played the model, and each card was answered as
+    MuxCode's `respondPermission` does, `{...request.input, answers}`). The card's `input` is `{questions}` only, even when the model's own
+    call carries `afkTimeoutMs: 60000`: that call still gets its card, then fails after the answer with `InputValidationError … An unexpected
+    parameter afkTimeoutMs was provided`, an `is_error` result the turn survives (the model-facing schema allows only `questions`,
+    `answers`, `annotations` and `metadata`) [E][B]. An answer that **adds** `afkTimeoutMs` is a "nobody answered" report: 2.1.319 takes it
+    ("No response after 60s — the user may be away from keyboard…"), and **2.1.321 refuses it** — `is_error` "The app reported that nobody
+    answered this question, but Claude Code did not accept the report, so the question has no answer. Ask again if you still need the
+    answer.", the call in `permission_denials`, the owner's answers lost [E] — unless the CLI offered it itself
+    (`input.metadata.afkTimeoutOfferedAt` within 2 h, stamped only under the flag `tengu_mellow_kestrel`, default off), the mode is
+    `default`, `acceptEdits`, `plan` or `auto`, the value is an integer of at least 1,000 ms (capped at 3,600,000), `answers` is empty, no
+    key but `title`, `questions` and `metadata` is set and no lasting permission update rides along [B]. MuxCode never sets the key and
+    echoes `request.input`, which never held it, so its answers take the normal path; with the offer flag on, the echoed `metadata` alone
+    still would [B].
 - **`suppress_always_allow_rule` and `default_to_no`** [S][E] (2.1.284 and 2.1.292 read side by side, and lab probes, on 2026-10-07).
   Both have been on the wire since 2.1.268 (SDK 0.3.268); `SDKControlPermissionRequest` is byte-identical in 0.3.284 and 0.3.292, and the
   SDK hands them to `canUseTool` unchanged as `suppressAlwaysAllowRule` and `defaultToNo`.
@@ -1809,7 +1888,53 @@ ultracode/effort coupling of §5.10 is unchanged; a settings-file `{"ultracode":
 **`claude-haiku-4-5-20251001`** explicitly still works: a row for it is appended to the list with no effort levels, and ultracode is
 unavailable there. Whether a subscriber's list differs is unmeasured, as before; Haiku 5.5's context window was not measured (the fake CLI
 assumes 200k). A stored `haiku` conversation is run as `--model haiku`, so it moves to Haiku 5.5 silently; one stored as the id of 4.5 stays
-on 4.5. The fake CLI follows all of this (`tests/fixtures/fake-claude.mjs`), with Fable's `[1m]` value as its one deliberate exception.
+on 4.5. The fake CLI follows all of this (`tests/fixtures/fake-claude.mjs`); it kept Fable's 2.1.280 `[1m]` value until the 2.1.321 pin.
+
+**The model lineup on 2.1.321** [E] (signed out, 2026-11-10, beside 2.1.319; one process per `--model`, then `initialize`, `get_settings`
+and `get_context_usage {detail:'summary'}`). Still five rows; only Fable's changed:
+
+| value | resolvedModel | displayName | description |
+|---|---|---|---|
+| `fable` | **`claude-fable-5-2`** | Fable | Fable 5.2 · Most capable for your hardest and longest-running tasks · $8/$40 per Mtok |
+
+It lists low to max with adaptive thinking and auto mode, `supportsThinkingOff: false`, and **`supportsFastMode: true`**, which 2.1.319's
+Fable 5.1 row did not carry. `default`, `opus` (Opus 5.5, $4/$20), `sonnet` (Sonnet 5.5, $2/$10) and `haiku` (Haiku 5.5, $0.10/$0.50) are
+2.1.312's rows unchanged. What each value runs:
+
+| `--model` | Runs | Default effort | Window (autocompact) |
+|---|---|---|---|
+| `fable`, `fable[1m]`, `claude-fable-5-2` | `claude-fable-5-2` | **medium** | 1,000,000 (967,000) |
+| `claude-fable-5-1` (a stored 5.1 pick) | still `claude-fable-5-1` | high | 1,000,000 (967,000) |
+
+`ultracodeAvailable` is true on all of them. On 2.1.319, `fable` ran Fable 5.1 (high, 1M) and `claude-fable-5-2` was an unknown id (200,000,
+high). So a conversation stored as `fable` moves from Fable 5.1 at high to Fable 5.2 at medium with the pin, unless it stores a level; one
+stored on a Fable 5.1 id stays on 5.1, and `--model` still gets the stored string byte for byte.
+
+**What a session's own model adds to its list** [E][B]. A session on a value that a row matches renames that row: `--model fable[1m]` lists
+the Fable row as `fable[1m]`, and `--model claude-fable-5-2` as `claude-fable-5-2` (on 2.1.319, `--model claude-fable-5-1` renamed its
+`fable` row the same way). A session on a Fable id no row matches gets a row of its own, inserted right after the Fable row: on 2.1.321
+`--model claude-fable-5-1` lists `{value: "claude-fable-5-1", resolvedModel: "claude-fable-5-1", displayName: "Fable 5.1", description:
+"Fable 5.1 · Most capable for your hardest and longest-running tasks"}` (no price, no fast mode, low to max) [E]; the binary builds it from
+any `claude-fable-…` id, the same way for an `[1m]` form [B]. A signed-out probe, which names no model, lists none of this, so
+there an account's catalog gains the Fable 5.1 row only from a session's `initialize` on that id (ARCHITECTURE §5.5
+`modelsForInitialize`); a subscriber's probe lists one anyway (below).
+
+**A subscriber's lineup on 2.1.321** [R] (2026-11-10, `tests/live/realSetup.test.ts` on the owner's two real profiles, a personal
+account and a Team seat, the bundled binary; the diagnostics of a run of its cases a and b right after the passing `npm run test:live`
+(§8.4) record each row's `value` and `resolvedModel`, not names, descriptions or effort levels). Both list the same **14 rows**: the five signed-out ones with the same `resolvedModel` — `default`
+and `opus` (`claude-opus-5-5`), `fable` (`claude-fable-5-2`), `sonnet` (`claude-sonnet-5-5`) and `haiku` (`claude-haiku-5-5`) — then nine
+whose `value` is the id it runs: **`claude-fable-5-1`** and `claude-haiku-4-5-20251001`, then 2.1.284's seven (`claude-sonnet-5`,
+`claude-opus-5`, `claude-fable-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-4-6`). So **a Fable 5.1 row
+stays offered** beside Fable 5.2 on `fable`, and a conversation stored on `claude-fable-5-1` keeps running Fable 5.1, at its default high
+and its $10/$50 per Mtok (the binary's price table [B]): MuxCode passes the stored string to `--model` byte for byte, and `--model
+claude-fable-5-1` runs 5.1 (the lab's run of that id, above [E]). 2.1.321's move of "saved Fable 5.1 model picks" to `fable` (at once on
+Pro and Max, on Team and Enterprise once the organisation allows it; `/model claude-fable-5-1` switches back) is about the CLI's own saved
+setting [D], which a MuxCode session follows only when it passes no `--model`. On such a catalog MuxCode's `findModelInfo` matches the
+stored id to that row by value, no longer to `fable` by family. Both accounts still report
+a Fable weekly usage window. The personal account's `initialize.account.subscriptionType` read **`Claude Ultra`** [R]: the CLI's
+`Claude <planDisplayName>`, the server's name for the plan, which it prefers to the stored type's name (`Claude Max`) on 2.1.319 and
+2.1.321 alike [B]. MuxCode's plan label and kind read the profile's stored organisation type first (`naming.ts`), so that account still
+shows "Max 20x", personal.
 
 **MCP provenance on a permission request** (2.1.280; §5.14) [S]. `can_use_tool` now carries `mcp_server?: {name, source}`
 (`McpServerProvenance`), and `mcp_status` entries gained the same `source`. `source: 'sdk'` means an in-process server **the SDK host itself
@@ -2151,9 +2276,26 @@ dirs, a refusing fake `security`; [S] the binaries and `sdk.d.ts`):
   `background_tasks_changed`, then the CLI starts a **turn of its own**: the transcript gets a `user` record of origin
   `task-notification` with `<status>killed</status>`, that `<summary>` and a `<note>` telling the model to start it again with a longer
   `timeout` or report it, and the model answers. Only the summary text tells a time-limit stop from others: `stop_task` says
-  `Background command "<d>" was stopped`, the SIGTERM teardown sends the bare description with `output_file:""`, and `reason:
-  'worker_restart'` (the SDK's only reason) is a worker restart. To restart it the model needs a new call; nothing in the protocol restarts
-  a task.
+  `Background command "<d>" was stopped` (on 2.1.292; one sent right after the start gave the bare description, below), the SIGTERM
+  teardown sends the bare description with `output_file:""`, and `reason: 'worker_restart'` (the SDK's only reason) is a worker restart.
+  To restart it the model needs a new call; nothing in the protocol restarts a task.
+
+**CLI 2.1.319 and 2.1.321** (2026-11-10; [E] §8.4's lab, where the mock played the model and ran two background `Bash` calls with
+`timeout: 2000`, a 1,132-character command with no description and a `sleep 31` with a 1,140-character one, then a `sleep 600` that
+`stop_task` ended; [B] the two binaries):
+- **A long summary is trimmed in the transcript, 2.1.321** [E][B]. Both commands stopped at 2 s with the frames above, and the
+  `system/task_notification` summary stays whole on both binaries (1,206 and 1,214 characters, ending " was stopped after reaching its
+  background time limit"). The `task-notification` record's `<summary>` over 1,000 characters becomes its first 500,
+  `\n\n... [406 characters truncated] ...\n\n` and its last 300 (838 characters here), cut over the whole text, so the suffix always
+  survives; 2.1.319 keeps it whole. MuxCode's reducer (`background.ts`, bundled into the lab) reads `stopReason: 'time_limit'` both ways,
+  live and on reload; its `matchTag` spans the marker's newlines [E].
+- **The background limits** [E][B]. The model is still told "default 1800000 ms, max 7200000 ms". On both binaries the two numbers are
+  server flags' defaults — the default `max(tengu_rustling_gizmo ?? 1,800,000, BASH_DEFAULT_TIMEOUT_MS or 120,000)` within the max, the
+  max `min(max(tengu_crispy_glade ?? 7,200,000, the foreground max), 2^31−1)` [B] — so 30 minutes holds for stream-json unless a server
+  flag says otherwise (every flag sat at its default in the lab).
+- **`stop_task`'s summary** [E]. The `stop_task` answered `{}`, and its `task_notification.summary` was the bare description ("Lab
+  sleeper"), with no reason, on both: the stop came 11–12 ms after `task_started`, so a later one may read as above (not a 2.1.321
+  change). MuxCode reads no reason from a stop's summary.
 
 ### 5.9 Permission modes
 
@@ -2249,6 +2391,21 @@ command line and the session is not a fork.
 - **MuxCode** passes `--permission-mode` on every session and terminal spawn (`args.ts`, `TerminalManager`), so a resume runs in the mode
   MuxCode stored, and SessionManager still reconciles a `system/init` mode that differs from the one it launched (ARCHITECTURE §5.8).
 
+**Mods Claude writes: the mode decides, 2.1.321** [B][D] (read 2026-11-10 in the 2.1.319 and 2.1.321 binaries and the changelog; not run).
+A mod is a plugin with a hooks module, code that runs with the session's access. One Claude writes during a session (under `<config
+dir>/dev-mods/`) loads only once mod hot-reloading is on for that session. 2.1.319 always asked first — "Turn on the mods Claude writes in
+this session?", header "Mods", choices "Turn them on" and "Not now", and "How does this work?", which explains and asks again — as an
+AskUserQuestion `can_use_tool` that only a person may answer, so it reaches MuxCode as a question card (§5.5); since 2.1.318 the CLI adds
+a record of the answer [D]. **2.1.321 turns it on without the question in `bypassPermissions`, and in `auto` while auto mode is in
+force** (the model is told "The permission mode turned on mod hot-reloading for this session…"), and **never loads such mods in
+`dontAsk`**, a new refusal ("the session is in dontAsk mode") beside the older ones (`disableAllHooks`, an organisation's hook or plugin
+policy, hooks modules switched off, safe and bare mode, an untrusted workspace, a cloud session with no disk); `default`, `acceptEdits`
+and `plan` still ask [B]. The changelog adds that this holds even under a managed `allowUnsandboxedCommands: false` or
+`allowManagedDomainsOnly`, and that a mod's own `$.tool.call` and `$.mcp.call` now raise no permission prompt in any mode, deny rules and
+organisation policy still applying [D]. MuxCode keeps the hot reload: it does not set `CLAUDE_CODE_PLUGIN_DIR_WATCH` (and `buildChildEnv`
+drops an inherited one), so since 2.1.321 a chat session, which is headless, reloads a `.claude/skills` mod when its files change, as an
+interactive session already did [D]. It adds no notice of its own when mods load.
+
 ### 5.10 Ultracode (session flag)
 
 Written from SDK 0.3.273 (`node_modules/@anthropic-ai/claude-agent-sdk/sdk.d.ts`) by read-only inspection, re-verified against CLI 2.1.280
@@ -2260,7 +2417,11 @@ steps of the `set_model` rows (groups A–D) give the same `get_settings.applied
 and `ultracodeAvailable` at every step on Fable; 2.1.312's `haiku` is Haiku 5.5, which takes every level and can run ultracode
 (`ultracodeAvailable: true`; it runs the same column as Fable, from its own default, medium), so the model that cannot run it is Haiku 4.5
 named by id (`claude-haiku-4-5-20251001`: no effort, `ultracodeAvailable: false`, the 2.1.292 Haiku column below), and a settings file's
-ultracode starts a Haiku 5.5 session at medium / on, which `{effortLevel:'high'}` then turns off. **Cite this subsection as TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the control protocol; there is no launch argument for it.
+ultracode starts a Haiku 5.5 session at medium / on, which `{effortLevel:'high'}` then turns off. **Held on 2.1.319 and 2.1.321** [E]
+(2026-11-10, signed out, both binaries side by side): item 7's 18 steps with Haiku 4.5 named by id are identical and equal the
+`set_model` table below, and the coupling table's rule holds at every step on `--model fable`; but 2.1.321's `fable` is Fable 5.2, which starts at
+**medium**, so its `{effortLevel:null}` row reads medium / off there, the other 12 rows as below (2.1.319, on Fable 5.1, matches the
+table exactly). **Cite this subsection as TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the control protocol; there is no launch argument for it.
 
 - **What it is** [S]. `Settings.ultracode?: boolean` (sdk.d.ts). 0.3.280 described it as "**xhigh effort plus standing dynamic-workflow
   orchestration**"; 0.3.284 as "standing dynamic-workflow orchestration **at any effort level** … Requires workflows to be enabled and a
@@ -2511,7 +2672,11 @@ on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferre
 with MuxCode's own servers: its exact `initialize` (both servers, their timeouts, manifests at 2025-11-25, the real tool lists, bundled from
 the repo) under `env -i`, a scratch `CLAUDE_CONFIG_DIR` and a fake `security`, answered over `mcp_message` by MuxCode's `McpServerSession`.
 Both binaries connect both servers from the manifests with no `mcp_message` at all and `mcp_status` lists 18 and 10 tools, `scope:"dynamic"`,
-`source:"sdk"`; the changes and corrections are marked "2.1.292" below.
+`source:"sdk"`; the changes and corrections are marked "2.1.292" below. **Re-run on 2.1.319 and 2.1.321 on 2026-11-10** [E][B], the same
+way (§8.4's pass, the first since 2.1.292 to run it): both servers `parked`, no `mcp_message` before or during a turn, `mcp_status` 18 and
+10 tools at once, `already_connected` on a second `initialize`, and manifests re-stamped 2025-06-18 `protocol_version_mismatch`, then a
+live handshake asking 2025-11-25 for both; the manifest constant is still `2025-11-25`, beside `2026-07-28` [B]. The description cap is
+corrected below.
 
 **SDK MCP servers (a host-side MCP server with no process, port or flag).**
 - **Declaring.** Only in `initialize`: `sdkMcpServers: [name]`, `sdkMcpServerConfigs: {[name]: {timeout}}` (ms, at least 1000: the
@@ -2664,8 +2829,8 @@ Both binaries connect both servers from the manifests with no `mcp_message` at a
   servers (`…||r.mcpInfo?.serverType==="sdk") return n`) [B]; MuxCode's tools return no `structuredContent` anyway. Sdk servers still get
   client capabilities `{}` (`Object.freeze({})`; a non-empty object would drop the manifest), so 2.1.287's elicitation and
   `bareElicitationCapability` changes never reach them [B][E].
-- **Instructions and tool descriptions are cut at 2,048 characters** (CLI 2.1.280; read in the binary 2026-09-29, the final review's
-  re-check of computer control). `function yz(){return a.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH??kVe}` with `kVe=2048`, and
+- **Instructions and tool descriptions are cut at 2,048 characters** (CLI 2.1.280 to 2.1.292; **4,096 from 2.1.312 on**, corrected at
+  this bullet's end; read in the binary 2026-09-29, the final review's re-check of computer control). `function yz(){return a.CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH??kVe}` with `kVe=2048`, and
   `function Qo(e,n,r){let s=yz();if(e.length<=s)return e;…return re(e,s)+"… [truncated]"}` [B]. A server's `instructions` go
   through it on every connect path, the sdk-control one that replays a manifest's `initializeResult` included
   (`ue=ne.getInstructions(),ve=Zo(ue,T)`, `Zo(e,n){…return Qo(e,"Server instructions",n)}`), and so does each tool's `description` —
@@ -2683,6 +2848,13 @@ Both binaries connect both servers from the manifests with no `mcp_message` at a
   `claudecode/toolUseId` meta, `MAX_MCP_OUTPUT_TOKENS` and the "OUTPUT TRUNCATED" text are unchanged. **2.1.292** keeps the cap
   (`CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH ?? m4o`, `m4o=2048`) [B]; MuxCode's instructions are 731 (browser) and 1,958 (computer) characters
   and no truncation line appeared in any 2026-10-07 probe log [E].
+  **Corrected: 4,096 from 2.1.312 on** [B] (read 2026-11-10 in the 2.1.319 and 2.1.321 binaries, and in 2.1.312's to place the change; no
+  text that long was run). The cap is `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH ?? (loaded ? 16384 : 4096)` on all three: a server's
+  instructions and a tool's description are cut at **4,096** characters, and a deferred tool's description at **16,384** once the model
+  loads it through tool search (`maxLoadedDescriptionLength`); an `http` or `sse` server whose URL passes the CLI's host check (`Zj`) is
+  never cut. The debug line is unchanged ("… truncated from N to M chars"). So 2,048 was the cap of the pins up to 2.1.292, and it was
+  4,096 by the next pin, 2.1.312. MuxCode's own limit, `MCP_TEXT_MAX` = 2,048, is now stricter than the CLI's, which is safe: nothing it
+  sends is cut, and it stays as it is.
 
 **Launching Chrome for agents (Chrome 152, playwright-core 1.63).**
 - **Finding it.** Bundle id `com.google.Chrome` in /Applications, ~/Applications, then Spotlight; the executable is
@@ -2986,7 +3158,7 @@ kind of thing a host either uses or trips over later.
   bubblewrap is missing or the platform is not supported; make the sandbox available or have the requirement changed") [S]. Its `errors[]`
   text was not captured. MuxCode gives it its own sentence, not the policy group's, since what is wrong is the sandbox: "Claude Code requires
   a sandbox here and can't run one in this session. Make a sandbox available, or ask your administrator to change the requirement.", then
-  the CLI's first line, redacted (`startupFailure.ts`). The fake CLI emits it by name with a synthetic text. **22 on 2.1.318**, which adds `config_file_invalid` ("a configuration file read at start-up is not valid JSON; `errors` names the file and, for the global configuration file, how to restore or repair it" [S]; MuxCode: "Claude Code can't start: one of its configuration files isn't valid JSON. Repair or remove that file, then try again." plus the CLI's first line, redacted) and `initialize_not_first` (only with `--await-initialize`, which MuxCode never passes; it shows the CLI's own line). Their `errors[]` texts were not captured. 0.3.314 also words the
+  the CLI's first line, redacted (`startupFailure.ts`). The fake CLI emits it by name with a synthetic text. **22 on 2.1.318**, which adds `config_file_invalid` ("a configuration file read at start-up is not valid JSON; `errors` names the file and, for the global configuration file, how to restore or repair it" [S]; MuxCode: "Claude Code can't start: one of its configuration files isn't valid JSON. Repair or remove that file, then try again." plus the CLI's first line, redacted) and `initialize_not_first` (only with `--await-initialize`, which MuxCode never passes; it shows the CLI's own line). `initialize_not_first`'s `errors[]` text was not captured; `config_file_invalid`'s was, on 2.1.319 and 2.1.321 [E] (2026-11-10, an invalid scratch `.claude.json`): one three-line string, the same on both — "Configuration error in <path>: JSON Parse error: …" / "No backup of this file was found." / "Fix the JSON in <path>, or move the file aside to start with default settings." (with a backup, "… A backup file exists at: <backup>" / "You can manually restore it by running: cp -f "<backup>" "<path>"") — while stderr says the file was copied to `backups/.claude.json.corrupted.<ms>`; MuxCode's sentence keeps the first line. 0.3.314 also words the
   `errors` field's doc as "the failure message" rather than "the same text as stderr" [S]; MuxCode reads `errors[0]` either way. Two cautions
   for a host that sets it: `errors[]` echoes the environment verbatim (a proxy URL's password with it), and the kill switch's text is five
   stderr lines. **MuxCode sets it** (since 2026-09-29, `buildChildEnv`; ARCHITECTURE §5.2, §5.8): the failed start's error is the reason in
@@ -2997,6 +3169,13 @@ kind of thing a host either uses or trips over later.
   looks like your version of Claude Code (X) needs an update. A newer version (Y or higher) is required to continue. … claude update" and
   the process exits 1. Managed `requiredMinimumVersion` / `requiredMaximumVersion` are enforced from `policySettings` only (`--managed-settings`
   did not refuse either binary [E]). A pinned binary can therefore be refused remotely; `update`, `install` and `doctor` are exempt (§8.1).
+  **2.1.319 and 2.1.321** [B][E] (2026-11-10, §8.4's lab): the same template, which a stream-json start with
+  `CLAUDE_CODE_STARTUP_FAILURE_RESULTS` writes as one `errors[]` string with `startup_failure_reason: "cli_version_too_old"`; filled with
+  2.1.321 and 2.1.400, MuxCode's two regexes read both versions [E]. It could not be raised offline: the flag comes from a blocking
+  feature-flag call to a fixed `api.anthropic.com` host [B], and a scratch `.claude.json` caching `tengu_version_config.minVersion:
+  "9.9.9"` did not trigger it [E]. In the same lab an invalid proxy gave `proxy_invalid` and exit 1 before any `initialize` answer, with a
+  three-line `errors[]` text byte-identical on both and the value echoed raw; the CLI reads only the first of `https_proxy`, `HTTPS_PROXY`,
+  `http_proxy` and `HTTP_PROXY` that is set, so an invalid `ALL_PROXY` starts normally [E][B].
 - **The `TaskOutput` tool was removed**: `TaskOutputInput`, `REPLInput` and `REPLOutput` left the tool union, and `maxTaskOutputLength` /
   `TASK_MAX_OUTPUT_LENGTH` are documented no-ops (read a background task's output file with `Read` instead). MuxCode names `TaskOutput` only
   in a checklist-filter test fixture, so nothing breaks.
@@ -3769,6 +3948,32 @@ whether reading a running app's signature in ~/Downloads is prompt-free under th
 closed — it starts, Settings reads "Electron fuses closed", the helper accepts it, and a remote-control pairing still reads its keys
 from safeStorage (B9).
 
+**Claude Code's own computer use cannot take the helper's place (2.1.321, 2026-11-10).** The owner asked whether MuxCode could drop its
+helper and use the CLI's own computer use, through a helper of its own or directly. Measured on the owner's Mac, with no permission
+granted or prompted and no model call:
+- **What the CLI carries** [B]. A computer-use engine built from Anthropic's desktop app sources (`ComputerUseSwift`: AX dispatch,
+  window capture, an Esc hotkey, a phantom cursor, session guards; and an input module), run as a stdio MCP server named `computer-use`
+  (v0.2.0) by `claude --computer-use-mcp`. A session adds it as `{type: "stdio", command: <the binary>, args: ["--computer-use-mcp"],
+  scope: "dynamic"}` with its tools allowed (`setupComputerUseMCP`).
+- **Its gate** [B][R]. `qar()`: not a HIPAA organisation, a claude.ai subscription of `pro` or `max`, and the `tengu_malort_pedway`
+  server flag's `enabled`. Otherwise `tools/list` is empty. On a Max 20x account the server listed 24 tools [R]: request_access,
+  screenshot, zoom, left/double/triple/right/middle_click, type, key, scroll, left_click_drag, mouse_move, open_application,
+  switch_display, list_granted_applications, read_clipboard, write_clipboard, wait, cursor_position, hold_key, left_mouse_down,
+  left_mouse_up and computer_batch. On a Team seat it listed none [R].
+- **Standalone, it is a stub** [R]. Every tool call through the server alone answers "This computer-use server instance is not wired to a
+  session. Per-session app permissions are not available on this code path." The access dialog needs the session's own permission
+  handler (`onPermissionRequest`), which only a Claude Code session binds in process. So a helper that hosts `--computer-use-mcp` cannot
+  do the work.
+- **A session drives it only when interactive** [B][R]. Sessions add it under `!nonInteractive && … && qar()`. A MuxCode-shaped
+  stream-json session on the same Max account came up without it (`mcp_status` listed the account's own servers only). The same
+  session with `computer-use` in `--mcp-config` refused that reserved name ("MCP server not connected: computer-use"), and under any
+  other name `mcp_call` reached the stub above.
+- **So**: the engine works only in Claude Code's interactive terminal sessions and in Anthropic's desktop app, on Pro and Max accounts. In
+  MuxCode it could run only in a terminal tab, with the grants then on MuxCode.app, which is the inheritance rule 10 forbids. MuxCode keeps
+  its helper. Re-check on each CLI bump (§8.4 item 8). Worth porting from it into the helper: typing and keys, clipboard read and write
+  behind their own grant, open application, zoom, screenshots that leave out apps not granted (at the compositor level), and a read-only
+  tier for browsers.
+
 
 ### 5.18 What SDK 0.3.284 changed beyond the wire (type diff 0.3.280 → 0.3.284)
 
@@ -3885,6 +4090,14 @@ passes). What matters to MuxCode:
   starts); MuxCode uses neither `prewarm()` nor `claim()`.
 - `package.json` (header): `engines.node` `>=18.14.0` and renamed `core-*.mjs` chunks, which `electron-builder.yml` already leaves out.
 
+**SDK 0.3.321 (type diff 0.3.319 → 0.3.321)** [S], from `sdk.d.ts`, `sdk-tools.d.ts`, `core.d.ts` and `agentSdkTypes.d.ts` (the last two
+identical). Wording only: `sdk.d.ts` adds or removes no exported name, field or union member; it changes blank lines and the texts of
+`sdkMcpServerConfigs`, the `interrupt` answer's `cancelled`, `forceLoginMethod` and `allowedProviders`. `sdk-tools.d.ts` gains
+`CronDeleteOutput.endedLoopWakeup?: true`, which MuxCode does not read. `USAGE_LIMIT_ERROR_PREFIXES` is the same twelve strings,
+`engines.node` (`>=18.14.0`) and the peers are unchanged, and the `core-*.mjs` chunks are renamed again. What 2.1.321 changed on the wire is
+in the header (`other_hook_ask_outranks_host`, the lower context estimates), §5.5 (an answer that adds `afkTimeoutMs` is refused) and §5.6
+(Fable 5.2).
+
 **SDK 0.3.319 (type diff 0.3.316 → 0.3.319)** [S], from `sdk.d.ts`, `sdk-tools.d.ts` and `core.d.ts` (the last identical) and the changelog's 2.1.317 to 2.1.319 sections.
 No exported name was removed. `USAGE_LIMIT_ERROR_PREFIXES` is the same twelve strings, the `five_hour` label map still says "5-hour limit", and
 `rate_limit_event`, `get_usage` and the model lineup did not change. What matters to MuxCode:
@@ -3895,10 +4108,21 @@ No exported name was removed. `USAGE_LIMIT_ERROR_PREFIXES` is the same twelve st
   subtypes (so a lost write is still silent in the chat), and the second needs `CLAUDE_CODE_STREAM_EVENT_HOLD_MS`, which it never sets.
 - `initialize` gains `hook_on_failure_supported`; hook matchers gain `onFailure: 'continue' | 'block'`; `mcp_call` gains `check_permissions` (the capability
   `mcp_call_check_permissions_v1`); the file-read answer gains `lossy`; `result` gains `credential_expires_at` (also in `claude auth status` as `loginExpiresAt`);
-  `interrupt`'s `still_queued` also covers a user message already taken. None is read by MuxCode.
-- Settings: `permissions.denyInsteadOfPrompting` (a call that would prompt is denied at once and the turn goes on; a terminal and subagent setting, the
-  type text says it is what `--permission-prompts none` sets), `workingDirectoriesAsGiven` (host-sent only), `disableReplyCheck`,
+  `interrupt`'s `still_queued` also covers a user message already taken. MuxCode reads none of them but the sign-in's end: since the 2.1.321 pin it
+  keeps `credential_expires_at` and `loginExpiresAt` as the account's `signInEndsAt` (§1.6; ARCHITECTURE §5.6).
+- Settings: `permissions.denyInsteadOfPrompting` (next bullet), `workingDirectoriesAsGiven` (host-sent only), `disableReplyCheck`,
   `disableWindowsBashCommandSplit`. MuxCode sets none. `setMcpServers` text: a `.mcp.json` or local server of the session's folder now stays up when omitted.
+- **`permissions.denyInsteadOfPrompting`: corrected** (2026-11-10, the 0.3.319 and 0.3.321 type text [S] and the 2.1.321 binary [B]; not run).
+  This section called it a terminal and subagent setting, after the changelog's "in terminal sessions, subagents and teammates" [D]. A call
+  that would wait on a permission prompt is denied at once, the model is told, and the turn goes on: what `--permission-prompts none` does
+  for `-p`, "in every kind of session". It reaches **SDK hosts** too — "An app or script that answers prompts through canUseTool or
+  --permission-prompt-tool is not asked either: answer from a PermissionRequest hook instead" — so a MuxCode session would get no
+  `can_use_tool` at all, each refusal showing only as when no host answers (`system/permission_denied`, best-effort;
+  `result.permission_denials`; §5.2) [I]. Allow rules, the mode, auto mode's classifier and PermissionRequest hooks decide first, and it
+  only ever denies; Claude's questions and plan mode's tools are not offered to the model, and an MCP server's request for input is
+  cancelled unless an Elicitation hook answers it. It is read from **user settings, `--settings` and managed settings** (the binary's
+  reader skips `projectSettings` and `localSettings`), and true in any of them wins. MuxCode sets and reads none of it; a profile whose
+  `settings.json` turns it on would make every card of that account's sessions a refusal.
 - Behaviours from the changelog worth knowing: the Bash tool asks before `which` with flags outside a lookup set; `/model` groups older models under "More models"
   (terminal only); a subagent on another model than the main one uses that model's saved effort level, not the session's; `claude -p` in auto mode exits 1 when
   actions were refused for lack of a safety check; auto mode with telemetry or feature flags off now asks or denies unless `CLAUDE_CODE_AUTO_MODE_SERVER=0`.
@@ -4211,6 +4435,10 @@ All without real credentials, using the lab techniques from the research:
    hand, then two model changes) and compare `get_settings.applied` with the table. From 2.1.312 `haiku` is Haiku 5.5, which can run
    ultracode: run the rows with Haiku 4.5 named by id (`claude-haiku-4-5-20251001`) as the model that cannot. MuxCode's model change
    sends nothing when the level does not move and relies on `set_model` keeping the flag, so it rests on these rows.
+8. **Claude Code's own computer use** (§5.17, 2.1.321). On a Pro or Max account: whether `claude --computer-use-mcp` still answers tool
+   calls with its not-wired stub, and whether a stream-json session now adds the `computer-use` server (`mcp_status`; `mcp_call` of
+   `list_granted_applications`, which only checks permissions and never prompts). If a session ever drives it for a host, §5.17's
+   conclusion is open again.
 
 **What the 2.1.273 → 2.1.280 pass (2026-09-22) actually ran:** items 3–6 (3 against real profiles rather than the mock API: a cross-profile
 full-history fork, a summary handoff back, and the app's own cleanup) plus §1.3/§1.5/§1.6 end to end through `buildChildEnv()`, and
@@ -4296,8 +4524,7 @@ with the mock API, all four writer/reader pairs, the same set of transcript reco
 system prompt grew about 47 tokens; 26 tools, 14 capabilities and the lineup unchanged); §5.4's stdin close and SIGTERM (exit 143 after about
 0.6 s on both); §5.10's coupling table on Fable; item 7's 18 steps with Haiku 4.5 named by id. **All held.** Item 5 is §5.19; item 6 (sha256, size,
 `codesign --verify --strict`, `--version`) is the header. **Not run in this pass:** MuxCode's own `initialize` with both in-process servers
-(§5.14), a successful login, item 7's alias `haiku` rows, the E2E suite, `npm run build` / `dist`, anything on a real account, and the
-Office checks (`tests/live/office`), which are the owner's on every CLI bump.
+(§5.14), a successful login, item 7's alias `haiku` rows, the E2E suite, `npm run build` / `dist`, and anything on a real account.
 
 **What the 2.1.314 → 2.1.316 pass (2026-10-31) ran**, offline and on both binaries side by side, under the same rules. Items 1 and 2, item 3 (all four
 writer/reader pairs, the same record types; the counts of `atis-latch` and `last-prompt` vary run to run on both), §5.4's stdin close and
@@ -4305,7 +4532,7 @@ SIGTERM, §5.10's coupling table on Fable and item 7's 18 steps with Haiku 4.5 n
 `get_settings.applied` and `ultrathink_available` in `system/init` (both false signed out on Opus 5.5; true means typing `ultrathink` runs the turn at
 xhigh, the binary's schema text [S]). `pending_elicitation_requests` appeared in neither run. **Not run:** 2.1.316's fix for shell commands left
 running when the CLI exits by itself (no self-exit could be produced offline), MuxCode's own `initialize` with both in-process servers (§5.14),
-a successful login, the E2E suite, anything on a real account, and the Office checks (`tests/live/office`), the owner's on every CLI bump.
+a successful login, the E2E suite and anything on a real account.
 
 **What the 2.1.316 → 2.1.319 pass (2026-11-06) ran**, offline and on both binaries side by side (2.1.316 unpacked from its npm tarball into a scratch
 directory), every process under `env -i` with a scratch `HOME`, `CLAUDE_CONFIG_DIR` and `TMPDIR`, `USER=alex`, a `PATH` of fake `security`, `open` and
@@ -4318,7 +4545,82 @@ and `supportsThinkingOff`; 23 tools; `get_settings` and `get_context_usage` keys
 paired, sonnet, Haiku 4.5, sonnet): identical. A `settings.json` of `{"ultracode": true}` on `--model haiku`: medium / on, as before. Item 1 in short: both
 binaries ask `security find-generic-password -a alex -w -s Claude Code-<sha256(config dir)[:8]>` and the `Claude Code-credentials-<same>` twin, and nothing else (the 28-line
 matrix was not rerun). **Not run:** item 3's writer/reader pairs, §5.4's stdin close and SIGTERM, a successful login, MuxCode's own `initialize` with both
-in-process servers (§5.14), the E2E suite, anything on a real account, and the Office checks (`tests/live/office`), the owner's on every CLI bump.
+in-process servers (§5.14), the E2E suite and anything on a real account.
+
+**What the 2.1.319 → 2.1.321 pass (2026-11-10) ran**, offline and on both binaries side by side, from throwaway lab scripts (not
+committed), then on real accounts. 2.1.319 was unpacked from its npm tarball into a scratch directory (sha256 and size as in the header),
+since `node_modules` never held it: the tree, like the installed app, still held 2.1.312 although `package.json` and the lockfile had
+named 0.3.319 since the 2.1.319 move, so the bump's real jump is 2.1.312 → 2.1.321. The lab ran 2.1.321's byte-identical npm copy, which
+no `npm install` could swap mid-run. The rules were the 2.1.316 → 2.1.319 pass's (`env -i`; a scratch `HOME`, `CLAUDE_CONFIG_DIR` and `TMPDIR`; `USER=alex`; a
+fake `security` that logs its argv and exits 44, and fake `open` and `osascript`, first on `PATH`; model turns only with
+`ANTHROPIC_API_KEY=sk-dummy` against a mock Messages API on 127.0.0.1). Each claude also got what `buildChildEnv` sets for a claude child
+(`CLAUDE_CODE_ENTRYPOINT=sdk-ts`, `CLAUDE_AGENT_SDK_CLIENT_APP` and `CLAUDE_CODE_STARTUP_FAILURE_RESULTS=1`), MuxCode's own code was bundled
+from the repo's sources with its esbuild, and one rule was new: every claude ran under `sandbox-exec` with outbound network allowed to
+loopback only, so nothing left the Mac and every server feature flag sat at its built-in default. The fakes logged 168 calls, every one
+`security find-generic-password -a alex -w -s <svc>`, and no `open` or `osascript`. The made-up login files (below) were deleted after
+each run and no lab process was left. On both binaries the CLI wrote outside the scratch dirs in two places: background output under
+`/tmp/claude-<uid>/<cwd slug>/<session>/tasks/` (removed by hand) and the messaging socket `/tmp/cc-socks/<pid>.sock` (removed by the CLI
+at exit).
+- Item 1 (§1.3): 9 cases per binary — `D`, `D/`, SECURESTORAGE `""`, the variable unset under the scratch `HOME`, SECURESTORAGE `D` beside
+  `E`, `$HOME/.claude`, an NFD path (hashed as NFC), a `/private` path (no realpath) and a literal `~/.claude-work` (which also creates
+  `./~/.claude-work/` in the cwd); 2 calls per run, the sorted argv logs (18 lines) byte-identical, every suffix sha8 of the string, and
+  the three naming functions byte-equivalent but for their names [B]. `auth status` on a fresh dir: exit 1, empty stderr, the same JSON
+  and side-effect files on both, the JSON now ending with `"loginExpiresAt": null` (§1.6). **Held.**
+- Item 4 signed out (§5.6, §5.14): additive only. `initialize` (about 240 ms) has 2.1.319's 23 keys plus `other_hook_ask_outranks_host:
+  true` (`@internal`: the `can_use_tool` carries another PreToolUse hook's ask reason over the host's own, which matters only to a host
+  that registers hooks; MuxCode registers none). `capabilities`, `system/init` (31 keys, 15 capabilities, 54 tools: 26 built-in and
+  MuxCode's 28), the unknown-subtype error (no `error_code`), `get_settings` (the same `applied` keys), the signed-out `get_usage` and
+  `list_models` (equal to `initialize.models`) are unchanged, and `get_binary_version` answers 2.1.321. `get_context_usage` keeps its keys
+  and window (1,000,000, autocompact 967,000) but counts tool definitions lower, 21,303 tokens to 15,332 signed out (`system_tools` 15,305
+  → 9,664, `system_tools_deferred` 23,278 → 15,516, `mcp_tools` 1,120 → 747, `mcp_tools_deferred` 5,919 → 3,947; `mcp_instructions` 910
+  on both): 2.1.321's "no longer overcount tool definitions", which lowers MuxCode's context meter with nothing to change. MuxCode's own
+  `initialize` with both in-process servers, answered by its bundled `McpServerSession` (not run since 2.1.292): both `parked`, no
+  `mcp_message` at all, 18 and 10 tools at once, `already_connected` on a second `initialize`; manifests at 2025-06-18 give
+  `protocol_version_mismatch` and a live handshake (§5.14). The signed-out turn reads "Not logged in · Please run /login" on both, and the
+  close then exits 1 (§5.4). **Held.**
+- Item 6 (the header): sha256, size and manifest agree, `codesign --verify --strict` passes, and `--version` (writing nothing, no keychain
+  call) and `get_binary_version` read 2.1.321. The 0.3.321 manifest's `testedWrapperVersions` runs 0.3.287–0.3.319, without 0.3.297,
+  0.3.298, 0.3.313 or 0.3.321 itself. **Match.**
+- Item 7 (§5.10): the 18 steps with Haiku 4.5 named by id (each `set_model` to it made one validation request to the mock, an alias none)
+  are identical on both and equal the table, and `--model haiku` with a settings-file ultracode starts at medium / on. The coupling table
+  on `--model fable` (13 requests): the rule held at every step; 2.1.319, on Fable 5.1, matches the table, and 2.1.321's Fable 5.2 starts
+  at medium, so `{effortLevel:null}` reads medium / off. **Held**, with that one row.
+- This release's checks. `interrupt_send_now_v1` and `ask_user_question_unanswered_v1` are still in `system/init.capabilities` [E], from a
+  static list with no flag gate (only `mcp_call_check_permissions_v1` is gated, by `tengu_quiet_turnstile`, default on) [B].
+  `afkTimeoutMs` (§5.5): never in a card's input, and an answer that adds it is refused by 2.1.321. A stopped background command over
+  1,000 characters (§5.8): the frame's summary whole, the transcript's trimmed on 2.1.321, the time-limit suffix kept both ways and read
+  by MuxCode's reducer; the 30-minute background default unchanged. The texts `startupFailure.ts` reads (§5.15): the proxy text
+  byte-identical, the kill-switch template identical [B] and read by both regexes, and `config_file_invalid`'s text captured. The "login
+  reached its time limit" texts (§1.6), captured for an SDK host and a desktop host from a made-up blanked login (empty-string tokens,
+  `loginEnded: "time_limit"` in a plaintext `.credentials.json`, which the CLI read once the fake `security` failed). Fable 5.2 in the
+  lineup (§5.6). `credential_expires_at` appeared in no lab result (signed out, the dummy key, the blanked login). Read from the binary
+  besides: the MCP description cap, 4,096 (§5.14), mods Claude writes (§5.9), `org_locked_thinking` on Fable 5.2 and Haiku 5.5 (§3.4) and
+  `denyInsteadOfPrompting` (§5.19).
+
+**On real accounts** [R] (2026-11-10, `npm run test:live`: `tests/live/realSetup.test.ts` on the owner's two real Claude profiles, a
+personal account and a Team seat, haiku, the bundled 2.1.321): **6 passed, 1 skipped** — the scan, both probes and `get_usage`, a new
+session, a full-history fork onto the default profile, a summary handoff back and the cleanup; case f (the Sonnet 5.5 turn and its fork,
+which needs `MUXCODE_LIVE_SONNET=1`) was skipped. The first run failed at case a: a shell alias named `claude` now launches a second
+profile, which the scan proposes as `claude-2` because the default account holds `claude` (`naming.ts` `proposeAlias`), and the test had
+assumed a shell alias's name is never taken. It now accepts the numbered fallback only when another account holds that name (ARCHITECTURE
+§9.80), and the next run passed. Its diagnostics, written by a run of cases a and b just after: both profiles list the same 14 model rows,
+a Fable 5.1 row among them (§5.6); `get_usage` gave both a weekly and a Fable weekly window and the Team seat a 5-hour one as well, which
+the personal account's answer did not carry; and the personal account's `initialize` named its plan `Claude Ultra` (§5.6).
+
+In the repo: the bump (`npm install -w apps/desktop --save-exact @anthropic-ai/claude-agent-sdk@0.3.321` from the root; in
+`package-lock.json` only the SDK and its eight platform packages moved), the fake CLI and the literal tests moved to 2.1.321
+(ARCHITECTURE §7, §9.80), and `npm run build` and the E2E suite ran; the counts are in the change's commit. **Not run in this
+pass:** items 2 (the login surface) and 3 (resume and fork, the writer/reader pairs), and item 5 as a lab step (its type diff is the review's, §5.19); §5.6's other control requests; §5.4's
+stdin close and SIGTERM with a background shell running; item 1's `USER` unset, `USER=""` and invalid rows, since every lab process had `USER=alex` (the rule that reads
+it, `USER` or the OS user name tested against `^[a-zA-Z0-9._-]+$`, else `claude-code-user`, is identical in both [B]), and a
+`/tmp`-symlink row beyond the `/private` one; the kill switch raised for real (§5.15) and the terminal's time-limit text (it needs a pty;
+§1.6), both [B] only; whatever a server feature flag decides, all of them at their defaults here (the background limits, the no-answer
+offer behind `tengu_mellow_kestrel`, `mcp_call_check_permissions_v1`, the org-thinking warning behind `tengu_lexical_glade`); mods Claude
+writes in `auto` and `bypassPermissions` (§5.9) and `denyInsteadOfPrompting` (§5.19), read only; a successful login, and the date of a
+live login (the scan ran `auth status` on every real profile it found, but no diagnostics keep the date; §1.6); case f, so Sonnet
+5.5's thinking across organisations stays unverified, as do Fable 5.2's and Haiku 5.5's (summary item 5, §3.4), and the limited path
+(§4.2), which no case reaches; `npm run dist` and the packaged binary's `cmp`, `--version` and signature, so the installed app keeps
+2.1.312 until `npm run install:local`.
 
 **`permissions.blockWritesOutsideWorkingDirectories`, new in 2.1.314** [E] (2026-10-30, the same lab; a cwd that is a git worktree, one
 `--add-dir`, a mock that scripts each tool call, about 45 calls in each of 30 sessions on 2.1.314 with the key on and off, and 15 on 2.1.312, which

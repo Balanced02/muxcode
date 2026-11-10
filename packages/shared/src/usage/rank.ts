@@ -1,7 +1,7 @@
 // Headroom ranking (pure; TF 4.6). docs/ARCHITECTURE.md §5.7
 
 import type { Account, AccountUsageState, LimitBlock, RankedCandidate, UsageWindow, WindowKey } from '../models';
-import { signInLossLine } from '../accounts';
+import { signInEndsSoon, signInLossLine } from '../accounts';
 import { handoffUnavailable, providerOf, summaryOnlyHandoff } from '../providers';
 import { effectiveUsedPct, windowLabel } from './classify';
 import { formatResetTime, type UsageFormatOptions } from './format';
@@ -114,6 +114,12 @@ interface Row {
   index: number;
   /** Another provider than the session's (Claude ↔ Grok): ranked after every eligible same-provider account, never ahead of one. */
   crossProvider: boolean;
+  /**
+   * "sign-in probably ended" / "sign-in ends within a day": the CLI's date for the account's sign-in has passed or is a day away
+   * (signInEndsSoon, TF 1.6). Still eligible (needs_signin is the hard gate), but after every other eligible account of its provider
+   * tier, whatever its headroom, and its reason says so.
+   */
+  signInEnding?: string;
   bindingKey?: WindowKey;          // the unique window with the least headroom
   weeklyResetAt: number;           // seven_day reset still ahead, else +Infinity
   observedAt: number;              // -Infinity without data
@@ -145,6 +151,7 @@ function evaluate(a: Account, index: number, state: AccountUsageState | undefine
   const row: Row = {
     c: { accountId: a.id, eligible: false, headroomPct: headroom, score: headroom === null ? 0 : Math.round(headroom * weight * 1e4) / 1e4, reason: '' },
     category: Category.Eligible, index, crossProvider: providerOf(a) !== providerOf(current),
+    ...(signInEndsSoon(a, now) ? { signInEnding: a.signInEndsAt! <= now ? 'sign-in probably ended' : 'sign-in ends within a day' } : {}),
     bindingKey: bindingKeys.length === 1 ? bindingKeys[0] : undefined,
     weeklyResetAt: weeklyReset !== null && weeklyReset > now ? weeklyReset : Infinity,
     observedAt: observedAt ?? -Infinity,
@@ -222,28 +229,37 @@ export function rankAccountsWith(i: RankInput, o: UsageFormatOptions): RankedCan
   const rows = i.accounts.map((a, index) => evaluate(a, index, states.get(a.id), i, o, current));
 
   // Eligible: the session's own provider first, then another provider's (never preferred over a same-provider account, however much
-  // headroom it has); within each, score desc, and each run of scores within TIE_POINTS of its leader re-ordered by the tie-breaks.
+  // headroom it has); within each, an account whose sign-in ends within a day or has ended after the rest (soft: §5.7); within each of
+  // those, score desc, and each run of scores within TIE_POINTS of its leader re-ordered by the tie-breaks.
   const ordered: Row[] = [];
   for (const cross of [false, true]) {
-    const eligible = rows.filter((r) => r.category === Category.Eligible && r.crossProvider === cross)
-      .sort((a, b) => asc(b.c.score, a.c.score) || a.index - b.index);
-    for (let k = 0; k < eligible.length;) {
-      let end = k + 1;
-      while (end < eligible.length && eligible[k]!.c.score - eligible[end]!.c.score < TIE_POINTS) end++;
-      ordered.push(...eligible.slice(k, end).sort(tieBreak));
-      k = end;
+    for (const ending of [false, true]) {
+      const eligible = rows.filter((r) => r.category === Category.Eligible && r.crossProvider === cross && !!r.signInEnding === ending)
+        .sort((a, b) => asc(b.c.score, a.c.score) || a.index - b.index);
+      for (let k = 0; k < eligible.length;) {
+        let end = k + 1;
+        while (end < eligible.length && eligible[k]!.c.score - eligible[end]!.c.score < TIE_POINTS) end++;
+        ordered.push(...eligible.slice(k, end).sort(tieBreak));
+        k = end;
+      }
     }
   }
   ordered.forEach((r, n) => {
     const label = r.bindingKey ? `${reasonLabel(r.bindingKey)} headroom` : 'headroom';
-    if (n > 0) { r.c.reason = `${Math.round(r.c.headroomPct!)}% ${label}`; return; }
+    const ending = r.signInEnding ? ` · ${r.signInEnding}` : '';
+    if (n > 0) { r.c.reason = `${Math.round(r.c.headroomPct!)}% ${label}${ending}`; return; }
     const next = ordered[1];
-    // Only a tie-break can put a lower or equal score first (a same-provider account ahead of another provider's is no tie).
-    const wonTie = next !== undefined && next.crossProvider === r.crossProvider && next.c.score >= r.c.score;
-    if (wonTie && r.weeklyResetAt !== next.weeklyResetAt) r.c.reason = 'weekly limit resets sooner';
-    else if (wonTie && r.observedAt !== next.observedAt) r.c.reason = 'fresher usage data';
-    else if (wonTie && r.extraUsageEnabled !== next.extraUsageEnabled) r.c.reason = 'extra usage off';
-    else r.c.reason = `most ${label}`;
+    // Only a tie-break can put a lower or equal score first (a same-provider account ahead of another provider's is no tie, nor one
+    // ahead of an account whose sign-in ends: that one is behind by the sign-in rule, so the leader does not claim the most headroom).
+    const sameTier = next !== undefined && next.crossProvider === r.crossProvider;
+    const wonTie = sameTier && !!next.signInEnding === !!r.signInEnding && next.c.score >= r.c.score;
+    let why: string;
+    if (wonTie && r.weeklyResetAt !== next.weeklyResetAt) why = 'weekly limit resets sooner';
+    else if (wonTie && r.observedAt !== next.observedAt) why = 'fresher usage data';
+    else if (wonTie && r.extraUsageEnabled !== next.extraUsageEnabled) why = 'extra usage off';
+    else if (sameTier && !wonTie && next.c.score >= r.c.score) why = `${Math.round(r.c.headroomPct!)}% ${label}`;
+    else why = `most ${label}`;
+    r.c.reason = `${why}${ending}`;
   });
 
   // Ineligible after: by category, limited ones by availableAt (unknown last), refreshable ones by score.
@@ -263,10 +279,12 @@ export function rankAccountsWith(i: RankInput, o: UsageFormatOptions): RankedCan
  *   `ready`, no unexpired applicable block, headroom ≥ 5 on every relevant window, data age ≤ 15 min
  * - `summaryOnly` on every candidate the session can reach only with a summary or a clean start (a pair involving Grok, §2e)
  * - order: the eligible accounts of the session's own provider, then another provider's (never ahead of a same-provider one); within
- *   each, score = headroomPct × tierWeight, scores within 3 points tie and are ordered by sooner seven_day reset, then fresher data, then
- *   extra usage disabled
- * - reasons: "most weekly headroom" (best), "54% weekly headroom"; ineligible "limited until 3:45 PM" / "Opus limited until Thu 9:00 PM"
- *   / "billing limit" (with `availableAt`, null when unknown), "no usage data — refresh", "usage data stale — refresh",
+ *   each, an account whose sign-in the CLI dates to end within a day, or to have ended (signInEndsSoon, TF 1.6), after the others —
+ *   still eligible, as only needs_signin refuses; within each of those, score = headroomPct × tierWeight, scores within 3 points tie and
+ *   are ordered by sooner seven_day reset, then fresher data, then extra usage disabled
+ * - reasons: "most weekly headroom" (best), "54% weekly headroom", with " · sign-in ends within a day" or " · sign-in probably ended"
+ *   after it on such an account (a leader ahead of one by that rule alone gives its plain headroom); ineligible "limited until 3:45 PM"
+ *   / "Opus limited until Thu 9:00 PM" / "billing limit" (with `availableAt`, null when unknown), "no usage data — refresh", "usage data stale — refresh",
  *   "needs sign-in", "not allowed for this workspace", GROK_SESSIONS_UNAVAILABLE (without `grokSessions`: a Grok account, or any account
  *   for a session on a Grok one, §2e), "current account" (sorted last)
  */

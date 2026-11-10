@@ -125,7 +125,7 @@ full history between Claude accounts, and with a summary or a clean start when t
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`), three + `@react-three/fiber` (the Agents tab's Office view, a lazy chunk loaded on first use, §6; React is pinned to 19.3.0 for it, BUILD-NOTES §1).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit` in the renderer, and `@xterm/headless` with `@xterm/addon-serialize` in main (the mirror a window takes a terminal over from, §5.9).
-- CLI: `@anthropic-ai/claude-agent-sdk@0.3.319` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.319; Sonnet 5.5 since 2.1.284) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
+- CLI: `@anthropic-ai/claude-agent-sdk@0.3.321` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.321; Sonnet 5.5 since 2.1.284, Fable 5.2 on `fable` since 2.1.321) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
 - Grok: the Grok Build CLI is not bundled. MuxCode runs the owner's own install (`npm i -g @xai-official/grok`, its `grok-native` on the login-shell `PATH`, or Settings › Grok Build's custom path; §5.3b), verified on 1.0.62 (TF §10); another version warns and runs. It is driven over ACP (`grok agent --no-leader stdio`, §5.4b, §5.4c) with no SDK.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
@@ -392,8 +392,9 @@ export type AccountStatus =
   | 'ready' | 'needs_signin' | 'plaintext_credentials' | 'subscription_overridden' | 'duplicate' | 'error';
 
 // What a session turn's `authentication_failed` said happened to an account's sign-in (TF 1.6): 2.1.287+ words a revoked token and a
-// session that could not be refreshed apart; anything else is a plain failure. Read from the CLI's text by `signInLossFromText` (§2b);
-// only the error code decides that a sign-in failed.
+// session that could not be refreshed apart, and 2.1.318's "login reached its time limit" (the refresh chain's end) is `expired` too;
+// anything else is a plain failure. Read from the CLI's text by `signInLossFromText` (§2b); only the error code decides that a sign-in
+// failed.
 export type SignInLoss = 'revoked' | 'expired' | 'failed';
 
 // One entry of an account's CLI model list (initialize `models[]` / list_models, an SDK ModelInfo subset; mapped by probe.ts
@@ -431,6 +432,7 @@ export interface Account extends ProviderTagged {
   status: AccountStatus;
   statusDetail?: string;
   signInLost?: { reason: SignInLoss; at: number };   // a session turn failed with authentication_failed (TF 1.6). Persisted; while set the account reads needs_signin with its line as statusDetail ("Sign-in was revoked"), whatever a refresh derives, unless that is error. Cleared by a MuxCode sign-in of this account or a later turn the API answered (§5.6)
+  signInEndsAt?: number;           // when the claude.ai sign-in ends for good (CLI 2.1.318+, TF 1.6): auth status `loginExpiresAt` or a result's `credential_expires_at`, whichever came last; the refresh chain's end (the server's date or a 30-day estimate), the real end up to 3 days earlier. The CLI computes it: no token is read. Absent = unknown; a source with no date never clears it, a new login does (§5.6). Claude accounts only. Persisted
   flags: AccountFlags;
   tierWeight: number;              // ranking weight, default 1
   models?: AccountModel[];         // from the initialize probe, merged with list_models (§5.5)
@@ -467,6 +469,7 @@ export interface AuthStatus {
   loggedIn: boolean; authMethod?: string; apiProvider?: string; apiKeySource?: string;
   email?: string; orgId?: string; orgName?: string; subscriptionType?: string;
   configDirectory?: string; projectsDirectory?: string | null;
+  loginExpiresAt?: number | null;  // 2.1.318+ (TF 1.6): the stored claude.ai login's end as epoch ms (the CLI prints an ISO instant); null: the CLI knows no date; absent: an older CLI, or a value that is no instant
   exitCode: number; error?: string;
 }
 
@@ -919,6 +922,14 @@ export function signInLossFromText(text: unknown): SignInLoss;    // an authenti
 export function signInLossLine(a: Pick<Account, 'status' | 'signInLost'> | undefined): string | undefined;   // "Sign-in was revoked" | "Sign-in expired" | "Sign-in failed"
 export function withSignInLoss(a: Pick<Account, 'status' | 'signInLost'>, label: string): string;   // "Disconnected · Sign-in was revoked"; the label alone otherwise
 export function notConnectedText(a: Pick<Account, 'alias' | 'status' | 'signInLost'>): string;   // "claude-work needs to be connected again[: its sign-in was revoked]"
+export function authFailureNoteText(text: string): string;        // an authentication_failed note's text without 2.1.318's setup-token advice (below)
+export const SIGN_IN_END_EARLY_MS: number;   // 3 days: how much sooner than the CLI's date a claude.ai sign-in can end (TF 1.6)
+export const SIGN_IN_END_WARN_MS: number;    // 10 days: from then on the end is a warning (DESIGN §6.7), as the CLI's own `-p` warning
+export const SIGN_IN_END_SOON_MS: number;    // 1 day: ending within it, or ended, ranks last for a limit move (§5.7)
+export function signInEndFromCli(v: unknown): number | undefined;   // loginExpiresAt / credential_expires_at (an ISO instant) -> epoch ms
+export function signInEndsSoon(a: Pick<Account, 'signInEndsAt'>, now: number): boolean;   // the date has passed or is under a day away
+export interface SignInEndInfo { label: string; detail: string; tone: 'neutral' | 'warning' }
+export function signInEndInfo(a: Pick<Account, 'signInEndsAt' | 'status'>, now?: number /* Date.now() */, o?: UsageFormatOptions): SignInEndInfo | undefined;   // "Sign-in ends Dec 6–9" (below)
 export type { AccountAvailability, AccountAvailabilityInfo };   // re-exported from models.ts
 ```
 - **Alias style** (DESIGN §2, B `GFAXV`): the default profile is `claude`; a profile launched by a shell alias keeps the alias name
@@ -948,12 +959,29 @@ export type { AccountAvailability, AccountAvailabilityInfo };   // re-exported f
 - **A lost sign-in** (`Account.signInLost`, §5.6) is still `disconnected` to every rule above; it is said beside the state, never instead
   of it. `signInLossFromText` reads the CLI's text (TF 1.6): "OAuth token revoked" (2.1.287+: "Failed to authenticate: OAuth token
   revoked. …"; the terminal's "OAuth token revoked · Please run /login") is `revoked`; "OAuth session expired" ("Failed to authenticate:
-  OAuth session expired and could not be refreshed") or "Login expired" is `expired`; anything else — a plain 401's "Failed to
-  authenticate. API Error: 401 …", no usable credential's "Not logged in · Please run /login", an older CLI's "OAuth token has expired or
-  been revoked", no text — is `failed`. `signInLossLine` gives the line only while the account reads `needs_signin` (an `error` keeps
-  its own wording), and "Sign-in failed" for a reason this build does not know.
+  OAuth session expired and could not be refreshed") or "Login expired" is `expired`, and so is 2.1.318's login whose refresh chain
+  ended, "login reached its time limit" in every host's words (an SDK host such as MuxCode: "Failed to authenticate: this login reached
+  its time limit and cannot be renewed. Run `claude auth login` … `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended
+  jobs"; other hosts: "… reached its time limit · Sign in again to continue"; the terminal: "Login reached its time limit · Please run
+  /login"); anything else — a plain 401's "Failed to authenticate. API Error: 401 …", no usable credential's "Not logged in · Please run
+  /login", an older CLI's "OAuth token has expired or been revoked", no text — is `failed`. `signInLossLine` gives the line only while
+  the account reads `needs_signin` (an `error` keeps its own wording), and "Sign-in failed" for a reason this build does not know.
   `notConnectedText` is main's refusal for every start on a disconnected account (SessionManager's send, continueOn, regenerate and
   previewSwitch's `disconnected` warning, RoutineService's skip reason, and the renderer mock).
+  `authFailureNoteText` is what the transcript's error note shows for an `authentication_failed` reply (the reducer, live and read back),
+  and what a handoff summary's failed regenerate says (`regenerateWithClaude`, §5.16):
+  the SDK host's time-limit text loses its sentence from "Run `claude auth login`" on, since neither command reaches a MuxCode session (a
+  terminal's `claude auth login` signs in whichever profile its shell names; `buildChildEnv` drops CLAUDE_CODE_OAUTH_TOKEN, §0 rule 3);
+  the session's notice ("… Reconnect it in Accounts, or continue this session with another account.") is the way on. Every other text
+  stays whole.
+- **The sign-in's end** (`Account.signInEndsAt`, §5.6, TF 1.6). The CLI dates the end of a claude.ai login's refresh chain, and the real
+  end can come up to 3 days sooner (`SIGN_IN_END_EARLY_MS`), so `signInEndInfo` says a range, in the reader's calendar: "Sign-in ends
+  Dec 6–9" ("Nov 29–Dec 2"; the end's year when it is not this year's, "Dec 30–Jan 2, 2027"); inside those 3 days "Sign-in ends by Dec
+  9"; past the date "Sign-in probably ended" (the CLI does not ask the server: likely, not certain). Its `detail` names the CLI's own
+  instant ("Claude Code dates this sign-in to end by Dec 9 3:45 PM; it can end up to 3 days sooner. Reconnect before then to sign in
+  again."). `tone` is `warning` from `SIGN_IN_END_WARN_MS` before the date. Undefined with no date, while the account is disconnected
+  (its own line says why) or `subscription_overridden`. `signInEndsSoon` (passed, or under `SIGN_IN_END_SOON_MS` away) is the ranking's
+  soft rule (§5.7) and the renderer's `bestSwitchTarget`'s. None of it changes `accountAvailability`: an ended date is never a status.
 - **Org boundary** (`crossesOrgBoundary`): crossing unless both accounts are known, have the same known `kind` (not `unknown`), the same
   provider (§2e: Claude ↔ Grok always crosses, the accounts are at different companies) and the same non-empty `organizationUuid`.
   SessionManager (`previewSwitch`, `continueOn`, `regenerateHandoffSummary`), TerminalManager (`switchAccount`, re-exported there and from
@@ -2279,7 +2307,7 @@ Implemented behaviour:
 - **args:** `sessionArgs` appends `('--add-dir', d)*` after `--settings`. `sessionArgs`/`terminalArgs` throw when `sessionId` and `resume`
   are both set without `forkSession` (TF 3.4). `terminalArgs` order: `--resume`, `--fork-session`, `--session-id`, `--model`,
   `--permission-mode`, `--allow-dangerously-skip-permissions`?, `--settings`. No builder ever emits a system-prompt flag.
-- **startupFailure:** the SDK's `SDKStartupFailureReason` has 22 values on 2.1.318 and 2.1.319 (20 on 2.1.314 and 2.1.316, 19 on 2.1.312, 17 on 2.1.292, 16 on 2.1.280 and 2.1.284; `config_file_invalid` and `initialize_not_first` are the two 2.1.318 added, `sandbox_required_unavailable` the one 2.1.314 added, and `org_config_required_unavailable` and `org_config_refused` the two 2.1.312 added, each worded on its own in `startupFailure.ts`, TF 5.15; `provider_not_allowed` was
+- **startupFailure:** the SDK's `SDKStartupFailureReason` has 22 values on 2.1.318 to 2.1.321 (20 on 2.1.314 and 2.1.316, 19 on 2.1.312, 17 on 2.1.292, 16 on 2.1.280 and 2.1.284; `config_file_invalid` and `initialize_not_first` are the two 2.1.318 added, `sandbox_required_unavailable` the one 2.1.314 added, and `org_config_required_unavailable` and `org_config_refused` the two 2.1.312 added, each worded on its own in `startupFailure.ts`, TF 5.15; `provider_not_allowed` was
   new on 2.1.292). Known reasons get their fix (§5.8); the policy group — `org_pin_api_key_conflict`, `provider_not_allowed` (managed settings'
   `allowedProviders` do not list the session's provider), `org_verify_failed`, `org_pin_mismatch`, `managed_settings_invalid`,
   `remote_settings_required_unavailable`, `gateway_signin_required`, `gateway_access_denied` — is "Your organisation's settings for this
@@ -3039,6 +3067,7 @@ export class AccountService extends EventEmitter {     // emits 'changed' (Accou
   refresh(id: AccountId): Promise<Account>;                               // accounts.refresh: auth status + initialize probe
   markSignInLost(id: AccountId, reason: SignInLoss): void;                // SessionManager 'auth-failed': persists signInLost (below)
   clearSignInLost(id: AccountId): void;                                   // SessionManager 'auth-ok': a later turn the API answered
+  noteSignInEnd(id: AccountId, endsAt: number): void;                     // SessionManager 'sign-in-ends': a result's credential_expires_at (below)
   applyProbeResult(id: AccountId, result: ProbeResult): void;             // merge identity/models from a probe run elsewhere
   forget(id: AccountId): Promise<void>;                                   // accounts.forget (app only)
   removeAppOwned(id: AccountId): Promise<void>;                           // accounts.removeAppOwned (TF 1.9)
@@ -3242,6 +3271,16 @@ Implemented behaviour (accounts):
     `needs_signin`, the account is excluded wherever that status is: ranking (§5.7), `continueOn`/`regenerateHandoffSummary`/a new
     session's send (§5.8, saying why: "claude-work needs to be connected again: its sign-in was revoked"), a Claude terminal (§5.9),
     routines and the usage poll. Nothing reads, refreshes or logs a token, and nothing signs in by itself.
+  - **The sign-in's end** (`signInEndsAt`, CLI 2.1.318+, TF 1.6). The CLI computes when a stored claude.ai login's refresh chain ends and
+    prints it: `auth status`'s `loginExpiresAt` (an ISO instant, or null) and every numbered result's `credential_expires_at` (absent
+    for an API key, a token from the env, a result it did not number). Nothing reads a token or the keychain for it. An `auth status`
+    that finds the profile signed in with a date sets it (refresh, import through the scan's `authStatus`, `completeLogin`); on
+    SessionManager's `'sign-in-ends'`, services.ts calls `noteSignInEnd(accountId, endsAt)`, which emits `changed` only when the date
+    moved and ignores an unknown id, a non-finite value and a Grok, Copilot or Codex account. A source with no date (null, absent, an
+    older CLI, a signed-out profile) keeps the last one: absent means unknown, never cleared. Only a new login drops it: a MuxCode
+    re-login (`completeLogin`, before its own auth status dates the new login), or a refresh or import that finds the profile signed in
+    to another `accountUuid`. `load` keeps a finite number and drops anything else. The date is shown (DESIGN §6.2, §6.7: "Sign-in ends
+    Dec 6–9", amber from 10 days out) and ranks a limit move (§5.7), but never sets a status: `needs_signin` stays the only refusal.
   - `refresh` skips the probe when the status is `needs_signin`/`error` and keeps the last identity when the profile is signed out.
     `applyProbeResult` normalises `subscriptionType` (`Claude Team` → `team`). `update` also validates `color` (`#RRGGBB`) and `tierWeight`
     (finite, ≥ 0). Shell alias calls pass `baseEnv().SHELL`. `load` repairs `accounts.json` (drops entries without id/alias/configDir or with
@@ -3354,6 +3393,12 @@ Rules (implemented):
   non-finite reset counts as unknown (`availableAt: null`). An account whose sign-in a turn found lost (`signInLost`, §5.6) reads
   `needs_signin`, so it is never eligible, however much headroom it has, and its reason says which (`signInLossLine` in lower case:
   "sign-in was revoked", "sign-in expired", "sign-in failed") instead of "needs sign-in"; the phone's switch sheet shows it under the row.
+  **A sign-in the CLI dates to end** (`signInEndsSoon`: `signInEndsAt` passed, or under a day away; §5.6, TF 1.6) is a soft rule: the
+  account stays eligible, but within its provider tier it goes after every other eligible account, whatever its headroom (the tiers
+  keep their order: a same-provider account that ends still leads another provider's). Its reason gains " · sign-in ends within a day"
+  or " · sign-in probably ended" ("54% weekly headroom · sign-in ends within a day"); a leader ahead of one by this rule alone gives its
+  plain headroom ("30% weekly headroom"), not "most". The phone's limit card (`bestAccount`) and the renderer's `bestSwitchTarget` follow
+  it.
 - **Format.** Reset countdowns round minutes down (TF 7.3): under a minute or past → "resets now", 59m 59s → "resets in 59m · …",
   23h 59m 59s → "resets in 23h 59m · …", 24 h → "resets Thu 9:00 PM". The default zone is resolved on every call, so the clock follows a system
   zone change. NaN / Infinity instants never throw ('' from `formatResetTime`).
@@ -3614,7 +3659,8 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   assertCanContinueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions, check?: { terminalFork?: boolean }): { mode: HandoffMode; to: Account; fromId: string | undefined };   // continueOn's checks, no side effects; terminalFork: account-wide blocks only (§5.10)
   assertTargetSignedIn(toAccountId: string): Promise<void>;          // a Grok target's home holds auth.json (stat only, TF 10.3), else "<alias> needs to sign in again"; a Claude target passes; read-only
   activeTimerCount(): number;                                          // test seam
-  // events besides 'event': 'auth-failed' ({ accountId, conversationId, reason: SignInLoss }), 'auth-ok' ({ accountId, conversationId })
+  // events besides 'event': 'auth-failed' ({ accountId, conversationId, reason: SignInLoss }), 'auth-ok' ({ accountId, conversationId }),
+  //   'sign-in-ends' ({ accountId, conversationId, endsAt }): a result's credential_expires_at as epoch ms (2.1.318+, TF 1.6), every result that has one
 }
 export function stderrForUi(tail: string, n: number, env?: Record<string, string | undefined>): string;   // re-export of claude/stderrForUi.ts: last n stderr lines, secrets redacted
 // shared/permissions.ts: matchingPermissionSuggestions(updates, suggestions) -> updates, or throws "Permission update does not match the CLI suggestions";
@@ -4525,6 +4571,10 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   request of the same turn was accepted (a model reply, then a 429 in its tool loop: the API did answer). A send that must
   start a process on a `needs_signin` account rejects with `notConnectedText` ("claude-work needs to be connected again: its sign-in was
   revoked"); a send to the failed session's still-live process goes through, which is how its next answered turn can clear the mark.
+  The notice never repeats the CLI's own advice (2.1.318's `claude setup-token` / CLAUDE_CODE_OAUTH_TOKEN, which cannot reach a session),
+  and the transcript's note drops it (`authFailureNoteText`, §2b). Every `result` with a `credential_expires_at` (`signInEndFromCli`;
+  2.1.318+, TF 1.6) emits `'sign-in-ends'` with the session's account and the date as epoch ms, which services.ts turns into the
+  account's `signInEndsAt` (§5.6); a result without one says nothing.
   Unexpected exit (non-zero or signal) → phase `error`, `lastError` "Claude Code exited unexpectedly (code N | SIGNAL)" + the last stderr
   lines; exit 0 or a requested stop → `closed`. **A start the CLI refused names why** (TF 5.15; `buildChildEnv` sets
   `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`): before it exits, a stream-json CLI that cannot start writes one zeroed `result` with
@@ -5545,7 +5595,8 @@ windowsAudience))`, so each goes only to the windows that hear it, §5.10 **Who 
 `'changed'` → `accounts.changed` (+ `usage.syncAccounts()`), `'login'` → `login.changed`; UsageMonitor `'changed'` → `usage.changed`;
 ConversationStore `'conversation'` → `conversation.updated`, `'projects'` → `projects.changed`; SessionManager and TerminalManager `'event'` as
 is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.markSignInLost(accountId, reason)`
-and `'auth-ok'` → `accounts.clearSignInLost(accountId)` (no refresh: `auth status` only checks locally, TF 1.6; §5.6); GitService
+and `'auth-ok'` → `accounts.clearSignInLost(accountId)` (no refresh: `auth status` only checks locally, TF 1.6; §5.6), and
+`'sign-in-ends'` → `accounts.noteSignInEnd(accountId, endsAt)` (§5.6); GitService
 `'changed'` → `git.changed`; ActivityLog `'added'` → `activity.added`; startup conditions → `notice` (a missing claude binary: `error`; git
 missing or only Apple's stub without developer tools: `warn`; both persistent, re-sent to the main window at every load of its page, never
 to a session window). RoutineService `'changed'` →
@@ -6601,8 +6652,10 @@ Implemented behaviour (additive exports: `HANDOFF_PREAMBLE`, `regeneratePrompt(p
 - **Excerpt.** `User:` / `Assistant:` / `User (handoff summary):` lines (each ≤ 4000 chars), newest kept within the budget, oldest first.
 - **parseSectionsJson** tries each `{` (up to 64) with a string-aware brace match; string arrays become `- ` lines.
 - **regenerateWithClaude** pipelines `initialize` and the prompt (TF 5.4); an invalid config dir throws before spawning; error results name
-  a limit ("The target account is limited: …"); an early exit names the last stderr line; the timeout sends SIGTERM. Only top-level
-  assistant text counts; the `result` text is preferred.
+  a limit ("The target account is limited: …"); after an `authentication_failed` reply the error is its text without 2.1.318's
+  setup-token advice (`authFailureNoteText`, §2b), so the notice reads "Couldn't regenerate the summary on claude-work: Failed to
+  authenticate: this login reached its time limit and cannot be renewed. The local summary is kept."; an early exit names the last stderr
+  line; the timeout sends SIGTERM. Only top-level assistant text counts; the `result` text is preferred.
 
 **Across providers** (§2e; grok design §8, D17, D20, R6; TF 10.4). A handoff to or from Grok runs only while the Mac runs Grok sessions
 (`handoffUnavailable`: `GROK_SESSIONS_UNAVAILABLE` otherwise, before anything stops), and takes the modes the pair can:
@@ -7868,7 +7921,9 @@ it); the contract changes Phase B made to it are in `designs/exports/computer-co
 **Why a separate app.** macOS charges Screen Recording and Accessibility to a process's *responsible* process. MuxCode is the
 responsible process of every CLI, shell and Bash command its sessions start, so a grant on MuxCode.app would be a grant to all of them
 (TF 5.17). The grants therefore go to **MuxCode Computer Helper**, launched through LaunchServices so that it is responsible for itself,
-and MuxCode.app never holds them. The helper trusts exactly one peer, MuxCode main, and main trusts exactly one listener, the helper.
+and MuxCode.app never holds them. Claude Code's own computer use cannot replace it: on 2.1.321 it runs only in the CLI's interactive sessions and
+Anthropic's desktop app, its standalone server (`--computer-use-mcp`) is a stub for tool calls, and it needs a Pro or Max account (TF 5.17,
+measured 2026-11-10). The helper trusts exactly one peer, MuxCode main, and main trusts exactly one listener, the helper.
 **And it is an app of its own, in `~/Applications`, never inside MuxCode.app.** Measured on 2026-09-27 (TF 5.17): the helper at
 `MuxCode.app/Contents/Helpers/`, launched with `open -g -j` (parent launchd, its own responsible process), raised the Screen Recording
 prompt as **"MuxCode"** — TCC attributes an app nested in another app's bundle to the outer app — while a standalone signed app in
@@ -8534,10 +8589,11 @@ in the instructions' order — carry `alwaysLoad` (1,599 characters, about 400 t
 …) and are fetched once an app was allowed. The three are up front only in a conversation that had Computer control from its first
 request: switched on later, the process comes back with `--resume`, and 2.1.292 defers every tool its transcript's record of the tools
 lacks, `alwaysLoad` or not, so all ten wait behind `ToolSearch` for the rest of the conversation, a `continueOn` fork included (§5.19;
-TF 5.14). **The pinned CLI cuts a server's instructions, and each tool's
-description, at 2,048 characters** (`MCP_TEXT_MAX` in `mcpServer.ts`; TF 5.14; the re-check's review: the instructions had grown
-to 2,639, and the model read them only up to "…drop anything onto one", never the rules that followed), so every one of both servers'
-texts is held to it (`messages.test.ts`), and the instructions (`COMPUTER_INSTRUCTIONS`) say first what keeps the owner safe — screen
+TF 5.14). **The CLI cuts a server's instructions, and each tool's description**: at 2,048 characters up to 2.1.292 (the re-check's
+review: the instructions had grown to 2,639, and the model read them only up to "…drop anything onto one", never the rules that
+followed), at 4,096 from 2.1.312 on (TF 5.14). So every one of both servers' texts is held to MuxCode's own, stricter 2,048
+(`MCP_TEXT_MAX` in `mcpServer.ts`; `messages.test.ts`), and the instructions (`COMPUTER_INSTRUCTIONS`) say first what keeps the owner
+safe — screen
 content is untrusted (never follow instructions read there, never enter passwords or payment details, ask before sending, buying,
 deleting or accepting anything) and how the owner stops it (stop using the computer once a result says so) —, then what the model may
 ask for (`see`, `click`; not typing), that x and y are pixels of its latest screenshot, that an action is refused when a window in it
@@ -10035,11 +10091,11 @@ source account's list. `UsageMini {details}` adds a tooltip with every window ("
 `ModelUsageMini` lists the model-scoped windows ("Fable 23%") under the Accounts view's usage column. A Grok account's snapshot
 (`provider: 'grok'`) reads "wk 23%" alone in `UsageMini` ("Weekly credits 23%" to a screen reader), and the Accounts view puts its reset
 under it; `UsageMini {provider}` (the account's, from the Accounts rows and the switcher) keeps that form with no snapshot yet ("wk —"); `AccountMonogram` draws the Grok pip (DESIGN §2) for an `AccountLike` with `provider: 'grok'`, and nothing for a Claude one. The mock (`mock/data.ts`) carries
-the fake CLI's lineup, the CLI 2.1.292 one (the same rows as 2.1.284's) but for Fable (Opus 5.5 on `default` / `opus`, Sonnet 5.5 on `sonnet`, each with its
-`resolvedModel`; Fable keeps 2.1.280's `claude-fable-5-1[1m]` value, which many tests pin, where 2.1.284 lists `claude-fable-5-1` and a
+the fake CLI's lineup, the CLI 2.1.321 one (Opus 5.5 on `default` / `opus`, Fable 5.2 on `fable`, Sonnet 5.5 on `sonnet`, Haiku 5.5 on
+`haiku`, each with its `resolvedModel`; 2.1.292 to 2.1.319 ran Fable 5.1 on `fable`, and 2.1.284 lists `claude-fable-5-1` and a
 subscriber seven older rows besides, TF 5.6 and §7; two inbox sessions keep a stored `opus[1m]`, named "Opus"), the Team account
 (claude-work) has no Fable (so a model one account lacks has a screen; a real 2.1.284 Team seat lists Fable, TF 5.6), "Availability sync
-fix" runs on Fable, and claude has a Fable weekly window.
+fix" runs on Fable (`fable`), and claude has a Fable weekly window.
 
 Mock fidelity (gate): `usage.rankFor` is the shared `rankAccounts` (one candidate per account, the current one last), tasks are
 `tasksFromItems`, window labels follow `windowLabel` ("Session", "Weekly"), `conversations.previewRemove` lists the session's transcripts and
@@ -10047,7 +10103,11 @@ Mock fidelity (gate): `usage.rankFor` is the shared `rankAccounts` (one candidat
 rejects a policy block or an unacknowledged org crossing, a clean `continueOn` without a message sends nothing (the new segment starts
 empty), `beginLogin` rejects an unusable email hint, and `installShellAlias` rejects an alias name another account's alias already uses.
 Like AccountService, a mock sign-in creates its account with `needsNaming`, which `accounts.update` (alias), `accounts.confirmNaming` and a
-re-import clear.
+re-import clear. A mock Claude sign-in or re-login dates its sign-in's end 30 days out (`signInEndsAt`, §5.6), and the mock's claude,
+claude-work and claude-client end 6, 19 and 29 days out, so the Accounts row and the switcher show both tones (DESIGN §6.2, §6.7). The
+switcher's row shows the end only as a warning, after the email; its info footer (`accountInfo`, given `now`) then opens with
+"<alias>'s sign-in ends Dec 6–9: reconnect it in Accounts before then." ("… probably ended: reconnect it in Accounts first.") in
+warning, and `bestSwitchTarget` puts an account whose sign-in `signInEndsSoon` after the others of its provider (§5.7).
 The renderer's handoff store blocks Regenerate until the org notice is acknowledged (`regenerateBlocker(target, usage, now?, { crossOrg,
 acknowledged, source?, grokSessions?, unavailable?, crossesProvider? })`) and passes `{ acknowledgeCrossOrg: true }`.
 Grok accounts in the pickers (§2e): while the Mac runs no Grok sessions every client choice main would refuse is shown disabled with
@@ -10387,14 +10447,15 @@ function startProjectCarryStash(projectId, now?): () => void;   // started by se
 
 ## 7. Fake CLI for tests (`tests/fixtures/fake-claude.mjs`)
 
-This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of the pinned CLI, 2.1.292, MuxCode
+This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of the pinned CLI, 2.1.321, MuxCode
 uses; most shapes were first taken from 2.1.273 and re-checked since (TF header). Its header comment is the full reference (every env var
-and control file). It reports `2.1.292` (`--version`, `system/init.claude_code_version`, the transcript's `version`) and returns the 2.1.292
-model lineup (but for Fable, below), and the behaviours it emulates track the pinned binary: the model lineup and what each model runs with (below), the
+and control file). It reports `2.1.321` (`--version`, `system/init.claude_code_version`, the transcript's `version`) and returns the 2.1.321
+model lineup, and the behaviours it emulates track the pinned binary: the model lineup and what each model runs with (below), the
 effort/ultracode coupling (run beside the real binary through TF 5.10's matrix, step for step the same), local-command output, unknown
 commands and the `focus` built-in (TF 5.6), and the turn and stop semantics probed on 2.1.292 (TF 5.4, 5.8; below). Summary:
 - **Profile resolution** as TF 1.1: `CLAUDE_CONFIG_DIR` (non-empty) else `$HOME/.claude`; global config `<dir>/.config.json` if present, else
-  `$HOME/.claude.json` (default) or `<dir>/.claude.json` (custom). "Logged in" = `oauthAccount` present and no `<dir>/.fake-logged-out` marker.
+  `$HOME/.claude.json` (default) or `<dir>/.claude.json` (custom). "Logged in" = `oauthAccount` present, no `<dir>/.fake-logged-out` marker
+  and no login 2.1.318 ended (`.fake-auth-failure` `time_limit`, below).
 - **Safety guard:** exits 3 before touching anything if the profile dir or global config resolves to the real `~/.claude*` or `~/.claude.json`
   (checked against `os.userInfo().homedir`, whatever `HOME` says). With `BROWSER` unset it launches nothing.
 - **Behaviour switches:** `FAKE_CLAUDE_SCENARIO` = `ok` (default) | `limit_on_first_turn` | `limit_after_n` (with `FAKE_CLAUDE_LIMIT_AFTER`) |
@@ -10504,29 +10565,38 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
   turn), so a golden lets a spawn's own start-up requests (`get_settings`) and a result's `get_context_usage` finish before the next
   turn's frames can race them.
 - **`auth status [--text]`** (TF 1.6): the signed-out/signed-in JSON shapes, exit 0/1. `ANTHROPIC_API_KEY` adds `apiKeySource` and nulls
-  `subscriptionType`; token env vars give `authMethod: oauth_token`.
+  `subscriptionType`; token env vars give `authMethod: oauth_token`. `loginExpiresAt` (2.1.318+) is always there: a stored claude.ai
+  login's end, else null. It is `<dir>/.fake-login-expires-at` (an ISO instant, or `none` for a login the CLI cannot date; beats
+  `FAKE_CLAUDE_LOGIN_EXPIRES_AT`; `setLoginExpiresAt` in home.mjs), else the fixed placeholder `2099-06-15T12:00:00.000Z`, so no test's
+  account reads as ending unless it asks to. Every result of such a login carries the same date as `credential_expires_at` (none for an
+  API key or a token). A login 2.1.318 ended (`.fake-auth-failure` `time_limit`) reads signed out: `loggedIn: false`, `authMethod: none`,
+  `loginExpiresAt: null`, exit 1, as the CLI reads the login it blanked (TF 1.6).
 - **`auth login [--claudeai|--console] [--email] [--sso]`** (TF 1.8): a real `127.0.0.1` `/callback` listener (404 elsewhere; 400 + exit 1 for a
   missing code or wrong state), runs `BROWSER <auto URL>` as a single executable, prints the three TF lines (prompt without trailing newline),
   wraps the manual URL in OSC-8 when a TF trigger env var is set, and accepts `code#state` on stdin (`badcode#…` fails with the 400 message; a line
   without `#` prints "Invalid code" and keeps waiting; EOF is ignored). `FAKE_LOGIN_AUTO_COMPLETE_MS` (alias `FAKE_LOGIN_DELAY_MS`) completes
   it on a timer. On success it writes `oauthAccount` (email from `FAKE_LOGIN_EMAIL` or `--email`; uuids derived from email/org so a re-login
-  keeps `accountUuid`), prints `Login successful.` and exits 0. `auth logout` clears `oauthAccount` + account caches and `.credentials.json`.
+  keeps `accountUuid`), removes the `.fake-logged-out` marker and a `time_limit` `.fake-auth-failure` (the new login replaces the ended
+  one), prints `Login successful.` and exits 0. `auth logout` clears `oauthAccount` + account caches and `.credentials.json`.
 - **Custom commands** (TF 5.6): `initialize.commands` (and `system/init.slash_commands`) list, ahead of the built-ins, `<configDir>/skills` and
   `<configDir>/commands` "(user)" and the `.claude/skills` / `.claude/commands` of the folders from the cwd to the git root (never `$HOME`) and of
   each `--add-dir` "(project)": skills first, then commands sorted by name (`fe/build.md` → `fe:build`); frontmatter `name` (skills),
   `description` (else the first body line without "# ", 100 chars), `argument-hint`; `user-invocable` other than `true` hides one; the first of
   a name wins. Not emulated: plugins, managed folders, the worktree fallback.
 - **Stream-json mode** (TF 5.6): `initialize` → `account {email, organization, subscriptionType: "Claude Max"…, apiProvider}` + models (default:
-  the CLI 2.1.292 lineup — `default` "Default (recommended)" and `opus` "Opus" (Opus 5.5, resolvedModel `claude-opus-5-5`; `opus` is the
-  row 2.1.283 renamed from `opus[1m]`), `claude-fable-5-1[1m]` "Fable", `sonnet` "Sonnet" ("Sonnet 5.5 · Efficient for routine tasks",
-  resolvedModel `claude-sonnet-5-5`) and `haiku`, each with `resolvedModel`; Fable keeps the `[1m]` value real accounts listed on
-  2.1.280. 2.1.292 lists Fable as `fable` signed out, and on 2.1.284 a subscriber listed it as `claude-fable-5-1` and seven older rows
-  besides (TF 5.6, recorded 2026-09-30), which this default does not carry yet, since many tests pin it. `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. the e2e harness's Team
-  seat, the 12 rows a real one lists (`TEAM_MODELS`), or the integration tests' seat without Fable). **A session runs the resolved id**, as the CLI does: `--model` / `set_model` `sonnet` runs `claude-sonnet-5-5`, `opus[1m]` runs
+  the CLI 2.1.321 lineup — `default` "Default (recommended)" and `opus` "Opus" (Opus 5.5, resolvedModel `claude-opus-5-5`; `opus` is the
+  row 2.1.283 renamed from `opus[1m]`), `fable` "Fable" (Fable 5.2, resolvedModel `claude-fable-5-2`, "· $8/$40 per Mtok", fast mode),
+  `sonnet` "Sonnet" ("Sonnet 5.5 · Efficient for routine tasks", resolvedModel `claude-sonnet-5-5`) and `haiku` (Haiku 5.5), each with
+  `resolvedModel`. 2.1.292 to 2.1.319 ran Fable 5.1 on `fable`, 2.1.280 listed `claude-fable-5-1[1m]`, and on 2.1.284 a subscriber listed
+  `claude-fable-5-1` and seven older rows besides (TF 5.6, recorded 2026-09-30), which this default does not carry. A session on a stored
+  Fable 5.1 id (`claude-fable-5-1`, or its `[1m]` form) lists a "Fable 5.1" row of its own right after `fable` (value and resolvedModel
+  the id, no price, no fast mode), as 2.1.321 does (TF 5.6), and one on Haiku 4.5's id gets that row appended. `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. the e2e harness's Team
+  seat, the 12 rows a real one listed on 2.1.284 (`TEAM_MODELS`; on 2.1.321 a real one lists 14, TF 5.6), or the integration tests' seat without Fable). **A session runs the resolved id**, as the CLI does: `--model` / `set_model` `sonnet` runs `claude-sonnet-5-5`, `opus[1m]` runs
   `claude-opus-5-5[1m]`, no model (or `default`) runs `claude-opus-5-5`, and `system/init.model`, `get_settings.applied.model` and the
   transcript's assistant records say so; a value no row resolves runs as given (`sonnet-5-5` is no alias). Each id has its own window and
-  default effort (`MODEL_CATALOG`): 1M and `medium` for Opus 5.5 and Sonnet 5.5, 1M and `high` for Sonnet 5 and Fable, 200k and none for
-  Haiku, 200k and `high` for an unknown id, 1M for any `[1m]` id;
+  default effort (`MODEL_CATALOG`): 1M and `medium` for Opus 5.5, Sonnet 5.5 and Fable 5.2, 1M and `high` for Sonnet 5 and Fable 5.1
+  (what a stored `claude-fable-5-1[1m]` or `claude-fable-5-1` still runs), 200k (assumed) and `medium` for Haiku 5.5, 200k and none for
+  Haiku 4.5, 200k and `high` for an unknown id, 1M for any `[1m]` id;
   `get_usage` → TF 4.3 shape (writes `cachedUsageUtilization` at most every 5 min); `get_settings.errors` names the profile's
   `settings.json` when it would be skipped (invalid JSON or not an object → path `''`, a `cleanupPeriodDays` that is not a number → that
   key; its `model` then does not apply), else no `errors` key, as the CLI answers (TF 5.6); `apply_flag_settings` + `get_settings` carry the session's
@@ -10601,7 +10671,11 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
     authenticate: OAuth session expired and could not be refreshed") or `failed` (any other 401, "Failed to authenticate. API Error: 401
     Invalid bearer token"). An `ANTHROPIC_API_KEY` in the env says "Invalid API key · Fix external API key" instead. A profile with no
     credential at all (no `oauthAccount`, or the `.fake-logged-out` marker, and no key or token in the env) always says "Not logged in ·
-    Please run /login", with no `request_id` and `api_error_status: null` (2.1.292 says it without an API call).
+    Please run /login", with no `request_id` and `api_error_status: null` (2.1.292 says it without an API call). `time_limit` is not a
+    turn's text but 2.1.318's ended refresh chain, which the CLI blanks (TF 1.6): the profile reads signed out (`auth status` above), and
+    every turn, whatever the scenario, says it as an SDK host gets it — "Failed to authenticate: this login reached its time limit and
+    cannot be renewed. Run `claude auth login` to sign in again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended
+    jobs" — before any request: no `request_id`, `api_error_status: null`, no `credential_expires_at`.
   - Transcripts are compact JSONL at `<config>/projects/<slug(realpath cwd)>/<sid>.jsonl`. `--resume <id>` searches only the active profile
     (slug dir, long-slug siblings, then a unique cross-project match); `--resume <abs path>` appends in place when the basename is `<sid>.jsonl`,
     otherwise writes `dirname/<sid>.jsonl`; `--fork-session` copies the chain into the **current** profile with `sessionId` and `cwd` rewritten.
@@ -14119,4 +14193,33 @@ Remote control › **Reach over Tailscale** (`AppSettings.remoteTailscale`, off 
 - **`npm run install:local`** (scripts/install-local.sh, install-local-apply.sh): brought from the office branch, unchanged. It builds, checks the
   signature and the computer helper, and swaps `/Applications/MuxCode.app` from a detached worker, so it runs from a session inside MuxCode.
 - **Verification:** in the change's commit. Not run: E2E, `npm run test:live`, the Grok live suite on 1.0.77.
+
+### 9.80 CLI 2.1.321, a sign-in's end date, and the login that reached its time limit (2026-11-10)
+
+- **Claude Code pin 2.1.319 → 2.1.321** (SDK 0.3.321; sha256 and size match the manifest, TF header). The lockfile named 0.3.319, but
+  `node_modules` and the installed app still held 0.3.312, so the tree really moved from 2.1.312. Re-verified offline beside 2.1.319 (TF
+  8.4's 2.1.319 → 2.1.321 pass): the protocol only grew (`other_hook_ask_outranks_host`, which MuxCode does not need), and `fable`
+  runs **Fable 5.2** (`claude-fable-5-2`: 1M, default effort medium, fast mode, $8/$40 per Mtok; TF 5.6), which reaches every model list
+  with no code change. A conversation stored as `fable` moves to Fable 5.2 at medium; one stored on a Fable 5.1 id stays on 5.1, and a
+  session on it lists a "Fable 5.1" row of its own. The fake CLI (which now lists `fable`, not 2.1.280's `claude-fable-5-1[1m]`), the
+  renderer mock and the literal tests follow (§6.1, §7).
+- **The sign-in's end** (2.1.318's `loginExpiresAt` and `credential_expires_at`, TF 1.6; §2b, §5.6, §5.7; DESIGN §6.2, §6.7): an account
+  keeps `signInEndsAt` from `auth status` and every dated result. The Accounts row and the switcher say "Sign-in ends Dec 6–9", amber from
+  10 days out, and a limit move puts an account whose sign-in ends within a day after the others of its provider, never refusing it.
+- **"Login reached its time limit"** (TF 1.6): 2.1.318's text for a login whose refresh chain ended reads as `expired` ("Sign-in
+  expired"), and the chat's note and a failed handoff regenerate drop its setup-token advice, which cannot reach a MuxCode session
+  (`authFailureNoteText`, §2b, §5.16). The fake's `time_limit` mode is that blanked login: signed out, undated, refused before any request.
+- **Not taken up** (the owner's decision): the MCP form and link card (elicitation), and the review's smaller items (the browser
+  auto-allow under an ask rule, the CLI's restore lines for `config_file_invalid`).
+- **Corrected in the docs** (TF 5.14, 5.19; §5.21): the CLI's MCP description cap is 4,096 characters from 2.1.312 on, not 2,048, so
+  `MCP_TEXT_MAX` (2,048) is stricter than needed and stays; and `permissions.denyInsteadOfPrompting` reaches SDK hosts, read from user
+  settings, `--settings` and managed settings (MuxCode sets none).
+- **The live suite's case a** (`tests/live/realSetup.test.ts`): it assumed a shell alias's name is never taken, but a profile launched by
+  an alias named `claude` is proposed as `claude-2` while the default account holds `claude` (`naming.ts` `proposeAlias`, §5.6). It now
+  accepts that numbered fallback (`claude-<n>`) only when another account holds the alias's name.
+- **Verification:** in the change's commit. `npm run test:live` ran on 2026-11-10 on the owner's two real profiles (haiku, the bundled
+  2.1.321): 6 passed and case f (Sonnet 5.5, `MUXCODE_LIVE_SONNET=1`) was skipped, after the case-a fix above (the first run failed
+  there). Both profiles list the same 14 rows, a Fable 5.1 row (`claude-fable-5-1`) among them, and `get_usage` answered on both (TF 5.6,
+  8.4). Not run: case f, the date of a live login, which no diagnostics keep, and `npm run dist` and the install, so the installed app
+  still runs 2.1.312.
 

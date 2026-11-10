@@ -50,7 +50,8 @@ export type AccountStatus =
 
 /**
  * What a session turn's `authentication_failed` said happened to an account's sign-in (TF 1.6): 2.1.287+ words a revoked token and a
- * session that could not be refreshed apart; anything else is a plain failure. Read from the CLI's text by `signInLossFromText`
+ * session that could not be refreshed apart, and 2.1.318's "login reached its time limit" (the refresh chain's end, how a login now
+ * normally ends) is `expired` too; anything else is a plain failure. Read from the CLI's text by `signInLossFromText`
  * (src/shared/accounts.ts); only the error code decides that a sign-in failed.
  */
 export type SignInLoss = 'revoked' | 'expired' | 'failed';
@@ -92,6 +93,13 @@ export interface Account extends ProviderTagged {
    * whatever a refresh derives, unless that is `error`. Cleared by a MuxCode sign-in of this account or a later turn the API answered.
    */
   signInLost?: { reason: SignInLoss; at: number };
+  /**
+   * When the profile's claude.ai sign-in ends for good, epoch ms (CLI 2.1.318+, TF 1.6): `auth status`'s `loginExpiresAt`, or a session
+   * result's `credential_expires_at`, whichever came last. It is the end of the login's refresh chain (the server's date or a 30-day
+   * estimate), and the real end can be up to 3 days earlier; the CLI computes it, so no token is read. Absent = unknown: a source with
+   * no date never clears it, only a new login does (§5.6). Claude accounts only. Persisted.
+   */
+  signInEndsAt?: number;
   flags: AccountFlags;
   tierWeight: number;              // ranking weight, default 1
   models?: AccountModel[];         // from initialize probe (value, resolvedModel, displayName, description, effort support)
@@ -133,6 +141,8 @@ export interface AuthStatus {
   loggedIn: boolean; authMethod?: string; apiProvider?: string; apiKeySource?: string;
   email?: string; orgId?: string; orgName?: string; subscriptionType?: string;
   configDirectory?: string; projectsDirectory?: string | null;
+  /** `loginExpiresAt` (2.1.318+, TF 1.6) as epoch ms: when the stored claude.ai login's refresh chain ends; null when the CLI knows no date. */
+  loginExpiresAt?: number | null;
   exitCode: number; error?: string;
 }
 

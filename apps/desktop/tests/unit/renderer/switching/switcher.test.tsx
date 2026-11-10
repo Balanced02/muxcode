@@ -136,6 +136,36 @@ describe('switcherRows (pure)', () => {
     expect(scopeHint('session', { sessionsInProject: 2, totalSessions: 10 })).toBe('1 other session keeps their own');
     expect(scopeHint('project', { sessionsInProject: 4, totalSessions: 10 })).toBe('4 sessions keep their own');
   });
+
+  describe("a sign-in the CLI dates to end (signInEndsAt, TF 1.6)", () => {
+    const HOUR = 3_600_000;
+    const DAY = 24 * HOUR;
+    const ending = (at: number) => account('a-client', 'claude-client', { signInEndsAt: at });
+
+    it('bestSwitchTarget puts one ending within a day, or ended, after the others; alone it is still the suggestion', () => {
+      const other = account('a-claude', 'claude');
+      expect(bestSwitchTarget({ accounts: [ending(NOW + 12 * HOUR), other], usage: {}, currentAccountId: 'a-work', now: NOW })?.id).toBe('a-claude');
+      expect(bestSwitchTarget({ accounts: [ending(NOW - HOUR), other], usage: {}, currentAccountId: 'a-work', now: NOW })?.id).toBe('a-claude');
+      expect(bestSwitchTarget({ accounts: [ending(NOW + 2 * DAY), other], usage: {}, currentAccountId: 'a-work', now: NOW })?.id).toBe('a-client');
+      expect(bestSwitchTarget({ accounts: [ending(NOW + HOUR)], usage: {}, currentAccountId: 'a-work', now: NOW })?.id).toBe('a-client');
+    });
+
+    it('the footer says it first from 10 days out, in warning; before that nothing changes', () => {
+      const row = (at: number, scope: 'session' | 'project' | 'global' = 'session') =>
+        switcherRows({ accounts: [ending(at)], usage: {}, scope, currentAccountId: 'a-work', now: NOW })[0]!;
+      const soon = accountInfo(row(NOW + 5 * DAY), { scope: 'session', projectName: 'Harbor', now: NOW });
+      expect(soon.title).toBe('Use claude-client for this session only');
+      expect(soon.tone).toBe('warning');
+      expect(soon.detail).toMatch(/^claude-client's sign-in ends [A-Z][a-z]{2} \d{1,2}–[^:]+: reconnect it in Accounts before then\. Repository, branch/);
+      expect(accountInfo(row(NOW - HOUR), { scope: 'session', now: NOW }).detail)
+        .toMatch(/^claude-client's sign-in probably ended: reconnect it in Accounts first\. /);
+      expect(accountInfo(row(NOW + 11 * DAY), { scope: 'session', now: NOW })).toMatchObject({ tone: 'neutral', detail: expect.stringMatching(/^Repository, branch/) });
+      const global = accountInfo(row(NOW + 5 * DAY, 'global'), { scope: 'global', now: NOW });
+      expect(global.tone).toBe('warning');
+      expect(global.detail).toMatch(/Existing sessions keep their account\. claude-client's sign-in ends .+: reconnect it in Accounts before then\.$/);
+      expect(accountInfo(row(NOW + 5 * DAY, 'project'), { scope: 'project', projectName: 'Harbor', now: NOW }).tone).toBe('warning');
+    });
+  });
 });
 
 describe('AccountSwitcher (mock backend)', () => {
@@ -195,6 +225,20 @@ describe('AccountSwitcher (mock backend)', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
     await flush();
     expect(window.location.hash).toBe('#/s/conv-carer-home/handoff/acc-claude-client');
+  });
+
+  it("a row whose sign-in ends within 10 days says so in warning after its email; a later one says nothing here (DESIGN §6.2)", async () => {
+    const { input } = renderOpen('conv-carer-home');
+    await flush();
+    // The mock's claude ends in 6 days, claude-client in 29 (TF 1.6 dates; the Accounts page shows both).
+    const tag = within(option('claude')).getByTestId('switcher-signin-ends');
+    expect(tag.textContent).toMatch(/^Sign-in ends [A-Z][a-z]{2} \d{1,2}–/);
+    expect(tag.className).toContain('text-warning');
+    expect(tag.getAttribute('title')).toMatch(/^Claude Code dates this sign-in to end by /);
+    expect(within(option('claude-client')).queryByTestId('switcher-signin-ends')).toBeNull();
+    fireEvent.keyDown(input, { key: 'ArrowUp' });                         // claude-client → claude
+    expect(option('claude').getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByTestId('switcher-info').textContent).toMatch(/claude's sign-in ends .+: reconnect it in Accounts before then\./);
   });
 
   it('with Grok sessions on, a Grok row is a choice carrying the Summary only tag and its tooltip; without them neither (DESIGN §6.2)', async () => {

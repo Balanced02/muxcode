@@ -920,6 +920,8 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // only checks locally (TF 1.6) and would call a dead sign-in ready.
   sessions.on('auth-failed', ({ accountId, reason }: { accountId: string; reason: SignInLoss }) => accounts.markSignInLost(accountId, reason));
   sessions.on('auth-ok', ({ accountId }: { accountId: string }) => accounts.clearSignInLost(accountId));
+  // §5.6: a result's credential_expires_at (2.1.318+, TF 1.6) dates the account's sign-in end; 'changed' only when it moved.
+  sessions.on('sign-in-ends', ({ accountId, endsAt }: { accountId: string; endsAt: number }) => accounts.noteSignInEnd(accountId, endsAt));
   git.on('changed', (cwd: string) => send({ type: 'git.changed', cwd }));
   activity.on('added', (entry) => send({ type: 'activity.added', entry }));
 

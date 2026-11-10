@@ -99,6 +99,26 @@ describe('AccountsView', () => {
     expect(useUiStore.getState().signIn).toEqual({ reloginAccountId: ops.id });
   });
 
+  it("says when the sign-in ends under the badge: amber from 10 days out, its tooltip the CLI's instant; never on a disconnected row (§5.6)", () => {
+    const DAY = 86_400_000;
+    const ends: Record<string, number | undefined> = { claude: undefined, 'claude-work': Date.now() + 5 * DAY, 'claude-client': Date.now() + 25 * DAY, 'claude-ops': Date.now() + 5 * DAY };
+    useAccountsStore.setState({
+      accounts: useAccountsStore.getState().accounts.map((a) => {
+        const { signInEndsAt: _drop, ...rest } = a;
+        return ends[a.alias] === undefined ? rest : { ...rest, signInEndsAt: ends[a.alias] };
+      }),
+    });
+    render(<AccountsView />);
+    const line = (alias: string) => within(accountRow(alias)).queryByTestId('account-signin-ends');
+    expect(line('claude-work')?.textContent).toMatch(/^Sign-in ends [A-Z][a-z]{2} \d{1,2}–/);
+    expect(line('claude-work')?.className).toContain('text-warning');
+    expect(line('claude-work')?.getAttribute('title')).toMatch(/^Claude Code dates this sign-in to end by .+; it can end up to 3 days sooner\. Reconnect before then to sign in again\.$/);
+    expect(line('claude-client')?.textContent).toMatch(/^Sign-in ends /);
+    expect(line('claude-client')?.className).toContain('text-text-3');
+    expect(line('claude')).toBeNull();                                  // no date known: nothing said
+    expect(line('claude-ops')).toBeNull();                              // Disconnected says it all
+  });
+
   it('asks for every account\'s cwd-less MCP server list, which is what fills Account.mcpServers for the MCP column', async () => {
     const mcp = vi.spyOn(api.accounts, 'mcpServers').mockResolvedValue([]);
     render(<AccountsView />);

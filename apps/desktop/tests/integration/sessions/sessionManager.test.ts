@@ -6,7 +6,9 @@ import type { ChatItem } from '@shared/chat';
 import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
 import { CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE, SUMMARIES_DEBOUNCE_MS } from '../../../src/main/sessions/SessionManager';
 import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE } from '@shared/permissions';
-import { listTranscripts, projectSlug, readJsonl, setAuthFailure, setLoggedOut, setScenario, writeLiveSession } from '../../fixtures/home.mjs';
+import {
+  listTranscripts, projectSlug, readJsonl, setAuthFailure, setLoggedOut, setLoginExpiresAt, setScenario, writeLiveSession,
+} from '../../fixtures/home.mjs';
 import { alive, makeHarness, type Harness } from './harness';
 
 let H: Harness;
@@ -1118,7 +1120,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'bundled';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = "MuxCode's built-in Claude Code (2.1.319) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.";
+    const message = "MuxCode's built-in Claude Code (2.1.321) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.";
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
     expect(H.items(conv.id).filter((i) => i.kind !== 'user')).toEqual([]);   // the result is no turn: no note, no turn_result
@@ -1131,7 +1133,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'system';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = `The Claude Code at ${H.binary.path} (2.1.319) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
+    const message = `The Claude Code at ${H.binary.path} (2.1.321) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
   });
@@ -1227,11 +1229,44 @@ describe('auth failure and scheduled resume', () => {
       await H.sendAndWait(conv.id, `Hello (${kind})`, (s) => s.phase === 'error');
       expect(failed.at(-1)).toMatchObject({ accountId: H.work.id, conversationId: conv.id, reason: kind });
     }
+    // 2.1.318: the login's refresh chain ended ("this login reached its time limit…", TF 1.6) is an expired sign-in too.
+    setAuthFailure(H.workProfile.dir, 'time_limit');
+    await H.sendAndWait(conv.id, 'Hello (time limit)', (s) => s.phase === 'error');
+    expect(failed.at(-1)).toMatchObject({ accountId: H.work.id, conversationId: conv.id, reason: 'expired' });
     setScenario(H.workProfile.dir, null);
     setAuthFailure(H.workProfile.dir, null);
     setLoggedOut(H.workProfile.dir, true);                              // "Not logged in · Please run /login"
     await H.sendAndWait(conv.id, 'Hello (signed out)', (s) => s.phase === 'error');
-    expect(failed.map((e) => e.reason)).toEqual(['expired', 'failed', 'revoked', 'failed']);
+    expect(failed.map((e) => e.reason)).toEqual(['expired', 'failed', 'revoked', 'expired', 'failed']);
+  });
+
+  it("the time-limit note keeps the CLI's words but not its setup-token advice; the notice sends the owner to Accounts (TF 1.6)", async () => {
+    const ends: unknown[] = [];
+    H.sm.on('sign-in-ends', (e) => ends.push(e));
+    setAuthFailure(H.workProfile.dir, 'time_limit');                    // the login 2.1.318 ended: every turn fails, no scenario needed
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(conv.id, 'Hello', (s) => s.phase === 'error');
+    const notes = H.items(conv.id).filter((i): i is Extract<ChatItem, { kind: 'system_note' }> => i.kind === 'system_note' && i.level === 'error');
+    expect(notes.map((n) => n.text)).toEqual(['Failed to authenticate: this login reached its time limit and cannot be renewed.']);
+    expect(H.events.some((e) => e.type === 'notice' && e.message === 'claude-work needs to sign in again. Reconnect it in Accounts, or continue this session with another account.')).toBe(true);
+    expect(H.events.some((e) => e.type === 'notice' && /setup-token|CLAUDE_CODE_OAUTH_TOKEN/.test(e.message))).toBe(false);
+    // The CLI blanked the ended login, so the failed result carries no credential_expires_at: the account keeps the date it had.
+    expect(ends).toEqual([]);
+  });
+
+  it("every result that dates the sign-in emits sign-in-ends for the session's account; one without a date says nothing (TF 1.6)", async () => {
+    const ends: { accountId: string; conversationId: string; endsAt: number }[] = [];
+    H.sm.on('sign-in-ends', (e) => ends.push(e));
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id });
+    await H.sendAndWait(conv.id, 'Hello');
+    expect(ends).toEqual([{ accountId: H.work.id, conversationId: conv.id, endsAt: Date.parse('2099-06-15T12:00:00.000Z') }]);
+    setLoginExpiresAt(H.workProfile.dir, '2027-01-05T08:00:00.000Z');
+    await H.sendAndWait(conv.id, 'Hello again');
+    expect(ends.at(-1)).toEqual({ accountId: H.work.id, conversationId: conv.id, endsAt: Date.UTC(2027, 0, 5, 8) });
+    setLoginExpiresAt(H.workProfile.dir, 'none');                         // a login the CLI cannot date: no credential_expires_at
+    await H.sendAndWait(conv.id, 'And again');
+    expect(ends).toHaveLength(2);
+    setLoginExpiresAt(H.workProfile.dir, null);
   });
 
   it("a lost sign-in: a new session says why it cannot start; the next turn the API answers on the account emits auth-ok, a local command's does not", async () => {

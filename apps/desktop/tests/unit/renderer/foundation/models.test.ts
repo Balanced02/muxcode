@@ -11,10 +11,10 @@ const lineup = data.models;
 const team = data.accounts.find((a) => a.alias === 'claude-work')!;
 
 describe('lib/models', () => {
-  it("the mock carries the fake CLI's lineup, 2.1.312's but for Fable's 2.1.280 [1m] value, each row naming the id it runs; the Team account has no Fable", () => {
+  it("the mock carries the fake CLI's lineup, 2.1.321's (`fable` runs Fable 5.2), each row naming the id it runs; the Team account has no Fable", () => {
     expect(lineup.map((m) => [m.value, m.displayName, m.resolvedModel])).toEqual([
       ['default', 'Default (recommended)', 'claude-opus-5-5'], ['opus', 'Opus', 'claude-opus-5-5'],
-      ['claude-fable-5-1[1m]', 'Fable', 'claude-fable-5-1[1m]'], ['sonnet', 'Sonnet', 'claude-sonnet-5-5'],
+      ['fable', 'Fable', 'claude-fable-5-2'], ['sonnet', 'Sonnet', 'claude-sonnet-5-5'],
       ['haiku', 'Haiku', 'claude-haiku-5-5'],
     ]);
     // Sonnet 5.5 arrives as content on the `sonnet` row (TF 5.6): its version is in the description, and it takes every level.
@@ -31,8 +31,9 @@ describe('lib/models', () => {
     expect(findModelOption(lineup, 'claude-sonnet-5-5')?.value).toBe('sonnet');
     expect(findModelOption(lineup, 'claude-opus-5-5')?.value).toBe('opus');               // never the plan default's row
     expect(findModelOption(lineup, 'claude-opus-5-5[1m]')?.value).toBe('opus');           // only one opus entry
-    // The mock keeps 2.1.280's Fable row, `claude-fable-5-1[1m]`: an id without the suffix still finds it (2.1.284's own row is below).
-    expect(findModelOption(lineup, 'claude-fable-5-1')?.value).toBe('claude-fable-5-1[1m]');
+    // 2.1.321's `fable` is found by the id it runs, Fable 5.2, and a stored Fable 5.1 id (2.1.284's row) by family: it still runs 5.1.
+    expect(findModelOption(lineup, 'claude-fable-5-2')?.value).toBe('fable');
+    expect(findModelOption(lineup, 'claude-fable-5-1')?.value).toBe('fable');
     expect(findModelOption(lineup, 'claude-haiku-4-5-20251001')?.value).toBe('haiku');
     expect(findModelOption(lineup, 'nova-2')).toBeUndefined();
     expect(findModelOption([], 'sonnet')).toBeUndefined();
@@ -94,7 +95,13 @@ describe('lib/models', () => {
     expect(modelOptionName({ value: 'x-model' })).toBe('x-model');
     expect(modelLabel('opus', 'claude-opus-5-5', lineup)).toBe('Opus');
     expect(modelLabel('sonnet', 'claude-sonnet-5-5', lineup)).toBe('Sonnet');
-    expect(modelLabel('claude-fable-5-1[1m]', undefined, lineup)).toBe('Fable');
+    expect(modelLabel('fable', 'claude-fable-5-2', lineup)).toBe('Fable');
+    // A stored Fable 5.1 pick is no row of 2.1.321's lineup (a probe's catalog): it is named by the id it still runs, like any id the list
+    // lacks (TF 5.6). A session on it lists a "Fable 5.1" row of its own beside `fable`, which then names it once that list is the catalog.
+    expect(modelLabel('claude-fable-5-1[1m]', undefined, lineup)).toBe('claude-fable-5-1[1m]');
+    const withSessionRow = [...lineup.slice(0, 3), { value: 'claude-fable-5-1', resolvedModel: 'claude-fable-5-1', displayName: 'Fable 5.1' }, ...lineup.slice(3)];
+    expect(modelLabel('claude-fable-5-1', 'claude-fable-5-1', withSessionRow)).toBe('Fable 5.1');
+    expect(modelLabel('fable', 'claude-fable-5-2', withSessionRow)).toBe('Fable');
     expect(modelLabel(undefined, 'claude-opus-5-5', lineup)).toBe('Default');
     expect(modelLabel(undefined, 'claude-sonnet-5-5', [])).toBe('claude-sonnet-5-5');
     expect(modelLabel('custom-model', undefined, lineup)).toBe('custom-model');

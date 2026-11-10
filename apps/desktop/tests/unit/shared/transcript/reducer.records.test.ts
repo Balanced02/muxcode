@@ -219,3 +219,32 @@ describe('recordUuid / isChainRecord', () => {
     expect(new Set(items.map((i) => i.id)).size).toBe(items.length);
   });
 });
+
+describe("a lost sign-in's note (authentication_failed, TF 1.6)", () => {
+  const SDK_TIME_LIMIT = 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in '
+    + 'again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs';
+  const SAID = 'Failed to authenticate: this login reached its time limit and cannot be renewed.';
+  const notes = (items: ChatItem[]) => items.filter((i) => i.kind === 'system_note').map((i) => (i.kind === 'system_note' ? [i.level, i.text] : []));
+
+  it("keeps 2.1.318's time-limit words but not the setup-token advice, live and read back, under one id", () => {
+    const s = createTranscriptState();
+    const uuid = u();
+    applyFrame(s, assistant('msg_T', text(SDK_TIME_LIMIT), { uuid, extra: { error: 'authentication_failed' } }), { segmentIndex: 0, now: ms(40) });
+    expect(notes(s.items)).toEqual([['error', SAID]]);
+    const rec = assistantRecord('msg_T', [text(SDK_TIME_LIMIT)], { uuid, timestamp: at(40), extra: { isApiErrorMessage: true, error: 'authentication_failed', apiErrorStatus: 401 } });
+    (rec.message as Record<string, unknown>).model = '<synthetic>';
+    applyRecord(s, rec, { segmentIndex: 0 });
+    expect(notes(s.items)).toEqual([['error', SAID]]);
+    expect(notes(itemsFromRecords([rec], { segmentIndex: 0 }))).toEqual([['error', SAID]]);
+  });
+
+  it('any other error keeps its text whole, even one that names the same commands', () => {
+    const s = createTranscriptState();
+    applyFrame(s, assistant('msg_R', text(SDK_TIME_LIMIT), { extra: { error: 'rate_limit' } }), { segmentIndex: 0, now: ms(41) });
+    applyFrame(s, assistant('msg_V', text('Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.'),
+      { extra: { error: 'authentication_failed' } }), { segmentIndex: 0, now: ms(41) });
+    expect(notes(s.items)).toEqual([
+      ['error', SDK_TIME_LIMIT], ['error', 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.'],
+    ]);
+  });
+});

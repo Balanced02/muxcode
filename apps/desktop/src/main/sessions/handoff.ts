@@ -10,6 +10,7 @@
 //   next       "- [~] <in-progress task>" / "- [ ] <pending task>" lines from tasks, else the last assistant proposal/question
 
 import path from 'node:path';
+import { authFailureNoteText } from '@shared/accounts';
 import type { ChatItem } from '@shared/chat';
 import type {
   BinaryInfo, ContextItemKey, Conversation, GitStatus, HandoffContextItem, HandoffMode, HandoffPackage, HandoffSections, TaskItem,
@@ -414,6 +415,7 @@ export async function regenerateWithClaude(o: RegenerateOptions): Promise<Handof
   return new Promise<HandoffPackage>((resolve, reject) => {
     let settled = false;
     let text = '';
+    let authFailed = false;                                // an `authentication_failed` reply: the target's sign-in failed
     let proc: ClaudeProcess | undefined;
     let timer: NodeJS.Timeout | undefined;
 
@@ -439,7 +441,10 @@ export async function regenerateWithClaude(o: RegenerateOptions): Promise<Handof
     const onFrame = (frame: any) => {
       if (!frame || typeof frame !== 'object') return;
       if (frame.type === 'assistant' && !frame.parent_tool_use_id && Array.isArray(frame.message?.content)) {
-        if (typeof frame.error === 'string') return;      // the error text arrives again in `result`
+        if (typeof frame.error === 'string') {            // the error text arrives again in `result`
+          if (frame.error === 'authentication_failed') authFailed = true;
+          return;
+        }
         for (const b of frame.message.content) if (b?.type === 'text' && typeof b.text === 'string') text += `${b.text}\n`;
       } else if (frame.type === 'result') {
         const failure = startupFailureOf(frame);   // TF 5.15: the CLI could not start, and said why before exiting
@@ -452,8 +457,10 @@ export async function regenerateWithClaude(o: RegenerateOptions): Promise<Handof
           const detail = typeof frame.result === 'string' && frame.result.trim()
             ? frame.result.trim()
             : Array.isArray(frame.errors) && typeof frame.errors[0] === 'string' ? frame.errors[0] : 'the summary request failed';
+          // A lost sign-in's text, without 2.1.318's setup-token advice, which cannot reach a MuxCode child (TF 1.6, authFailureNoteText).
+          const said = authFailed ? authFailureNoteText(detail) : detail;
           // CLI text reaches a UI notice: redacted like every stderr-derived string (§0 rule 1).
-          settle(new Error(redactForUi(limit ? `The target account is limited: ${limit.message ?? detail}` : detail, env)));
+          settle(new Error(redactForUi(limit ? `The target account is limited: ${limit.message ?? detail}` : said, env)));
           return;
         }
         const reply = typeof frame.result === 'string' && frame.result.trim() ? frame.result : text;

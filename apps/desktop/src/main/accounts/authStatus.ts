@@ -5,6 +5,7 @@
 import { spawn } from 'node:child_process';
 import { promises as fsp } from 'node:fs';
 import type { AuthStatus } from '@shared/models';
+import { signInEndFromCli } from '@shared/accounts';
 import { buildChildEnv } from '../env/childEnv';
 import { MAX_TIMER_MS } from '../claude/ClaudeProcess';
 import { stderrForUi } from '../claude/stderrForUi';
@@ -23,7 +24,11 @@ function str(v: unknown): string | undefined {
   return typeof v === 'string' ? v : undefined;
 }
 
-/** Maps the `auth status` JSON (TF 1.6) to AuthStatus. Unknown keys are ignored; `subscriptionType: null` is left out. */
+/**
+ * Maps the `auth status` JSON (TF 1.6) to AuthStatus. Unknown keys are ignored; `subscriptionType: null` is left out. `loginExpiresAt`
+ * (2.1.318+: the stored claude.ai login's end, an ISO instant the CLI computes, so no token is read) becomes epoch ms; its `null` stays
+ * null, and a value that is no instant is left out.
+ */
 export function parseAuthStatusOutput(stdout: string, exitCode: number): AuthStatus {
   const start = stdout.indexOf('{');
   const end = stdout.lastIndexOf('}');
@@ -47,6 +52,8 @@ export function parseAuthStatusOutput(stdout: string, exitCode: number): AuthSta
   copy('authMethod'); copy('apiProvider'); copy('apiKeySource'); copy('email'); copy('orgId'); copy('orgName');
   copy('subscriptionType'); copy('configDirectory');
   if (typeof r.projectsDirectory === 'string' || r.projectsDirectory === null) s.projectsDirectory = r.projectsDirectory;
+  const endsAt = r.loginExpiresAt === null ? null : signInEndFromCli(r.loginExpiresAt);
+  if (endsAt !== undefined) s.loginExpiresAt = endsAt;
   return s;
 }
 

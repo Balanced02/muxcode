@@ -4,7 +4,8 @@ import type {
   Account, AccountAvailability, AccountAvailabilityInfo, AccountUsageState, LimitBlock, SignInLoss, UsageWindow, WindowKey,
 } from './models';
 import { PROVIDER_COMPANY, providerOf, type ProviderTagged } from './providers';
-import { formatResetTime } from './usage/format';
+import { parseIsoToMs } from './usage/classify';
+import { formatResetTime, type UsageFormatOptions } from './usage/format';
 
 export type { AccountAvailability, AccountAvailabilityInfo };
 
@@ -122,15 +123,30 @@ export function orgLabel(a: Pick<Account, 'kind' | 'alias' | 'identity' | 'provi
  * What an `authentication_failed` turn's text says happened to the sign-in (TF 1.6). CLI 2.1.287+ words two cases apart: a revoked
  * token ("Failed to authenticate: OAuth token revoked. …", "OAuth token revoked · Please run /login" in a terminal) and a session it
  * could not refresh ("Failed to authenticate: OAuth session expired and could not be refreshed", "Login expired · Please run /login").
- * Anything else — a plain 401's "Failed to authenticate. API Error: 401 …", no usable credential's "Not logged in · Please run /login",
- * an older CLI's "OAuth token has expired or been revoked" — is a plain failure. The text never decides THAT a sign-in failed: only
- * `error: 'authentication_failed'` does.
+ * 2.1.318 adds a login whose refresh chain ended (about 30 days in), also `expired`: "Failed to authenticate: this login reached its time
+ * limit and cannot be renewed. …" for an SDK host such as MuxCode, "… reached its time limit · Sign in again to continue" for other hosts,
+ * "Login reached its time limit · Please run /login" in a terminal. Anything else — a plain 401's "Failed to authenticate. API Error:
+ * 401 …", no usable credential's "Not logged in · Please run /login", an older CLI's "OAuth token has expired or been revoked" — is a
+ * plain failure. The text never decides THAT a sign-in failed: only `error: 'authentication_failed'` does.
  */
 export function signInLossFromText(text: unknown): SignInLoss {
   if (typeof text !== 'string') return 'failed';
   if (/\bOAuth token revoked\b/i.test(text)) return 'revoked';
-  if (/\bOAuth session expired\b|\bLogin expired\b/i.test(text)) return 'expired';
+  if (/\bOAuth session expired\b|\bLogin expired\b|\blogin reached its time limit\b/i.test(text)) return 'expired';
   return 'failed';
+}
+
+/**
+ * An `authentication_failed` turn's text as the chat shows it (TF 1.6), and as a handoff summary's failed regenerate says it (§5.16).
+ * 2.1.318's time-limit text for an SDK host ends with advice that cannot work here: `claude auth login` in a terminal signs in whichever
+ * profile that shell names, and a `claude setup-token` token in CLAUDE_CODE_OAUTH_TOKEN never reaches a session (buildChildEnv drops
+ * every CLAUDE* variable, §0 rule 3, TF 1.5). That sentence goes, and the session's notice ("Reconnect it in Accounts") is the way on.
+ * Every other text stays as the CLI wrote it.
+ */
+export function authFailureNoteText(text: string): string {
+  const at = text.search(/\s*\bRun `claude auth login`/);
+  if (at <= 0 || !/setup-token|CLAUDE_CODE_OAUTH_TOKEN/.test(text.slice(at))) return text;
+  return text.slice(0, at).trimEnd();
 }
 
 const SIGN_IN_LOSS_LINES: Record<SignInLoss, string> = {
@@ -162,6 +178,98 @@ export function withSignInLoss(a: Pick<Account, 'status' | 'signInLost'>, label:
 export function notConnectedText(a: Pick<Account, 'alias' | 'status' | 'signInLost'>): string {
   const lost = signInLossLine(a);
   return `${a.alias} needs to be connected again${lost ? `: its ${lost.toLowerCase()}` : ''}`;
+}
+
+// ---- the sign-in's end (Account.signInEndsAt, CLI 2.1.318+, TF 1.6) ----
+
+const DAY_MS = 86_400_000;
+/** How much sooner than the CLI's date a claude.ai sign-in can end (TF 1.6): the date is the server's, or a 30-day estimate. */
+export const SIGN_IN_END_EARLY_MS = 3 * DAY_MS;
+/** From this long before the CLI's date the end is a warning (DESIGN §6.7), as the CLI's own `-p` text warning starts (TF 1.6). */
+export const SIGN_IN_END_WARN_MS = 10 * DAY_MS;
+/** A sign-in that ends within this, or has ended, puts its account after the others for a limit move (§5.7). Never a refusal. */
+export const SIGN_IN_END_SOON_MS = DAY_MS;
+
+/**
+ * A sign-in's end as the CLI writes it (TF 1.6): `auth status`'s `loginExpiresAt` and a result's `credential_expires_at`, an ISO instant,
+ * as epoch ms. Undefined for anything else (null, absent, not an instant): no date is known, which never clears a stored one (§5.6).
+ */
+export function signInEndFromCli(v: unknown): number | undefined {
+  return (typeof v === 'string' ? parseIsoToMs(v) : null) ?? undefined;
+}
+
+/** The CLI's date for the account's sign-in has passed, or is less than SIGN_IN_END_SOON_MS away (§5.7: ranked last, still eligible). */
+export function signInEndsSoon(a: Pick<Account, 'signInEndsAt'>, now: number): boolean {
+  const at = a.signInEndsAt;
+  return typeof at === 'number' && Number.isFinite(at) && at - now <= SIGN_IN_END_SOON_MS;
+}
+
+export interface SignInEndInfo {
+  /** "Sign-in ends Dec 6–9", "Sign-in ends by Dec 9", "Sign-in probably ended". */
+  label: string;
+  /** The CLI's own instant and what to do, for a tooltip. */
+  detail: string;
+  /** `warning` (amber) from SIGN_IN_END_WARN_MS before the CLI's date on. */
+  tone: 'neutral' | 'warning';
+}
+
+/** An instant's local calendar day as text parts (en-US by default; an unknown locale or zone falls back, never throws in a render). */
+function calendarDay(at: number, o: UsageFormatOptions): { month: string; day: string; year: string } {
+  const opts: Intl.DateTimeFormatOptions = { year: 'numeric', month: 'short', day: 'numeric' };
+  let f: Intl.DateTimeFormat;
+  try {
+    f = new Intl.DateTimeFormat(o.locale ?? 'en-US', { ...opts, timeZone: o.timeZone });
+  } catch {
+    f = new Intl.DateTimeFormat('en-US', opts);
+  }
+  const parts = f.formatToParts(at);
+  const part = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? '';
+  return { month: part('month'), day: part('day'), year: part('year') };
+}
+
+/** "Dec 9", with the year when it is not `now`'s ("Jan 2, 2028"). */
+function dayText(at: number, now: number, o: UsageFormatOptions): string {
+  const d = calendarDay(at, o);
+  return `${d.month} ${d.day}${d.year !== calendarDay(now, o).year ? `, ${d.year}` : ''}`;
+}
+
+/** "Dec 6–9", "Nov 29–Dec 2", "Dec 30–Jan 2, 2028": the end's year when it is not `now`'s, the start's too when it differs from both. */
+function dayRange(from: number, to: number, now: number, o: UsageFormatOptions): string {
+  const a = calendarDay(from, o), b = calendarDay(to, o), year = calendarDay(now, o).year;
+  const end = a.month === b.month && a.year === b.year ? b.day : `${b.month} ${b.day}`;
+  return `${a.month} ${a.day}${a.year !== b.year && a.year !== year ? `, ${a.year}` : ''}–${end}${b.year !== year ? `, ${b.year}` : ''}`;
+}
+
+/**
+ * What the Accounts row and the switcher say about a known sign-in end (DESIGN §6.2, §6.7). The real end lies in the 3 days before the
+ * CLI's date (SIGN_IN_END_EARLY_MS), so: "Sign-in ends Dec 6–9"; inside those days "Sign-in ends by Dec 9"; past the date "Sign-in
+ * probably ended" (the CLI does not ask the server, so a past date is likely, not certain, TF 1.6). Tone `warning` from 10 days before the
+ * date. Undefined with no date, while the account is disconnected (its own line says why), or while an API key or token overrides the
+ * subscription (the claude.ai sign-in is not what runs).
+ */
+export function signInEndInfo(
+  a: Pick<Account, 'signInEndsAt' | 'status'>, now: number = Date.now(), o: UsageFormatOptions = {},
+): SignInEndInfo | undefined {
+  const at = a.signInEndsAt;
+  if (typeof at !== 'number' || !Number.isFinite(at) || !Number.isFinite(now)) return undefined;
+  if (DISCONNECTED_STATUSES.has(a.status) || a.status === 'subscription_overridden') return undefined;
+  const tone = at - now <= SIGN_IN_END_WARN_MS ? 'warning' : 'neutral';
+  const by = formatResetTime(at, now, o);
+  if (at <= now) {
+    return { label: 'Sign-in probably ended', detail: `Claude Code dated this sign-in to end by ${by}. Reconnect to sign in again.`, tone };
+  }
+  if (at - SIGN_IN_END_EARLY_MS <= now) {
+    return {
+      label: `Sign-in ends by ${dayText(at, now, o)}`,
+      detail: `Claude Code dates this sign-in to end by ${by}, and it can end any time before then. Reconnect to sign in again.`,
+      tone,
+    };
+  }
+  return {
+    label: `Sign-in ends ${dayRange(at - SIGN_IN_END_EARLY_MS, at, now, o)}`,
+    detail: `Claude Code dates this sign-in to end by ${by}; it can end up to 3 days sooner. Reconnect before then to sign in again.`,
+    tone,
+  };
 }
 
 /**

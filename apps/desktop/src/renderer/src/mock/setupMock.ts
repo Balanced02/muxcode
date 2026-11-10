@@ -242,6 +242,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
       relogin.statusDetail = undefined;
       relogin.lastCheckedAt = ctx.now();
       relogin.flags = { ...relogin.flags, keychainItem: !runsOnDriver(providerOf(relogin)) };   // a Grok home has no keychain item (TF 10.3)
+      if (providerOf(relogin) === 'claude') relogin.signInEndsAt = ctx.now() + 30 * DAY;   // a new claude.ai login's chain (TF 1.6)
       attempt.accountId = relogin.id;
     } else {
       const alias = attempt.alias!;
@@ -252,7 +253,7 @@ export function createSetupMock(ctx: MockContext, knobs: SetupMockKnobs = readKn
         origins: [{ kind: 'createdByApp' }], appOwned: true,
         identity: { accountUuid: ctx.uuid(), organizationUuid: ctx.uuid(), email, organizationType: 'claude_pro', subscriptionType: 'pro' },
         planLabel: 'Pro', kind: 'personal', status: 'ready', flags: accountFlags(), tierWeight: 1, models: data.models, mcpServers: [],
-        addedAt: ctx.now(), lastCheckedAt: ctx.now(), needsNaming: true,
+        signInEndsAt: ctx.now() + 30 * DAY, addedAt: ctx.now(), lastCheckedAt: ctx.now(), needsNaming: true,
       });
       data.usage.push({ accountId: id, probing: false, snapshot: usageSnapshot(id, 0, 12, null, ctx.now() + 5 * DAY, ctx.now()) });
       attempt.accountId = id;

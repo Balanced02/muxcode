@@ -323,7 +323,12 @@ describe.skipIf(!LIVE)('live: the real Claude setup of this machine', () => {
       expect(c.configDir.endsWith('/')).toBe(false);
       expect(c.configDir).not.toBe(path.join(home, '.claude'));
       const names = c.origins.flatMap((o) => (o.kind === 'shellAlias' ? [o.aliasName] : []));
-      expect(names).toContain(c.proposedAlias);
+      // A shell alias whose name another account already holds (an alias named `claude` on a second profile, beside the default's
+      // `claude`) is proposed as the next free claude-<n> (naming.ts proposeAlias), never as a copy of the taken name.
+      if (!names.includes(c.proposedAlias)) {
+        expect(c.proposedAlias).toMatch(/^claude-\d+$/);
+        expect(names.some((n) => scan.candidates.some((o) => o !== c && o.proposedAlias === n))).toBe(true);
+      }
       expect(c.identity.email ?? c.authStatus?.email ?? '').toMatch(/@/);
     }
     expect(scan.git.installed).toBe(true);

@@ -38,7 +38,7 @@ import {
   applyBackgroundFrame, applyDiskAgentMeta, backgroundCounts, backgroundTasks as materialiseBackground, createBackgroundState,
   type BackgroundTask,
 } from '@shared/transcript/background';
-import { notConnectedText, orgLabel, signInLossFromText } from '@shared/accounts';
+import { notConnectedText, orgLabel, signInEndFromCli, signInLossFromText } from '@shared/accounts';
 import {
   ACP_OPTION_SUGGESTION, matchingExitPlanModeSuggestions, matchingPermissionSuggestions, PERMISSION_UPDATE_MISMATCH, refuseSuppressedUpdates,
 } from '@shared/permissions';
@@ -496,8 +496,9 @@ function lastTurnOk(items: ChatItem[]): boolean {
 }
 
 export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent: session.items/state, summaries.changed, notice)
-  // Additional events: 'auth-failed' ({ accountId, conversationId, reason: SignInLoss }) when a session gets authentication_failed, and
-  // 'auth-ok' ({ accountId, conversationId }) when a turn the API answered ends on an account marked `signInLost` (§5.6).
+  // Additional events: 'auth-failed' ({ accountId, conversationId, reason: SignInLoss }) when a session gets authentication_failed,
+  // 'auth-ok' ({ accountId, conversationId }) when a turn the API answered ends on an account marked `signInLost` (§5.6), and
+  // 'sign-in-ends' ({ accountId, conversationId, endsAt }) for every result that dates the account's sign-in (credential_expires_at).
   /** The app's single-writer lock (§0 rule 6). Pass this instance to TerminalManager (`lock`). */
   readonly lock = new LiveLock();
   /**
@@ -6185,6 +6186,16 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     live.lastErrorUuid = undefined;
     if (r.block) this.onLimit(live, r.block, errorUuid ?? (typeof frame.uuid === 'string' ? frame.uuid : undefined));
     else if (!live.authFailed && live.state.phase !== 'limited' && frame.is_error !== true) live.state.lastError = undefined;
+    // TF 1.6 (2.1.318+): when the claude.ai sign-in this process sends ends for good, as the CLI read it for this result. Absent (an API
+    // key or token, a result it did not number, an older CLI) says nothing; services.ts keeps it on the account (§5.6 signInEndsAt).
+    const endsAt = signInEndFromCli(frame.credential_expires_at);
+    if (endsAt !== undefined && accountId) {
+      try {
+        this.emit('sign-in-ends', { accountId, conversationId: live.id, endsAt });
+      } catch (e) {
+        console.error('[SessionManager] a sign-in-ends listener threw', e);
+      }
+    }
     // §5.6: a result without authentication_failed, of a turn the API answered, clears the account's lost sign-in; a limited one too
     // when an earlier request of the turn was accepted. A local command's result, or a limit on the turn's first request, proves nothing.
     const answered = live.apiAnswered === true && !live.authFailed;

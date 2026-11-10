@@ -444,3 +444,41 @@ describe('blockAppliesToModel / activeBlockFor / modelOffered (continueOn and te
     expect(modelOffered({ models: [] }, 'claude-opus-4-5')).toBeNull();
   });
 });
+
+describe("rankAccounts: an account whose sign-in ends (signInEndsAt, §5.7, TF 1.6)", () => {
+  const endsIn = (ms: number) => ({ signInEndsAt: NOW + ms });
+  const work = (o: Partial<Account>) => account(WORK.id, 'claude-work', { ...WORK, ...o });
+
+  it('ends within a day: still eligible, but after every other eligible account of its provider, whatever its headroom', () => {
+    const r = rank({ accounts: [CLAUDE, work(endsIn(12 * HOUR)), CLIENT, OPS] });
+    expect(r.map((c) => [c.accountId, c.eligible, c.reason])).toEqual([
+      [CLAUDE.id, true, '30% weekly headroom'],                           // first by the sign-in rule alone: no "most" claimed
+      [WORK.id, true, '54% weekly headroom · sign-in ends within a day'],
+      [OPS.id, false, 'needs sign-in'], [CLIENT.id, false, 'current account'],
+    ]);
+    // Past the date the CLI gave it: probably ended (the CLI does not ask the server), still not refused.
+    expect(byId(rank({ accounts: [CLAUDE, work(endsIn(-HOUR)), CLIENT] }), WORK.id))
+      .toMatchObject({ eligible: true, reason: '54% weekly headroom · sign-in probably ended' });
+  });
+
+  it('two days out changes nothing; alone, or with every account ending, the order is the headroom one and the reason says it', () => {
+    expect(rank({ accounts: [CLAUDE, work(endsIn(48 * HOUR)), CLIENT] })[0]).toMatchObject({ accountId: WORK.id, reason: 'most weekly headroom' });
+    const both = rank({ accounts: [account(CLAUDE.id, 'claude', { ...CLAUDE, ...endsIn(-HOUR) }), work(endsIn(HOUR)), CLIENT] });
+    expect(both.map((c) => [c.accountId, c.reason])).toEqual([
+      [WORK.id, 'most weekly headroom · sign-in ends within a day'], [CLAUDE.id, '30% weekly headroom · sign-in probably ended'],
+      [CLIENT.id, 'current account'],
+    ]);
+    expect(rank({ accounts: [work(endsIn(HOUR)), CLIENT] })[0]).toMatchObject({ accountId: WORK.id, eligible: true, reason: 'most weekly headroom · sign-in ends within a day' });
+  });
+
+  it('needs_signin stays the only refusal, and the provider tier comes first: a Claude account that ends still leads a Grok one', () => {
+    expect(byId(rank({ accounts: [CLAUDE, account(OPS.id, 'claude-ops', { ...OPS, ...endsIn(HOUR) }), CLIENT] }), OPS.id))
+      .toMatchObject({ eligible: false, reason: 'needs sign-in' });
+    const GROK = account('acc-grok', 'grok', { configDir: null, provider: 'grok' });
+    const r = rank({ accounts: [work(endsIn(HOUR)), GROK, CLIENT], states: [WORK_STATE, state(GROK.id, [w('seven_day', 0, at(19, 1))])], grokSessions: true });
+    expect(r.map((c) => [c.accountId, c.eligible, c.reason, c.summaryOnly])).toEqual([
+      [WORK.id, true, 'most weekly headroom · sign-in ends within a day', undefined], [GROK.id, true, '100% weekly headroom', true],
+      [CLIENT.id, false, 'current account', undefined],
+    ]);
+  });
+});

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Account, AccountUsageState, LimitBlock, UsageWindow } from '@shared/models';
 import {
-  ACCOUNT_COLORS, ALIAS_RE, NEAR_LIMIT_PCT, accountAvailability, accountMonogram, crossesOrgBoundary, notConnectedText, orgLabel, signInLossFromText,
+  ACCOUNT_COLORS, ALIAS_RE, NEAR_LIMIT_PCT, SIGN_IN_END_EARLY_MS, SIGN_IN_END_SOON_MS, SIGN_IN_END_WARN_MS, accountAvailability, accountMonogram,
+  authFailureNoteText, crossesOrgBoundary, notConnectedText, orgLabel, signInEndFromCli, signInEndInfo, signInEndsSoon, signInLossFromText,
   signInLossLine, withSignInLoss,
 } from '@shared/accounts';
 import { ACCOUNT_PALETTE } from '../../../src/main/accounts/naming';
@@ -272,6 +273,31 @@ describe('a lost sign-in (§5.6, TF 1.6)', () => {
     expect(signInLossFromText({ text: 'OAuth token revoked' })).toBe('failed');
   });
 
+  // 2.1.318 (TF 1.6, read in the 2.1.321 binary): a login whose refresh chain ended, as each host is told.
+  const SDK_TIME_LIMIT = 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in '
+    + 'again, or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs';
+  const HOST_TIME_LIMIT = 'Failed to authenticate: this login reached its time limit · Sign in again to continue';
+  const TERMINAL_TIME_LIMIT = 'Login reached its time limit · Please run /login';
+
+  it("reads 2.1.318's time-limit texts as expired, for an SDK host (MuxCode's), other hosts and the terminal", () => {
+    expect(signInLossFromText(SDK_TIME_LIMIT)).toBe('expired');
+    expect(signInLossFromText(HOST_TIME_LIMIT)).toBe('expired');
+    expect(signInLossFromText(TERMINAL_TIME_LIMIT)).toBe('expired');
+    // A background command's own limit never reaches this function, and would not match anyway.
+    expect(signInLossFromText('The command stopped on reaching its background time limit')).toBe('failed');
+  });
+
+  it("drops the SDK time-limit text's terminal advice from the chat's note, and keeps every other text as the CLI wrote it", () => {
+    expect(authFailureNoteText(SDK_TIME_LIMIT)).toBe('Failed to authenticate: this login reached its time limit and cannot be renewed.');
+    for (const text of [
+      HOST_TIME_LIMIT, TERMINAL_TIME_LIMIT, 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.',
+      'Failed to authenticate: OAuth session expired and could not be refreshed', 'Not logged in · Please run /login',
+      'Your login ended. Run `claude auth login` to sign in again.',   // a sign-in command without the setup-token advice stays
+      'Run `claude auth login`, or use `claude setup-token`',          // nothing before the advice: nothing would be left
+      '',
+    ]) expect(authFailureNoteText(text)).toBe(text);
+  });
+
   it('gives one line per reason, only while the account reads needs_signin because of it', () => {
     const lost = (reason: string, status: Account['status'] = 'needs_signin') =>
       account({ status, signInLost: { reason: reason as 'revoked', at: NOW - HOUR } });
@@ -290,5 +316,71 @@ describe('a lost sign-in (§5.6, TF 1.6)', () => {
     expect(notConnectedText(lost('revoked'))).toBe('claude-work needs to be connected again: its sign-in was revoked');
     expect(notConnectedText(lost('failed'))).toBe('claude-work needs to be connected again: its sign-in failed');
     expect(notConnectedText(account({ status: 'needs_signin' }))).toBe('claude-work needs to be connected again');
+  });
+});
+
+describe("the sign-in's end (Account.signInEndsAt, §5.6, TF 1.6)", () => {
+  const UTC = { timeZone: 'UTC' };
+  const DAY = 24 * HOUR;
+  const T0 = Date.UTC(2026, 10, 10, 12);   // Tue Nov 10 2026, 12:00 UTC
+  const ending = (at: number | undefined, o: Partial<Account> = {}) => account({ ...(at === undefined ? {} : { signInEndsAt: at }), ...o });
+  const info = (at: number, now = T0) => signInEndInfo(ending(at), now, UTC);
+
+  it('reads the CLI\'s ISO instant as epoch ms; anything else is no date', () => {
+    expect(signInEndFromCli('2026-12-09T15:45:00.000Z')).toBe(Date.UTC(2026, 11, 9, 15, 45));
+    expect(signInEndFromCli('2026-12-09T16:45:00+01:00')).toBe(Date.UTC(2026, 11, 9, 15, 45));
+    for (const v of [null, undefined, '', 'soon', 1_800_000_000_000, {}]) expect(signInEndFromCli(v)).toBeUndefined();
+  });
+
+  it('constants: the date can be 3 days late, the warning starts 10 days out, a day out it ranks last', () => {
+    expect([SIGN_IN_END_EARLY_MS, SIGN_IN_END_WARN_MS, SIGN_IN_END_SOON_MS]).toEqual([3 * DAY, 10 * DAY, DAY]);
+  });
+
+  it('says the 3 days before the date as a range, the year only when it is not this one', () => {
+    expect(info(Date.UTC(2026, 11, 9, 15, 45))).toEqual({
+      label: 'Sign-in ends Dec 6–9', tone: 'neutral',
+      detail: 'Claude Code dates this sign-in to end by Dec 9 3:45 PM; it can end up to 3 days sooner. Reconnect before then to sign in again.',
+    });
+    expect(info(Date.UTC(2026, 11, 2, 9))?.label).toBe('Sign-in ends Nov 29–Dec 2');
+    expect(info(Date.UTC(2027, 0, 2, 12))?.label).toBe('Sign-in ends Dec 30–Jan 2, 2027');
+    expect(info(Date.UTC(2027, 0, 20, 12))?.label).toBe('Sign-in ends Jan 17–20, 2027');
+    expect(info(Date.parse('2099-06-15T12:00:00.000Z'))?.label).toBe('Sign-in ends Jun 12–15, 2099');   // the fake CLI's placeholder
+    // The calendar is the reader's: the same instant is a day later east of UTC.
+    expect(signInEndInfo(ending(Date.UTC(2026, 11, 9, 20)), T0, { timeZone: 'Asia/Tokyo' })?.label).toBe('Sign-in ends Dec 7–10');
+  });
+
+  it('turns amber 10 days before the date, inside the last 3 days says "by", and past it "probably ended"', () => {
+    expect(info(T0 + 10 * DAY + 1)?.tone).toBe('neutral');
+    expect(info(T0 + 10 * DAY)).toMatchObject({ label: 'Sign-in ends Nov 17–20', tone: 'warning' });
+    expect(info(T0 + 2 * DAY)).toEqual({
+      label: 'Sign-in ends by Nov 12', tone: 'warning',
+      detail: 'Claude Code dates this sign-in to end by Thu 12:00 PM, and it can end any time before then. Reconnect to sign in again.',
+    });
+    expect(info(T0 + SIGN_IN_END_EARLY_MS)?.label).toBe('Sign-in ends by Nov 13');
+    expect(info(Date.UTC(2027, 0, 1, 12), Date.UTC(2026, 11, 30, 12))?.label).toBe('Sign-in ends by Jan 1, 2027');
+    expect(info(T0 - HOUR)).toEqual({
+      label: 'Sign-in probably ended', tone: 'warning', detail: 'Claude Code dated this sign-in to end by 11:00 AM. Reconnect to sign in again.',
+    });
+    expect(info(T0)?.label).toBe('Sign-in probably ended');
+  });
+
+  it('says nothing with no date, or while the account is disconnected or overridden; a plaintext or duplicate profile still says it', () => {
+    expect(signInEndInfo(ending(undefined), T0, UTC)).toBeUndefined();
+    expect(signInEndInfo(ending(Number.NaN), T0, UTC)).toBeUndefined();
+    expect(signInEndInfo(ending(T0 + DAY), Number.NaN, UTC)).toBeUndefined();
+    for (const status of ['needs_signin', 'error', 'subscription_overridden'] as const) {
+      expect(signInEndInfo(ending(T0 + DAY, { status }), T0, UTC), status).toBeUndefined();
+    }
+    for (const status of ['plaintext_credentials', 'duplicate'] as const) {
+      expect(signInEndInfo(ending(T0 + DAY, { status }), T0, UTC)?.label, status).toBe('Sign-in ends by Nov 11');
+    }
+  });
+
+  it('ends soon: past the date, or less than a day before it (§5.7); unknown never is', () => {
+    expect(signInEndsSoon(ending(T0 - DAY), T0)).toBe(true);
+    expect(signInEndsSoon(ending(T0 + DAY), T0)).toBe(true);
+    expect(signInEndsSoon(ending(T0 + DAY + 1), T0)).toBe(false);
+    expect(signInEndsSoon(ending(undefined), T0)).toBe(false);
+    expect(signInEndsSoon(ending(Number.NaN), T0)).toBe(false);
   });
 });

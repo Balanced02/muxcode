@@ -10,6 +10,8 @@
 // A new account from beginLogin carries `needsNaming` until accounts.update(alias), confirmNaming or an import answers it (persisted).
 // A session turn's `authentication_failed` marks the account `signInLost` (markSignInLost, persisted): every read then says needs_signin
 // with its reason, whatever `auth status` derives (TF 1.6: it only checks locally), until a verified re-login or clearSignInLost.
+// A Claude account's `signInEndsAt` (persisted) is the end date the CLI gives its claude.ai login (2.1.318+, TF 1.6): from `auth status`
+// (refresh, import, sign-in) and from session results (noteSignInEnd). A source with no date keeps the last one; a new login drops it.
 // Grok accounts (§2e) live in one in-memory list with the Claude ones but persist apart, in <userData>/grok-accounts.json: an older build
 // rebuilds accounts.json from the fields it knows (normalizeAccount), which would turn a Grok home into a Claude profile and probe it with
 // `claude`. Lookups by configDir name the provider too, since `null` is ~/.claude for one and ~/.grok for the other.
@@ -339,7 +341,16 @@ function normalizeAccount(raw: unknown, index: number, now: number): Account | u
       at: typeof lost.at === 'number' && Number.isFinite(lost.at) ? lost.at : now,
     };
   }
+  if (typeof raw.signInEndsAt === 'number' && Number.isFinite(raw.signInEndsAt)) a.signInEndsAt = raw.signInEndsAt;
   return a;
+}
+
+/**
+ * The end date an `auth status` that found the profile signed in gave its claude.ai login (2.1.318+, TF 1.6), onto the account. A null
+ * or missing date (an older CLI, an API key, a login it cannot date) is unknown and keeps the last one (§5.6).
+ */
+function applySignInEnd(a: Account, s: AuthStatus | undefined): void {
+  if (s?.loggedIn && typeof s.loginExpiresAt === 'number' && Number.isFinite(s.loginExpiresAt)) a.signInEndsAt = s.loginExpiresAt;
 }
 
 /** A grok-accounts.json entry: normalizeAccount, then `provider: 'grok'` whatever the entry said (the file is the provider). */
@@ -847,7 +858,10 @@ export class AccountService extends EventEmitter {
   }
 
   private applyCandidate(a: Account, c: ScanCandidate, checkedAt: number): void {
+    const before = a.identity.accountUuid;
     if (c.identity.accountUuid || c.identity.email || !a.identity.accountUuid) a.identity = { ...c.identity };
+    if (before && a.identity.accountUuid && before !== a.identity.accountUuid) delete a.signInEndsAt;   // another login: not its date
+    applySignInEnd(a, c.authStatus);
     for (const o of c.origins) if (!a.origins.some((x) => sameOrigin(x, o))) a.origins.push({ ...o });
     a.flags = { ...c.flags };
     a.kind = c.kind;
@@ -969,6 +983,8 @@ export class AccountService extends EventEmitter {
   private applyInspection(a: Account, i: Awaited<ReturnType<AccountService['inspect']>>, probe?: ProbeResult): void {
     const before = a.identity.accountUuid;
     if (i.hasOauthAccount || i.identity.email) a.identity = { ...i.identity };
+    if (before && a.identity.accountUuid && before !== a.identity.accountUuid) delete a.signInEndsAt;   // another login: not its date
+    applySignInEnd(a, i.authStatus);
     if (probe?.account?.subscriptionType && !a.identity.subscriptionType) {
       const sub = normalizeSubscription(probe.account.subscriptionType);
       if (sub) a.identity.subscriptionType = sub;
@@ -1231,6 +1247,18 @@ export class AccountService extends EventEmitter {
     const a = this.accounts.find((x) => x.id === id);
     if (!a?.signInLost) return;
     delete a.signInLost;
+    this.changed();
+  }
+
+  /**
+   * A session result dated this account's sign-in end (services.ts, SessionManager 'sign-in-ends': `credential_expires_at`, 2.1.318+,
+   * TF 1.6): persists `signInEndsAt`. Emits 'changed' only when the date moved; an unknown id, a Grok, Copilot or Codex account, or a
+   * non-finite value is ignored. Nothing is read from the profile, its tokens or the keychain: the CLI computed the date.
+   */
+  noteSignInEnd(id: AccountId, endsAt: number): void {
+    const a = this.accounts.find((x) => x.id === id);
+    if (!a || providerOf(a) !== 'claude' || typeof endsAt !== 'number' || !Number.isFinite(endsAt) || a.signInEndsAt === endsAt) return;
+    a.signInEndsAt = endsAt;
     this.changed();
   }
 
@@ -1747,6 +1775,7 @@ export class AccountService extends EventEmitter {
         this.changed();
         throw new Error(a.statusDetail);
       }
+      delete a.signInEndsAt;   // the old login's date: the new login's comes with this auth status, when the CLI knows one (§5.6)
       this.applyInspection(a, inspection, probe);
       delete a.signInLost;   // signed in again through MuxCode, as the same Claude account (§5.6)
       account = a;

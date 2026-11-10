@@ -354,27 +354,27 @@ describe('NewSessionPopover', () => {
     expect(trigger.textContent).toContain('Default');
     // Radix renders a hidden native <select> inside the form for each Select; the model one lists the account's model values.
     const selects = Array.from(document.querySelectorAll('select'));
-    const modelSelect = selects.find((el) => Array.from(el.options).some((o) => o.value === 'claude-fable-5-1[1m]'))!;
-    expect(Array.from(modelSelect.options).map((o) => o.value).filter(Boolean)).toEqual(['default', 'opus', 'claude-fable-5-1[1m]', 'sonnet', 'haiku']);
-    fireEvent.change(modelSelect, { target: { value: 'claude-fable-5-1[1m]' } });
+    const modelSelect = selects.find((el) => Array.from(el.options).some((o) => o.value === 'fable'))!;
+    expect(Array.from(modelSelect.options).map((o) => o.value).filter(Boolean)).toEqual(['default', 'opus', 'fable', 'sonnet', 'haiku']);
+    fireEvent.change(modelSelect, { target: { value: 'fable' } });
     await act(tick);
     expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('Fable');
     fireEvent.click(createButton());
     await act(tick);
-    expect(create).toHaveBeenCalledWith('proj-tempo', { accountId: 'acc-claude', model: 'claude-fable-5-1[1m]', title: undefined, permissionMode: 'default', worktree: undefined });
+    expect(create).toHaveBeenCalledWith('proj-tempo', { accountId: 'acc-claude', model: 'fable', title: undefined, permissionMode: 'default', worktree: undefined });
   });
 
   it('switching to an account without the picked model falls back to its default', async () => {
     await open('proj-tempo');
     const selects = () => Array.from(document.querySelectorAll('select'));
     const modelSelect = () => selects().find((el) => Array.from(el.options).some((o) => o.value === 'haiku'))!;
-    fireEvent.change(modelSelect(), { target: { value: 'claude-fable-5-1[1m]' } });
+    fireEvent.change(modelSelect(), { target: { value: 'fable' } });
     await act(tick);
     const accountSelect = selects().find((el) => Array.from(el.options).some((o) => o.value === 'acc-claude-work'))!;
     fireEvent.change(accountSelect, { target: { value: 'acc-claude-work' } });   // Team: no Fable
     await act(tick);
     expect(screen.getByRole('combobox', { name: 'Model' }).textContent).toContain('Default');
-    expect(Array.from(modelSelect().options).map((o) => o.value)).not.toContain('claude-fable-5-1[1m]');
+    expect(Array.from(modelSelect().options).map((o) => o.value)).not.toContain('fable');
   });
 
   it('cannot create on a disconnected default account', async () => {

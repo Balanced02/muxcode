@@ -3,6 +3,7 @@
 // block types and fields are ignored, and malformed values never throw.
 
 import type { ChatItem, ToolResultImage, ToolResultView } from '../chat';
+import { authFailureNoteText } from '../accounts';
 
 type Obj = Record<string, unknown>;
 type UserItem = Extract<ChatItem, { kind: 'user' }>;
@@ -723,8 +724,10 @@ function errorNote(s: TranscriptState, I: TranscriptInternals, tx: Tx, blocks: u
   defaultId: string, c: Ctx): void {
   const aliasKey = uuid ? `${uuid}#0` : undefined;
   const id = (aliasKey && I.aliases.get(aliasKey)) || defaultId;
-  const text = blocks.filter(isObj).map((b) => (b.type === 'text' ? str(b.text) ?? '' : '')).filter(Boolean).join('\n')
+  const said = blocks.filter(isObj).map((b) => (b.type === 'text' ? str(b.text) ?? '' : '')).filter(Boolean).join('\n')
     || (typeof error === 'string' && error ? `API error: ${error}` : 'API error');
+  // A lost sign-in's note keeps the CLI's words but not its terminal advice (TF 1.6): the notice after it sends the owner to Accounts.
+  const text = error === 'authentication_failed' ? authFailureNoteText(said) : said;
   const existing = get(s, id);
   put(s, tx, { kind: 'system_note', id, level: 'error', text, ts: existing?.ts ?? c.ts, segmentIndex: existing?.segmentIndex ?? c.segmentIndex } satisfies NoteItem);
   if (aliasKey) I.aliases.set(aliasKey, id);

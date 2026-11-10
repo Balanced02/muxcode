@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 export const FIXTURES_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const FAKE_CLAUDE_BIN = path.join(FIXTURES_DIR, 'fake-claude.mjs');
-export const FAKE_CLAUDE_VERSION = '2.1.319';   // what fake-claude.mjs reports: the pinned CLI (TF header)
+export const FAKE_CLAUDE_VERSION = '2.1.321';   // what fake-claude.mjs reports: the pinned CLI (TF header)
 
 // ---------------------------------------------------------------------------------------------------------------
 // basics
@@ -191,9 +191,13 @@ export function setHooks(profileDir, hooks) {
 export function setLoggedOut(profileDir, loggedOut) {
   setOrRemove(path.join(profileDir, '.fake-logged-out'), loggedOut ? '' : null);
 }
-/** Which 2.1.292 text a signed-in profile's `auth_failed` turn carries (`.fake-auth-failure`): null goes back to revoked. */
+/** Which 2.1.292 text (or 2.1.318's `time_limit`) a signed-in profile's `auth_failed` turn carries (`.fake-auth-failure`): null goes back to revoked. */
 export function setAuthFailure(profileDir, kind) {
   setOrRemove(path.join(profileDir, '.fake-auth-failure'), kind == null ? null : `${kind}\n`);
+}
+/** When the profile's claude.ai login ends (`.fake-login-expires-at`, TF 1.6): an ISO instant, 'none' (no date known), null the placeholder. */
+export function setLoginExpiresAt(profileDir, iso) {
+  setOrRemove(path.join(profileDir, '.fake-login-expires-at'), iso == null ? null : `${iso}\n`);
 }
 
 /** get_usage style ISO timestamp with microseconds and +00:00 (TF 4.3). */

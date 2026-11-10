@@ -67,7 +67,8 @@ export declare function setSubscription(profileDir: string, subscriptionType: st
 export declare function setModels(profileDir: string, models: unknown[] | null): void;
 export declare function setHooks(profileDir: string, hooks: Record<string, unknown> | null): void;
 export declare function setLoggedOut(profileDir: string, loggedOut: boolean): void;
-export declare function setAuthFailure(profileDir: string, kind: 'revoked' | 'expired' | 'failed' | null): void;
+export declare function setAuthFailure(profileDir: string, kind: 'revoked' | 'expired' | 'failed' | 'time_limit' | null): void;
+export declare function setLoginExpiresAt(profileDir: string, iso: string | 'none' | null): void;
 
 export declare function isoPy(ms: number): string;
 export interface MakeUsageOptions {

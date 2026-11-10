@@ -4,6 +4,7 @@
 import { EventEmitter } from 'node:events';
 import type { IpcMainInvokeEvent, MenuItemConstructorOptions } from 'electron';
 import type { USAGE_LIMIT_ERROR_PREFIXES as SdkUsageLimitPrefixes } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKResultError, SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import type {
@@ -1116,7 +1117,24 @@ describe('ARCHITECTURE §5.6 accounts', () => {
   });
 });
 
-// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.319). `satisfies` fails the typecheck if they differ
+describe("ARCHITECTURE §2, §2b, §5.6 the sign-in's end and a lost sign-in's note (TF 1.6, CLI 2.1.318+)", () => {
+  it('matches', () => {
+    // What the SDK says a result carries (0.3.319+): an ISO instant, absent when no date is known.
+    expectTypeOf<SDKResultSuccess['credential_expires_at']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<SDKResultError['credential_expires_at']>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<Account['signInEndsAt']>().toEqualTypeOf<number | undefined>();
+    expectTypeOf<AuthStatus['loginExpiresAt']>().toEqualTypeOf<number | null | undefined>();
+    expectTypeOf<typeof SharedAccounts.signInEndFromCli>().toEqualTypeOf<(v: unknown) => number | undefined>();
+    expectTypeOf<typeof SharedAccounts.signInEndsSoon>().toEqualTypeOf<(a: Pick<Account, 'signInEndsAt'>, now: number) => boolean>();
+    expectTypeOf<typeof SharedAccounts.signInEndInfo>().toEqualTypeOf<
+      (a: Pick<Account, 'signInEndsAt' | 'status'>, now?: number, o?: Format.UsageFormatOptions) => SharedAccounts.SignInEndInfo | undefined>();
+    expectTypeOf<SharedAccounts.SignInEndInfo>().toEqualTypeOf<{ label: string; detail: string; tone: 'neutral' | 'warning' }>();
+    expectTypeOf<typeof SharedAccounts.authFailureNoteText>().toEqualTypeOf<(text: string) => string>();
+    expectTypeOf<Accounts.AccountService['noteSignInEnd']>().toEqualTypeOf<(id: AccountId, endsAt: number) => void>();
+  });
+});
+
+// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.321). `satisfies` fails the typecheck if they differ
 // from sdk.d.ts.
 const SDK_PREFIXES = [
   "You've hit your", "You've reached your", "You're out of usage credits", 'Your org is out of usage · add funds to continue',

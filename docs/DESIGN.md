@@ -1013,6 +1013,12 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **CONNECTED ACCOUNTS:** one AccountRow per account.
   - Status is "Current", "Available", "Limited · resets 3:45 PM" (warning) or "Disconnected" (warning).
   - Also shows compact usage in mono text-3: `5h 12% · wk 40%` (MuxCode addition, same style as the MCP chip).
+  - **A sign-in that ends soon** (MuxCode addition; §6.7, ARCHITECTURE §5.6): from 10 days before the date Claude Code gives a Claude
+    account's sign-in, the row says it after the email in `warning` at 10.5 px, as "No Fable" is said: "Sign-in ends Dec 6–9", "Sign-in
+    ends by Dec 9" or "Sign-in probably ended", its tooltip the same as on Accounts. The row stays a choice. The info footer opens with
+    it, in warning: "claude-ops's sign-in ends Dec 6–9: reconnect it in Accounts before then." ("… probably ended: reconnect it in
+    Accounts first."), before what stays and what changes; the defaults add it at the end. An account whose sign-in ends within a day,
+    or has ended, is suggested (**Recommended**) only when no other account of the session's provider can take the session.
   - Limited or disconnected rows are dimmed and not selectable for "This session" (still selectable for defaults).
   - A Grok account's row (MuxCode addition, §6.22): while the Mac runs no Grok sessions it is dimmed and not selectable for "This
     session", its reason "Grok sessions need the grok CLI, which wasn't found on this Mac", and never the suggested account; nor is
@@ -1171,7 +1177,16 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     - **A lost sign-in** (MuxCode addition; ARCHITECTURE §5.6): a session turn failed with `authentication_failed`, which `claude auth
       status` cannot see (it only checks locally, TF 1.6). The badge stays "Disconnected"; under it, one line in warning at 11 px says
       which, in the CLI's terms: "Sign-in was revoked", "Sign-in expired" or "Sign-in failed". It stays through a refresh and a restart
-      until the account signs in again — ↻ Reconnect, in warning, opens the sign-in for it — or a later turn on it gets a reply.
+      until the account signs in again — ↻ Reconnect, in warning, opens the sign-in for it — or a later turn on it gets a reply. A
+      login that reached the end of its refresh chain ("this login reached its time limit", CLI 2.1.318+) reads "Sign-in expired".
+    - **The sign-in's end** (MuxCode addition; ARCHITECTURE §5.6, TF 1.6): when Claude Code dates the end of a Claude account's
+      claude.ai sign-in (about 30 days after it signs in), one line under the badge at 11 px says it. The date can come up to 3 days
+      early, so the line gives those days as a range: "Sign-in ends Dec 6–9" ("Nov 29–Dec 2"; with the year when it is not this
+      year's, "Dec 30–Jan 2, 2027"); inside those days "Sign-in ends by Dec 9"; past the date "Sign-in probably ended". It is `text-3`
+      until 10 days before the date, then `warning` (amber), the same tone as ↻ Reconnect, which signs it in again. Its tooltip names
+      Claude Code's own instant: "Claude Code dates this sign-in to end by Dec 9 3:45 PM; it can end up to 3 days sooner. Reconnect
+      before then to sign in again." No line with no date known, on a Disconnected row (its own line says why) or under "API key
+      override". It never changes the badge.
   - **Usage:** mono `5h 12% · wk 40%` with tiny bars (MuxCode addition).
   - **MCP servers:** mono chips, "+N" overflow.
   - **Sessions** count and **Projects** count.

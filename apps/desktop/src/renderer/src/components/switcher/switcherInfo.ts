@@ -1,6 +1,8 @@
 // Text for the account switcher's info footer and scope hint (DESIGN §6.2): what stays, what changes, and why a row can't be picked.
 // Pure so the copy can be tested without rendering.
 
+import type { Account } from '@shared/models';
+import { signInEndInfo } from '@shared/accounts';
 import { GROK_NO_DEFAULT, GROK_SESSIONS_UNAVAILABLE, PROVIDER_CAPS, providerOf } from '@shared/providers';
 import type { SwitchScope, SwitcherRow } from '../../state/switcherStore';
 
@@ -17,10 +19,22 @@ export interface SwitcherInfoContext {
   projectName?: string;
   /** Alias the rename action targets. */
   renameAlias?: string;
+  /** Epoch ms for the sign-in end's wording (default Date.now()). */
+  now?: number;
 }
 
 const list = (names: string[]) => names.join(', ');
 const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+
+/**
+ * "claude-ops's sign-in ends Dec 6–9: reconnect it in Accounts before then." once the CLI's date for it is 10 days away or has passed
+ * (signInEndInfo's warning, DESIGN §6.2, TF 1.6), else ''.
+ */
+function signInEndNote(a: Account, now = Date.now()): string {
+  const end = signInEndInfo(a, now);
+  if (end?.tone !== 'warning') return '';
+  return `${a.alias}'s ${lowerFirst(end.label)}: reconnect it in Accounts ${a.signInEndsAt! <= now ? 'first' : 'before then'}.`;
+}
 
 export function accountInfo(row: SwitcherRow, c: SwitcherInfoContext): SwitcherInfo {
   const alias = row.account.alias;
@@ -50,19 +64,21 @@ export function accountInfo(row: SwitcherRow, c: SwitcherInfoContext): SwitcherI
     if (!row.selectable) {
       return { title: row.disabledReason ?? `${alias} can't run this session`, detail: `Change the allowed accounts in the settings of ${project}.`, tone: 'warning' };
     }
+    // A sign-in the CLI dates to end soon (TF 1.6) is said first; the row stays a choice (needs_signin is the only refusal).
+    const ending = signInEndNote(row.account, c.now);
     if (row.summaryOnly) {
       // A pair involving Grok (ARCHITECTURE §2e): no full history, so the handoff screen opens on the summary.
       const engine = PROVIDER_CAPS[providerOf(row.account)].name;
       return {
         title: `Continue this session on ${alias} with a summary`,
-        detail: `${alias} runs ${engine} and can't take the whole conversation: it continues from a summary or a clean start. Repository, branch, files and local transcript stay here.`,
-        tone: 'neutral',
+        detail: `${ending ? `${ending} ` : ''}${alias} runs ${engine} and can't take the whole conversation: it continues from a summary or a clean start. Repository, branch, files and local transcript stay here.`,
+        tone: ending ? 'warning' : 'neutral',
       };
     }
     return {
       title: `Use ${alias} for this session only`,
-      detail: `Repository, branch, files and local transcript stay here. ${mcpLine} Other sessions in ${project} keep the account they already use.`,
-      tone: 'neutral',
+      detail: `${ending ? `${ending} ` : ''}Repository, branch, files and local transcript stay here. ${mcpLine} Other sessions in ${project} keep the account they already use.`,
+      tone: ending ? 'warning' : 'neutral',
     };
   }
   if (c.scope === 'project') {
@@ -73,10 +89,11 @@ export function accountInfo(row: SwitcherRow, c: SwitcherInfoContext): SwitcherI
       return { title: row.disabledReason ?? `${alias} can't be the default for ${project}`, detail: `Change the allowed accounts in the settings of ${project}.`, tone: 'warning' };
     }
     const later = row.availability.kind === 'limited' || row.availability.kind === 'disconnected' ? ` ${alias} is ${lowerFirst(row.availability.label)} right now.` : '';
+    const ending = signInEndNote(row.account, c.now);
     return {
       title: `Make ${alias} the default for ${project}`,
-      detail: `New sessions in ${project} start on ${alias}. Existing sessions keep the account they already use. ${mcpLine}${later}`,
-      tone: later ? 'warning' : 'neutral',
+      detail: `New sessions in ${project} start on ${alias}. Existing sessions keep the account they already use. ${mcpLine}${later}${ending ? ` ${ending}` : ''}`,
+      tone: later || ending ? 'warning' : 'neutral',
     };
   }
   if (row.isCurrent) {
@@ -86,10 +103,11 @@ export function accountInfo(row: SwitcherRow, c: SwitcherInfoContext): SwitcherI
     return { title: row.disabledReason ?? `${alias} can't be the default for new sessions`, detail: 'Pick another account for new sessions.', tone: 'warning' };
   }
   const later = row.availability.kind === 'limited' || row.availability.kind === 'disconnected' ? ` ${alias} is ${lowerFirst(row.availability.label)} right now.` : '';
+  const ending = signInEndNote(row.account, c.now);
   return {
     title: `Use ${alias} for all new sessions`,
-    detail: `New sessions start on ${alias} unless their project has its own default. Existing sessions keep their account.${later}`,
-    tone: later ? 'warning' : 'neutral',
+    detail: `New sessions start on ${alias} unless their project has its own default. Existing sessions keep their account.${later}${ending ? ` ${ending}` : ''}`,
+    tone: later || ending ? 'warning' : 'neutral',
   };
 }
 

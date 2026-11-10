@@ -239,6 +239,16 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     out({ type: 'result', subtype: 'success', is_error: true, api_error_status: 429, result: text });
     return;
   }
+  if (mode === 'timelimit' || mode === 'revoked') {
+    // A lost sign-in (TF 1.6): 2.1.318's ended login as an SDK host gets it (refused before any request), or a revoked token's 401.
+    const q = String.fromCharCode(96);
+    const text = mode === 'revoked' ? 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.'
+      : 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run ' + q + 'claude auth login' + q
+        + ' to sign in again, or use ' + q + 'claude setup-token' + q + ' and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs';
+    out({ type: 'assistant', error: 'authentication_failed', message: { model: '<synthetic>', content: [{ type: 'text', text }] }, parent_tool_use_id: null });
+    out({ type: 'result', subtype: 'success', is_error: true, api_error_status: mode === 'revoked' ? 401 : null, result: text });
+    return;
+  }
   const text = mode === 'bad' ? 'I cannot summarise that.' : 'Here you go:\n' + JSON.stringify({ project: 'Harbor on feature/carer-home', objective: 'Fix the header', decisions: ['Extract avatar'], next: 'Add the snapshot test' });
   out({ type: 'assistant', message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text }] }, parent_tool_use_id: null });
   out({ type: 'result', subtype: 'success', is_error: false, result: text });
@@ -348,6 +358,15 @@ describe('regenerateWithClaude', () => {
     await expect(run('hang', 300)).rejects.toThrow(/timed out/);
     await Promise.all(procs.map((p) => p.waitForExit(3000)));
     expect(procs.map((p) => alive(p.pid))).toEqual([false, false, false, false]);
+  });
+
+  it("a lost sign-in's text reaches the notice without 2.1.318's setup-token advice, which no MuxCode child can use (TF 1.6)", async () => {
+    const run = (mode: string) => regenerateWithClaude({
+      binary: '/opt/claude', account: { configDir: '/Users/alex/.claude-work' }, baseEnv: base(mode), cwd: dir, package: pkg(), excerpt: 'x', spawn,
+    }).then(() => '', (e: Error) => e.message);
+    expect(await run('timelimit')).toBe('Failed to authenticate: this login reached its time limit and cannot be renewed.');
+    expect(await run('revoked')).toBe('Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.');
+    await Promise.all(procs.map((p) => p.waitForExit(3000)));
   });
 
   it('rejects an invalid config dir before spawning', async () => {

@@ -179,7 +179,7 @@ await test('--version', async () => {
   const home = tempHome();
   const r = await run(['--version'], { env: fakeClaudeEnv(home) });
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, '2.1.319 (Claude Code)\n');
+  assert.equal(r.stdout, '2.1.321 (Claude Code)\n');
 });
 
 await test('auth status: signed out, signed in, custom dir, --text, logged-out marker', async () => {
@@ -194,6 +194,7 @@ await test('auth status: signed out, signed in, custom dir, --text, logged-out m
     analyticsDisabled: false,
     projectsDirectory: path.join(home, '.claude', 'projects'),
     configDirectory: path.join(home, '.claude'),
+    loginExpiresAt: null,   // 2.1.318+ (TF 1.6): always there, null with no claude.ai login to date
   });
   r = await run(['auth', 'status', '--text'], { env: fakeClaudeEnv(home), cwd: home });
   assert.equal(r.code, 1);
@@ -210,6 +211,19 @@ await test('auth status: signed out, signed in, custom dir, --text, logged-out m
   assert.equal(s.orgName, "me@personal.example's Organization");
   assert.equal(s.subscriptionType, 'max');
   assert.equal(s.apiKeySource, undefined);
+  assert.equal(s.loginExpiresAt, '2099-06-15T12:00:00.000Z', 'the fixed placeholder end of a claude.ai login');
+  fs.writeFileSync(path.join(personal.dir, '.fake-login-expires-at'), '2026-12-09T15:45:00.000Z\n');
+  assert.equal(JSON.parse((await run(['auth', 'status'], { env: fakeClaudeEnv(home), cwd: home })).stdout).loginExpiresAt, '2026-12-09T15:45:00.000Z');
+  fs.writeFileSync(path.join(personal.dir, '.fake-login-expires-at'), 'none\n');
+  assert.equal(JSON.parse((await run(['auth', 'status'], { env: fakeClaudeEnv(home), cwd: home })).stdout).loginExpiresAt, null);
+  fs.rmSync(path.join(personal.dir, '.fake-login-expires-at'));
+  // 2.1.318's ended login (TF 1.6): the CLI blanked the stored login, so it reads signed out and undated, exit 1.
+  setAuthFailure(personal.dir, 'time_limit');
+  r = await run(['auth', 'status'], { env: fakeClaudeEnv(home), cwd: home });
+  assert.equal(r.code, 1);
+  s = JSON.parse(r.stdout);
+  assert.deepEqual([s.loggedIn, s.authMethod, s.loginExpiresAt, s.email], [false, 'none', null, undefined]);
+  setAuthFailure(personal.dir, null);
 
   const work = addProfile(home, 'work', { account: { email: 'me@work.example', orgType: 'claude_team', orgName: 'Work Ltd' } });
   r = await run(['auth', 'status'], { env: fakeClaudeEnv(home, { configDir: work.dir }), cwd: home });
@@ -248,6 +262,7 @@ await test('auth login: BROWSER capture + auto complete writes oauthAccount', as
   fs.mkdirSync(dir, { mode: 0o700 });
   fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ keepMe: 1 }));
   fs.writeFileSync(path.join(dir, '.fake-logged-out'), '');
+  setAuthFailure(dir, 'time_limit');                   // a login 2.1.318 ended: the new one replaces it (TF 1.6)
   const browser = writeBrowserCapture(path.join(home, 'login'));
   const env = fakeClaudeEnv(home, {
     configDir: dir,
@@ -281,6 +296,7 @@ await test('auth login: BROWSER capture + auto complete writes oauthAccount', as
   assert.equal(gc.oauthAccount.organizationType, 'claude_max');
   assert.match(gc.oauthAccount.accountUuid, /^[0-9a-f-]{36}$/);
   assert.ok(!exists(path.join(dir, '.fake-logged-out')));
+  assert.ok(!exists(path.join(dir, '.fake-auth-failure')));
   const st = await run(['auth', 'status'], { env: fakeClaudeEnv(home, { configDir: dir }), cwd: home });
   assert.equal(st.code, 0);
 });
@@ -383,10 +399,10 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(sysInit.model, 'claude-haiku-5-5');   // the id the alias runs, as the real CLI names it (TF 5.6)
   assert.equal(sysInit.permissionMode, 'default');
   assert.equal(sysInit.apiKeySource, 'none');
-  assert.equal(sysInit.claude_code_version, '2.1.319');
+  assert.equal(sysInit.claude_code_version, '2.1.321');
   assert.equal(sysInit.original_cwd, cwd);
   assert.deepEqual(sysInit.additional_directories, []);
-  assert.equal(init.response.claude_code_version, '2.1.319');
+  assert.equal(init.response.claude_code_version, '2.1.321');
   assert.equal(sysInit.memory_paths.auto, `${path.join(home, '.claude', 'projects', projectSlug(cwd), 'memory')}/`);
   assert.ok(t.includes('rate_limit_event'));
   const rle = frames.find((f) => f.type === 'rate_limit_event').rate_limit_info;
@@ -419,7 +435,7 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(asst.uuid, assistant[0].uuid);
   assert.equal(user.sessionId, sid);
   assert.equal(user.cwd, cwd);
-  assert.equal(user.version, '2.1.319');
+  assert.equal(user.version, '2.1.321');
   assert.equal(user.entrypoint, 'sdk-ts');
 
   const { code } = await p.closeAndWait();
@@ -701,7 +717,7 @@ await test('permission: allow -> tool_result success; deny -> permission_denied 
   assert.equal((await p.closeAndWait()).code, 0);
 });
 
-await test('models: the 2.1.312 lineup (Fable keeping 2.1.280\'s [1m] value), each alias running its resolved id with that model\'s window and default effort (TF 5.6)', async () => {
+await test('models: the 2.1.321 lineup (`fable` runs Fable 5.2), each alias running its resolved id with that model\'s window and default effort (TF 5.6)', async () => {
   const home = tempHome();
   writeDefaultProfile(home);
   const cwd = project(home);
@@ -709,9 +725,16 @@ await test('models: the 2.1.312 lineup (Fable keeping 2.1.280\'s [1m] value), ea
   const init = await p.request('initialize');
   assert.deepEqual(init.response.models.map((m) => [m.value, m.resolvedModel, m.displayName]), [
     ['default', 'claude-opus-5-5', 'Default (recommended)'], ['opus', 'claude-opus-5-5', 'Opus'],
-    ['claude-fable-5-1[1m]', 'claude-fable-5-1[1m]', 'Fable'], ['sonnet', 'claude-sonnet-5-5', 'Sonnet'],
+    ['fable', 'claude-fable-5-2', 'Fable'], ['sonnet', 'claude-sonnet-5-5', 'Sonnet'],
     ['haiku', 'claude-haiku-5-5', 'Haiku'],
   ]);
+  // Fable 5.2 as the 2.1.321 binary's catalog lists it: every level (so ultracode), fast mode, $8/$40 (5.1's was $10/$50).
+  assert.deepEqual(init.response.models[2], {
+    value: 'fable', resolvedModel: 'claude-fable-5-2', displayName: 'Fable',
+    description: 'Fable 5.2 · Most capable for your hardest and longest-running tasks · $8/$40 per Mtok', supportsEffort: true,
+    supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], supportsAdaptiveThinking: true, supportsAutoMode: true,
+    supportsThinkingOff: false, supportsFastMode: true,
+  });
   assert.equal(init.response.models[3].description, 'Sonnet 5.5 · Efficient for routine tasks · $2/$10 per Mtok');
   assert.ok(init.response.models.every((m) => m.supportsThinkingOff === false));
   // Haiku 5.5 has all five effort levels (so it can run ultracode); Haiku 4.5 is not listed.
@@ -729,6 +752,8 @@ await test('models: the 2.1.312 lineup (Fable keeping 2.1.280\'s [1m] value), ea
   assert.deepEqual(await runs('sonnet[1m]'), ['claude-sonnet-5-5[1m]', 'medium', 1_000_000, 967_000]);
   assert.deepEqual(await runs('opus[1m]'), ['claude-opus-5-5[1m]', 'medium', 1_000_000, 967_000]);
   assert.deepEqual(await runs('claude-sonnet-5'), ['claude-sonnet-5', 'high', 1_000_000, 967_000]);
+  assert.deepEqual(await runs('fable'), ['claude-fable-5-2', 'medium', 1_000_000, 967_000]);
+  // A conversation stored on Fable 5.1 (2.1.280's [1m] row) names no row now: it runs as given, Fable 5.1 at its own default.
   assert.deepEqual(await runs('claude-fable-5-1[1m]'), ['claude-fable-5-1[1m]', 'high', 1_000_000, 967_000]);
   assert.deepEqual(await runs('haiku'), ['claude-haiku-5-5', 'medium', 200_000, 167_000]);
   // Naming Haiku 4.5 still works: it runs as given, with no effort.
@@ -736,6 +761,22 @@ await test('models: the 2.1.312 lineup (Fable keeping 2.1.280\'s [1m] value), ea
   // `sonnet-5-5` is no alias: sent as the literal string, with the unknown-model defaults.
   assert.deepEqual(await runs('sonnet-5-5'), ['sonnet-5-5', 'high', 200_000, 167_000]);
   assert.equal((await p.closeAndWait()).code, 0);
+
+  // A session on a stored Fable 5.1 id lists a row of its own right after `fable`, as 2.1.321 does (TF 5.6); the lineup above has none.
+  const fable51 = new Fake(sessionArgs('--model', 'claude-fable-5-1'), { env: fakeClaudeEnv(home), cwd });
+  const rows = (await fable51.request('initialize')).response.models;
+  assert.deepEqual(rows.map((m) => m.value), ['default', 'opus', 'fable', 'claude-fable-5-1', 'sonnet', 'haiku']);
+  assert.deepEqual(rows[3], {
+    value: 'claude-fable-5-1', resolvedModel: 'claude-fable-5-1', displayName: 'Fable 5.1',
+    description: 'Fable 5.1 · Most capable for your hardest and longest-running tasks', supportsEffort: true,
+    supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], supportsAdaptiveThinking: true, supportsAutoMode: true, supportsThinkingOff: false,
+  });
+  assert.ok((await fable51.request('list_models')).response.models.some((m) => m.value === 'claude-fable-5-1'));
+  assert.equal((await fable51.closeAndWait()).code, 0);
+  const fable51m = new Fake(sessionArgs('--model', 'claude-fable-5-1[1m]'), { env: fakeClaudeEnv(home), cwd });
+  assert.deepEqual((await fable51m.request('initialize')).response.models.map((m) => [m.value, m.displayName]).slice(2, 4),
+    [['fable', 'Fable'], ['claude-fable-5-1[1m]', 'Fable 5.1']]);
+  assert.equal((await fable51m.closeAndWait()).code, 0);
 });
 
 await test('unknown control subtype -> error response, process keeps running; keep_alive/cancel ignored', async () => {
@@ -1184,13 +1225,17 @@ await test("2.1.312's texts: a revoked, expired or failed sign-in, the Fable lim
   const a = frames.find((f) => f.type === 'assistant');
   assert.equal(a.error, 'authentication_failed');
   assert.equal(a.message.content[0].text, 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.');
-  // .fake-auth-failure (re-read per turn) beats FAKE_CLAUDE_AUTH_FAILURE; every kind keeps error authentication_failed and a 401 result.
+  // .fake-auth-failure (re-read per turn) beats FAKE_CLAUDE_AUTH_FAILURE; every kind keeps error authentication_failed, and each but
+  // time_limit a 401 result.
   const texts = {
     expired: 'Failed to authenticate: OAuth session expired and could not be refreshed',
     failed: 'Failed to authenticate. API Error: 401 Invalid bearer token',
     revoked: 'Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.',
+    // 2.1.318, an SDK host's wording (TF 1.6)
+    time_limit: 'Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again, '
+      + 'or use `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for unattended jobs',
   };
-  for (const kind of ['expired', 'failed', 'revoked']) {
+  for (const kind of ['expired', 'failed', 'time_limit', 'revoked']) {
     setAuthFailure(personal.dir, kind);
     const turn = await p.turn('again');
     const failed = turn.find((f) => f.type === 'assistant');
@@ -1200,9 +1245,25 @@ await test("2.1.312's texts: a revoked, expired or failed sign-in, the Fable lim
     const result = turn.find((f) => f.type === 'result');
     assert.equal(result.is_error, true);
     assert.equal(result.result, texts[kind]);
-    assert.equal(result.api_error_status, 401);
+    if (kind === 'time_limit') {
+      // The ended login is refused before any request (TF 1.6): no request id, no API status, and no date (the CLI blanked the login).
+      assert.equal(failed.request_id, undefined);
+      assert.equal(result.api_error_status, null);
+      assert.equal(result.credential_expires_at, undefined);
+    } else {
+      assert.match(failed.request_id, /^req_/);
+      assert.equal(result.api_error_status, 401);
+      assert.equal(result.credential_expires_at, '2099-06-15T12:00:00.000Z');   // 2.1.318+: a stored claude.ai login's end (TF 1.6)
+    }
   }
   await p.closeAndWait();
+  // An ended login fails every turn, whatever the scenario, until a new login replaces it.
+  setScenario(personal.dir, null);
+  setAuthFailure(personal.dir, 'time_limit');
+  const ended = new Fake(sessionArgs(), { env: fakeClaudeEnv(home), cwd });
+  assert.equal((await ended.turn('hi')).find((f) => f.type === 'result').result, texts.time_limit);
+  await ended.closeAndWait();
+  setScenario(personal.dir, 'auth_failed');
   setAuthFailure(personal.dir, null);
   const byEnv = new Fake(sessionArgs(), { env: fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_AUTH_FAILURE: 'expired' } }), cwd });
   assert.equal((await byEnv.turn('hi')).find((f) => f.type === 'assistant').message.content[0].text, texts.expired);
@@ -1212,6 +1273,7 @@ await test("2.1.312's texts: a revoked, expired or failed sign-in, the Fable lim
   const keyTurn = await byKey.turn('hi');
   assert.equal(keyTurn.find((f) => f.type === 'assistant').message.content[0].text, 'Invalid API key · Fix external API key');
   assert.equal(keyTurn.find((f) => f.type === 'result').api_error_status, 401);
+  assert.equal(keyTurn.find((f) => f.type === 'result').credential_expires_at, undefined);   // an API key has no sign-in end
   await byKey.closeAndWait();
   setScenario(personal.dir, null);
 
@@ -1224,7 +1286,7 @@ await test("2.1.312's texts: a revoked, expired or failed sign-in, the Fable lim
   const env = (reason) => fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_STARTUP_FAILURE: reason, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1' } });
   const tooOld = await run(sessionArgs(), { env: env('cli_version_too_old'), cwd });
   assert.equal(tooOld.code, 1);
-  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.319\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
+  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.321\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
   const provider = await run(sessionArgs(), { env: env('provider_not_allowed'), cwd });
   assert.equal(provider.code, 1);
   const res = JSON.parse(provider.stdout.trim());

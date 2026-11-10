@@ -1,5 +1,5 @@
-// Wire frame types (subset) for the stream-json control protocol spoken by CLI 2.1.273, re-verified on 2.1.284, 2.1.292, 2.1.312, 2.1.316 and the pinned 2.1.319
-// (TF 5.6), plus the `get_usage` response (TF 4.3). Pure TS: SDK types are imported with `import type` only
+// Wire frame types (subset) for the stream-json control protocol spoken by CLI 2.1.273, re-verified on 2.1.284, 2.1.292, 2.1.312, 2.1.316, 2.1.319 and the
+// pinned 2.1.321 (TF 5.6), plus the `get_usage` response (TF 4.3). Pure TS: SDK types are imported with `import type` only
 // (ARCHITECTURE §0 rule 5), so nothing from the SDK is bundled.
 //
 // Decode leniently: every frame may carry unknown fields and unknown `type`/`subtype` values.
