@@ -1728,7 +1728,7 @@ export interface MuxApi {
   accounts: {
     list(): Promise<Account[]>;
     update(id: AccountId, patch: { alias?: string; color?: string; tierWeight?: number }): Promise<Account>;
-    refresh(id: AccountId): Promise<Account>;                          // auth status + probe identity/models
+    refresh(id: AccountId): Promise<Account>;                          // auth status + probe identity/models (a Claude account: + usage.refresh(id))
     forget(id: AccountId): Promise<void>;                              // remove from app only
     removeAppOwned(id: AccountId): Promise<void>;                      // logout + delete dir (appOwned only)
     beginLogin(opts: { alias?: string; emailHint?: string; sso?: boolean; reloginAccountId?: AccountId; provider?: 'grok' }): Promise<LoginAttemptInfo>;   // provider 'grok': device code (§5.6); refused with GROK_SIGN_IN_UNAVAILABLE with no grok resolved (with none found, its warning)
@@ -3420,7 +3420,11 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
   ingestLiveWindows(accountId: string, windows: UsageWindow[], o?: { subscriptionType?: string }): void;   // a live session's own reading (a Grok
                                                                    // session's billing after a turn): merged as live windows
   ingestProbeResult(accountId: string, result: ProbeResult): void; // a probe run elsewhere (AccountService's Grok import/sign-in/refresh), as if just run here
+  blockFor(accountId: string, model: string | undefined): LimitBlock | undefined;   // the most severe unexpired block of the account that
+                                                                   // applies to `model`, among ALL its blocks (getAll exposes one: an Opus
+                                                                   // block can hide a Fable block); undefined for an unknown id
 }
+// READING_LIFT_GUARD_MS = 30 min (an early-reset lift the server contradicts within it stops readings lifting that kind, below)
 // constructor options (additive): grokProbes?: () => boolean (Grok accounts are probed only while it says so; services: a grok was found,
 // `grokBinary().path`), homeBusy?: (a: Account) => boolean (services: homeMutex.held(configDir) || sessions.grokHomeBusy(a));
 // GROK_MIN_POLL_MS = 30 min (re-exported from @shared/usage/grokUsage, where rank.ts reads its staleness from it)
@@ -3458,6 +3462,21 @@ UsageMonitor rules (implemented):
 - **Live windows** (`ingestLiveWindows`): sanitised windows merged like a rate-limit event's (same-key windows replaced, the rest kept,
   source `live`, `provider: 'grok'` for a Grok account, `subscriptionType` when given), the identical-probe run reset and block resets
   filled; an empty list or an unknown id changes nothing.
+- **An early reset lifts a Claude block** (`liftBlocksByReading`, TF 4.5; 2026-11-11: an early reset — the owner's usage-limit reset
+  credit — is picked up by a fresh reading). No event tells an account that runs nothing that its limit ended early, so a fresh, trusted
+  reading of a Claude account deletes its `account`- and `model`-scoped blocks whose window it shows with `usedPct` below 100: `five_hour`
+  by the five_hour window, `seven_day` by seven_day, a model kind by the window of the same key only (`seven_day_opus`,
+  `seven_day_sonnet`, `seven_day_overage_included`, `model:<name>`; a `seven_day_overage_included` block is never lifted by a
+  `model:Fable` window), and `unknown` (account) when every five_hour / seven_day window present is below 100 and at least one is. A
+  missing window or a null `usedPct` keeps the block; billing/policy blocks are never lifted by a reading. Trusted readings: a probe that
+  did not fail, is not the stale case, and is not seeded (`rate_limits.limits: null`, the CLI's sign that the usage fetch failed, TF 4.3);
+  and a live session's own windows (`ingestLiveWindows`). A reading lifts only blocks observed no later than it was read: a probe's
+  start, or — for numbers identical to an earlier probe's — the start of the first probe that read them (a probe-only fingerprint
+  that live windows and rate-limit events never reset, so numbers read before a live rejection never lift the block it brings). Flip-flop guard: when a block a
+  reading lifted is set again (a live rejection, a limit text) within `READING_LIFT_GUARD_MS` (30 min), readings stop lifting that kind
+  while that block stands (until its reset, or a live `allowed` event, ends it). Grok and Codex keep `clearGrokCreditsBlock`. Nothing
+  new is persisted (blocks are in memory). A lift goes out through `'changed'` like any block change: `usage.changed` to the renderer
+  (banners, availability, ranking) and `SessionManager.usageChanged` (§5.8: a limited session ends its limit, a scheduled resume runs).
 - **A Grok credits block clears early** (`clearGrokCreditsBlock`): Grok sends no `allowed` event, so a fresh read of a Grok account's
   weekly credits below 100 % — a live window (another session's turn on the account) or a probe — deletes its account-scoped `seven_day`
   and `unknown` blocks (a top-up, an upgrade or a new period served it again); a read at 100 % keeps them, and so does a probe of stale,
@@ -3470,7 +3489,12 @@ UsageMonitor rules (implemented):
   backoff of its failed (manual) probes and is probed as soon as the 3 min spacing allows.
   - Idle accounts are probed every `idlePollMinutes`: default 10 when missing or ≤ 0, never under 3 min. The interval is measured from
     the end of the last probe or the newest observation, whichever is later. Jitter of 0–10 % is re-rolled after each probe.
-  - Active accounts (`markActive`, a plain flag the caller aggregates over its sessions) get no idle or boost polls.
+  - Active accounts (`markActive`, a plain flag the caller aggregates over its sessions) get no idle or boost polls — except a Claude
+    account holding a block a reading could lift (not billing, not under the flip-flop guard, unexpired, and matched as
+    `liftBlocksByReading` matches: `five_hour` / `seven_day` always, `unknown` only account-scoped, any other kind only when the last
+    successful probe — before any, the snapshot — showed a window of that very key; get_usage reports Fable as `model:Fable`, so a
+    `seven_day_overage_included` block is not polled for): a limited session gets no live events, so it is polled on the idle interval
+    like an idle account until the block ends (an early reset shows without a refresh).
   - Boosted accounts are probed every 3 min, without jitter. `boostCandidates` is additive: each call renews the named ids for 30 min, and
     other ids keep their own expiry.
   - Follow-ups run for active accounts too:
@@ -3631,6 +3655,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   regenerateHandoffSummary(conversationId: string, toAccountId: string, o?: { acknowledgeCrossOrg?: boolean }): Promise<HandoffPackage>;
   continueOn(conversationId: string, toAccountId: string, o: ContinueOnOptions): Promise<void>;
   scheduleResumeAtReset(conversationId: string): void; cancelScheduledResume(conversationId: string): void;
+  usageChanged(states: AccountUsageState[]): void;   // UsageMonitor 'changed' (services): a Claude session's limit the monitor no longer
+                                                     // holds before its reset (an early reset, §5.7) ends now — a scheduled resume runs at
+                                                     // once, else the phase leaves 'limited' — as checkLimit would on the next send; a
+                                                     // limit the monitor still holds for the session's model (`usage.blockFor`: any of the
+                                                     // account's blocks, not only the exposed one; checkLimit and a scheduled resume ask
+                                                     // the same), and every non-Claude one, stays
   terminalCommand(conversationId: string): string;
   tasks(conversationId: string): Promise<TaskItem[]>;                  // tasksFromItems(items)
   backgroundTasks(conversationId: string): Promise<BackgroundTask[]>;  // §5.8 background: live reducer merged with backgroundDisk (live wins)
@@ -5592,7 +5622,8 @@ remote   = RemoteService{ userData, appVersion, settings, updateSettings, crypto
 
 **Events** (all into one stream; `index.ts` forwards it with `createEventSender(() => every app window, (e) => services.eventAudience(e,
 windowsAudience))`, so each goes only to the windows that hear it, §5.10 **Who hears what**): AccountService
-`'changed'` → `accounts.changed` (+ `usage.syncAccounts()`), `'login'` → `login.changed`; UsageMonitor `'changed'` → `usage.changed`;
+`'changed'` → `accounts.changed` (+ `usage.syncAccounts()`), `'login'` → `login.changed`; UsageMonitor `'changed'` → `usage.changed`
+(+ `sessions.usageChanged(states)`, §5.8);
 ConversationStore `'conversation'` → `conversation.updated`, `'projects'` → `projects.changed`; SessionManager and TerminalManager `'event'` as
 is (`session.*`, `summaries.changed`, `notice`, `terminal.*`); SessionManager `'auth-failed'` → `accounts.markSignInLost(accountId, reason)`
 and `'auth-ok'` → `accounts.clearSignInLost(accountId)` (no refresh: `auth status` only checks locally, TF 1.6; §5.6), and
@@ -5679,7 +5710,7 @@ walks `IPC_CHANNELS`):
 | `app.getInfo` | `{ name: 'MuxCode', version: app.getVersion(), platform, home, userDataDir, binary (incl. warning, systemPath/systemVersion), settings, git: await git.info() }`, plus `grokBinary` (`HandlerDeps.grokBinary`, §5.3b) whenever its resolve did not throw (`path: ''` when none was found) |
 | `app.updateSettings(patch)` | a `defaultAccountId` naming a Grok account is refused with `GROK_NO_DEFAULT`, as `accounts.setDefault` refuses it (a phone may set the field with no capability, §4c); `migrateSettings({ ...current, ...patch }, defaults)` → store; re-resolve the binary when `claudeBinary`/`customBinaryPath` changed; `usage.syncAccounts()`; then `settings.changed { settings }` to every window |
 | `app.openExternal/pickDirectory/revealPath/copyText` | Electron `shell.openExternal` (scheme-checked) / `dialog.showOpenDialog(the calling window, openDirectory + createDirectory)` → first path or null (`electron.pickDirectory(scope.owner)`: a sheet on the window whose page asked, standing alone only if that window has gone) / `shell.showItemInFolder` (absolute) / `clipboard.writeText` |
-| `setup.scan/importCandidates`, `accounts.*` (13) | AccountService (scan gets `gitInfo` = GitService.info, `discoverRepos` = RecentRepos.discover); `mcpServers` cwd-guarded |
+| `setup.scan/importCandidates`, `accounts.*` (13) | AccountService (scan gets `gitInfo` = GitService.info, `discoverRepos` = RecentRepos.discover); `mcpServers` cwd-guarded; `accounts.refresh` of a Claude account also runs `usage.refresh(id)` beside it and awaits both (AccountService's probe skips `get_usage`), so the Accounts card's Refresh — and a phone's `accounts:refresh` — picks up an early reset at once (§5.7) |
 | `setup.completeOnboarding` | `updateSettings({ onboardingComplete: true })` |
 | `usage.getAll/refresh` | UsageMonitor |
 | `usage.rankFor(id)` | `rankAccounts({ accounts, states: usage.getAll(), currentAccountId: store.currentAccountId(id) ?? '', sessionModel, now, allowedAccountIds: project.allowedAccountIds, grokSessions: true when grokBinary() is defined (the Mac runs Grok sessions, §2e) })`; `sessionModel` is `sessions.liveState(id)?.model ?? conversation.model`, except on a session that runs on Grok (`sessionProvider(live, store.latestSegment(id), its account)`): there `conversation.model`, the Claude model a Claude target runs (D20) and `assertCanContinueOn` checks its blocks against, never the Grok engine's (Grok's credit windows are not model-scoped, so a Grok candidate ranks the same) |

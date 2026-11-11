@@ -907,7 +907,10 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     monitor.syncAccounts();
   });
   accounts.on('login', (attempt) => send({ type: 'login.changed', attempt }));
-  monitor.on('changed', (states) => send({ type: 'usage.changed', states }));
+  monitor.on('changed', (states) => {
+    send({ type: 'usage.changed', states });
+    sessions.usageChanged(states);   // a Claude session's limit a fresh reading lifted ends now, not at its old reset (TF 4.5)
+  });
   store.on('conversation', (conversation) => send({ type: 'conversation.updated', conversation }));
   store.on('projects', (projects) => send({ type: 'projects.changed', projects }));
   sessions.on('event', (e: MuxEvent) => {

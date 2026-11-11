@@ -1329,7 +1329,23 @@ scope(kind):  five_hour, seven_day                                   -> account-
                   (offer "switch model on this account" alongside "switch account")
               overage / credits errors / ORG_POLICY prefixes          -> billing/policy block (no auto-switch)
 clear block when now >= resetsAt; re-poll get_usage at resetsAt + 60 s
+clear block early when a fresh, trusted reading shows its window < 100 %   // 2026-11-11, below
 ```
+
+**Early reset (2026-11-11).** [I] An early reset — the owner spending a usage-limit reset credit on an exhausted window — is picked up by a
+fresh reading: no event reaches an account that runs nothing (or whose session is limited), so a stored block would otherwise stand until
+its old `resetsAt`, days away for `seven_day`. MuxCode lifts an account- or model-scoped block when a fresh, trusted reading shows the
+block's own window (same key; `unknown` = every five_hour / seven_day window present) with utilization below 100; a missing window keeps it,
+and billing/policy blocks are never lifted this way. Because `get_usage` may answer with seeded data (4.3: response headers, or the
+persisted cache up to 1 h old), a reading counts only when the probe did not fail, is not the stale identical case (4.7), has no
+`rate_limits.limits: null` (the fetch-failed sign), and was read no earlier than the block was observed (identical numbers date from when
+they were first read by a probe, live data in between notwithstanding). A block a reading lifted that the server sets again within 30 min is no longer lifted by readings until its reset or
+a live `allowed` event. Nothing requires the window's `resets_at` to change: a reset credit keeps it (below).
+
+[E] 2026-11-11, owner's accounts: a spent reset credit keeps `resets_at` and zeroes utilization. Right after spending reset credits, the
+CLI's `cachedUsageUtilization` (4.3) read `seven_day` utilization 0 with `resets_at` `2026-11-16T20:00:00+00:00`, and utilization 5 with
+`resets_at` `2026-11-16T13:00:00.111541+00:00`: exactly the reset times of the stored `seven_day` blocks. So the lift goes by utilization
+alone; a reading equal to one made before the block (same numbers, same reset) is what keeps it.
 
 ### 4.6 Ranking accounts by headroom
 
@@ -1366,6 +1382,9 @@ UI text:
 - **On a limit card:** refresh all candidates whose data is more than 60 s old, in parallel. Each probe takes about 0.2 s to initialize, plus a network round trip.
 - **On a probe failure or rate limit:** double the interval up to 30 min and serve the last-known value with its age. `get_usage` may return seeded data silently. If `resets_at` and values are identical across many polls, treat the data as possibly stale. [I]
 - **After a reset:** re-poll at `resetsAt + 60 s`.
+- **While limited** (2026-11-11): a Claude account holding an account or model block is polled on the idle interval even while a
+  session holds it (a limited session gets no `rate_limit_event`), so an early reset (4.5) shows within one interval; the account's
+  Refresh in the app also re-reads usage at once.
 - **Probe process hygiene:**
   - Use a fixed probe cwd, e.g. `~/Library/Application Support/ClaudeHarness/probe`.
   - An initialize-only probe created no transcript or slug dir. [R]

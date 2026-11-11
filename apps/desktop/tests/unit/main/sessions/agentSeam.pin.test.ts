@@ -65,6 +65,7 @@ const AGENT_ALIVE: Readonly<Record<string, number>> = {
   beginCliTurn: 1,
   checkLimit: 2,
   runScheduledResume: 1,
+  usageChanged: 1,           // an early reset ends a limit: the phase it leaves to, as checkLimit (either engine; it ends Claude limits only)
 };
 
 /**
@@ -305,7 +306,7 @@ describe('SessionManager agent seam (grok design §2)', () => {
   it('every agentAlive call sits in a method classified agentAlive (with or without a provider branch)', () => {
     expect(thisCalls('agentAlive')).toEqual(merged(AGENT_ALIVE, AGENT_ALIVE_BRANCH));
     // The 48 sites the grok design classified (§2), less the helper's own call, and spawnGrok's, spawnCopilot's and spawnCodex's two each: none added or lost without a row here.
-    expect(sum(CLAUDE_ALIVE) - 1 + sum(AGENT_ALIVE) + sum(AGENT_ALIVE_BRANCH)).toBe(54);
+    expect(sum(CLAUDE_ALIVE) - 1 + sum(AGENT_ALIVE) + sum(AGENT_ALIVE_BRANCH)).toBe(55);
   });
 
   it('every control request is a Claude one: a literal subtype, sent through live.proc or a ClaudeProcess, under its listed guard', () => {
