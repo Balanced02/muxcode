@@ -1391,6 +1391,67 @@ describe('auth failure and scheduled resume', () => {
     expect(H.log()[1]!.argv[H.log()[1]!.argv.indexOf('--resume') + 1]).toBe(seg.claudeSessionId);
     expect(H.sm.activeTimerCount()).toBeLessThanOrEqual(1);              // at most the debounced summaries
   });
+
+  it('an early reset a fresh reading saw ends the limit now: a scheduled resume runs at once (TF 4.5)', async () => {
+    const id = await limitedFor(H);
+    const limit = H.state(id)!.limit!;
+    expect(limit.resetsAt).toBeGreaterThan(H.clock.offsetMs + Date.now());
+    await H.sm.stop(id);
+    setScenario(H.workProfile.dir, null);
+    H.sm.scheduleResumeAtReset(id);
+    H.sm.usageChanged(H.usage.getAll());                                 // the monitor still holds the block: nothing happens
+    expect(H.state(id)).toMatchObject({ phase: 'limited', scheduledResumeAt: limit.resetsAt });
+
+    // The owner spent a reset: a probe (here run elsewhere and handed in) reads every window well below 100 %.
+    const win = { utilization: 2, resets_at: new Date(Date.now() + 7 * 86_400_000).toISOString() };
+    H.clock.offsetMs += 1_000;
+    H.usage.ingestProbeResult(H.work.id, { ok: true, durationMs: 1, usage: { subscription_type: 'team', rate_limits_available: true,
+      rate_limits: { five_hour: win, seven_day: win, seven_day_overage_included: win } } });
+    expect(H.usage.getAll().find((s) => s.accountId === H.work.id)!.block).toBeUndefined();
+    H.sm.usageChanged(H.usage.getAll());
+    await H.waitFor(() => texts(H.items(id), 'assistant_text').includes('Echo: Continue from where you left off.') && H.state(id)?.phase === 'idle', 'the resumed turn');
+    expect(H.state(id)!.limit).toBeUndefined();
+    expect(H.state(id)!.scheduledResumeAt).toBeUndefined();
+  });
+
+  it('an early reset clears a limited session without a scheduled resume, and leaves one the monitor still blocks', async () => {
+    const id = await limitedFor(H);
+    await H.sm.stop(id);
+    const spawns = H.log().length;
+    H.sm.usageChanged(H.usage.getAll());                                 // the monitor holds the block
+    expect(H.state(id)!.phase).toBe('limited');
+    const win = { utilization: 2, resets_at: new Date(Date.now() + 7 * 86_400_000).toISOString() };
+    H.clock.offsetMs += 1_000;
+    H.usage.ingestProbeResult(H.work.id, { ok: true, durationMs: 1, usage: { subscription_type: 'team', rate_limits_available: true,
+      rate_limits: { five_hour: win, seven_day: win } } });
+    H.sm.usageChanged(H.usage.getAll());
+    expect(H.state(id)!.limit).toBeUndefined();
+    expect(H.state(id)!.phase).toBe('closed');
+    expect(H.log()).toHaveLength(spawns);                                 // nothing was started or sent
+  });
+
+  it('a Fable limit stays, scheduled resume and all, while an Opus block on the same account is the one the monitor exposes', async () => {
+    H.extraEnv.FAKE_CLAUDE_LIMIT_TYPE = 'seven_day_overage_included';
+    setScenario(H.workProfile.dir, 'limit_on_first_turn');
+    const conv = await H.sm.create(H.project.id, { accountId: H.work.id, model: 'fable' });
+    expect((await H.sendAndWait(conv.id, 'Hit the Fable limit')).phase).toBe('limited');
+    const id = conv.id;
+    await H.sm.stop(id);
+    const now = H.clock.offsetMs + Date.now();
+    // The Fable block, with a known reset, and an Opus block with a later one: getAll exposes the Opus block only.
+    H.usage.ingestBlock({ accountId: H.work.id, kind: 'seven_day_overage_included', scope: 'model', resetsAt: now + 2 * 86_400_000, observedAt: now });
+    H.usage.ingestBlock({ accountId: H.work.id, kind: 'seven_day_opus', scope: 'model', resetsAt: now + 3 * 86_400_000, observedAt: now });
+    expect(H.usage.getAll().find((s) => s.accountId === H.work.id)!.block).toMatchObject({ kind: 'seven_day_opus' });
+    H.sm.scheduleResumeAtReset(id);
+    const scheduled = H.state(id)!.scheduledResumeAt;
+    expect(scheduled).toBeGreaterThan(now);
+    const spawns = H.log().length;
+    H.sm.usageChanged(H.usage.getAll());
+    H.sm.usageChanged(H.usage.getAll());
+    expect(H.state(id)).toMatchObject({ phase: 'limited', scheduledResumeAt: scheduled });
+    expect(H.state(id)!.limit).toBeDefined();
+    expect(H.log()).toHaveLength(spawns);                                 // no 'Continue from where you left off.' into a rejection
+  });
 });
 
 /** A conversation limited on the work profile (for a scheduled resume timer). */

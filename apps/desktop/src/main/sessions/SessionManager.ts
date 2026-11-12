@@ -2812,6 +2812,39 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     this.emitState(live);
   }
 
+  /**
+   * UsageMonitor 'changed' (services): a Claude session's limit the monitor no longer holds before its reset — a fresh reading saw an
+   * early reset, the owner's usage-limit reset credit (TF 4.5) — ends now, as checkLimit would end it on the next send: a scheduled
+   * resume runs at once, else the session leaves 'limited'. A limit the monitor still holds for the session's model — any of the account's
+   * blocks (UsageMonitor.blockFor), not only the one `states` expose — stays; so does every Grok, Copilot and Codex session's (their limits
+   * keep their own rules).
+   */
+  usageChanged(states: AccountUsageState[]): void {
+    if (this.disposed || !Array.isArray(states)) return;
+    const now = this.now();
+    for (const live of [...this.lives.values()]) {
+      const limit = live.state.limit;
+      if (!limit || live.switching || this.isTurnActive(live)) continue;
+      if (limit.resetsAt !== null && limit.resetsAt <= now) continue;          // its reset passed: its own timers and checkLimit end it
+      if (live.state.accountId !== limit.accountId) continue;                  // moved on (checkLimit drops it on the next send)
+      const account = this.o.accounts().find((a) => a.id === limit.accountId);
+      if (!account || providerOf(account) !== 'claude' || live.state.provider !== undefined) continue;
+      const state = states.find((s) => s.accountId === limit.accountId);
+      if (!state) continue;                                                    // the monitor does not know the account: nothing to say
+      const block = this.o.usage.blockFor(limit.accountId, live.state.model);
+      if (block && (block.resetsAt === null || block.resetsAt > now)) continue;
+      if (live.state.scheduledResumeAt !== undefined) {
+        this.cancel(live.resumeTimer);
+        live.resumeTimer = undefined;
+        this.runScheduledResume(live);
+        continue;
+      }
+      delete live.state.limit;
+      if (live.state.phase === 'limited') live.state.phase = this.agentAlive(live) ? 'idle' : 'closed';
+      this.emitState(live);
+    }
+  }
+
   cancelScheduledResume(conversationId: string): void {
     this.conv(conversationId);
     const live = this.lives.get(conversationId);
@@ -6357,11 +6390,12 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     }
     const now = this.now();
     const state = this.o.usage.getAll().find((s) => s.accountId === block.accountId);
-    const monitorBlock = state?.block;
     const model = live.state.model;
+    // Any of the account's blocks that applies to this model, not only the exposed one (an Opus block can hide a Fable block).
+    const monitorBlock = state ? this.o.usage.blockFor(block.accountId, model) : undefined;
     // A model-scoped block (Opus, Fable …) no longer applies once the session runs another model (TF 4.5).
     const active = state
-      ? !!monitorBlock && (monitorBlock.resetsAt === null || monitorBlock.resetsAt > now) && blockApplies(monitorBlock, model)
+      ? !!monitorBlock && (monitorBlock.resetsAt === null || monitorBlock.resetsAt > now)
       : (block.resetsAt === null || block.resetsAt > now) && blockApplies(block, model);
     if (active) {
       const alias = this.o.accounts().find((a) => a.id === block.accountId)?.alias ?? 'This account';
@@ -6388,9 +6422,9 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
   private runScheduledResume(live: Live): void {
     if (this.disposed) return;
     const accountId = live.state.limit?.accountId ?? live.state.accountId;
-    const block = this.o.usage.getAll().find((s) => s.accountId === accountId)?.block;
+    const block = this.o.usage.blockFor(accountId, live.state.model);   // any block of the account that applies, not only the exposed one
     const now = this.now();
-    if (block && blockApplies(block, live.state.model) && (block.resetsAt === null || block.resetsAt > now)) {
+    if (block && (block.resetsAt === null || block.resetsAt > now)) {
       // Still limited (a later reset, or unknown): try again after it.
       const next = block.resetsAt !== null ? block.resetsAt + RESUME_AFTER_RESET_MS : now + MAX_TIMER_STEP_MS;
       live.state.scheduledResumeAt = block.resetsAt ?? next;

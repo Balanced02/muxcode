@@ -12,7 +12,7 @@ import path from 'node:path';
 import { MENU_ACTIONS, type MenuAction, type MuxHandlers } from '@shared/ipc';
 import { parseProjectCarries, parseSessionCarry, ROUTE_HASH_MAX_CHARS, sessionRouteHash, type WindowsList } from '@shared/sessionWindows';
 import type { AppSettings, BinaryInfo, DiscoveredSession, RemoteCaps } from '@shared/models';
-import { defaultAccountUnavailable, sessionProvider } from '@shared/providers';
+import { defaultAccountUnavailable, providerOf, sessionProvider } from '@shared/providers';
 import { rankAccounts } from '@shared/usage/rank';
 import type { AccountService } from '../accounts/AccountService';
 import type { ActivityLog } from '../activity/ActivityLog';
@@ -299,7 +299,15 @@ export function createHandlers(d: HandlerDeps, scope: HandlerScope, terminalOwne
     accounts: {
       list: async () => accounts.list(),
       update: (id, patch) => accounts.update(id, patch),
-      refresh: (id) => accounts.refresh(id),
+      // A Claude account's Refresh also re-reads its usage (AccountService's probe skips get_usage), so an early reset — a spent
+      // usage-limit reset credit — lifts its limit at once (TF 4.5). Grok and Codex read their usage in AccountService itself (D14).
+      async refresh(id) {
+        const a = accounts.get(id);
+        const usageRead = a && providerOf(a) === 'claude' ? usage.refresh(id) : undefined;
+        const account = await accounts.refresh(id);
+        await usageRead;
+        return account;
+      },
       forget: (id) => accounts.forget(id),
       removeAppOwned: (id) => accounts.removeAppOwned(id),
       beginLogin: (opts) => accounts.beginLogin(opts),

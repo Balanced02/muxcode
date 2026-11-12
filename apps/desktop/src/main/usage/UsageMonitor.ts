@@ -4,6 +4,9 @@
 // live sessions (source 'live'). Blocks come from events and from SessionManager/TerminalManager (`ingestBlock`).
 // Polling (TF 4.7): idle accounts every `idlePollMinutes` (+ jitter), never less than 3 min apart per account; active accounts are not
 // polled; boosted candidates every 3 min for 30 min; failures back off exponentially up to 30 min; re-poll at `resetsAt + 60 s`.
+// A fresh, trusted reading (a probe, or a live session's own windows) that shows a blocked Claude account's window below 100 % lifts its
+// account or model block early: the owner spent a usage-limit reset (TF 4.5, liftBlocksByReading). A blocked account is probed on the
+// idle interval even while a session holds it (a limited session gets no live events), so an early reset shows without a refresh.
 // A Grok account (§2e) is probed by `probe` too (services dispatches to grok/probe.ts: weekly credits as the `seven_day` window, D9) when
 // `grokProbes()` says Grok is on (a grok was found to run), but sparingly: every grok start rotates the home's sign-in file
 // (TF 10.3), so its idle poll is at least GROK_MIN_POLL_MS (D14), it is never cache-read or boosted, and a probe is put off while
@@ -21,6 +24,7 @@ import {
 } from '@shared/usage/classify';
 import { providerOf } from '@shared/providers';
 import { GROK_MIN_POLL_MS } from '@shared/usage/grokUsage';
+import { blockAppliesToModel } from '@shared/usage/rank';
 import type { ProbeResult } from '../claude/probe';
 
 const MINUTE = 60_000;
@@ -43,6 +47,11 @@ export const MAX_BACKOFF_MS = 30 * MINUTE;
 export const MANUAL_REFRESH_SPACING_MS = 30_000;
 /** A block (or an exhausted window) is re-polled this long after its reset (TF 4.5, 4.7). */
 export const RESET_PROBE_DELAY_MS = 60_000;
+/**
+ * A block a reading lifted that the server sets again (a live rejection, a limit text) within this long was lifted wrongly (seeded data,
+ * TF 4.3): readings no longer lift that kind until its block ends otherwise (its reset, or a live `allowed` event).
+ */
+export const READING_LIFT_GUARD_MS = 30 * MINUTE;
 /** 'changed' is emitted at most this often; the final state is never dropped. */
 export const EMIT_THROTTLE_MS = 250;
 /** Identical probe results in a row, with a reset already in the past, before the data counts as possibly stale (TF 4.7). */
@@ -103,9 +112,22 @@ interface Entry {
   lastProbeStartedAt?: number;
   lastProbeEndedAt?: number;
   infoProbeWantedAt?: number;                // a block without a reset time arrived: probe from then on until one succeeds (TF 4.5)
+  /** Block kinds a reading lifted, and when (pruned after READING_LIFT_GUARD_MS). */
+  readingLifts: Map<string, number>;
+  /** Block kinds a reading lifted and the server set again within READING_LIFT_GUARD_MS: no reading lifts them while that block stands. */
+  readingDistrusted: Set<string>;
   fingerprint?: string;
   identicalCount: number;
   identicalSince?: number;
+  /**
+   * The windows of the last successful probe, and since when a probe has read them unchanged (the earliest such probe's start). Only
+   * applyProbe sets these: live data never resets them, so a reading equal to one made before a block arrived still dates from then
+   * (liftBlocksByReading's `readAt`) and does not lift that block.
+   */
+  probeFp?: string;
+  probeFpSince?: number;
+  /** The window keys the last successful probe reported (liftableBlock: a model block whose window no probe shows is not polled for). */
+  probeWindowKeys?: Set<string>;
   cacheRequested: boolean;
   /**
    * Added while running (onboarding import, a new sign-in): its first probe runs at `notBefore` even when a fresh cache arrived, because
@@ -393,7 +415,10 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     }
     // Requests are being served (TF 4.5): no limit that stops every model applies any more.
     if (i.status === 'allowed' || i.status === 'allowed_warning' || r.billingViaOverage) {
-      for (const kind of ALL_MODEL_KINDS) if (e.blocks.delete(kind)) changed = true;
+      for (const kind of ALL_MODEL_KINDS) {
+        if (e.blocks.delete(kind)) changed = true;
+        e.readingDistrusted.delete(kind);
+      }
     }
     if (r.block) {
       this.addBlock(e, r.block, now);
@@ -443,6 +468,7 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     e.identicalCount = 0;
     this.fillBlockResets(e, snapshot, now);
     this.clearGrokCreditsBlock(e, snapshot);
+    this.liftBlocksByReading(e, snapshot, now, now);   // a session's own server reading, just now
     this.reschedule(e);
     this.markChanged();
   }
@@ -564,8 +590,8 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
   }
 
   private newEntry(account: Account, notBefore: number): Entry {
-    return { id: account.id, account, blocks: new Map(), active: false, backoffLevel: 0, jitterFrac: Math.random(), notBefore,
-      identicalCount: 0, cacheRequested: false, addedAtRuntime: this.running };
+    return { id: account.id, account, blocks: new Map(), readingLifts: new Map(), readingDistrusted: new Set(), active: false, backoffLevel: 0,
+      jitterFrac: Math.random(), notBefore, identicalCount: 0, cacheRequested: false, addedAtRuntime: this.running };
   }
 
   /** Whether this monitor probes the account at all: every Claude account, a Grok one only with `grokProbes()` (header). Copilot is never probed. */
@@ -681,6 +707,12 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
         ? snapshotOf(e.id, result!.snapshot, now)
         : snapshotFromGetUsage(e.id, result!.usage!, now, { subscriptionType: result!.account?.subscriptionType });
       const fp = fingerprint(snapshot.windows);
+      const startedAt = Math.min(e.lastProbeStartedAt ?? now, now);
+      if (fp !== e.probeFp || e.probeFpSince === undefined) {
+        e.probeFp = fp;
+        e.probeFpSince = startedAt;
+      }
+      e.probeWindowKeys = new Set(snapshot.windows.map((w) => w.key));
       if (fp === e.fingerprint) e.identicalCount += 1;
       else {
         e.fingerprint = fp;
@@ -698,6 +730,11 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
         e.backoffLevel = 0;
         this.fillBlockResets(e, snapshot, now);
         this.clearGrokCreditsBlock(e, snapshot);
+        // The reading dates from the probe's start, or from the start of the first probe that read these same numbers (an unchanged
+        // reading says nothing new, even with live data in between: probeFpSince). `rate_limits.limits: null` is the CLI's sign that the
+        // usage fetch failed and the numbers are seeded (TF 4.3).
+        const seeded = !result!.snapshot && isObject(result!.usage?.rate_limits) && result!.usage!.rate_limits!.limits === null;
+        if (!seeded) this.liftBlocksByReading(e, snapshot, Math.min(e.probeFpSince ?? startedAt, startedAt), now);
       }
       e.lastProbeError = undefined;
       e.snapshot = snapshot;
@@ -737,7 +774,77 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
     for (const kind of ['seven_day', 'unknown'] as const) if (e.blocks.get(kind)?.scope === 'account') e.blocks.delete(kind);
   }
 
+  /**
+   * TF 4.5 (2026-11-11): an early reset (the owner spent a usage-limit reset credit) shows only in the windows; no event says so to an
+   * account that runs nothing. A fresh, trusted reading of a Claude account lifts its account- and model-scoped blocks whose window it
+   * shows below 100 %: five_hour, seven_day and each model window by its own key (a `seven_day_overage_included` block by that window
+   * only, never a `model:Fable` one); `unknown` (account) when every five_hour / seven_day window present is below 100 % and one is.
+   * A missing or null window keeps the block, as do billing/policy blocks (no usage window), a reading older than the block (`readAt`:
+   * when the server's numbers were read), and a kind distrusted after a lift the server contradicted (READING_LIFT_GUARD_MS).
+   * Grok and Codex keep clearGrokCreditsBlock.
+   */
+  private liftBlocksByReading(e: Entry, snapshot: UsageSnapshot, readAt: number, now: number): void {
+    if (isSparse(e)) return;
+    const below = (w: UsageWindow | undefined): boolean => !!w && w.usedPct !== null && w.usedPct < 100;
+    for (const [kind, b] of e.blocks) {
+      if (b.scope === 'billing' || e.readingDistrusted.has(kind) || readAt < b.observedAt) continue;
+      let clear: boolean;
+      if (kind === 'unknown') {
+        const all = snapshot.windows.filter((w) => w.key === 'five_hour' || w.key === 'seven_day');
+        clear = b.scope === 'account' && all.length > 0 && all.every(below);
+      } else {
+        clear = below(snapshot.windows.find((w) => w.key === kind));
+      }
+      if (!clear) continue;
+      e.blocks.delete(kind);
+      e.readingLifts.set(kind, now);
+    }
+  }
+
+  /**
+   * Whether a fresh reading could lift one of the account's blocks (liftBlocksByReading): it is then probed while active too. It matches
+   * as liftBlocksByReading does: five_hour / seven_day always (get_usage reports both), `unknown` only account-scoped, and any other kind
+   * only when the last probe (before any, the snapshot) showed a window of that very key — get_usage reports Fable as `model:Fable`, never
+   * `seven_day_overage_included` (TF 4.3), so polling for that block could never lift it (TF 4.7: an active account is not polled).
+   */
+  private liftableBlock(e: Entry, now: number): boolean {
+    if (isSparse(e)) return false;
+    for (const [kind, b] of e.blocks) {
+      if (b.scope === 'billing' || e.readingDistrusted.has(kind) || blockExpiry(b) <= now) continue;
+      if (kind === 'five_hour' || kind === 'seven_day') return true;
+      if (kind === 'unknown') {
+        if (b.scope === 'account') return true;
+        continue;
+      }
+      if (e.probeWindowKeys ? e.probeWindowKeys.has(kind) : !!e.snapshot?.windows.some((w) => w.key === kind)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * The unexpired block of `accountId` that limits a session on `model`, among all the account's blocks (getAll exposes only the most
+   * severe one: an Opus block can hide a Fable block), else undefined (also for an unknown account). The most severe of several.
+   */
+  blockFor(accountId: string, model: string | undefined): LimitBlock | undefined {
+    this.sync();
+    const e = this.entries.get(accountId);
+    if (!e) return undefined;
+    const now = this.clock();
+    let best: LimitBlock | undefined;
+    for (const b of e.blocks.values()) {
+      if (blockExpiry(b) <= now || !blockAppliesToModel(b, model)) continue;
+      if (!best || moreSevere(b, best)) best = b;
+    }
+    return best ? { ...best } : undefined;
+  }
+
   private addBlock(e: Entry, b: LimitBlock, now: number): void {
+    const lifted = e.readingLifts.get(b.kind);
+    if (lifted !== undefined) {
+      // The server stops the account again soon after a reading lifted this kind: that reading was not current (TF 4.3 seeded data).
+      if (now - lifted < READING_LIFT_GUARD_MS && b.scope !== 'billing') e.readingDistrusted.add(b.kind);
+      e.readingLifts.delete(b.kind);
+    }
     const prev = e.blocks.get(b.kind);
     let next = b;
     if (b.resetsAt === null && prev && prev.resetsAt !== null && prev.resetsAt > now) {
@@ -810,7 +917,8 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
   private probeDueAt(e: Entry, now: number): number | undefined {
     if (!this.probed(e) || DISCONNECTED_STATUSES.has(e.account.status)) return undefined;
     let due = Infinity;
-    if (!e.active) {
+    // A limited session gets no live events: an account a reading could free is polled as if idle, so an early reset shows (TF 4.5).
+    if (!e.active || this.liftableBlock(e, now)) {
       const boosted = e.boostedUntil !== undefined && e.boostedUntil > now;
       const observed = e.snapshot ? Math.min(e.snapshot.observedAt, now) : -Infinity;
       // A fresh cache defers the first probe only at start(); an account added at runtime has never been probed by this monitor.
@@ -926,6 +1034,8 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
         changed = true;
       }
     }
+    for (const kind of e.readingDistrusted) if (!e.blocks.has(kind)) e.readingDistrusted.delete(kind);   // its block ended
+    for (const [kind, at] of e.readingLifts) if (now - at >= READING_LIFT_GUARD_MS || at > now) e.readingLifts.delete(kind);
     if (e.infoProbeWantedAt !== undefined && ![...e.blocks.values()].some((b) => b.resetsAt === null)) {
       e.infoProbeWantedAt = undefined;
       changed = true;

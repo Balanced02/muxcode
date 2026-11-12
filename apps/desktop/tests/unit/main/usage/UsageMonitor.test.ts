@@ -4,7 +4,8 @@ import type { GetUsageResponse } from '@shared/protocol';
 import type { ProbeResult } from '../../../../src/main/claude/probe';
 import { defaultSettings } from '../../../../src/main/settings';
 import {
-  BOOST_DURATION_MS, EMIT_THROTTLE_MS, MANUAL_REFRESH_SPACING_MS, MAX_BACKOFF_MS, MIN_PROBE_SPACING_MS, PROBE_WATCHDOG_MS, STALE_USAGE_ERROR,
+  BOOST_DURATION_MS, EMIT_THROTTLE_MS, MANUAL_REFRESH_SPACING_MS, MAX_BACKOFF_MS, MIN_PROBE_SPACING_MS, PROBE_WATCHDOG_MS, READING_LIFT_GUARD_MS,
+  STALE_USAGE_ERROR,
   UsageMonitor, needsCandidateBoost, snapshotFromCachedUsage, snapshotFromGetUsage,
 } from '../../../../src/main/usage/UsageMonitor';
 
@@ -462,22 +463,24 @@ describe('blocks', () => {
     const h = setup({ accounts: [account('claude')] });
     h.m.start();
     await advance(2 * SEC);
+    h.setProbe(() => ok(usageResponse({ five: [100, T0 + 30 * MIN] })));   // the server agrees: the window is used up
     h.m.markActive('claude', true);
     h.m.ingestBlock(block({ message: "You've hit your session limit · resets 12:30pm (UTC)" }));
     let s = h.state('claude')!;
     expect(s.block).toEqual(block({ message: "You've hit your session limit · resets 12:30pm (UTC)", observedAt: T0 + 2 * SEC }));
-    expect(s.nextProbeAt).toBe(T0 + 31 * MIN);
+    // A limited session gets no live events: a block a reading could lift keeps the idle interval while active (TF 4.5, early reset).
+    expect(s.nextProbeAt).toBe(T0 + 2 * SEC + 10 * MIN);
     await flushEmits();
     expect(lastEmit(h)![0]!.block).toMatchObject({ kind: 'five_hour' });
     await advance(30 * MIN - 2 * SEC - EMIT_THROTTLE_MS);
     expect(h.state('claude')!.block).toBeUndefined();                 // hidden from resetsAt on
     await flushEmits();
     expect(lastEmit(h)![0]!.block).toBeUndefined();                    // and emitted without new data
-    expect(h.calls('claude')).toBe(1);
+    expect(h.calls('claude')).toBe(3);                                 // 0:02, 10:02, 20:02
     await advance(MIN - EMIT_THROTTLE_MS);
-    expect(h.calls('claude')).toBe(2);
+    expect(h.calls('claude')).toBe(4);
     s = h.state('claude')!;
-    expect(s.nextProbeAt).toBeUndefined();                             // active again: no follow-up left
+    expect(s.nextProbeAt).toBeUndefined();                             // active again, nothing left to lift: no follow-up left
   });
 
   it('a block without a reset time on an active account: the probe is retried with backoff until it succeeds', async () => {
@@ -496,7 +499,8 @@ describe('blocks', () => {
     h.setProbe(() => ok(usageResponse({ five: [100, T0 + 2 * HOUR] })));
     await advance(12 * MIN);
     expect(h.calls('claude')).toBe(3);
-    expect(h.state('claude')!).toMatchObject({ block: { resetsAt: T0 + 2 * HOUR }, nextProbeAt: T0 + 2 * HOUR + MIN });
+    // Reset filled; the block stands (100 %), and the account keeps the idle interval while a reading could lift it (TF 4.5).
+    expect(h.state('claude')!).toMatchObject({ block: { resetsAt: T0 + 2 * HOUR }, nextProbeAt: T0 + 10 * SEC + 18 * MIN + 10 * MIN });
     expect(h.state('claude')!.lastProbeError).toBeUndefined();
 
     const h2 = setup({ accounts: [account('claude-work')] });
@@ -533,7 +537,8 @@ describe('blocks', () => {
     const h = setup({ accounts: [account('claude')] });
     h.m.markActive('claude', true);
     h.m.start();
-    h.m.ingestBlock(block({ kind: 'seven_day', resetsAt: T0 + 40 * DAY }));
+    // A billing block: no reading lifts it, so an active account gets no idle polls before its reset (an account block would, TF 4.5).
+    h.m.ingestBlock(block({ kind: 'unknown', scope: 'billing', resetsAt: T0 + 40 * DAY }));
     await advance(40 * DAY);
     expect(h.probe).not.toHaveBeenCalled();
     expect(h.state('claude')!.block).toBeUndefined();
@@ -552,10 +557,9 @@ describe('blocks', () => {
     await advance(0);
     expect(h.calls('claude')).toBe(1);
     expect(h.state('claude')!.block).toMatchObject({ kind: 'five_hour', resetsAt: T0 + 2 * HOUR });
-    await advance(HOUR);
+    expect(h.state('claude')!.nextProbeAt).toBe(T0 + 10 * SEC + 10 * MIN);   // then the idle interval: a reading could lift it
+    await advance(10 * MIN - 1);
     expect(h.calls('claude')).toBe(1);
-    await advance(HOUR + MIN);
-    expect(h.calls('claude')).toBe(2);
   });
 
   it('a missing-reset follow-up still honours the 3 minute spacing', async () => {
@@ -571,13 +575,13 @@ describe('blocks', () => {
   it('a block without a reset time expires after its window length; expired and malformed blocks are ignored', async () => {
     const accounts = [account('claude'), account('claude-work')];
     const h = setup({ accounts });
-    h.setProbe(() => ok(usageResponse({ five: [40, T0 + 2 * HOUR] })));
+    h.setProbe(() => ok(usageResponse({ five: null })));                // no five_hour window: nothing to fill in, nothing to lift
     h.m.markActive('claude', true);
     h.m.start();
     h.m.ingestBlock(block({ resetsAt: null }));
     h.m.ingestBlock(block({ accountId: 'claude-work', kind: 'unknown', scope: 'billing', resetsAt: null, message: "You're out of usage credits" }));
     await advance(3 * SEC);
-    expect(h.state('claude')!.block).toMatchObject({ resetsAt: null });   // window not exhausted: nothing to fill in
+    expect(h.state('claude')!.block).toMatchObject({ resetsAt: null });   // no window: nothing to fill in
     await advance(5 * HOUR - 3 * SEC);
     expect(h.state('claude')!.block).toBeUndefined();
     expect(h.state('claude-work')!.block).toMatchObject({ scope: 'billing' });
@@ -702,6 +706,306 @@ describe('probe snapshot', () => {
         { key: 'model:Fable', label: 'Fable weekly', usedPct: 23, resetsAt: T0 + 2 * DAY },
       ] });
     expect(states[1]!.snapshot).toMatchObject({ extraUsageEnabled: true, subscriptionType: 'Claude Max' });
+  });
+});
+
+describe('an early reset (a reading lifts a block, TF 4.5)', () => {
+  const blockOf = (over: Partial<LimitBlock> = {}): LimitBlock =>
+    ({ accountId: 'claude', kind: 'seven_day', scope: 'account', resetsAt: T0 + 4 * DAY, observedAt: Date.now(), ...over });
+  /** A get_usage answer with extra windows (opus, the Fable included window) and, when given, `limits`. */
+  function withWindows(u: GetUsageResponse, extra: Record<string, unknown>): GetUsageResponse {
+    return { ...u, rate_limits: { ...u.rate_limits!, ...extra } as GetUsageResponse['rate_limits'] };
+  }
+  const win = (pct: number, at: number) => ({ utilization: pct, resets_at: iso(at) });
+
+  it('a probe that shows the seven_day window below 100 % lifts a seven_day block (the owner spent a reset)', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    h.setProbe(() => ok(usageResponse({ week: [100, T0 + 4 * DAY] })));
+    h.m.start();
+    await advance(2 * SEC);
+    h.m.ingestBlock(blockOf());
+    await advance(10 * MIN);
+    expect(h.calls('claude')).toBe(2);
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });   // the server still says 100 %
+    h.setProbe(() => ok(usageResponse({ week: [3, T0 + 7 * DAY] })));
+    await advance(10 * MIN);
+    expect(h.calls('claude')).toBe(3);                                       // the blocked idle account is polled on its interval
+    expect(h.state('claude')!.block).toBeUndefined();
+    await flushEmits();
+    expect(lastEmit(h)![0]!.block).toBeUndefined();                          // and the change goes out through 'changed'
+  });
+
+  it('a five_hour block lifts on a five_hour window below 100 %, not on the seven_day one', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    h.m.ingestBlock(blockOf({ kind: 'five_hour', resetsAt: T0 + 3 * HOUR }));
+    h.setProbe(() => ok(usageResponse({ five: [100, T0 + 3 * HOUR], week: [10, T0 + 3 * DAY] })));
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'five_hour' });
+    vi.setSystemTime(T0 + MANUAL_REFRESH_SPACING_MS);
+    h.setProbe(() => ok(usageResponse({ five: [0, null], week: [10, T0 + 3 * DAY] })));
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toBeUndefined();
+  });
+
+  it('a model block lifts only on its own window: opus by seven_day_opus; the Fable included block never by a model:Fable window', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    h.m.ingestBlock(blockOf({ kind: 'seven_day_opus', scope: 'model' }));
+    h.m.ingestBlock(blockOf({ kind: 'seven_day_overage_included', scope: 'model' }));
+    h.setProbe(() => ok(withWindows(usageResponse({ fable: [5, T0 + 6 * DAY] }), { seven_day_opus: win(20, T0 + 6 * DAY) })));
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day_overage_included' });   // opus lifted; Fable kept (no exact window)
+    vi.setSystemTime(T0 + MANUAL_REFRESH_SPACING_MS);
+    h.setProbe(() => ok(withWindows(usageResponse(), { seven_day_overage_included: win(100, T0 + 4 * DAY) })));
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day_overage_included' });   // its window, still at 100 %
+    vi.setSystemTime(T0 + 2 * MANUAL_REFRESH_SPACING_MS);
+    h.setProbe(() => ok(withWindows(usageResponse(), { seven_day_overage_included: win(12, T0 + 7 * DAY) })));
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toBeUndefined();
+  });
+
+  it('an unknown account block lifts only when every five_hour / seven_day window present is below 100 % and one is present', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    h.m.ingestBlock(blockOf({ kind: 'unknown', resetsAt: null, message: "You've hit your limit" }));
+    let t = T0;
+    const probeWith = async (u: GetUsageResponse) => {
+      t += MANUAL_REFRESH_SPACING_MS;
+      vi.setSystemTime(t);
+      h.setProbe(() => ok(u));
+      await h.m.refresh('claude');
+    };
+    await probeWith(usageResponse({ five: [10, T0 + HOUR], week: [100, T0 + 2 * DAY] }));
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'unknown' });
+    await probeWith(usageResponse({ five: null, week: null }));
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'unknown' });         // no window: nothing says it is over
+    await probeWith(usageResponse({ five: [null, null], week: [20, T0 + 2 * DAY] }));
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'unknown' });         // a window with no reading keeps it
+    await probeWith(usageResponse({ five: null, week: [20, T0 + 2 * DAY] }));
+    expect(h.state('claude')!.block).toBeUndefined();
+  });
+
+  it('a billing block is never lifted by a reading, nor is a missing window', async () => {
+    const h = setup({ accounts: [account('claude'), account('claude-work')] });
+    h.m.ingestBlock(blockOf({ kind: 'unknown', scope: 'billing', resetsAt: null, message: "You're out of usage credits" }));
+    h.m.ingestBlock(blockOf({ accountId: 'claude-work', kind: 'seven_day_sonnet', scope: 'model' }));
+    h.setProbe(() => ok(usageResponse({ five: [0, null], week: [1, T0 + 6 * DAY] })));
+    await h.m.refresh();
+    expect(h.state('claude')!.block).toMatchObject({ scope: 'billing' });
+    expect(h.state('claude-work')!.block).toMatchObject({ kind: 'seven_day_sonnet' });
+  });
+
+  it('seeded or unchanged data does not lift: limits null, the numbers read before the block, a stale run', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    let t = T0;
+    const tick = () => { t += MANUAL_REFRESH_SPACING_MS; vi.setSystemTime(t); };
+    // The same numbers, read before the block, with a five_hour reset already past (the stale case of TF 4.7 after 5 of them).
+    const same = usageResponse({ five: [40, T0 - HOUR], week: [60, T0 + 4 * DAY] });
+    h.setProbe(() => ok(same));
+    for (let i = 0; i < 4; i++) { await h.m.refresh('claude'); tick(); }
+    h.m.ingestBlock(blockOf());
+    tick();
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.snapshot!.error).toBe(STALE_USAGE_ERROR);
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });
+    tick();
+    h.setProbe(() => ok(withWindows(usageResponse({ five: [41, T0 + 4 * HOUR], week: [5, T0 + 7 * DAY] }), { limits: null })));
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });       // limits: null = the usage fetch failed (TF 4.3)
+    tick();
+    h.setProbe(() => ok(withWindows(usageResponse({ five: [41, T0 + 4 * HOUR], week: [5, T0 + 7 * DAY] }), { limits: [] })));
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toBeUndefined();
+  });
+
+  it('numbers a probe read before a block do not lift it, even after a live rejection with windows in between', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    let t = T0;
+    const tick = () => { t += MANUAL_REFRESH_SPACING_MS; vi.setSystemTime(t); };
+    // Two identical probes below 100 %, no reset in the past (so never stale).
+    const same = usageResponse({ five: [40, T0 + 4 * HOUR], week: [98, T0 + 4 * DAY] });
+    h.setProbe(() => ok(same));
+    await h.m.refresh('claude');
+    tick();
+    await h.m.refresh('claude');
+    tick();
+    // A session is rejected: the event carries its windows (TF 4.2) and adds the seven_day block.
+    h.m.ingestRateLimitEvent('claude', { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day',
+      resetsAt: epochS(T0 + 4 * DAY), overageStatus: 'rejected', isUsingOverage: false,
+      unifiedWindows: { five_hour: { utilization: 0.4, resetsAt: epochS(T0 + 4 * HOUR) }, seven_day: { utilization: 1, resetsAt: epochS(T0 + 4 * DAY) } } } });
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });
+    tick();
+    await h.m.refresh('claude');                                             // the same 98 % again (served from the CLI's cache, TF 4.3)
+    expect(h.state('claude')!.snapshot!.error).toBeUndefined();               // not stale
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });   // read before the block: it stands
+    tick();
+    h.setProbe(() => ok(usageResponse({ five: [40, T0 + 4 * HOUR], week: [2, T0 + 7 * DAY] })));
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toBeUndefined();                        // new numbers: the early reset shows
+  });
+
+  it('an active account holding only a block no reading can lift (Fable included, no such window) gets no idle polls', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    h.setProbe(() => ok(usageResponse({ five: [10, T0 + 4 * HOUR], week: [20, T0 + 4 * DAY], fable: [100, T0 + 4 * DAY] })));
+    h.m.start();
+    await advance(2 * SEC);
+    expect(h.calls('claude')).toBe(1);
+    h.m.markActive('claude', true);
+    h.m.ingestBlock(blockOf({ kind: 'seven_day_overage_included', scope: 'model', observedAt: T0 + 2 * SEC }));
+    h.m.ingestBlock(blockOf({ kind: 'unknown', scope: 'model', resetsAt: T0 + 4 * DAY, observedAt: T0 + 2 * SEC }));
+    expect(h.state('claude')!.nextProbeAt).toBe(T0 + 4 * DAY + MIN);         // only the post-reset follow-up
+    await advance(3 * HOUR);
+    expect(h.calls('claude')).toBe(1);
+  });
+
+  it('blockFor finds a block of the model even when getAll exposes another (an Opus block hiding a Fable one)', () => {
+    const h = setup({ accounts: [account('claude')] });
+    h.m.ingestBlock(blockOf({ kind: 'seven_day_overage_included', scope: 'model', resetsAt: T0 + 2 * DAY }));
+    h.m.ingestBlock(blockOf({ kind: 'seven_day_opus', scope: 'model', resetsAt: T0 + 3 * DAY }));
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day_opus' });
+    expect(h.m.blockFor('claude', 'fable')).toMatchObject({ kind: 'seven_day_overage_included' });
+    expect(h.m.blockFor('claude', 'opus')).toMatchObject({ kind: 'seven_day_opus' });
+    expect(h.m.blockFor('claude', 'sonnet')).toBeUndefined();
+    expect(h.m.blockFor('nobody', 'fable')).toBeUndefined();
+  });
+
+  it('a reading that started before the block was observed does not lift it', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    const d = deferred<ProbeResult>();
+    h.setProbe(() => d.promise);
+    const pending = h.m.refresh('claude');
+    vi.setSystemTime(T0 + 5 * SEC);
+    h.m.ingestBlock(blockOf());                                              // observed while the probe ran
+    d.resolve(ok(usageResponse({ week: [3, T0 + 7 * DAY] })));
+    await pending;
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });
+  });
+
+  it('flip-flop guard: a lifted kind the server blocks again within 30 min is not lifted by readings until a live allowed event', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    const rejected = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day',
+      resetsAt: epochS(T0 + 4 * DAY), overageStatus: 'rejected', isUsingOverage: false } };
+    let t = T0;
+    const tick = (ms = MANUAL_REFRESH_SPACING_MS) => { t += ms; vi.setSystemTime(t); };
+    h.m.ingestBlock(blockOf());
+    tick();
+    let week = 3;
+    h.setProbe(() => ok(usageResponse({ week: [week++, T0 + 7 * DAY] })));       // a new number each time
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toBeUndefined();
+    tick(10 * MIN);
+    h.m.ingestRateLimitEvent('claude', rejected);                                // the server disagrees
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });
+    tick();
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });       // readings no longer lift it
+    tick(2 * HOUR);
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });
+    h.m.ingestRateLimitEvent('claude', { status: 'allowed' });                   // a live allowed event lifts it and ends the guard
+    expect(h.state('claude')!.block).toBeUndefined();
+    tick();
+    h.m.ingestBlock(blockOf({ observedAt: t }));
+    tick();
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toBeUndefined();                            // readings count again
+    tick(READING_LIFT_GUARD_MS);
+    h.m.ingestRateLimitEvent('claude', rejected);                                // 30 min after the lift: a new limit, not a contradiction
+    tick();
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toBeUndefined();
+  });
+
+  it('a limited active account is polled on the idle interval, so an early reset shows without a refresh', async () => {
+    const h = setup({ accounts: [account('claude')] });
+    h.setProbe(() => ok(usageResponse({ week: [100, T0 + 4 * DAY] })));
+    h.m.start();
+    await advance(2 * SEC);
+    h.m.markActive('claude', true);                                              // a session still holds the account
+    h.m.ingestBlock(blockOf());
+    expect(h.state('claude')!.nextProbeAt).toBe(T0 + 2 * SEC + 10 * MIN);
+    await advance(10 * MIN);
+    expect(h.calls('claude')).toBe(2);
+    h.setProbe(() => ok(usageResponse({ week: [0, T0 + 7 * DAY] })));
+    await advance(10 * MIN);
+    expect(h.calls('claude')).toBe(3);
+    expect(h.state('claude')!.block).toBeUndefined();
+    expect(h.state('claude')!.nextProbeAt).toBeUndefined();                      // active, nothing to lift: no more polls
+  });
+
+  it("a manual refresh of a limited account probes it at once and lifts the block (the owner's refresh button)", async () => {
+    const h = setup({ accounts: [account('claude')] });
+    h.setProbe(() => ok(usageResponse({ week: [100, T0 + 4 * DAY] })));
+    h.m.markActive('claude', true);
+    h.m.start();
+    await advance(2 * SEC);
+    h.m.ingestBlock(blockOf());
+    await advance(MIN);
+    h.setProbe(() => ok(usageResponse({ week: [2, T0 + 7 * DAY] })));
+    const states = await h.m.refresh('claude');
+    expect(h.calls('claude')).toBe(2);
+    expect(states[0]!.block).toBeUndefined();
+    const all = await h.m.refresh();                                             // the Settings "refresh all" button: spacing holds
+    expect(h.calls('claude')).toBe(2);
+    expect(all[0]!.block).toBeUndefined();
+  });
+
+  // [E] 2026-11-11, the owner's accounts right after spending reset credits (TF 4.5): the seven_day window reads 0 % / 5 % with the
+  // very `resets_at` of the stored block (one with microseconds). A reset credit zeroes usage and keeps the window's reset: an unchanged
+  // reset time must not keep the block.
+  const sevenDayRejected = (resetsAtMs: number) => ({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected',
+    rateLimitType: 'seven_day', resetsAt: epochS(resetsAtMs), overageStatus: 'rejected', isUsingOverage: false,
+    unifiedWindows: { five_hour: { utilization: 0.12, resetsAt: epochS(T0 + 4 * HOUR) }, seven_day: { utilization: 1, resetsAt: epochS(resetsAtMs) } } } });
+  const realWeek = (pct: number, resetsAt: string) =>
+    withWindows(usageResponse({ five: [12, T0 + 4 * HOUR] }), { seven_day: { utilization: pct, resets_at: resetsAt, limit_dollars: null, used_dollars: null } });
+
+  it.each([
+    [0, '2026-09-20T20:00:00+00:00'],
+    [5, '2026-09-20T13:00:00.111541+00:00'],
+  ])('a spent reset credit: seven_day %i %% with the block\'s own resets_at (%s) lifts the block', async (pct, resetIso) => {
+    const R = Date.parse(resetIso);
+    const h = setup({ accounts: [account('claude')] });
+    h.m.ingestRateLimitEvent('claude', sevenDayRejected(R));
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day', scope: 'account', resetsAt: epochS(R) * 1000 });
+    vi.setSystemTime(T0 + MANUAL_REFRESH_SPACING_MS);
+    h.setProbe(() => ok(realWeek(pct, resetIso)));
+    await h.m.refresh('claude');
+    const s = h.state('claude')!;
+    expect(s.snapshot!.windows.find((w) => w.key === 'seven_day')).toMatchObject({ usedPct: pct, resetsAt: R });   // same reset as the block
+    expect(s.block).toBeUndefined();
+    expect(h.m.blockFor('claude', 'sonnet')).toBeUndefined();
+    await flushEmits();
+    expect(lastEmit(h)![0]!.block).toBeUndefined();
+  });
+
+  it('a probe repeating figures read before the block (85 %, reset R) keeps it; 0 % with the same reset R then lifts it', async () => {
+    const resetIso = '2026-09-20T20:00:00+00:00';
+    const R = Date.parse(resetIso);
+    const h = setup({ accounts: [account('claude')] });
+    let t = T0;
+    const tick = () => { t += MANUAL_REFRESH_SPACING_MS; vi.setSystemTime(t); };
+    h.setProbe(() => ok(realWeek(85, resetIso)));
+    await h.m.refresh('claude');                                             // read before the block
+    tick();
+    h.m.ingestRateLimitEvent('claude', sevenDayRejected(R));
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day', resetsAt: R });
+    tick();
+    await h.m.refresh('claude');                                             // the same 85 % / R again: dates from before the block
+    expect(h.state('claude')!.snapshot!.error).toBeUndefined();
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day', resetsAt: R });
+    tick();
+    h.setProbe(() => ok(realWeek(0, resetIso)));
+    await h.m.refresh('claude');                                             // the reset credit: 0 %, reset unchanged
+    expect(h.state('claude')!.block).toBeUndefined();
+  });
+
+  it('a Grok account keeps its own rule: a five_hour-style lift never applies there', async () => {
+    const grok = account('grok-team', { provider: 'grok', configDir: '/Users/alex/.grok-team' } as Partial<Account>);
+    const m = new UsageMonitor({ accounts: () => [grok], probe: async () => ok(usageResponse({ five: [1, T0 + HOUR] })),
+      readCached: async () => undefined, settings: () => defaultSettings('/Users/alex', () => false), grokProbes: () => true });
+    monitors.push(m);
+    m.ingestBlock({ accountId: 'grok-team', kind: 'five_hour', scope: 'account', resetsAt: T0 + HOUR, observedAt: T0 });
+    await m.refresh('grok-team');
+    expect(m.getAll()[0]!.block).toMatchObject({ kind: 'five_hour' });
   });
 });
 

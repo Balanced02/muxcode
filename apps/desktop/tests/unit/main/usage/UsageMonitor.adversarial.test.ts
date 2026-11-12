@@ -150,7 +150,9 @@ describe('active accounts', () => {
     }
     expect(h.probe).not.toHaveBeenCalled();
     expect(h.state('claude')!.nextProbeAt).toBeUndefined();
-    h.m.ingestRateLimitEvent('claude', { status: 'rejected', rateLimitType: 'five_hour', resetsAt: epochS(Date.now() + HOUR),
+    // A billing block (credits): no reading lifts it, so only its follow-up is due. (An account block a reading could lift is polled
+    // on the idle interval even while active: 'a limited active account is polled on the idle interval' below.)
+    h.m.ingestRateLimitEvent('claude', { status: 'rejected', rateLimitType: 'overage', resetsAt: epochS(Date.now() + HOUR),
       isUsingOverage: false });
     const reset = epochS(Date.now() + HOUR) * 1000;
     expect(h.state('claude')!.nextProbeAt).toBe(reset + RESET_PROBE_DELAY_MS);
@@ -199,9 +201,10 @@ describe('backoff', () => {
 describe('block expiry and re-poll', () => {
   it('idle polls before the reset do not cancel the resetsAt + 60 s probe, and the block clears exactly at resetsAt', async () => {
     const h = setup();
+    const resetsAt = T0 + 25 * MIN;
+    h.setProbe(() => ok(usage([100, resetsAt])));                      // the polls agree: the window is used up
     h.m.start();
     await advance(2 * SEC);
-    const resetsAt = T0 + 25 * MIN;
     h.m.ingestBlock({ accountId: 'claude', kind: 'five_hour', scope: 'account', resetsAt, observedAt: Date.now() });
     await advance(resetsAt - 1 - Date.now());
     expect(h.calls('claude')).toBe(3);                                 // 0:02, 10:02, 20:02
@@ -421,7 +424,8 @@ describe('clock that sleeps or jumps (injected now + setTimer)', () => {
     m.start();
     await w.run(10 * SEC);
     const resetsAt = T0 + 5 * HOUR;
-    m.ingestBlock({ accountId: 'claude', kind: 'five_hour', scope: 'account', resetsAt, observedAt: w.now() });
+    // A billing block: no reading lifts it, so the active account gets no idle polls before it (an account block would, TF 4.5).
+    m.ingestBlock({ accountId: 'claude', kind: 'unknown', scope: 'billing', resetsAt, observedAt: w.now() });
     await w.run(HOUR);
     expect(emits.at(-1)![0]!.block).toMatchObject({ resetsAt });
     w.sleep(10 * HOUR);                                                // lid closed past the reset
