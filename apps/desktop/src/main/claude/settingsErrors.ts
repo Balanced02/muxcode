@@ -4,7 +4,9 @@
 // That is how the owner's `"attribution": false` — valid for the terminal's newer CLI — switched off every user setting of the pinned 2.1.280.
 //
 // MuxCode reads it from the get_settings it already sends after each spawn and says which file was skipped and which key did it. The
-// CLI's own `message` is left out: for a skipped file it reads "Expected number, but received undefined" whatever the file held.
+// CLI's own `message` is left out: on 2.1.280 it read "Expected number, but received undefined" whatever the file held. On 2.1.321 and
+// 2.1.322 it names the fault ("Invalid or malformed JSON", "Expected number, but received string"; TF 8.4's 2.1.322 pass), so it could now
+// be shown; it is not yet.
 
 import path from 'node:path';
 

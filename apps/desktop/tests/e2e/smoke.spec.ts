@@ -135,7 +135,7 @@ test('the real backend answers: app.getInfo reports the temp HOME, the fake CLI 
   const info = await page.evaluate(() => (globalThis as unknown as { mux: { app: { getInfo(): Promise<unknown> } } }).mux.app.getInfo());
   expect(info).toMatchObject({
     name: 'MuxCode', home, userDataDir: userData,
-    binary: { path: fakeBin, source: 'env', version: '2.1.321' },
+    binary: { path: fakeBin, source: 'env', version: '2.1.322' },
     settings: { onboardingComplete: false },
     git: { installed: true, userName: 'Alex' },
   });

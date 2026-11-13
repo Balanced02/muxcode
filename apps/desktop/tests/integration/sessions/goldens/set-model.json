@@ -264,14 +264,6 @@
       }
     },
     {
-      "type": "session.state",
-      "conversationId": "<uuid-4>",
-      "set": {
-        "contextWindow": 200000,
-        "autoCompactPct": 84
-      }
-    },
-    {
       "type": "session.items",
       "conversationId": "<uuid-4>",
       "item": {

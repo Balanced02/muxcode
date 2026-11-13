@@ -52,6 +52,13 @@ export const RESET_PROBE_DELAY_MS = 60_000;
  * TF 4.3): readings no longer lift that kind until its block ends otherwise (its reset, or a live `allowed` event).
  */
 export const READING_LIFT_GUARD_MS = 30 * MINUTE;
+/**
+ * How much older than the probe that returned it a reading may be (TF 4.3). The CLI answers get_usage from its saved copy of the usage
+ * endpoint's last reply while that copy is under 60 s old, without asking the endpoint, and any process of the profile may have written it.
+ * The copy is stamped when the CLI writes it, after the reply, so the request (5 s at most) and the wait for the config file's lock (about
+ * 20 s at most, read in the 2.1.322 binary) come on top of the 60 s.
+ */
+export const USAGE_SNAPSHOT_MAX_AGE_MS = 90_000;
 /** 'changed' is emitted at most this often; the final state is never dropped. */
 export const EMIT_THROTTLE_MS = 250;
 /** Identical probe results in a row, with a reset already in the past, before the data counts as possibly stale (TF 4.7). */
@@ -730,11 +737,13 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
         e.backoffLevel = 0;
         this.fillBlockResets(e, snapshot, now);
         this.clearGrokCreditsBlock(e, snapshot);
-        // The reading dates from the probe's start, or from the start of the first probe that read these same numbers (an unchanged
-        // reading says nothing new, even with live data in between: probeFpSince). `rate_limits.limits: null` is the CLI's sign that the
-        // usage fetch failed and the numbers are seeded (TF 4.3).
-        const seeded = !result!.snapshot && isObject(result!.usage?.rate_limits) && result!.usage!.rate_limits!.limits === null;
-        if (!seeded) this.liftBlocksByReading(e, snapshot, Math.min(e.probeFpSince ?? startedAt, startedAt), now);
+        // Only a reply of the usage endpoint carries the server's `limits` rows, an array even when empty. A seeded answer (the fetch
+        // failed: the profile's cachedUsageUtilization up to 1 h old, or this process's rate-limit headers) has no `limits` key. A reply
+        // without the key cannot be told from one, and one whose `limits` is null (which no seeded answer has) is refused too, to be safe (TF 4.3). The reading dates from USAGE_SNAPSHOT_MAX_AGE_MS before the probe's
+        // start (the CLI may have answered from its saved copy of a reply about that old), or from the start of the first probe that read these same
+        // numbers when that is earlier (an unchanged reading says nothing new, even with live data in between: probeFpSince).
+        const fromEndpoint = Array.isArray(result!.usage?.rate_limits?.limits);
+        if (fromEndpoint) this.liftBlocksByReading(e, snapshot, Math.min(e.probeFpSince ?? startedAt, startedAt - USAGE_SNAPSHOT_MAX_AGE_MS), now);
       }
       e.lastProbeError = undefined;
       e.snapshot = snapshot;

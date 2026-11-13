@@ -41,6 +41,9 @@ test('claude-work learns the codeword, then hits its session limit: banner, limi
   await waitIdle(page);
 
   w.fx.setScenario(w.workProfile, 'limit_on_first_turn');
+  // The account's usage says so too. Only the limited session's own CLI process reads its window as full (fake-claude loadUsage), and a
+  // probe is another process: a fresh reading of the session window below 100 % would lift the block as an early reset (TF 4.5).
+  w.fx.setUsage(w.workProfile, w.fx.makeUsage({ fiveHour: 100, sevenDay: 22, subscriptionType: 'team' }));
   await sendMessage(page, 'Plan the berths for Saturday');
   const banner = page.getByTestId('availability-banner');
   await expect(banner).toBeVisible({ timeout: 20_000 });

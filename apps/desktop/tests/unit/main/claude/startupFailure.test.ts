@@ -60,7 +60,9 @@ describe('startupFailureMessage', () => {
 
   it('gives each known reason its fix', () => {
     const m = (reason: string, errors: string[] = []) => startupFailureMessage({ reason, errors });
-    expect(m('temp_dir_unusable', ["EROFS: read-only file system, mkdir '/nonexistent-tmp'"])).toContain('temporary folder (TMPDIR)');
+    expect(m('temp_dir_unusable', ["EROFS: read-only file system, mkdir '/tmp/claude-501'"])).toBe(
+      "Claude Code can't start: it can't write to its temporary folder in /tmp. Check that /tmp is writable, then try again. Claude Code said: EROFS: read-only file system, mkdir '/tmp/claude-501'");
+    expect(m('temp_dir_unusable')).toBe("Claude Code can't start: it can't write to its temporary folder in /tmp. Check that /tmp is writable, then try again.");
     expect(m('cwd_unavailable')).toContain("the session's folder is missing");
     expect(m('session_held_by_background')).toBe('Another Claude Code process is still running this session in the background. Let it finish, or stop it, then try again.');
     expect(m('bypass_root')).toBe("Bypass permissions can't run as the root user. Pick another permission mode for this session.");

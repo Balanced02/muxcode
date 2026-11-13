@@ -5,7 +5,7 @@ import type { ProbeResult } from '../../../../src/main/claude/probe';
 import { defaultSettings } from '../../../../src/main/settings';
 import {
   BOOST_DURATION_MS, EMIT_THROTTLE_MS, MANUAL_REFRESH_SPACING_MS, MAX_BACKOFF_MS, MIN_PROBE_SPACING_MS, PROBE_WATCHDOG_MS, READING_LIFT_GUARD_MS,
-  STALE_USAGE_ERROR,
+  STALE_USAGE_ERROR, USAGE_SNAPSHOT_MAX_AGE_MS,
   UsageMonitor, needsCandidateBoost, snapshotFromCachedUsage, snapshotFromGetUsage,
 } from '../../../../src/main/usage/UsageMonitor';
 
@@ -33,6 +33,7 @@ function usageResponse(o: { five?: Win | null; week?: Win | null; fable?: Win; e
   const win = (w: Win) => ({ utilization: w[0], resets_at: w[1] === null ? null : iso(w[1]), limit_dollars: null, used_dollars: null });
   const rateLimits: Record<string, unknown> = {
     seven_day_opus: null, seven_day_sonnet: null, seven_day_oauth_apps: null,
+    limits: [],   // the usage endpoint's own rows: only an answer that carries them is the server's reply (TF 4.3)
     extra_usage: { is_enabled: o.extra ?? false, monthly_limit: null, used_credits: null, utilization: null },
   };
   const five = o.five === undefined ? [12, T0 + 4 * HOUR] as Win : o.five;
@@ -45,6 +46,12 @@ function usageResponse(o: { five?: Win | null; week?: Win | null; fable?: Win; e
 
 const ok = (usage: GetUsageResponse = usageResponse(), subscriptionType = 'Claude Max'): ProbeResult =>
   ({ ok: true, durationMs: 5, account: { email: 'alex@example.com', subscriptionType }, usage });
+
+/** The same answer as the CLI gives it when its usage fetch failed (TF 4.3): seeded from its cache, and without the `limits` key. */
+function seeded(u: GetUsageResponse): GetUsageResponse {
+  const { limits: _rows, ...rest } = u.rate_limits as Record<string, unknown>;
+  return { ...u, rate_limits: rest as GetUsageResponse['rate_limits'] };
+}
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
@@ -741,7 +748,7 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     h.setProbe(() => ok(usageResponse({ five: [100, T0 + 3 * HOUR], week: [10, T0 + 3 * DAY] })));
     await h.m.refresh('claude');
     expect(h.state('claude')!.block).toMatchObject({ kind: 'five_hour' });
-    vi.setSystemTime(T0 + MANUAL_REFRESH_SPACING_MS);
+    vi.setSystemTime(T0 + USAGE_SNAPSHOT_MAX_AGE_MS);                          // a reading may be that much older than its probe (TF 4.3)
     h.setProbe(() => ok(usageResponse({ five: [0, null], week: [10, T0 + 3 * DAY] })));
     await h.m.refresh('claude');
     expect(h.state('claude')!.block).toBeUndefined();
@@ -751,14 +758,15 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     const h = setup({ accounts: [account('claude')] });
     h.m.ingestBlock(blockOf({ kind: 'seven_day_opus', scope: 'model' }));
     h.m.ingestBlock(blockOf({ kind: 'seven_day_overage_included', scope: 'model' }));
+    vi.setSystemTime(T0 + USAGE_SNAPSHOT_MAX_AGE_MS);
     h.setProbe(() => ok(withWindows(usageResponse({ fable: [5, T0 + 6 * DAY] }), { seven_day_opus: win(20, T0 + 6 * DAY) })));
     await h.m.refresh('claude');
     expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day_overage_included' });   // opus lifted; Fable kept (no exact window)
-    vi.setSystemTime(T0 + MANUAL_REFRESH_SPACING_MS);
+    vi.setSystemTime(T0 + USAGE_SNAPSHOT_MAX_AGE_MS + MANUAL_REFRESH_SPACING_MS);
     h.setProbe(() => ok(withWindows(usageResponse(), { seven_day_overage_included: win(100, T0 + 4 * DAY) })));
     await h.m.refresh('claude');
     expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day_overage_included' });   // its window, still at 100 %
-    vi.setSystemTime(T0 + 2 * MANUAL_REFRESH_SPACING_MS);
+    vi.setSystemTime(T0 + USAGE_SNAPSHOT_MAX_AGE_MS + 2 * MANUAL_REFRESH_SPACING_MS);
     h.setProbe(() => ok(withWindows(usageResponse(), { seven_day_overage_included: win(12, T0 + 7 * DAY) })));
     await h.m.refresh('claude');
     expect(h.state('claude')!.block).toBeUndefined();
@@ -794,7 +802,7 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     expect(h.state('claude-work')!.block).toMatchObject({ kind: 'seven_day_sonnet' });
   });
 
-  it('seeded or unchanged data does not lift: limits null, the numbers read before the block, a stale run', async () => {
+  it('seeded or unchanged data does not lift: no limits rows (the key missing, or null), the numbers read before the block, a stale run', async () => {
     const h = setup({ accounts: [account('claude')] });
     let t = T0;
     const tick = () => { t += MANUAL_REFRESH_SPACING_MS; vi.setSystemTime(t); };
@@ -810,7 +818,11 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     tick();
     h.setProbe(() => ok(withWindows(usageResponse({ five: [41, T0 + 4 * HOUR], week: [5, T0 + 7 * DAY] }), { limits: null })));
     await h.m.refresh('claude');
-    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });       // limits: null = the usage fetch failed (TF 4.3)
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });       // limits: null: not the endpoint's rows, so not trusted
+    tick();
+    h.setProbe(() => ok(seeded(usageResponse({ five: [42, T0 + 4 * HOUR], week: [6, T0 + 7 * DAY] }))));
+    await h.m.refresh('claude');
+    expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });       // no limits key: the usage fetch failed (TF 4.3)
     tick();
     h.setProbe(() => ok(withWindows(usageResponse({ five: [41, T0 + 4 * HOUR], week: [5, T0 + 7 * DAY] }), { limits: [] })));
     await h.m.refresh('claude');
@@ -833,11 +845,12 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
       resetsAt: epochS(T0 + 4 * DAY), overageStatus: 'rejected', isUsingOverage: false,
       unifiedWindows: { five_hour: { utilization: 0.4, resetsAt: epochS(T0 + 4 * HOUR) }, seven_day: { utilization: 1, resetsAt: epochS(T0 + 4 * DAY) } } } });
     expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });
+    const blockAt = t;
     tick();
     await h.m.refresh('claude');                                             // the same 98 % again (served from the CLI's cache, TF 4.3)
     expect(h.state('claude')!.snapshot!.error).toBeUndefined();               // not stale
     expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });   // read before the block: it stands
-    tick();
+    t = blockAt + USAGE_SNAPSHOT_MAX_AGE_MS; vi.setSystemTime(t);             // a probe whose reading cannot predate the block (TF 4.3)
     h.setProbe(() => ok(usageResponse({ five: [40, T0 + 4 * HOUR], week: [2, T0 + 7 * DAY] })));
     await h.m.refresh('claude');
     expect(h.state('claude')!.block).toBeUndefined();                        // new numbers: the early reset shows
@@ -887,7 +900,7 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     let t = T0;
     const tick = (ms = MANUAL_REFRESH_SPACING_MS) => { t += ms; vi.setSystemTime(t); };
     h.m.ingestBlock(blockOf());
-    tick();
+    tick(USAGE_SNAPSHOT_MAX_AGE_MS);
     let week = 3;
     h.setProbe(() => ok(usageResponse({ week: [week++, T0 + 7 * DAY] })));       // a new number each time
     await h.m.refresh('claude');
@@ -895,7 +908,7 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     tick(10 * MIN);
     h.m.ingestRateLimitEvent('claude', rejected);                                // the server disagrees
     expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });
-    tick();
+    tick(USAGE_SNAPSHOT_MAX_AGE_MS);
     await h.m.refresh('claude');
     expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day' });       // readings no longer lift it
     tick(2 * HOUR);
@@ -905,12 +918,12 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     expect(h.state('claude')!.block).toBeUndefined();
     tick();
     h.m.ingestBlock(blockOf({ observedAt: t }));
-    tick();
+    tick(USAGE_SNAPSHOT_MAX_AGE_MS);
     await h.m.refresh('claude');
     expect(h.state('claude')!.block).toBeUndefined();                            // readings count again
     tick(READING_LIFT_GUARD_MS);
     h.m.ingestRateLimitEvent('claude', rejected);                                // 30 min after the lift: a new limit, not a contradiction
-    tick();
+    tick(USAGE_SNAPSHOT_MAX_AGE_MS);
     await h.m.refresh('claude');
     expect(h.state('claude')!.block).toBeUndefined();
   });
@@ -939,7 +952,7 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     h.m.start();
     await advance(2 * SEC);
     h.m.ingestBlock(blockOf());
-    await advance(MIN);
+    await advance(USAGE_SNAPSHOT_MAX_AGE_MS);                                    // a probe whose reading cannot predate the block (TF 4.3)
     h.setProbe(() => ok(usageResponse({ week: [2, T0 + 7 * DAY] })));
     const states = await h.m.refresh('claude');
     expect(h.calls('claude')).toBe(2);
@@ -966,7 +979,7 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     const h = setup({ accounts: [account('claude')] });
     h.m.ingestRateLimitEvent('claude', sevenDayRejected(R));
     expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day', scope: 'account', resetsAt: epochS(R) * 1000 });
-    vi.setSystemTime(T0 + MANUAL_REFRESH_SPACING_MS);
+    vi.setSystemTime(T0 + USAGE_SNAPSHOT_MAX_AGE_MS);
     h.setProbe(() => ok(realWeek(pct, resetIso)));
     await h.m.refresh('claude');
     const s = h.state('claude')!;
@@ -988,11 +1001,12 @@ describe('an early reset (a reading lifts a block, TF 4.5)', () => {
     tick();
     h.m.ingestRateLimitEvent('claude', sevenDayRejected(R));
     expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day', resetsAt: R });
+    const blockAt = t;
     tick();
     await h.m.refresh('claude');                                             // the same 85 % / R again: dates from before the block
     expect(h.state('claude')!.snapshot!.error).toBeUndefined();
     expect(h.state('claude')!.block).toMatchObject({ kind: 'seven_day', resetsAt: R });
-    tick();
+    t = blockAt + USAGE_SNAPSHOT_MAX_AGE_MS; vi.setSystemTime(t);             // a probe whose reading cannot predate the block (TF 4.3)
     h.setProbe(() => ok(realWeek(0, resetIso)));
     await h.m.refresh('claude');                                             // the reset credit: 0 %, reset unchanged
     expect(h.state('claude')!.block).toBeUndefined();

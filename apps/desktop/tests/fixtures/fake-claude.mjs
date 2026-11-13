@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.321 (the pin; most shapes were first taken from 2.1.273
+// fake-claude.mjs: a dependency-free emulation of the parts of claude CLI 2.1.322 (the pin; most shapes were first taken from 2.1.273
 // and re-checked since, TF header) that MuxCode uses.
 // Contract: docs/ARCHITECTURE.md §7. Shapes: docs/technical-findings.md (TF) §1.6, §1.8, §3.2-3.4, §4.2-4.3, §5.3-5.6, §5.14, §5.15.
 //
 // Surface
-//   --version | -v                          -> "2.1.321 (Claude Code)"
+//   --version | -v                          -> "2.1.322 (Claude Code)"
 //   auth status [--text]                    TF 1.6 (exit 0 logged in, 1 not)
 //   auth login [--claudeai|--console] [--email e] [--sso]   TF 1.8 (127.0.0.1 /callback listener, BROWSER <autoUrl>, stdin code#state)
 //   auth logout                             removes oauthAccount (+ account caches) from the global config
@@ -249,7 +249,7 @@ import crypto from 'node:crypto';
 import readline from 'node:readline';
 import { spawn } from 'node:child_process';
 
-const VERSION = '2.1.321';
+const VERSION = '2.1.322';
 const CLIENT_ID = '9d1c250a-e61b-44d9-88ed-5944d1962f5e';
 const MANUAL_REDIRECT = 'https://platform.claude.com/oauth/code/callback';
 const OAUTH_SCOPES =
@@ -905,8 +905,9 @@ function loadHooks() {
 /**
  * What each model id runs with on 2.1.284 and 2.1.312 (TF 5.6, measured through get_settings and get_context_usage): its context window and its
  * default effort. Sonnet 5.5, Opus 5.5 and Haiku 5.5 default to medium, Sonnet 5 and Fable 5.1 to high; the 1M models need no `[1m]`. Fable 5.2
- * (2.1.321's `fable`) is 1M and medium, measured the same way on 2.1.321, where a stored Fable 5.1 still runs 1M and high. An id not here
- * (`sonnet-5-5`, which is no alias, or a model this CLI does not know) runs with the unknown-model defaults: 200k and high.
+ * (2.1.321's `fable`) is 1M and medium, measured the same way on 2.1.321, where a stored Fable 5.1 still runs 1M and high. Haiku 5.5 is 1M
+ * too, measured signed out on 2.1.321 and 2.1.322 (it was assumed 200k until then), so Haiku 4.5 by id is the only 200k model here. An id
+ * not here (`sonnet-5-5`, which is no alias, or a model this CLI does not know) runs with the unknown-model defaults: 200k and high.
  */
 const MODEL_CATALOG = {
   'claude-opus-5-5': { window: 1_000_000, defaultEffort: 'medium' },
@@ -914,7 +915,7 @@ const MODEL_CATALOG = {
   'claude-sonnet-5': { window: 1_000_000, defaultEffort: 'high' },
   'claude-fable-5-2': { window: 1_000_000, defaultEffort: 'medium' },
   'claude-fable-5-1': { window: 1_000_000, defaultEffort: 'high' },   // what a stored claude-fable-5-1[1m] or claude-fable-5-1 still runs
-  'claude-haiku-5-5': { window: 200_000, defaultEffort: 'medium' },   // the window is ASSUMED (not measured on 2.1.312)
+  'claude-haiku-5-5': { window: 1_000_000, defaultEffort: 'medium' },   // measured signed out on 2.1.321 and 2.1.322 (TF 5.6; assumed 200k before)
   'claude-haiku-4-5-20251001': { window: 200_000, defaultEffort: null },
 };
 const ONE_M = /\[1m\]$/i;

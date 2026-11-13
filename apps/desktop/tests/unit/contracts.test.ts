@@ -1134,7 +1134,12 @@ describe("ARCHITECTURE §2, §2b, §5.6 the sign-in's end and a lost sign-in's n
   });
 });
 
-// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.321). `satisfies` fails the typecheck if they differ
+/** The initialize keys probe.ts reads (modelsFromList, commandsFromList, the account); checked against the SDK in '§4b protocol (v2 additions)'. */
+type INIT_MODEL_KEYS = readonly ['value', 'resolvedModel', 'displayName', 'description', 'supportsEffort', 'supportedEffortLevels', 'supportsAdaptiveThinking'];
+type INIT_ACCOUNT_KEYS = readonly ['email', 'organization', 'subscriptionType', 'apiProvider'];
+type INIT_COMMAND_KEYS = readonly ['name', 'description', 'argumentHint', 'aliases'];
+
+// Exact strings the SDK ships (TF 4.2; unchanged from 0.3.273 through the pinned 0.3.322). `satisfies` fails the typecheck if they differ
 // from sdk.d.ts.
 const SDK_PREFIXES = [
   "You've hit your", "You've reached your", "You're out of usage credits", 'Your org is out of usage · add funds to continue',
@@ -1883,6 +1888,11 @@ describe('ARCHITECTURE §4b protocol (v2 additions)', () => {
     expectTypeOf<SystemInitFrame['view_mode']>().toEqualTypeOf<string | undefined>();   // 2.1.284 (TF 5.3)
     // initialize's sdk_mcp_manifests_parked (2.1.292, TF 5.14): the SDK's own outcomes, no more and no fewer
     expectTypeOf<InitializeResponse['sdk_mcp_manifests_parked']>().toEqualTypeOf<SDKControlInitializeResponse['sdk_mcp_manifests_parked']>();
+    // The initialize keys probe.ts reads (modelsFromList, commandsFromList, the account): each is still a key of the SDK's type, so a rename
+    // (resolvedModel, say) fails the typecheck instead of emptying a field (the 2.1.322 pass, TF 8.4; Headcount's sdkContract.test.ts does the same).
+    expectTypeOf<INIT_MODEL_KEYS>().toExtend<readonly (keyof SDKControlInitializeResponse['models'][number])[]>();
+    expectTypeOf<INIT_ACCOUNT_KEYS>().toExtend<readonly (keyof SDKControlInitializeResponse['account'])[]>();
+    expectTypeOf<INIT_COMMAND_KEYS>().toExtend<readonly (keyof SDKControlInitializeResponse['commands'][number])[]>();
     // get_settings `applied` (TF 5.10): 2.1.284 reports whether ultracode is requested and whether it can run, beside whether it does
     type Applied = NonNullable<GetSettingsResponse['applied']>;
     expectTypeOf<Applied['ultracode']>().toEqualTypeOf<boolean | undefined>();

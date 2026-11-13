@@ -3,8 +3,10 @@
 // `initialize` answer — with `startup_failure_reason` naming why (the SDK's SDKStartupFailureReason: 16 values on 2.1.280 and 2.1.284, 17
 // on 2.1.292, which adds provider_not_allowed; 19 on 2.1.312, which adds org_config_required_unavailable and org_config_refused; 20 on
 // 2.1.314, which adds sandbox_required_unavailable; 22 on 2.1.318, which adds config_file_invalid and initialize_not_first).
-// Without the variable the same failures print stderr and exit 1, and the user saw the last three stderr lines: for the remote kill
-// switch that is "To update, please run: / claude update / …", advice that cannot update the binary MuxCode ships.
+// Without the variable most of the same failures print stderr and exit 1, and the user saw the last three stderr lines: for the remote
+// kill switch that is "To update, please run: / claude update / …", advice that cannot update the binary MuxCode ships. (Four are written
+// as a result even without it, on 2.1.321 and 2.1.322: config_file_invalid, run so, and org_config_required_unavailable, org_config_refused
+// and sandbox_required_unavailable, read so in the binary; TF 5.15.)
 //
 // These turn that result into one plain sentence. `errors[]` echoes the environment verbatim (a proxy URL's password with it, TF 5.15),
 // so no CLI text reaches the UI without redactForUi, and a proxy's value is never quoted at all: only the variable's name.
@@ -29,7 +31,8 @@ export interface StartupFailure {
 
 /**
  * The start-up failure a frame reports: a `result` whose `startup_failure_reason` is a non-empty string, else undefined. A result with
- * `startup_failure_reason: null` ("No conversation found with session ID: …", TF 3.3) is an ordinary error result, not one of these.
+ * `startup_failure_reason: null` (2.1.284 and 2.1.292), or with no such key (2.1.321 and 2.1.322), for "No conversation found with session
+ * ID: …" (TF 3.3) is an ordinary error result, not one of these.
  */
 export function startupFailureOf(frame: unknown): StartupFailure | undefined {
   if (!frame || typeof frame !== 'object') return undefined;
@@ -93,7 +96,9 @@ export function startupFailureMessage(f: StartupFailure, env: Record<string, str
         : "Claude Code can't start: a proxy setting in your shell environment isn't a valid URL. Fix or unset it, then quit and reopen MuxCode.";
     }
     case 'temp_dir_unusable':
-      return "Claude Code can't start: it can't write to its temporary folder (TMPDIR). Check that the folder exists and is writable, then try again.";
+      // The CLI's own per-user folder, /tmp/claude-<uid>, whatever TMPDIR says (only CLAUDE_CODE_TMPDIR moves it, and buildChildEnv drops
+      // every CLAUDE* name); its first line is the mkdir error that names the path (2.1.321 and 2.1.322, TF 5.15).
+      return withDetail("Claude Code can't start: it can't write to its temporary folder in /tmp. Check that /tmp is writable, then try again.", firstLine(f, env));
     case 'cwd_unavailable':
       return "Claude Code can't start: the session's folder is missing or can't be opened. Restore the folder, or start a session in another one.";
     case 'shell_tool_missing':
