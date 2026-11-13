@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
 import { CLEAR_BUSY_MESSAGE, CLEAR_QUEUED_MESSAGE, SUMMARIES_DEBOUNCE_MS } from '../../../src/main/sessions/SessionManager';
+import { USAGE_SNAPSHOT_MAX_AGE_MS } from '../../../src/main/usage/UsageMonitor';
 import { ALWAYS_ALLOW_SUPPRESSED_MESSAGE } from '@shared/permissions';
 import {
   listTranscripts, projectSlug, readJsonl, setAuthFailure, setLoggedOut, setLoginExpiresAt, setScenario, writeLiveSession,
@@ -1402,11 +1403,12 @@ describe('auth failure and scheduled resume', () => {
     H.sm.usageChanged(H.usage.getAll());                                 // the monitor still holds the block: nothing happens
     expect(H.state(id)).toMatchObject({ phase: 'limited', scheduledResumeAt: limit.resetsAt });
 
-    // The owner spent a reset: a probe (here run elsewhere and handed in) reads every window well below 100 %.
+    // The owner spent a reset: a probe (here run elsewhere and handed in) reads every window well below 100 %. It is the usage endpoint's
+    // reply (its `limits` rows), and it starts USAGE_SNAPSHOT_MAX_AGE_MS after the limit: a reading may be the CLI's saved copy of one about that old (TF 4.3).
     const win = { utilization: 2, resets_at: new Date(Date.now() + 7 * 86_400_000).toISOString() };
-    H.clock.offsetMs += 1_000;
+    H.clock.offsetMs += USAGE_SNAPSHOT_MAX_AGE_MS;
     H.usage.ingestProbeResult(H.work.id, { ok: true, durationMs: 1, usage: { subscription_type: 'team', rate_limits_available: true,
-      rate_limits: { five_hour: win, seven_day: win, seven_day_overage_included: win } } });
+      rate_limits: { five_hour: win, seven_day: win, seven_day_overage_included: win, limits: [] } } });
     expect(H.usage.getAll().find((s) => s.accountId === H.work.id)!.block).toBeUndefined();
     H.sm.usageChanged(H.usage.getAll());
     await H.waitFor(() => texts(H.items(id), 'assistant_text').includes('Echo: Continue from where you left off.') && H.state(id)?.phase === 'idle', 'the resumed turn');
@@ -1421,9 +1423,9 @@ describe('auth failure and scheduled resume', () => {
     H.sm.usageChanged(H.usage.getAll());                                 // the monitor holds the block
     expect(H.state(id)!.phase).toBe('limited');
     const win = { utilization: 2, resets_at: new Date(Date.now() + 7 * 86_400_000).toISOString() };
-    H.clock.offsetMs += 1_000;
+    H.clock.offsetMs += USAGE_SNAPSHOT_MAX_AGE_MS;                       // the endpoint's reply, that long after the limit (TF 4.3)
     H.usage.ingestProbeResult(H.work.id, { ok: true, durationMs: 1, usage: { subscription_type: 'team', rate_limits_available: true,
-      rate_limits: { five_hour: win, seven_day: win } } });
+      rate_limits: { five_hour: win, seven_day: win, limits: [] } } });
     H.sm.usageChanged(H.usage.getAll());
     expect(H.state(id)!.limit).toBeUndefined();
     expect(H.state(id)!.phase).toBe('closed');

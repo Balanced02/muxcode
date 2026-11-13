@@ -3,11 +3,12 @@
 // with nobody calling usageChanged by hand. The fake CLI, a temp HOME and the fake keychain stand in for the real ones.
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MuxEvent } from '@shared/ipc';
 import type { LiveSessionState } from '@shared/models';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
+import { USAGE_SNAPSHOT_MAX_AGE_MS } from '../../../src/main/usage/UsageMonitor';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
 import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import {
@@ -58,6 +59,15 @@ async function waitFor<T>(fn: () => T | undefined | null | false, what: string, 
   }
 }
 
+/**
+ * The clock USAGE_SNAPSHOT_MAX_AGE_MS on, for Date only (timers, the fake CLI and the monitor's own probes keep real time): a probe's reading may be the
+ * CLI's saved copy of a reply about that old (TF 4.3), so only a reading from a probe that starts that long after the block lifts it.
+ */
+function aMinuteLater(): void {
+  vi.useFakeTimers({ toFake: ['Date'], shouldAdvanceTime: true });
+  vi.setSystemTime(Date.now() + USAGE_SNAPSHOT_MAX_AGE_MS);
+}
+
 const stateOf = (id: string): LiveSessionState | undefined =>
   events.filter((e): e is Extract<MuxEvent, { type: 'session.state' }> => e.type === 'session.state' && e.state.conversationId === id).at(-1)?.state;
 const assistantSaid = (id: string, text: string): boolean =>
@@ -75,6 +85,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   await s?.dispose();
   gitFx?.cleanup();
   h?.cleanup();
@@ -107,6 +118,7 @@ describe('an early reset through the service graph (TF 4.5)', () => {
     // The owner spent a reset: a probe (run elsewhere and handed in) reads every window well below 100 %.
     const block = () => s.usage.getAll().find((x) => x.accountId === personal!.id);
     await waitFor(() => block()?.block && !block()!.probing, 'no usage probe in flight');
+    aMinuteLater();
     s.usage.ingestProbeResult(personal!.id, { ok: true, durationMs: 1, usage: makeUsage({ fiveHour: 2, sevenDay: 3 }) });
     expect(block()!.block).toBeUndefined();
 
@@ -143,6 +155,7 @@ describe('an early reset through the service graph (TF 4.5)', () => {
     const spent = makeUsage({ fiveHour: 12, sevenDay: pct, sevenDayResetsAt: R });
     setUsage(profile, spent);
     await waitFor(() => !block()!.probing, 'no usage probe in flight');
+    aMinuteLater();
     s.usage.ingestProbeResult(personal!.id, { ok: true, durationMs: 1, usage: spent });
     expect(block()!.snapshot!.windows.find((w) => w.key === 'seven_day')).toMatchObject({ usedPct: pct, resetsAt: R });
     expect(block()!.block).toBeUndefined();

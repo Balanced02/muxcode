@@ -3425,6 +3425,7 @@ export class UsageMonitor extends EventEmitter {    // emits 'changed' (AccountU
                                                                    // block can hide a Fable block); undefined for an unknown id
 }
 // READING_LIFT_GUARD_MS = 30 min (an early-reset lift the server contradicts within it stops readings lifting that kind, below)
+// USAGE_SNAPSHOT_MAX_AGE_MS = 90 s (a probe's reading may be the CLI's saved copy of the usage endpoint's reply about this old, below)
 // constructor options (additive): grokProbes?: () => boolean (Grok accounts are probed only while it says so; services: a grok was found,
 // `grokBinary().path`), homeBusy?: (a: Account) => boolean (services: homeMutex.held(configDir) || sessions.grokHomeBusy(a));
 // GROK_MIN_POLL_MS = 30 min (re-exported from @shared/usage/grokUsage, where rank.ts reads its staleness from it)
@@ -3469,9 +3470,15 @@ UsageMonitor rules (implemented):
   `seven_day_sonnet`, `seven_day_overage_included`, `model:<name>`; a `seven_day_overage_included` block is never lifted by a
   `model:Fable` window), and `unknown` (account) when every five_hour / seven_day window present is below 100 and at least one is. A
   missing window or a null `usedPct` keeps the block; billing/policy blocks are never lifted by a reading. Trusted readings: a probe that
-  did not fail, is not the stale case, and is not seeded (`rate_limits.limits: null`, the CLI's sign that the usage fetch failed, TF 4.3);
-  and a live session's own windows (`ingestLiveWindows`). A reading lifts only blocks observed no later than it was read: a probe's
-  start, or — for numbers identical to an earlier probe's — the start of the first probe that read them (a probe-only fingerprint
+  did not fail, is not the stale case, and carries the usage endpoint's own `rate_limits.limits` rows (an array, empty or not; a
+  seeded answer — the fetch failed and the CLI answered from the profile's `cachedUsageUtilization` up to 1 h old, or from its own
+  rate-limit headers — has no `limits` key; a reply without the key cannot be told from it, and one whose `limits` is `null`, which no
+  seeded answer has, is refused too, on the safe side, TF 4.3); and a live
+  session's own windows (`ingestLiveWindows`). A reading lifts only blocks observed no later than it was read: the earlier of its
+  probe's start less `USAGE_SNAPSHOT_MAX_AGE_MS` (90 s: the CLI answers from its saved copy of the endpoint's last reply, which any
+  process of the profile may have written, while that copy is under 60 s old, without asking, and stamps the copy only after the request
+  and the wait for the config file's lock, TF 4.3) and — for numbers identical to an
+  earlier probe's — the start of the first probe that read them (a probe-only fingerprint
   that live windows and rate-limit events never reset, so numbers read before a live rejection never lift the block it brings). Flip-flop guard: when a block a
   reading lifted is set again (a live rejection, a limit text) within `READING_LIFT_GUARD_MS` (30 min), readings stop lifting that kind
   while that block stands (until its reset, or a live `allowed` event, ends it). Grok and Codex keep `clearGrokCreditsBlock`. Nothing
