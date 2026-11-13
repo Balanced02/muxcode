@@ -27,6 +27,7 @@
     "helper:probe": "npm run helper:probe -w apps/desktop --",
     "mobile": "npm run start -w apps/mobile",
     "mobile:prebuild": "npm run prebuild -w apps/mobile",
+    "mobile:eas": "npm run eas -w apps/mobile --",
     "dev:web": "npm run dev:web -w apps/desktop",
     "build:web": "npm run build:web -w apps/desktop",
     "check:native": "npm run check:native -w apps/desktop",

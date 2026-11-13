@@ -9,9 +9,13 @@
 // Phase 5 adds one control — a + that starts a session in a project — because a phone that can drive a session but not begin
 // one sends the owner back to the Mac for the cheapest step of all. `conversations:create` is an `allow` channel; a worktree,
 // which is not offered here, is the part of it that needs a capability (src/components/sessions/NewSessionSheet.tsx).
+//
+// On a tablet (the regular window class, src/layout; DESIGN §6.17 "On a tablet") the screen is a split, the way the desktop keeps
+// its sidebar beside the open session: this list on the left at a third of the room, and the chosen session beside it
+// (src/session/SessionView.tsx, as a pane). A tap chooses rather than pushes, the chosen row stays marked, and the choice outlives
+// a tab switch (src/layout/selection.ts). Narrow the window to a phone's width and it is the phone's list again, pushing.
 
 import { FlashList } from '@shopify/flash-list';
-import { useBottomTabBarHeight } from 'expo-router/js-tabs';
 import { useRouter } from 'expo-router';
 import Plus from 'lucide-react-native/icons/plus';
 import { useCallback, useMemo, useState } from 'react';
@@ -25,6 +29,8 @@ import { NewSessionSheet } from '../../src/components/sessions/NewSessionSheet';
 import { GroupHeader } from '../../src/components/sessions/GroupHeader';
 import { SessionRow } from '../../src/components/sessions/SessionRow';
 import { CONNECTION_TONE_COLOUR } from '../../src/components/tones';
+import { RAIL_WIDTH, listPaneWidth, selectSession, useSelectedSession, useTabBarInset, useWindowClass } from '../../src/layout';
+import { SessionView } from '../../src/session/SessionView';
 import { sessionControls, type ControlContext } from '../../src/session/controls';
 import { AWAITING, awaitingGroup, groupSessions, sessionListRows, sessionsLine, type SessionListRow } from '../../src/session/groups';
 import { LiveRemote } from '../../src/session/live';
@@ -38,15 +44,68 @@ export default function SessionsScreen() {
   // store underneath is a singleton either way (src/session/live.tsx).
   return (
     <LiveRemote>
-      <SessionsView />
+      <Sessions />
     </LiveRemote>
   );
 }
 
-function SessionsView() {
+/** The phone's list, or on a tablet the list beside the open session. Re-decided on every resize. */
+function Sessions() {
+  const { regular, width } = useWindowClass();
+  return regular ? <SessionsSplit width={width} /> : <SessionsView />;
+}
+
+const closeSession = () => selectSession(undefined);
+
+/**
+ * The tablet's Sessions: the list at a third of the room (src/layout `listPaneWidth`), a `border-soft` hairline, and the chosen
+ * session filling the rest. Keyed by the session, so a draft, an open sheet or a notice belongs to the session it was typed in, as
+ * it does when a phone pops one session and pushes the next.
+ */
+function SessionsSplit({ width }: { width: number }) {
+  const theme = useTheme();
+  const selected = useSelectedSession();
+  const listWidth = listPaneWidth(width - RAIL_WIDTH);
+  return (
+    <View style={styles.split}>
+      <View style={[styles.listPane, { width: listWidth, borderRightColor: theme.colours.borderSoft }]}>
+        <SessionsView {...(selected ? { selectedId: selected } : {})} onOpen={selectSession} />
+      </View>
+      <View style={styles.detailPane}>
+        {selected ? <SessionView key={selected} conversationId={selected} pane onClose={closeSession} /> : <NothingOpen />}
+      </View>
+    </View>
+  );
+}
+
+/** The detail pane before a session is chosen: where it will go, and nothing pretending to be one. */
+function NothingOpen() {
+  const theme = useTheme();
+  return (
+    <Screen>
+      <View style={[styles.nothing, { paddingHorizontal: theme.layout.gutter }]}>
+        <View style={styles.nothingBody}>
+          <Notice
+            title="No session open"
+            detail="Choose one from the list to read it here, answer what it asks and send it a prompt."
+          />
+        </View>
+      </View>
+    </Screen>
+  );
+}
+
+interface SessionsViewProps {
+  /** The session open beside the list (tablet): its row is marked. */
+  selectedId?: string;
+  /** What a tap does. A tablet chooses the session for the pane beside the list; a phone, with no handler, pushes it. */
+  onOpen?(conversationId: string): void;
+}
+
+function SessionsView({ selectedId, onOpen }: SessionsViewProps) {
   const theme = useTheme();
   const router = useRouter();
-  const tabBarHeight = useBottomTabBarHeight();
+  const bottomInset = useTabBarInset();
   const store = useRemoteStore();
   const status = useRemoteStatus();
   const catalogue = useCatalogue();
@@ -65,7 +124,10 @@ function SessionsView() {
     void store.refresh().finally(() => setRefreshing(false));
   }, [store]);
 
-  const open = useCallback((conversationId: string) => router.push(`/session/${conversationId}`), [router]);
+  const open = useCallback(
+    (conversationId: string) => (onOpen ? onOpen(conversationId) : router.push(`/session/${conversationId}`)),
+    [onOpen, router],
+  );
 
   const connected = status.phase === 'connected';
   const controlContext: ControlContext = useMemo(
@@ -85,9 +147,9 @@ function SessionsView() {
       if (!api) return;
       const opts: CreateConversationOptions = { accountId };
       const conversation = await api.conversations.create(projectId, opts);
-      router.push(`/session/${conversation.id}`);
+      open(conversation.id);
     },
-    [store, router],
+    [store, open],
   );
 
   // The awaiting block's chrome: a 6 % warning wash behind a 2 px warning rail, inset from both edges. Drawn on the header and
@@ -116,6 +178,7 @@ function SessionsView() {
           onPress={open}
           divider={!inset}
           inset={inset}
+          selected={summary.conversation.id === selectedId}
         />
       );
       if (!inset) return row;
@@ -133,7 +196,7 @@ function SessionsView() {
         </View>
       );
     },
-    [awaitingChrome, catalogue.accounts, catalogue.usage, now, open, theme.radii.control, theme.space],
+    [awaitingChrome, catalogue.accounts, catalogue.usage, now, open, selectedId, theme.radii.control, theme.space],
   );
 
   const stale = !connected && catalogue.syncedAt !== undefined;
@@ -190,10 +253,12 @@ function SessionsView() {
       <FlashList
         data={rows}
         renderItem={renderItem}
+        // The marked row moves without the rows changing, so the list is told to redraw for it.
+        extraData={selectedId}
         keyExtractor={keyOf}
         getItemType={typeOf}
         // No horizontal padding: a row's hairline runs the full width of the screen, and the rows hold their own gutter.
-        contentContainerStyle={{ paddingBottom: tabBarHeight + theme.space['3xl'] }}
+        contentContainerStyle={{ paddingBottom: bottomInset + theme.space['3xl'] }}
         ListEmptyComponent={<EmptyList status={status} syncedAt={catalogue.syncedAt} now={now} onRetry={refresh} />}
         ListHeaderComponent={
           stale ? (
@@ -295,6 +360,11 @@ function EmptyList({
 }
 
 const styles = StyleSheet.create({
+  split: { flex: 1, flexDirection: 'row' },
+  listPane: { borderRightWidth: StyleSheet.hairlineWidth },
+  detailPane: { flex: 1, minWidth: 0 },
+  nothing: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  nothingBody: { width: '100%', maxWidth: 420 },
   // 6 above the title and 14 below it: the canvas's top gutter, measured from the safe area rather than the status bar.
   header: { paddingTop: 6, paddingBottom: 14, gap: 6 },
   headerRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },

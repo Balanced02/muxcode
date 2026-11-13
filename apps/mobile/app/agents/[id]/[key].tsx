@@ -72,6 +72,16 @@ function AgentPager() {
   const list = useRef<FlatList<{ key: string; name: string }>>(null);
   const index = Math.max(0, order.findIndex((p) => p.key === current));
 
+  // An iPad turns and resizes, which a portrait-locked phone never did. A page is the window's width, so when that changes the
+  // list is put back on the page that was showing, rather than left at an offset measured in the old width (half of one page,
+  // half of the next).
+  const laidOutAt = useRef(width);
+  useEffect(() => {
+    if (laidOutAt.current === width) return;
+    laidOutAt.current = width;
+    list.current?.scrollToOffset({ offset: index * width, animated: false });
+  }, [width, index]);
+
   const onScrollEnd = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const i = Math.round(e.nativeEvent.contentOffset.x / Math.max(1, width));
     const page = order[i];

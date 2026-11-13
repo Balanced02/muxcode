@@ -15,6 +15,8 @@
 //
 // A stack route outside `(tabs)`, so it does not inherit the tab layout's provider and wraps its own `LiveRemote` — without it
 // `useRemoteStore()` falls through to `disconnectedStore` and the screen says "not connected" for ever.
+//
+// On a tablet the page keeps a column's width, centred (src/layout `Column`, DESIGN §6.17 "On a tablet").
 
 import { router } from 'expo-router';
 import ChevronLeft from 'lucide-react-native/icons/chevron-left';
@@ -25,6 +27,7 @@ import type { ArchivedSession } from '@shared/models';
 
 import { ArchivedRow, Banner, Notice, Screen, Text } from '../src/components';
 import { CapabilityNote } from '../src/components/sheets/OptionRow';
+import { Column } from '../src/layout';
 import { archivedTotalLine, restoredLine } from '../src/session/archived';
 import { sessionControls, type ControlContext } from '../src/session/controls';
 import { LiveRemote } from '../src/session/live';
@@ -143,77 +146,79 @@ function ArchivedView() {
 
   return (
     <Screen edges={PAGE_EDGES}>
-      <View style={[styles.header, { paddingHorizontal: theme.layout.listGutter, paddingBottom: theme.space.lg }]}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Back to settings"
-          onPress={() => router.back()}
-          hitSlop={12}
-          style={styles.chevron}
-        >
-          <ChevronLeft size={20} color={theme.colours.text2} />
-        </Pressable>
-        <View style={styles.headerBody}>
-          <Text variant="screenTitle">Archived sessions</Text>
-          {rows.length > 0 ? <Text variant="meta">{archivedTotalLine(rows)}</Text> : null}
+      <Column>
+        <View style={[styles.header, { paddingHorizontal: theme.layout.listGutter, paddingBottom: theme.space.lg }]}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back to settings"
+            onPress={() => router.back()}
+            hitSlop={12}
+            style={styles.chevron}
+          >
+            <ChevronLeft size={20} color={theme.colours.text2} />
+          </Pressable>
+          <View style={styles.headerBody}>
+            <Text variant="screenTitle">Archived sessions</Text>
+            {rows.length > 0 ? <Text variant="meta">{archivedTotalLine(rows)}</Text> : null}
+          </View>
         </View>
-      </View>
 
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: theme.space['4xl'] }]} keyboardShouldPersistTaps="handled">
-        {notice ? (
-          <View style={[gutter, styles.notice]}>
-            <Banner
-              tone={notice.tone === 'warn' ? 'warning' : 'primary'}
-              title={notice.tone === 'warn' ? "That didn't go through" : 'Done'}
-              detail={notice.text}
-            />
-          </View>
-        ) : null}
-
-        {!connected ? (
-          <View style={gutter}>
-            <Notice
-              title={status.title}
-              detail={status.detail ?? 'The archive is read from your Mac, so this list needs the connection.'}
-              {...(status.retrying ? {} : { action: { label: 'Try again', onPress: load } })}
-            />
-          </View>
-        ) : state.status === 'loading' ? (
-          <View style={gutter}>
-            <Notice
-              title="Reading the archive…"
-              detail="Your Mac is measuring what each archived session still has on disk, which is why this is not instant."
-            />
-          </View>
-        ) : state.status === 'error' ? (
-          <View style={gutter}>
-            <Notice title="Couldn't read the archived sessions" detail={state.error} action={{ label: 'Try again', onPress: load }} />
-          </View>
-        ) : rows.length === 0 ? (
-          <View style={gutter}>
-            <Notice title="Nothing is archived" detail="Archive a session from its ⋯ menu and it waits here." />
-          </View>
-        ) : (
-          <View>
-            {rows.map((row) => (
-              <ArchivedRow
-                key={row.conversation.id}
-                row={row}
-                now={now}
-                busy={busyId === row.conversation.id}
-                control={controls.unarchive}
-                onRestore={restore}
+        <ScrollView contentContainerStyle={[styles.content, { paddingBottom: theme.space['4xl'] }]} keyboardShouldPersistTaps="handled">
+          {notice ? (
+            <View style={[gutter, styles.notice]}>
+              <Banner
+                tone={notice.tone === 'warn' ? 'warning' : 'primary'}
+                title={notice.tone === 'warn' ? "That didn't go through" : 'Done'}
+                detail={notice.text}
               />
-            ))}
-          </View>
-        )}
+            </View>
+          ) : null}
 
-        {/* The two actions the Mac's row has and this one cannot: `conversations:remove` needs `write` and passes a guard, and
-            `storage:remove` and `app:revealPath` are closed to a phone at any capability. Said, rather than silently missing. */}
-        <View style={[gutter, styles.foot]}>
-          <CapabilityNote reason="Deleting an archived session and its transcripts is done at your Mac, in Settings › Storage." />
-        </View>
-      </ScrollView>
+          {!connected ? (
+            <View style={gutter}>
+              <Notice
+                title={status.title}
+                detail={status.detail ?? 'The archive is read from your Mac, so this list needs the connection.'}
+                {...(status.retrying ? {} : { action: { label: 'Try again', onPress: load } })}
+              />
+            </View>
+          ) : state.status === 'loading' ? (
+            <View style={gutter}>
+              <Notice
+                title="Reading the archive…"
+                detail="Your Mac is measuring what each archived session still has on disk, which is why this is not instant."
+              />
+            </View>
+          ) : state.status === 'error' ? (
+            <View style={gutter}>
+              <Notice title="Couldn't read the archived sessions" detail={state.error} action={{ label: 'Try again', onPress: load }} />
+            </View>
+          ) : rows.length === 0 ? (
+            <View style={gutter}>
+              <Notice title="Nothing is archived" detail="Archive a session from its ⋯ menu and it waits here." />
+            </View>
+          ) : (
+            <View>
+              {rows.map((row) => (
+                <ArchivedRow
+                  key={row.conversation.id}
+                  row={row}
+                  now={now}
+                  busy={busyId === row.conversation.id}
+                  control={controls.unarchive}
+                  onRestore={restore}
+                />
+              ))}
+            </View>
+          )}
+
+          {/* The two actions the Mac's row has and this one cannot: `conversations:remove` needs `write` and passes a guard, and
+              `storage:remove` and `app:revealPath` are closed to a phone at any capability. Said, rather than silently missing. */}
+          <View style={[gutter, styles.foot]}>
+            <CapabilityNote reason="Deleting an archived session and its transcripts is done at your Mac, in Settings › Storage." />
+          </View>
+        </ScrollView>
+      </Column>
     </Screen>
   );
 }

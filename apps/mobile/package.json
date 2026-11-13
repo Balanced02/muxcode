@@ -17,6 +17,7 @@
     "android": "expo run:android",
     "prebuild": "expo prebuild --clean",
     "apk": "expo prebuild --platform android && cd android && ./gradlew assembleRelease",
+    "eas": "npx --yes eas-cli@^27.9.0",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run"
   },

@@ -12,8 +12,13 @@
 // That number is the deck's own count (`useDeckCount`, src/inbox/deck.ts `buildDeck`), the same one beside the Inbox's title, so
 // the badge and the screen can never disagree. It needs the store, which is why the bar is wrapped in `LiveRemote` — the same
 // module singleton each screen mounts (src/session/live.tsx), so this adds a subscriber rather than a second connection.
+//
+// On a tablet (the regular window class, src/layout) the same three tabs stand in a rail down the left edge instead
+// (src/layout/SideRail.tsx, DESIGN §6.17 "On a tablet"). It is the navigator's own tab bar slot, so nothing else changes: the same
+// routes, the same `tabPress`, the same glyphs and the same pill. The window is re-read on every resize, so an iPad dragged into
+// Split View beside another app gets the bottom bar back the moment it is phone-narrow.
 
-import { Tabs } from 'expo-router/js-tabs';
+import { Tabs, type BottomTabBarProps } from 'expo-router/js-tabs';
 import Inbox from 'lucide-react-native/icons/inbox';
 import PanelTop from 'lucide-react-native/icons/panel-top';
 import Settings from 'lucide-react-native/icons/settings';
@@ -21,6 +26,7 @@ import { StyleSheet, View } from 'react-native';
 
 import { Glass, Text } from '../../src/components';
 import { useDeckCount } from '../../src/inbox/useDeck';
+import { SideRail, useWindowClass } from '../../src/layout';
 import { LiveRemote } from '../../src/session/live';
 import { useCatalogue } from '../../src/session/remote';
 import { useNow } from '../../src/session/useNow';
@@ -41,8 +47,12 @@ export default function TabsLayout() {
   );
 }
 
+/** The rail, in the navigator's tab bar slot. Module scope, so the navigator is not handed a new component on every render. */
+const renderRail = (props: BottomTabBarProps) => <SideRail {...props} />;
+
 function TabBar() {
   const theme = useTheme();
+  const { regular } = useWindowClass();
   const catalogue = useCatalogue();
   // Only the count: the deck itself is rebuilt by the Inbox screen. The clock is only for a settling card's few seconds.
   const now = useNow(10_000);
@@ -50,8 +60,11 @@ function TabBar() {
 
   return (
     <Tabs
+      {...(regular ? { tabBar: renderRail } : {})}
       screenOptions={{
         headerShown: false,
+        // Beside the screens on a tablet, so the screens lay out in a row with it and its height is reported as 0.
+        tabBarPosition: regular ? 'left' : 'bottom',
         // The chosen tab is the page's own white; the other two are the same grey the meta lines wear.
         tabBarActiveTintColor: theme.colours.text,
         tabBarInactiveTintColor: theme.colours.text3,
@@ -60,15 +73,19 @@ function TabBar() {
           fontSize: theme.type.tabLabel.fontSize,
         },
         // Transparent, absolute and hairline-bordered: the background is the Glass below, and `position: absolute` is what
-        // lets the list scroll underneath it rather than stopping at it.
-        tabBarStyle: {
-          position: 'absolute',
-          backgroundColor: 'transparent',
-          borderTopWidth: StyleSheet.hairlineWidth,
-          borderTopColor: theme.colours.borderSoft,
-          elevation: 0,
-        },
-        tabBarBackground: () => <Glass intensity="regular" style={StyleSheet.absoluteFill} />,
+        // lets the list scroll underneath it rather than stopping at it. The rail draws its own surface and sits in the row.
+        ...(regular
+          ? {}
+          : {
+              tabBarStyle: {
+                position: 'absolute',
+                backgroundColor: 'transparent',
+                borderTopWidth: StyleSheet.hairlineWidth,
+                borderTopColor: theme.colours.borderSoft,
+                elevation: 0,
+              },
+              tabBarBackground: () => <Glass intensity="regular" style={StyleSheet.absoluteFill} />,
+            }),
       }}
     >
       <Tabs.Screen

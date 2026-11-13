@@ -1,6 +1,10 @@
 // "Everything in the deck" (docs/REMOTE.md §7; the d2 queue sample): the old Approvals list, surviving as the deck's one overview.
 // Every card in order with the desktop's row words and the card on screen marked, then where the running and idle sessions are
 // (Sessions), then what this phone cleared today — only this phone's own decisions, because main keeps no decision log.
+//
+// One list, two frames. On a phone it is a sheet behind the deck header's list button (`QueueSheet`). On a tablet it stands beside
+// the card as a column of its own (`QueuePanel`, DESIGN §6.17 "On a tablet"), the way the desktop's Mission Control keeps its list
+// beside the detail pane: picking a row brings that card up without a sheet to close, and the row on screen stays marked.
 
 import ChevronRight from 'lucide-react-native/icons/chevron-right';
 import Check from 'lucide-react-native/icons/check';
@@ -15,7 +19,7 @@ import Timer from 'lucide-react-native/icons/timer';
 import TimerOff from 'lucide-react-native/icons/timer-off';
 import type { LucideIcon } from 'lucide-react-native';
 import { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 
 import type { InboxKind } from '@shared/inbox/model';
 import type { Account } from '@shared/models';
@@ -40,9 +44,7 @@ const LINE_TONE: Readonly<Record<string, keyof ColourTokens>> = {
   warning: 'warningText', error: 'errorText', purple: 'purpleText', primary: 'primaryText', success: 'successText', muted: 'text3',
 };
 
-export interface QueueSheetProps {
-  open: boolean;
-  onClose(): void;
+export interface QueueListProps {
   model: QueueModel;
   cleared: readonly ClearedEntry[];
   accounts: readonly Account[];
@@ -50,13 +52,58 @@ export interface QueueSheetProps {
   onSessions(): void;
 }
 
-export function QueueSheet({ open, onClose, model, cleared, accounts, onPick, onSessions }: QueueSheetProps) {
+export interface QueueSheetProps extends QueueListProps {
+  open: boolean;
+  onClose(): void;
+}
+
+/** The phone's frame: a sheet with an × at 44 pt (DESIGN §6.17, "Everything in the deck"). */
+export function QueueSheet({ open, onClose, ...list }: QueueSheetProps) {
+  return (
+    <Sheet open={open} onClose={onClose} title="Everything in the deck" subtitle={list.model.subtitle} closeButton>
+      <QueueList {...list} />
+    </Sheet>
+  );
+}
+
+export interface QueuePanelProps extends QueueListProps {
+  /** What the bottom edge owes the home indicator: the panel is a tab's screen with the rail beside it, not a bar under it. */
+  bottomInset: number;
+}
+
+/**
+ * The tablet's frame: the same heading and the same rows as a column beside the card, scrolling on its own. Its body is laid out
+ * exactly as the sheet's (the same gutter, the same 10 pt gaps), so a row reads the same in either.
+ */
+export function QueuePanel({ bottomInset, ...list }: QueuePanelProps) {
+  const theme = useTheme();
+  return (
+    <View style={styles.panel}>
+      <View style={[styles.panelHead, { paddingHorizontal: theme.layout.gutter }]}>
+        <View style={styles.panelTitle}>
+          <Text variant="sheetTitle" accessibilityRole="header" numberOfLines={1}>
+            Everything in the deck
+          </Text>
+        </View>
+        {list.model.subtitle ? <Text variant="secondary">{list.model.subtitle}</Text> : null}
+      </View>
+      <ScrollView
+        contentContainerStyle={[styles.panelBody, { paddingHorizontal: theme.layout.gutter, paddingBottom: bottomInset + theme.space['3xl'] }]}
+      >
+        <QueueList {...list} />
+      </ScrollView>
+    </View>
+  );
+}
+
+/** The list itself. Its rows bleed through the frame's `gutter` to the frame's edges, and inset themselves by the list gutter. */
+function QueueList({ model, cleared, accounts, onPick, onSessions }: QueueListProps) {
   const theme = useTheme();
   const [showAll, setShowAll] = useState(false);
   const clearedList = clearedRows(cleared, showAll);
   const bleed = { marginHorizontal: -theme.layout.gutter, paddingHorizontal: theme.layout.listGutter };
   return (
-    <Sheet open={open} onClose={onClose} title="Everything in the deck" subtitle={model.subtitle} closeButton>
+    <>
       {model.needs.length > 0 ? <SectionHead label="Needs you" count={model.needs.length} dot="warning" tone="warningText" /> : null}
       {model.needs.map((row) => <Row key={row.id} row={row} accounts={accounts} bleed={bleed} onPress={() => onPick(row.id)} />)}
       {model.review.length > 0 ? <SectionHead label="Ready to review" count={model.review.length} dot="purple" tone="text3" /> : null}
@@ -111,7 +158,7 @@ export function QueueSheet({ open, onClose, model, cleared, accounts, onPick, on
       ) : (
         <Text variant="meta">Cleared today lists what this phone decided. A request answered at your Mac simply leaves the deck.</Text>
       )}
-    </Sheet>
+    </>
   );
 }
 
@@ -181,6 +228,13 @@ function Row({ row, accounts, bleed, onPress }: { row: QueueRow; accounts: reado
 }
 
 const styles = StyleSheet.create({
+  panel: { flex: 1 },
+  // The sheet's heading, without the grabber the panel has no use for, on the deck header's own 6 pt top and 44 pt title row, so
+  // the two headings sit on one line across the split.
+  panelHead: { gap: 2, paddingTop: 6, paddingBottom: 6 },
+  panelTitle: { minHeight: 44, justifyContent: 'center' },
+  // Sheet.tsx's body, value for value: 6 over the first row, 10 between rows.
+  panelBody: { paddingTop: 6, gap: 10 },
   grow: { flex: 1, minWidth: 0 },
   shrink: { flexShrink: 1 },
   section: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 28, marginTop: 4 },

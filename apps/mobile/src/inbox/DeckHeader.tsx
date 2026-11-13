@@ -19,7 +19,11 @@ export interface DeckHeaderProps {
   position?: { lead: string; rest: string };
   cleared: number;
   confirmation?: { verb: string; title: string; note: string };
-  onOpenQueue(): void;
+  /**
+   * The list button that opens the queue sheet. Absent on a tablet, where the queue stands beside the card (QueuePanel) and a
+   * button for a list already on screen would be a second way to the same place.
+   */
+  onOpenQueue?(): void;
   /** The connection's own line when it is not connected; the deck is what the phone last saw. */
   status?: string;
 }
@@ -55,14 +59,16 @@ export function DeckHeader({ count, strip, position, cleared, confirmation, onOp
             </View>
           ) : null}
           <View style={styles.grow} />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Everything in the deck"
-            onPress={onOpenQueue}
-            style={styles.queueButton}
-          >
-            <List size={20} strokeWidth={2} color={theme.colours.text2} />
-          </Pressable>
+          {onOpenQueue ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Everything in the deck"
+              onPress={onOpenQueue}
+              style={styles.queueButton}
+            >
+              <List size={20} strokeWidth={2} color={theme.colours.text2} />
+            </Pressable>
+          ) : null}
         </View>
       )}
 

@@ -41,11 +41,16 @@ export interface SessionControlsProps {
   onOpenModel(): void;
   onOpenEffort(): void;
   onOpenMode(): void;
+  /**
+   * The row's side padding: the card gutter on a phone, and on a wide pane whatever lines the first chip up with the transcript's
+   * readable column (src/layout `readableGutter`).
+   */
+  gutter?: number;
 }
 
 export function SessionControlsRow({
   controls, models, model, chosenModel, runningModel, effort, applied, ultracode, appliedUltracode, permissionMode: storedMode, permissionModePending,
-  onOpenModel, onOpenEffort, onOpenMode, provider,
+  onOpenModel, onOpenEffort, onOpenMode, provider, gutter,
 }: SessionControlsProps) {
   const permissionMode = provider ? effectiveModeFor(provider, storedMode) : storedMode;
   const theme = useTheme();
@@ -61,7 +66,7 @@ export function SessionControlsRow({
       horizontal
       showsHorizontalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[styles.row, { paddingHorizontal: theme.layout.cardGutter }]}
+      contentContainerStyle={[styles.row, { paddingHorizontal: gutter ?? theme.layout.cardGutter }]}
     >
       <Chip label={modelName} control={controls.model} onPress={onOpenModel} icon={<Cpu size={13} color={theme.colours.text3} />} />
       <Chip label={thinking} control={controls.effort} onPress={onOpenEffort} icon={<Brain size={13} color={theme.colours.text3} />} />

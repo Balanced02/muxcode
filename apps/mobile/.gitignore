@@ -7,3 +7,7 @@
 # Expo's own caches and generated types (typed routes, the dev-server state).
 /.expo
 expo-env.d.ts.bak
+
+# The EAS project id for `eas build` (app.config.ts `easProjectId`): a UUID tied to the owner's Expo account, so it stays on this Mac.
+# Being ignored also keeps it out of what EAS uploads; its builders get the same id as EAS_BUILD_PROJECT_ID instead.
+/eas.local.json

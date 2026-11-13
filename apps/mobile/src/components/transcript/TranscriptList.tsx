@@ -36,6 +36,12 @@ export interface TranscriptListProps {
   bottomInset?: number;
   onRefresh?: () => void;
   refreshing?: boolean;
+  /**
+   * The column's side padding: the card gutter on a phone, and on a wide pane whatever holds the rows to the desktop's readable
+   * measure (src/layout `readableGutter`, DESIGN §5 "max text width ~760"). Padding rather than a narrower list, so the list still
+   * scrolls from anywhere across the pane.
+   */
+  gutter?: number;
 }
 
 /** How near the bottom the reader must be for a growing reply to keep scrolling itself (points). */
@@ -44,7 +50,7 @@ const FOLLOW_THRESHOLD = 120;
 /** Between any two rows, and above the first. The canvas's 18 points of air (design.html, the transcript frame's `gap:18px`). */
 const ROW_GAP = 18;
 
-export function TranscriptList({ rows, header, bottomInset = 0, onRefresh, refreshing = false }: TranscriptListProps) {
+export function TranscriptList({ rows, header, bottomInset = 0, onRefresh, refreshing = false, gutter }: TranscriptListProps) {
   const theme = useTheme();
   const listRef = useRef<FlashListRef<TranscriptRow>>(null);
   const [tailOffScreen, setTailOffScreen] = useState(false);
@@ -73,7 +79,7 @@ export function TranscriptList({ rows, header, bottomInset = 0, onRefresh, refre
         ListHeaderComponent={header}
         ItemSeparatorComponent={Gap}
         contentContainerStyle={{
-          paddingHorizontal: theme.layout.cardGutter,
+          paddingHorizontal: gutter ?? theme.layout.cardGutter,
           paddingTop: ROW_GAP,
           paddingBottom: bottomInset + theme.space['3xl'],
         }}
