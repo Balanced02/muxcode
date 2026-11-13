@@ -125,7 +125,7 @@ full history between Claude accounts, and with a summary or a clean start when t
 - Electron 44, electron-vite 5, vite 7, `@vitejs/plugin-react` 5.x (electron-vite 5 peers on vite ≤7), React 19, TypeScript, Tailwind CSS 4 (`@tailwindcss/vite`).
 - Renderer: zustand, react-markdown, remark-gfm, shiki (code highlighting), diff (Edit diffs), lucide-react, Radix primitives (dialog, popover, dropdown-menu, context-menu, tooltip), clsx, monaco-editor (the Files tab editor, loaded on first use; workers bundled with Vite `?worker`), three + `@react-three/fiber` (the Agents tab's Office view, a lazy chunk loaded on first use, §6; React is pinned to 19.3.0 for it, BUILD-NOTES §1).
 - Terminal: `node-pty` (rebuilt for Electron), `@xterm/xterm` and `@xterm/addon-fit` in the renderer, and `@xterm/headless` with `@xterm/addon-serialize` in main (the mirror a window takes a terminal over from, §5.9).
-- CLI: `@anthropic-ai/claude-agent-sdk@0.3.321` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.321; Sonnet 5.5 since 2.1.284, Fable 5.2 on `fable` since 2.1.321) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
+- CLI: `@anthropic-ai/claude-agent-sdk@0.3.322` provides the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude` (CLI 2.1.322; Sonnet 5.5 since 2.1.284, Fable 5.2 on `fable` since 2.1.321) and the types. Never pin 2.1.288 to 2.1.290: they can lose a session's last messages when it quits (fixed in 2.1.291; TF header).
 - Grok: the Grok Build CLI is not bundled. MuxCode runs the owner's own install (`npm i -g @xai-official/grok`, its `grok-native` on the login-shell `PATH`, or Settings › Grok Build's custom path; §5.3b), verified on 1.0.62 (TF §10); another version warns and runs. It is driven over ACP (`grok agent --no-leader stdio`, §5.4b, §5.4c) with no SDK.
 - Agent browser: `playwright-core@1.63.0` (a runtime dependency, loaded on first use) drives the installed Google Chrome over the DevTools pipe; no browser is downloaded (§5.19, TF 5.14).
 - Tests: vitest (unit and integration), Playwright `_electron` (E2E and screenshots).
@@ -2307,7 +2307,7 @@ Implemented behaviour:
 - **args:** `sessionArgs` appends `('--add-dir', d)*` after `--settings`. `sessionArgs`/`terminalArgs` throw when `sessionId` and `resume`
   are both set without `forkSession` (TF 3.4). `terminalArgs` order: `--resume`, `--fork-session`, `--session-id`, `--model`,
   `--permission-mode`, `--allow-dangerously-skip-permissions`?, `--settings`. No builder ever emits a system-prompt flag.
-- **startupFailure:** the SDK's `SDKStartupFailureReason` has 22 values on 2.1.318 to 2.1.321 (20 on 2.1.314 and 2.1.316, 19 on 2.1.312, 17 on 2.1.292, 16 on 2.1.280 and 2.1.284; `config_file_invalid` and `initialize_not_first` are the two 2.1.318 added, `sandbox_required_unavailable` the one 2.1.314 added, and `org_config_required_unavailable` and `org_config_refused` the two 2.1.312 added, each worded on its own in `startupFailure.ts`, TF 5.15; `provider_not_allowed` was
+- **startupFailure:** the SDK's `SDKStartupFailureReason` has 22 values on 2.1.318 to 2.1.322 (20 on 2.1.314 and 2.1.316, 19 on 2.1.312, 17 on 2.1.292, 16 on 2.1.280 and 2.1.284; `config_file_invalid` and `initialize_not_first` are the two 2.1.318 added, `sandbox_required_unavailable` the one 2.1.314 added, and `org_config_required_unavailable` and `org_config_refused` the two 2.1.312 added, each worded on its own in `startupFailure.ts`, TF 5.15; `provider_not_allowed` was
   new on 2.1.292). Known reasons get their fix (§5.8); the policy group — `org_pin_api_key_conflict`, `provider_not_allowed` (managed settings'
   `allowedProviders` do not list the session's provider), `org_verify_failed`, `org_pin_mismatch`, `managed_settings_invalid`,
   `remote_settings_required_unavailable`, `gateway_signin_required`, `gateway_access_denied` — is "Your organisation's settings for this
@@ -4623,11 +4623,15 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   takes the `BinaryInfo` that ran, and a `system` or `custom` claude is "The Claude Code at ~/.local/bin/claude (X) is too old: … Update
   it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.", `MUXCODE_CLAUDE_BIN` "The Claude
   Code in MUXCODE_CLAUDE_BIN (<path>) (X) is too old: … Update it, or unset MUXCODE_CLAUDE_BIN to use MuxCode's built-in one." (updating
-  MuxCode leaves those refused), `proxy_invalid` naming the variable and never its value, `temp_dir_unusable`, `cwd_unavailable`,
+  MuxCode leaves those refused), `proxy_invalid` naming the variable and never its value, `temp_dir_unusable` ("Claude Code can't start:
+  it can't write to its temporary folder in /tmp. Check that /tmp is writable, then try again." plus "Claude Code said: <the CLI's first
+  line, redacted>": the folder is the CLI's `/tmp/claude-<uid>` whatever `TMPDIR` says, and only `CLAUDE_CODE_TMPDIR`, a `CLAUDE*` name
+  `buildChildEnv` drops, moves it; TF 5.15), `cwd_unavailable`,
   `shell_tool_missing`, `session_held_by_background`, the worktree refusals and `bypass_root` each with its fix, the organisation /
   managed-settings / gateway reasons (`provider_not_allowed` among them, 2.1.292) as the organisation's settings (§5.3), and anything else
   as the CLI's first line, redacted. The probe (§5.5; `binarySource`) and the handoff one-shot (`RegenerateOptions.binarySource`) say the
-  same. A result with `startup_failure_reason: null` ("No conversation found…", TF 3.3) stays an ordinary error result. Every
+  same. A result without a `startup_failure_reason` ("No conversation found…", which has no such key on 2.1.321 and 2.1.322 and
+  `startup_failure_reason: null` on 2.1.284 and 2.1.292, TF 3.3) stays an ordinary error result. Every
   stderr-derived UI string goes through `stderrForUi` (`claude/stderrForUi.ts`, re-exported here): `lastError`, the probe error (usage
   meter), `claude auth status` errors (scan warnings, `statusDetail`), LoginRunner errors (sign-in dialog) and the regenerate notice (its
   error `result` text too, through `redactForUi`). ClaudeProcess's non-JSON stdout echoes are dropped, and `sk-ant-…`, `Bearer …`/`Basic
@@ -10485,12 +10489,24 @@ function startProjectCarryStash(projectId, now?): () => void;   // started by se
 
 ## 7. Fake CLI for tests (`tests/fixtures/fake-claude.mjs`)
 
-This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of the pinned CLI, 2.1.321, MuxCode
+This is an executable, dependency-free Node script (`#!/usr/bin/env node`) that emulates the parts of the pinned CLI, 2.1.322, MuxCode
 uses; most shapes were first taken from 2.1.273 and re-checked since (TF header). Its header comment is the full reference (every env var
-and control file). It reports `2.1.321` (`--version`, `system/init.claude_code_version`, the transcript's `version`) and returns the 2.1.321
-model lineup, and the behaviours it emulates track the pinned binary: the model lineup and what each model runs with (below), the
+and control file). It reports `2.1.322` (`--version`, `system/init.claude_code_version`, the transcript's `version`) and returns the 2.1.322
+model lineup (2.1.321's rows, unchanged), and the behaviours it emulates track the pinned binary: the model lineup and what each model runs with (below), the
 effort/ultracode coupling (run beside the real binary through TF 5.10's matrix, step for step the same), local-command output, unknown
 commands and the `focus` built-in (TF 5.6), and the turn and stop semantics probed on 2.1.292 (TF 5.4, 5.8; below). Summary:
+- **Checked beside 2.1.321 and 2.1.322** (2026-11-12, TF 8.4's 2.1.321 → 2.1.322 pass) [E]: the fake gives the binary's
+  `get_settings.applied` at every step of TF 5.10's coupling table (Fable 5.2, Haiku 5.5, Haiku 4.5 by id, Opus 5.5, Sonnet 5.5) and of
+  item 7's 18 steps (with a dummy key, or with the alias either way), and its five default lineup rows equal the binary's in every key.
+  Where it still differs from 2.1.322, none of it a 2.1.322 change (open for the owner, §9.81): it reports `[1m]` in the id a `[1m]`
+  value runs, where the binary drops it (TF 5.6); it adds no row for a session on `claude-sonnet-5` or on a string that is no alias,
+  keeps the Fable row's `value` `fable` for a session on `claude-fable-5-2` (the binary gives the row that id as its `value`),
+  describes the Haiku 4.5 row with the old text (and `supportsThinkingOff: false`), and lists an extra `claude-opus-4-8` row in
+  `list_models`; signed out it answers `set_model` with a full id `success` (the binary: `check_failed`, the model kept); it reads
+  neither `disableWorkflows`, `CLAUDE_CODE_DISABLE_WORKFLOWS` nor `modelSettings`; it carries five command descriptions of an older CLI
+  and no `@builtin` plugins; it sends `fast_mode_state: 'off'` without the binary's `fast_mode_disabled_reason: 'sdk_opt_in_required'`;
+  it rewrites `cachedUsageUtilization` at most every 5 min, where the CLI's throttle is 60 s, and never serves a seeded `get_usage`
+  answer nor one from a saved copy (TF 4.3); and after a signed-out turn it exits 0 on the close, where the binary exits 1 (TF 5.4).
 - **Profile resolution** as TF 1.1: `CLAUDE_CONFIG_DIR` (non-empty) else `$HOME/.claude`; global config `<dir>/.config.json` if present, else
   `$HOME/.claude.json` (default) or `<dir>/.claude.json` (custom). "Logged in" = `oauthAccount` present, no `<dir>/.fake-logged-out` marker
   and no login 2.1.318 ended (`.fake-auth-failure` `time_limit`, below).
@@ -10622,7 +10638,7 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
   `description` (else the first body line without "# ", 100 chars), `argument-hint`; `user-invocable` other than `true` hides one; the first of
   a name wins. Not emulated: plugins, managed folders, the worktree fallback.
 - **Stream-json mode** (TF 5.6): `initialize` → `account {email, organization, subscriptionType: "Claude Max"…, apiProvider}` + models (default:
-  the CLI 2.1.321 lineup — `default` "Default (recommended)" and `opus` "Opus" (Opus 5.5, resolvedModel `claude-opus-5-5`; `opus` is the
+  the CLI 2.1.321 and 2.1.322 lineup — `default` "Default (recommended)" and `opus` "Opus" (Opus 5.5, resolvedModel `claude-opus-5-5`; `opus` is the
   row 2.1.283 renamed from `opus[1m]`), `fable` "Fable" (Fable 5.2, resolvedModel `claude-fable-5-2`, "· $8/$40 per Mtok", fast mode),
   `sonnet` "Sonnet" ("Sonnet 5.5 · Efficient for routine tasks", resolvedModel `claude-sonnet-5-5`) and `haiku` (Haiku 5.5), each with
   `resolvedModel`. 2.1.292 to 2.1.319 ran Fable 5.1 on `fable`, 2.1.280 listed `claude-fable-5-1[1m]`, and on 2.1.284 a subscriber listed
@@ -10630,12 +10646,14 @@ commands and the `focus` built-in (TF 5.6), and the turn and stop semantics prob
   Fable 5.1 id (`claude-fable-5-1`, or its `[1m]` form) lists a "Fable 5.1" row of its own right after `fable` (value and resolvedModel
   the id, no price, no fast mode), as 2.1.321 does (TF 5.6), and one on Haiku 4.5's id gets that row appended. `.fake-models.json` / `FAKE_MODELS_JSON` override it, e.g. the e2e harness's Team
   seat, the 12 rows a real one listed on 2.1.284 (`TEAM_MODELS`; on 2.1.321 a real one lists 14, TF 5.6), or the integration tests' seat without Fable). **A session runs the resolved id**, as the CLI does: `--model` / `set_model` `sonnet` runs `claude-sonnet-5-5`, `opus[1m]` runs
-  `claude-opus-5-5[1m]`, no model (or `default`) runs `claude-opus-5-5`, and `system/init.model`, `get_settings.applied.model` and the
+  `claude-opus-5-5[1m]` (2.1.284's form: 2.1.321 and 2.1.322 run and report `claude-opus-5-5`, TF 5.6, which the fake does not follow yet), no model (or `default`) runs `claude-opus-5-5`, and `system/init.model`, `get_settings.applied.model` and the
   transcript's assistant records say so; a value no row resolves runs as given (`sonnet-5-5` is no alias). Each id has its own window and
-  default effort (`MODEL_CATALOG`): 1M and `medium` for Opus 5.5, Sonnet 5.5 and Fable 5.2, 1M and `high` for Sonnet 5 and Fable 5.1
-  (what a stored `claude-fable-5-1[1m]` or `claude-fable-5-1` still runs), 200k (assumed) and `medium` for Haiku 5.5, 200k and none for
-  Haiku 4.5, 200k and `high` for an unknown id, 1M for any `[1m]` id;
-  `get_usage` → TF 4.3 shape (writes `cachedUsageUtilization` at most every 5 min); `get_settings.errors` names the profile's
+  default effort (`MODEL_CATALOG`): 1M and `medium` for Opus 5.5, Sonnet 5.5, Fable 5.2 and Haiku 5.5 (Haiku 5.5's window measured on
+  2.1.321 and 2.1.322, TF 5.6; the fake assumed 200k until the 2.1.322 pin), 1M and `high` for Sonnet 5 and Fable 5.1
+  (what a stored `claude-fable-5-1[1m]` or `claude-fable-5-1` still runs), 200k and none for
+  Haiku 4.5 (the one 200k model of the catalog: the setModel window test names it by id, and the `set-model` golden, which switches to
+  `haiku`, no longer sees a window change), 200k and `high` for an unknown id, 1M for any `[1m]` id;
+  `get_usage` → TF 4.3 shape (writes `cachedUsageUtilization` at most every 5 min, where the CLI's throttle is 60 s); `get_settings.errors` names the profile's
   `settings.json` when it would be skipped (invalid JSON or not an object → path `''`, a `cleanupPeriodDays` that is not a number → that
   key; its `model` then does not apply), else no `errors` key, as the CLI answers (TF 5.6); `apply_flag_settings` + `get_settings` carry the session's
   effort and ultracode with the **coupling the real CLI has** (TF 5.10, 2.1.284): `{ ultracode: true }` requests it and keeps the level,
@@ -14260,4 +14278,61 @@ Remote control › **Reach over Tailscale** (`AppSettings.remoteTailscale`, off 
   there). Both profiles list the same 14 rows, a Fable 5.1 row (`claude-fable-5-1`) among them, and `get_usage` answered on both (TF 5.6,
   8.4). Not run: case f, the date of a live login, which no diagnostics keep, and `npm run dist` and the install, so the installed app
   still runs 2.1.312.
+
+### 9.81 CLI 2.1.322, and a seeded usage reading no longer lifts a limit block (2026-11-12)
+
+- **Claude Code pin 2.1.321 → 2.1.322** (SDK 0.3.322; sha256 and size match the manifest, TF header). Its one change is fast mode on
+  Vertex, which a MuxCode session meets only if a profile's own settings `env` sets `CLAUDE_CODE_USE_VERTEX` (a `CLAUDE*` name
+  `buildChildEnv` drops from the environment; TF 5.6). Re-verified offline beside 2.1.321 (TF 8.4's 2.1.321 → 2.1.322 pass, the
+  subscriber path on a made-up login included): on the first party the two binaries answered alike in every case compared, and their
+  embedded code differs only in fast mode's own code, but for two naming accidents in code that never runs. The version literals, the
+  fake CLI's `VERSION` and its smoke test, the renderer mock's bundled version and CLAUDE.md follow.
+- **A seeded `get_usage` answer no longer lifts a limit block** (`UsageMonitor.applyProbe`, §5.7; TF 4.3, 4.5). The early-reset lift
+  (2026-11-11) trusted a probe's reading unless `rate_limits.limits` was `null`, but a seeded answer — the usage fetch failed and the CLI
+  answered from the profile's `cachedUsageUtilization` up to 1 h old, or from its own rate-limit headers — has no `limits` key at all,
+  never `null` (46 of 46 in the lab, on both binaries). So that test never fired, and every seeded answer the lab fed the monitor lifted a
+  `seven_day` and a `five_hour` block. A reading now lifts a block only when `Array.isArray(rate_limits.limits)` (only the usage
+  endpoint's reply, or the CLI's saved copy of one, carries the array), and it dates from `USAGE_SNAPSHOT_MAX_AGE_MS` = 90 s before its
+  probe started at the latest: the CLI answers `get_usage` from its saved copy while that copy is under 60 s old, and stamps the copy only
+  after the request (5 s at most) and the wait for the config file's lock (about 20 s at most for one write, read in the binary; a write
+  queued behind others of its process can land later, which the 30-minute flip-flop guard, not the margin, is left to catch). The lab
+  first proposed 60 s, which a verifier showed too short. New `UsageMonitor.seeded.test.ts`; the unit tests, `sessionManager.test.ts`'s
+  two early-reset tests and `usageReset.test.ts` hand in an endpoint-shaped reading (a `limits` array) that long after the block.
+- **The fake CLI** (§7) reports 2.1.322, and Haiku 5.5's window is 1M (measured signed out on both binaries; TF 5.6 had it unmeasured and
+  the fake assumed 200k): the `set-model` golden trace lost its 200k window event, and the setModel window test switches to Haiku 4.5 by
+  id, the one 200k model.
+- **Contract tests** (`contracts.test.ts`): they now pin the `initialize` keys `probe.ts` reads (the model rows', the account's and the
+  commands'), so a rename such as `resolvedModel` fails the typecheck; the lab's rename of it in a scratch `sdk.d.ts` went unnoticed
+  before (TF 5.19).
+- **`temp_dir_unusable`** (`startupFailure.ts`, §5.8; TF 5.15): "Claude Code can't start: it can't write to its temporary folder in
+  /tmp. Check that /tmp is writable, then try again." plus "Claude Code said: <the CLI's first line, redacted>", the mkdir error that
+  names the path. It named `TMPDIR`, which the CLI does not read for that folder: the folder is `/tmp/claude-<uid>` whatever `TMPDIR`
+  says, only `CLAUDE_CODE_TMPDIR` moves it, and `buildChildEnv` drops every `CLAUDE*` name. Three comments are corrected too:
+  `startupFailure.ts`'s header (four reasons are written as a result even without `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`:
+  `config_file_invalid`, run so, and the two `org_config_*` reasons and `sandbox_required_unavailable`, read so in the binary),
+  `startupFailureOf`'s (a not-found result has no `startup_failure_reason` key on 2.1.321 and 2.1.322, not `null`; TF 3.3) and
+  `settingsErrors.ts`'s (the CLI's message names the fault on 2.1.321 and 2.1.322).
+- **E2E journey 04's world** (no pin change): claude-work now has 100 % five-hour usage while its session is limited. The journey had
+  failed on main since the early-reset lift (2026-11-11): the fake's probe answered 35 % while the session was limited, so the lift was
+  right and the world was wrong.
+- **Not taken up (open, for the owner):**
+  - **Credits-only refusals** (TF 4.2, 4.5): "Fable 5.2 requires usage credits." (and the 5.1 form) matches no SDK prefix, so a repeat
+    within 30 s (no `rate_limit_event`) reads as transient, and the Claude terminal's tail (transcript only) never blocks it; and the
+    `credits_required` event yields kind `unknown` with scope `billing`, which MuxCode applies to every model for 24 h, though only the
+    Fable family needs the credits at the default flags. Making the text a limit text alone would spread that over-block to the terminal
+    path, so the fix needs a decision on how a credits-only refusal is scoped (the refused model's family, not the account). The binary's
+    own test is the SDK's 12 prefixes or `/^(?:Fable|Haiku|Mythos|Opus|Sonnet)(?: [^·\n]{1,40})? requires usage credits\./`.
+  - **The paused-usage and org-service texts** (TF 4.2, 4.5): blocked through their event and their transcript record's `quotaLimits`;
+    a repeat's result reads as transient.
+  - **Seeded figures shown as current** (TF 4.3, 4.7): only the early-reset lift reads the `limits` sign. A seeded answer, up to 1 h old,
+    still becomes the account's snapshot observed now (source `probe`) and counts as a successful probe with no backoff, so the meter and
+    the ranking take it as fresh.
+  - **The slug's NFC** (TF 3.2): the CLI NFC-normalizes the cwd's realpath before the slug and `projectSlug` does not, so for a folder
+    name stored in NFD MuxCode looks in a folder the CLI never writes; a fix needs care for transcripts older CLIs may have written.
+  - **The reload gap** (TF 5.8): the reducer shows no task on reload for a background shell that `stop_task` or SIGTERM stopped (its only
+    trace is a `queue-operation` record).
+  - **The fake CLI's fidelity gaps** (§7): the `[1m]` ids the real CLI no longer reports, the rows it lacks for unlisted ids, `set_model`
+    to a full id signed out, command descriptions, and the 5-minute cache throttle where the CLI's is 60 s. None is a 2.1.322 change.
+- **Verification:** in the change's commit. Not run: `npm run test:live`, `npm run dist` and the install, so the installed app keeps its
+  CLI until `npm run install:local`.
 

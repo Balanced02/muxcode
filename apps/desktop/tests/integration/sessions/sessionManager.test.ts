@@ -318,9 +318,10 @@ describe('listModels + context window (EXTRAS_SPEC Features 1-2)', () => {
     await H.sendAndWait(conv.id, 'Hello');
     await H.waitFor(() => H.state(conv.id)?.contextWindow === 1_000_000, 'the 1M window (Opus 5.5)');
 
-    await H.sm.setModel(conv.id, 'haiku');
+    // Haiku 4.5 by id: the one model of the fake's catalog with a 200k window (Haiku 5.5 is 1M, TF 5.6).
+    await H.sm.setModel(conv.id, 'claude-haiku-4-5-20251001');
     await H.waitFor(() => H.state(conv.id)?.contextWindow === 200_000, 'the 200k window after set_model');
-    expect(H.state(conv.id)).toMatchObject({ model: 'haiku', contextWindow: 200_000, autoCompactPct: 84 });   // 167000 / 200k
+    expect(H.state(conv.id)).toMatchObject({ model: 'claude-haiku-4-5-20251001', contextWindow: 200_000, autoCompactPct: 84 });   // 167000 / 200k
 
     await H.sm.stop(conv.id);
     await H.sm.setModel(conv.id, 'sonnet');
@@ -1121,7 +1122,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'bundled';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = "MuxCode's built-in Claude Code (2.1.321) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.";
+    const message = "MuxCode's built-in Claude Code (2.1.322) is too old: Anthropic now requires version 2.1.300 or newer. Update MuxCode to start sessions again.";
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
     expect(H.items(conv.id).filter((i) => i.kind !== 'user')).toEqual([]);   // the result is no turn: no note, no turn_result
@@ -1134,7 +1135,7 @@ describe('start-up failures the CLI names (TF 5.15)', () => {
     H.extraEnv.FAKE_CLAUDE_STARTUP_FAILURE = 'cli_version_too_old';
     H.binary.source = 'system';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
-    const message = `The Claude Code at ${H.binary.path} (2.1.321) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
+    const message = `The Claude Code at ${H.binary.path} (2.1.322) is too old: Anthropic now requires version 2.1.300 or newer. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
     await expect(H.sm.send(conv.id, 'Hello')).rejects.toThrow(message);
     expect(H.state(conv.id)).toMatchObject({ phase: 'error', lastError: message });
   });

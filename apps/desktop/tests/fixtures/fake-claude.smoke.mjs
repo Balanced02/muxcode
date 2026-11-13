@@ -179,7 +179,7 @@ await test('--version', async () => {
   const home = tempHome();
   const r = await run(['--version'], { env: fakeClaudeEnv(home) });
   assert.equal(r.code, 0);
-  assert.equal(r.stdout, '2.1.321 (Claude Code)\n');
+  assert.equal(r.stdout, '2.1.322 (Claude Code)\n');
 });
 
 await test('auth status: signed out, signed in, custom dir, --text, logged-out marker', async () => {
@@ -399,10 +399,10 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(sysInit.model, 'claude-haiku-5-5');   // the id the alias runs, as the real CLI names it (TF 5.6)
   assert.equal(sysInit.permissionMode, 'default');
   assert.equal(sysInit.apiKeySource, 'none');
-  assert.equal(sysInit.claude_code_version, '2.1.321');
+  assert.equal(sysInit.claude_code_version, '2.1.322');
   assert.equal(sysInit.original_cwd, cwd);
   assert.deepEqual(sysInit.additional_directories, []);
-  assert.equal(init.response.claude_code_version, '2.1.321');
+  assert.equal(init.response.claude_code_version, '2.1.322');
   assert.equal(sysInit.memory_paths.auto, `${path.join(home, '.claude', 'projects', projectSlug(cwd), 'memory')}/`);
   assert.ok(t.includes('rate_limit_event'));
   const rle = frames.find((f) => f.type === 'rate_limit_event').rate_limit_info;
@@ -435,7 +435,7 @@ await test('stream-json session: initialize, get_usage, turn, sessions/<pid>.jso
   assert.equal(asst.uuid, assistant[0].uuid);
   assert.equal(user.sessionId, sid);
   assert.equal(user.cwd, cwd);
-  assert.equal(user.version, '2.1.321');
+  assert.equal(user.version, '2.1.322');
   assert.equal(user.entrypoint, 'sdk-ts');
 
   const { code } = await p.closeAndWait();
@@ -755,7 +755,7 @@ await test('models: the 2.1.321 lineup (`fable` runs Fable 5.2), each alias runn
   assert.deepEqual(await runs('fable'), ['claude-fable-5-2', 'medium', 1_000_000, 967_000]);
   // A conversation stored on Fable 5.1 (2.1.280's [1m] row) names no row now: it runs as given, Fable 5.1 at its own default.
   assert.deepEqual(await runs('claude-fable-5-1[1m]'), ['claude-fable-5-1[1m]', 'high', 1_000_000, 967_000]);
-  assert.deepEqual(await runs('haiku'), ['claude-haiku-5-5', 'medium', 200_000, 167_000]);
+  assert.deepEqual(await runs('haiku'), ['claude-haiku-5-5', 'medium', 1_000_000, 967_000]);
   // Naming Haiku 4.5 still works: it runs as given, with no effort.
   assert.deepEqual(await runs('claude-haiku-4-5-20251001'), ['claude-haiku-4-5-20251001', null, 200_000, 167_000]);
   // `sonnet-5-5` is no alias: sent as the literal string, with the unknown-model defaults.
@@ -1286,7 +1286,7 @@ await test("2.1.312's texts: a revoked, expired or failed sign-in, the Fable lim
   const env = (reason) => fakeClaudeEnv(home, { extra: { FAKE_CLAUDE_STARTUP_FAILURE: reason, CLAUDE_CODE_STARTUP_FAILURE_RESULTS: '1' } });
   const tooOld = await run(sessionArgs(), { env: env('cli_version_too_old'), cwd });
   assert.equal(tooOld.code, 1);
-  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.321\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
+  assert.match(tooOld.stderr, /version of Claude Code \(2\.1\.322\) needs an update\.\nA newer version \(2\.1\.300 or higher\) is required/);
   const provider = await run(sessionArgs(), { env: env('provider_not_allowed'), cwd });
   assert.equal(provider.code, 1);
   const res = JSON.parse(provider.stdout.trim());

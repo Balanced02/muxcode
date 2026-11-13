@@ -7,9 +7,20 @@ This is the implementation reference for a macOS app that manages several Claude
 - **Date:** 2026-09-16, with a re-verification pass against CLI 2.1.280 on 2026-09-22, an offline one against CLI 2.1.284 on 2026-09-29,
   the real-account checks on 2.1.284 on 2026-09-30, an offline pass against CLI 2.1.292 on 2026-10-07, and an offline pass against CLI 2.1.312 on 2026-10-28, and a short offline one against CLI 2.1.314 on 2026-10-30,
   and offline ones against CLI 2.1.316 on 2026-10-31, 2.1.319 on 2026-11-06 and 2.1.321 on 2026-11-10, with the real-account checks on
-  2.1.321 the same day (see "Which CLI a fact was verified against" below).
+  2.1.321 the same day, and an offline one against CLI 2.1.322 on 2026-11-12 (see "Which CLI a fact was verified against" below).
 - **Targets:**
-  - claude CLI **2.1.321**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+  - claude CLI **2.1.322**: the pinned binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+    `a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450`, 323,702,464 bytes. The SDK's `manifest.json` agrees (`version`
+    2.1.322, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-11-10T00:53:25Z, `commit`
+    660928a5946898d0c8d3488f20dd9b0b2da4ec09, `manifestSignatureEnforcement` `"flag"`), `--version` prints `2.1.322 (Claude Code)` under a
+    scratch `HOME` and `CLAUDE_CONFIG_DIR` (it wrote nothing and made no keychain call), `get_binary_version` answers 2.1.322 (buildTime
+    2026-11-10T00:15:08Z: the binary's embedded build time, not the manifest's `buildDate`; the embedded commit is the manifest's [E][B]),
+    and `codesign --verify --strict` passes (identifier `com.anthropic.claude-code`, team Q6L2SF6YDW, signed 2026-11-10). [E] The binary
+    grew by 16,416 bytes over 2.1.321's, and the npm copy is byte-identical to `node_modules`. `@anthropic-ai/claude-agent-sdk` **0.3.322**
+    ships that same binary; its `engines.node` (`>=18.14.0`) and peers are unchanged, and its type diff from 0.3.321 is one doc-comment line
+    (§5.19). The changelog's whole 2.1.322 entry is "Added fast mode on Vertex in the global, us and eu regions, falling back to standard
+    speed if Vertex refuses it" [D] (§5.6). In `package-lock.json` only the SDK and its eight platform packages moved.
+  - **The step before it, 2.1.321** (the pin from 2026-11-10 to 2026-11-12): the binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
     `abc9feeeca8091d51b623291e044cf0528c2f6b74e0c1d6ef671d52c73f7cd3c`, 323,686,048 bytes. The SDK's `manifest.json` agrees (`version`
     2.1.321, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-11-09T17:01:59Z, `commit`
     76bc735070b3499364675700dea5f5a133152e2e), `--version` prints `2.1.321 (Claude Code)` under a scratch `HOME` and `CLAUDE_CONFIG_DIR` (it
@@ -18,7 +29,7 @@ This is the implementation reference for a macOS app that manages several Claude
     1.7 MB over 2.1.319's. `@anthropic-ai/claude-agent-sdk` **0.3.321** ships that same binary; its `engines.node` (`>=18.14.0`) and peers are
     unchanged, and its type diff from 0.3.319 is wording only (§5.19). The changelog has no 2.1.320 entry. In `package-lock.json` only the SDK
     and its eight platform packages moved.
-  - **The step before it, 2.1.319** (the pin from 2026-11-06 to 2026-11-10): the binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
+  - **And before that, 2.1.319** (the pin from 2026-11-06 to 2026-11-10): the binary `@anthropic-ai/claude-agent-sdk-darwin-arm64/claude`, sha256
     `1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd`, 321,995,200 bytes. The SDK's `manifest.json` agrees (`version`
     2.1.319, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-11-05T19:38:09Z, `commit`
     fbdd7e02e8530e4c2ade8cc67d30104e53d2c8f2), `--version` prints `2.1.319 (Claude Code)` under a scratch `HOME` and `CLAUDE_CONFIG_DIR`, and
@@ -26,7 +37,7 @@ This is the implementation reference for a macOS app that manages several Claude
     11.9 MB over 2.1.316's. `@anthropic-ai/claude-agent-sdk` **0.3.319** ships that same binary (§5.19); its `engines.node` (`>=18.14.0`) and
     peers are unchanged. 2.1.317 and 2.1.318 were published with changelog entries and never pinned. In `package-lock.json` only the SDK and its
     eight platform packages moved.
-  - **And before that, 2.1.316** (the pin from 2026-10-31 to 2026-11-06): the binary
+  - **Earlier, 2.1.316** (the pin from 2026-10-31 to 2026-11-06): the binary
     sha256 `64c327e92b2c5e0f78c0a980c5a518121e1f0d140ca771ca5dd4488d1a2dcb3f`, 310,114,176 bytes. The SDK's `manifest.json` agrees (`version`
     2.1.316, `platforms["darwin-arm64"].checksum` and `.size` identical, `buildDate` 2026-10-30T23:47:48Z, `commit`
     cd7ceb459c6864567b16a11f60101b24421475c1), `--version` prints `2.1.316 (Claude Code)` under a scratch `HOME` and `CLAUDE_CONFIG_DIR`,
@@ -43,7 +54,7 @@ This is the implementation reference for a macOS app that manages several Claude
     platform packages' versions, `claudeCodeVersion` and the `core-*.mjs` chunk names in the file list; `engines.node` (`>=18.14.0`) and the
     peers (`@anthropic-ai/sdk >=0.93.0`, `@modelcontextprotocol/sdk ^1.29.0`, `zod ^4.0.0`) are unchanged (§5.19). In `package-lock.json`
     only the SDK and its eight platform packages moved. [S][E]
-  - **The previous pin:** claude CLI **2.1.312** (sha256 `6b5ec691195e551b02c41df9f7d723f4ea61eaa03c2df90acefe3736f1aeb620`, 275,988,512
+  - **The pin before 2.1.316:** claude CLI **2.1.312** (sha256 `6b5ec691195e551b02c41df9f7d723f4ea61eaa03c2df90acefe3736f1aeb620`, 275,988,512
     bytes, `buildDate` 2026-10-27T17:16:03Z, `commit` f375cd85d4f70920de17ce3a4ad646e18834e833, the same `codesign` result, signed
     2026-10-27) with `@anthropic-ai/claude-agent-sdk` **0.3.312**. It grew 41 MB over 2.1.292's (235 to 276 MB); `engines.node` went from
     `>=18.0.0` to `>=18.14.0` there. [E]
@@ -113,6 +124,25 @@ This is the implementation reference for a macOS app that manages several Claude
   `ok`, and its `result` frame's `modelUsage` named `claude-sonnet-5-5` (its `system/init` model and the full `modelUsage` key list were
   not kept). Still not exercised: the limited path (§4.2); and case f — a Sonnet 5.5 turn, then its full-history fork onto the other
   organisation, recording what that switch does to Sonnet 5.5's thinking (summary item 5, §3.4) — has not run.
+- **Moved past 2.1.321 to the pin 2.1.322 on 2026-11-12, offline** [E][B][S]: §8.4's 2.1.321 → 2.1.322 pass ran items 1 to 7 on both
+  binaries side by side (both unpacked from their npm tarballs; item 8 read in the binary only) under a lab kit's rules — the 2.1.321
+  pass's `env -i`, scratch dirs and fakes, and a sandbox with no network beyond the Mac itself and no name lookups — so every server feature
+  flag sat at its built-in default but for one allowlist that four `get_usage` cases put on disk (§8.4). With a made-up claude.ai login it
+  took the subscriber path, the limited path included, on answers a mock made up. It also compared the two binaries' embedded JavaScript as
+  data, module by module with the minifier's renames taken out. **Changed** — only fast mode on Vertex, the release's one changelog line,
+  which a MuxCode session meets only if a profile's own settings `env` sets `CLAUDE_CODE_USE_VERTEX` (§5.6): on the first party the two
+  binaries answered alike in every case compared, and their code differs only in fast mode's own code, but for two naming accidents in
+  code that never runs [B]. **Held** — the
+  keychain argv matrix with the rows the last pass skipped (§1.3), `auth status` and the login surface (§1.6, §1.8), resume, fork and the
+  writer/reader pairs (§3.2–§3.4), `initialize`, `system/init`, 41 answers of 14 other control requests and the whole Messages request
+  (§5.6), MuxCode's own `initialize` with both in-process servers (§5.14), the start-up failures produced offline (§5.15), item 7 and the
+  coupling table (§5.10), and the limit and usage code and answers (§4.2, §4.3). **Recorded** — the limited path as run offline (§4.2),
+  how `get_usage` resolves (§4.3), Haiku 5.5's 1M window and fast mode in an SDK session (§5.6). **Corrected**, the same on both binaries —
+  a seeded `get_usage` answer has no `limits` key, so MuxCode's early-reset rule never told one apart and now lifts only on a `limits`
+  array (§4.3, §4.5); and, in place, §1.6, §1.8, §3.2, §3.3, §4.1, §4.2, §5.1, §5.4, §5.5, §5.6, §5.8, §5.10, §5.14 and §5.15;
+  and §5.17's gate name, which differs between the two builds. **Not run:** anything on a real account (`npm run test:live`), a real
+  Vertex endpoint, any other server flag off its default, a sign-in's end date and a successful login, the terminal's own texts and
+  `npm run dist`; §8.4 has the full list.
 - **Moved past 2.1.319 to the pin 2.1.321 on 2026-11-10, offline, then on real accounts** [E][B][S][R]: §8.4's 2.1.319 → 2.1.321 pass ran
   items 1, 4 (signed out), 6 and 7 on both binaries side by side (2.1.319 unpacked from its npm tarball), under the 2.1.319 pass's rules
   and with no outbound network at all, so every server feature flag sat at its built-in default. **Changed** — `fable` runs Fable 5.2, and
@@ -217,7 +247,7 @@ A CLI update can change them. Section 8.4 lists the re-verification recipe.
    `tengu_lexical_glade` is on (off by default), so a missing warning proves nothing. The thinking of such a session may therefore not
    survive a switch to another organisation's account; the turn still runs (§3.4).
 6. **Prompt cache is a per-org prefix cache with a 1h TTL.** The first turn on a new account re-writes the conversation part of the cache, not necessarily the whole prompt. **Corrected.** [R] LB
-7. **Limit detection:** on the stream, only `rate_limit_event` carries structured limit data. The terminal `result` is `{subtype:"success", is_error:true, api_error_status:429}`. Transcripts carry `quotaLimits`. Never decide from text alone. [R][S] LB
+7. **Limit detection:** on the stream, only `rate_limit_event` carries structured limit data in the SDK's types (2.1.321 and 2.1.322 also put an internal `api_error_params.rate_limit_info` on the error frame, §4.2). The terminal `result` is `{subtype:"success", is_error:true, api_error_status:429}`. Transcripts carry `quotaLimits`. Never decide from text alone. [R][S] LB
 8. **Per-account usage costs no model call.** Spawn that account's CLI in stream-json mode, send `initialize`, then `get_usage {skip_behaviors:true}`. `cachedUsageUtilization` in `.claude.json` is refreshed **only** by `get_usage` and `/usage`, never by normal turns. **Corrected.** [R][S] LB
 9. **The Agent SDK is a thin wrapper around an NDJSON control protocol, and its defaults are traps:**
    - The system prompt is empty.
@@ -510,7 +540,10 @@ side-effect files (`.claude.json`, `.claude.json.lock`, `backups/`) are unchange
 key now reports `authMethod: "api_key"`, where it said `claude.ai`. MuxCode's own sign-ins use `--claudeai`; a discovered profile signed in
 with `--console` now reads `api_key` here (not exercised). **Re-verified on 2.1.319 and 2.1.321** [E] (2026-11-10, §8.4 item 1's lab, the
 same rules): exit 1, empty stderr, the side-effect files and the JSON are identical on both binaries, and the fresh-dir JSON now ends with
-`"loginExpiresAt": null` (2.1.318+; the sample below). The sign-in's end and a login whose refresh chain ended are below the list.
+`"loginExpiresAt": null` (2.1.318+; the sample below). **Re-verified on 2.1.321 and 2.1.322** [E] (2026-11-12, §8.4 item 1's lab, 10
+fresh dirs per binary beside the 68 matrix runs): the fresh-dir JSON, exit 1, empty stderr, the `--text` line and the side-effect files
+are identical on both, and a second run rewrites nothing; three things below are corrected on both (the network, the `--text` line of an
+unusable login, the lock folder). The sign-in's end and a login whose refresh chain ended are below the list.
 A revoked token still reads `loggedIn:true` here, since nothing is sent to the server; only a turn finds out (`error:"authentication_failed"`,
 §4.2, whose 2.1.292 texts tell "OAuth token revoked" from "OAuth session expired and could not be refreshed" [S]).
 **Which text, on 2.1.292** [S][E] (2026-10-08, read in the binary, then run with `-p` stream-json in a scratch `HOME` and
@@ -532,13 +565,19 @@ Error: 401`"), a revoked login was not told apart at all. MuxCode reads only the
 (ARCHITECTURE §5.6 `signInLost`).
 
 - **Output format.** Stdout is JSON by default; `--text` gives human-readable output. Exit code is 0 when logged in, 1 when not. It takes about 0.15 s. [E]
-- **Locality.** It is a **local presence check only** and never contacts the server. A made-up token gives `loggedIn:true`, and so does merely having `ANTHROPIC_API_KEY` in the environment. [E][S] LB
-- **Fresh dir output** (stderr empty, exit 1; `loginExpiresAt` since 2.1.318, re-checked on 2.1.319 and 2.1.321). [E]
+- **Locality.** It is a **local presence check only**: its answer needs no server. A made-up token gives `loggedIn:true`, and so does merely having `ANTHROPIC_API_KEY` in the environment. [E][S] LB
+  **Corrected (2026-11-12, 2.1.321 and 2.1.322)** [E]: it said it "never contacts the server", but the process is not network-silent:
+  every run asked the system resolver for a name (34 of 34 matrix runs per binary; refused by the lab's sandbox, whose log does not name
+  the host), also with `DISABLE_TELEMETRY=1`, and not with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, a `CLAUDE*` name `buildChildEnv`
+  drops. So a scan that runs it on every profile makes that attempt each time [I].
+- **Fresh dir output** (stderr empty, exit 1; `loginExpiresAt` since 2.1.318, re-checked on 2.1.319, 2.1.321 and 2.1.322). [E]
   ```json
   {"loggedIn": false, "authMethod": "none", "apiProvider": "firstParty", "analyticsDisabled": false,
    "projectsDirectory": "<dir>/projects", "configDirectory": "<dir>", "loginExpiresAt": null}
   ```
-  `--text` prints `Not logged in. Run claude auth login to authenticate.`
+  `--text` prints `Not logged in. Run claude auth login to authenticate.` **Corrected (2026-11-12, 2.1.321 and 2.1.322)** [E]: with a
+  stored login that holds no usable token (a blanked or ended one, below) it prints `Login: Expired — log in again` first, then that
+  line.
 - **Logged-in output** adds `email`, `orgId`, `orgName` and `subscriptionType`, plus `apiKeySource` and `forcedLoginMethod` when relevant. [S]
   - `subscriptionType` comes from the **credential blob**.
   - `email`, `orgId` and `orgName` come from **`.claude.json` `oauthAccount`**. The two sources can disagree.
@@ -546,6 +585,11 @@ Error: 401`"), a revoked login was not told apart at all. MuxCode reads only the
 - **`configDirectory`** is printed raw, with any trailing slash kept. `projectsDirectory` is path-joined, and can be `null` when settings env sets a different `CLAUDE_CONFIG_DIR`. [E][S]
 - **Side effects.**
   - In a dir without `.claude.json`, it creates `.claude.json` (0600), a leftover `.claude.json.lock/` dir, and `backups/.claude.json.backup.<ms>`.
+    **Corrected (2026-11-12, 2.1.321 and 2.1.322)** [E]: the lock folder is left by most runs, not by every run, on both alike (8 of 10
+    fresh dirs on 2.1.321 and 6 of 10 on 2.1.322; it was missing only in some of the slower runs). A fresh one holds back a session's
+    config writes: a session started seconds after such a run saved only `userID` into `.claude.json` and left the folder; with the
+    folder 60 s old, or none, it also saved `pluginUsage` and no folder remained. Which other writes it holds back, and when the CLI takes
+    such a lock over, were not measured.
   - A second run did not rewrite `.claude.json`.
   - **Only run it on dirs that already exist as profiles.** [E]
 
@@ -560,9 +604,15 @@ null when there is none [B], as on a fresh dir [E]. The CLI works it out from th
 `claude -p` **text** output adds a one-line stderr warning from **10 days** before the date [D]; the changelog names no such warning for
 stream-json. Not measured on a live login: every lab run was signed out, on a dummy key or on a made-up login (none had a date), and the
 2026-11-10 `npm run test:live` on 2.1.321, whose scan runs `auth status` on every real profile it finds, keeps no date in its
-diagnostics, so a live login's date is still unrecorded (§8.4). MuxCode stores it as the account's `signInEndsAt` (ARCHITECTURE §5.6).
+diagnostics, so a live login's date is still unrecorded (§8.4). **Read again on 2.1.321 and 2.1.322** [B][E] (2026-11-12): the date is the
+stored record's `refreshTokenExpiresAt` (epoch ms), given only for a first-party stored login in use whose access and refresh tokens are
+both non-empty, whose `refreshTokenExpiresAt` lies between 2025-01-01 and ten years ahead, and whose `expiresAt` is at most 3 days past it
+[B]; so a blanked login shows none even when its record still carries one (`loginExpiresAt: null` for a made-up record with
+`refreshTokenExpiresAt` set and empty-string tokens [E]). No lab run printed a date. MuxCode stores it as the account's `signInEndsAt`
+(ARCHITECTURE §5.6).
 
-**A login whose refresh chain ended, 2.1.318+** [B][E] (2026-11-10, identical on 2.1.319 and 2.1.321; a made-up plaintext
+**A login whose refresh chain ended, 2.1.318+** [B][E] (2026-11-10, identical on 2.1.319 and 2.1.321, and again on 2.1.321 and 2.1.322 on
+2026-11-12, the desktop host's text included; a made-up plaintext
 `<config>/.credentials.json` holding the state, the fake `security` exiting 44, deleted after each run). When the chain ends the CLI
 **blanks the stored login** — `{…, refreshToken: "", accessToken: "", expiresAt: 0, loginEnded: "time_limit"}` [B] — so the state is
 local and every later start sees it. A turn on it is refused before any request: an `assistant` frame with `error:"authentication_failed"`,
@@ -618,7 +668,10 @@ parameter`; exit 1) match both binaries and `LoginRunner`'s patterns. Two storag
 longer reports "Login successful" when the credentials could not be saved to secure storage, and since 2.1.290 the macOS `/login` no longer
 does when the keychain refused the new login and kept an old one. `auth login` keeps `Login successful.` after the save [S]. A refusal by
 a managed `allowedProviders` or organisation pin prints its own message on stderr without the `Login failed:` prefix, then exits 1 [S];
-MuxCode then reports "Sign-in exited with code 1" with that last stderr line (ARCHITECTURE §5.6).
+MuxCode then reports "Sign-in exited with code 1" with that last stderr line (ARCHITECTURE §5.6). **Re-verified on 2.1.321 and 2.1.322**
+[E] (2026-11-12, §8.4 item 2, the local listener only, every outbound connection refused by the lab's sandbox; not run since 2.1.316): 23
+scenarios on both binaries, 20 of them twice, identical, and `LoginRunner`'s patterns read all 46 outputs as they should. What the pass
+found beside its scope, the same on both, is marked "2.1.321 and 2.1.322" below.
 
 1. **Create the dir.** `mkdir -m 0700 /Users/<user>/.claude-<slug>`. Store the string verbatim.
 2. **Prepare the browser hook.** `BROWSER` is run as **one executable path, with no shell and no arguments**. A value with arguments fails silently: no browser opens, no error, and the URL is still printed. A per-attempt helper script (0700) could look like this:
@@ -645,10 +698,15 @@ MuxCode then reports "Sign-in exited with code 1" with that last stderr line (AR
      ```
      The automatic URL and the manual URL share the same `state` and `code_challenge`.
 5. **Parse stdout.** First strip OSC-8 sequences: `s/\x1b\]8;;[^\x07]*\x07//g`. **Corrected.** The URL is wrapped as `ESC]8;;URL BEL URL ESC]8;; BEL` even when stdout is piped if the inherited env has `TERM_PROGRAM` set to iTerm.app, iTerm2, ghostty, kitty, alacritty or Hyper, or `LC_TERMINAL` is one of those, or `TERM` contains `kitty`, or `WT_SESSION` is set, or `TERMINAL_EMULATOR=JetBrains-JediTerm`, or `FORCE_HYPERLINK` is truthy, or tmux ≥ 3.4. Then match `If the browser didn't open, visit: (\S+)`.
+   **2.1.321 and 2.1.322** [E]: `TERM_PROGRAM=iTerm.app`, `FORCE_HYPERLINK=1` and `TERM=xterm-kitty` wrap it on a pipe, `TERM=xterm-256color` does not. `TERM` is not among the triggers MuxCode drops for a login, so the strip is what handles it.
 6. **Manual-paste fallback.** Write `<code>#<state>\n` to stdin.
    - The part after `#` is **not checked**; the CLI uses its own state. **Corrected.**
-   - A line without `#` prints stderr `Invalid code. Please make sure the full code was copied.` and the CLI keeps waiting.
-   - A bad code prints stderr `Login failed: Request failed with status code 400` and exits 1.
+   - A line without `#` prints stderr `Invalid code. Please make sure the full code was copied.` and the CLI keeps waiting (2.1.321 and 2.1.322 [E]: so does a line whose code or state is empty, `#state` or `code#`, and an empty line).
+   - A bad code prints stderr `Login failed: Request failed with status code 400` and exits 1. **2.1.321 and 2.1.322** [B] (not run: it
+     needs the token endpoint, so this step's [E] text stands as measured on 2.1.273): a pasted code the endpoint refuses with 400 or 401
+     and `invalid_grant` reads `Login failed: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier
+     sign-in attempt. Sign in again to get a new code.`; the HTTP client's text remains for other failed exchanges and for a code that
+     came through the callback.
    - Stdin EOF does **not** end the process.
 7. **Detect completion.**
 
@@ -656,11 +714,15 @@ MuxCode then reports "Sign-in exited with code 1" with that last stderr line (AR
    |---|---|
    | Success | stdout `Login successful.\n`, exit 0 [S] |
    | Wrong state on callback | HTTP 400 `Invalid state parameter`; stderr `Login failed: Invalid state parameter`; exit 1 |
-   | **Any** `GET /callback` without `code` | HTTP 400 `Authorization code not found`; stderr `Login failed: No authorization code received`; exit 1. **Never probe the port.** **Corrected** |
+   | **Any** `GET /callback` without `code` | HTTP 400 `Authorization code not found`; stderr `Login failed: No authorization code received`; exit 1. **Never probe the port.** **Corrected**. **2.1.321 and 2.1.322** [E]: the code is checked before the state, so this holds whatever the state says; a redirect carrying `error=` and no code (the user refusing in the browser) ends the same way, where a gate that was off in the lab answers it 200 `Sign-in was canceled or failed. You can close this window.` [B]. `/callback/`, `/Callback` and `/oauth/callback` are 404 with an empty body |
+   | Exchange fails after an automatic callback (2.1.321 and 2.1.322 [E][B]) | the browser is still redirected (302) to `https://platform.claude.com/oauth/code/success?app=claude-code`, while stderr says `Login failed: …` and the process exits 1 (in the lab the exchange failed on a refused name lookup). The browser's page is no evidence of a login; only `Login successful.` and exit 0 are |
    | Managed-policy org mismatch after token storage | policy message on stderr, exit 1 [S] |
    | No built-in timeout | enforce ~10 min in the app, then SIGTERM, which exits 143 |
 
-   A failed exchange leaves any existing stored credentials untouched; the wipe only happens after a successful exchange. [S]
+   A failed exchange leaves any existing stored credentials untouched; the wipe only happens after a successful exchange. [S] On 2.1.321
+   and 2.1.322 no failure path that ran wrote a `.credentials.json` or a keychain item, and `auth login` on a fresh dir left `.claude.json`
+   (the fresh-dir keys plus `userID`), `backups/.claude.json.backup.<ms>` and, with telemetry unable to leave, a
+   `telemetry/1p_failed_events.<uuid>.<uuid>.json` [E].
 8. **What a successful login does.** [S]
    1. Wipes this dir's `claudeAiOauth`, `organizationUuid`, `trustedDeviceToken`, `enterpriseGateway` and `designOauth`. The old claudeAiOauth token is **not** revoked, but an old `designOauth` token **is**.
    2. Fetches the profile and writes `oauthAccount`.
@@ -833,6 +895,13 @@ function vu(){ return join(we(), "projects") }                              // r
 ```
 
 - **Input:** the **realpath of cwd**. Symlinks are resolved (`/tmp` → `/private/tmp`) and on-disk case is restored (`cd casedir` gave `…-CaseDir`).
+  **Corrected (2026-11-12, 2.1.321 and 2.1.322)** [E]: the realpath is **normalized to NFC** first. For a folder whose name is stored
+  decomposed (NFD) the CLI names the transcript folder, the memory folder and the shared temp folder after the NFC form, and
+  `system/init.cwd` and the records' `cwd` are the NFC form; over 200 characters the prefix and the hash are the NFC form's too. Seven
+  folders of 61 to 261 characters (a space, accented letters, an emoji, NFD, a `/tmp` spelling) gave the same slug on both. Not a 2.1.322
+  change. MuxCode's `projectSlug` (`sessions/jsonl.ts`) slugs the realpath as it is, so for an NFD-stored name it looks in a folder the
+  CLI never writes; that is open (ARCHITECTURE §9.81), and a fix needs care for transcripts an older CLI may have written under the other
+  form.
 - **Unicode:** `é` becomes `-`; `🚀` becomes `--`, because it is two UTF-16 code units.
 
 Swift port:
@@ -874,6 +943,14 @@ Prefer not to depend on the slug at all [I]:
   no `startup_failure_reason` key at all, on 2.1.292 and 2.1.312 alike. **Changed in 2.1.285** [D]: `--resume` of a session another process is running in the
   background now opens that session instead of refusing (a prompt given with it becomes its next turn). Not exercised; MuxCode's one-writer
   lock (§3.9) keeps it from resuming a session one of its own processes holds.
+- **2.1.321 and 2.1.322** [E] (2026-11-12, §8.4 item 3 with the mock API, both binaries; identical): resume by id and by absolute path (the
+  same profile, the other profile, another cwd, a renamed copy) and MuxCode's continuation held. **Corrected**: the not-found result has
+  **no** `startup_failure_reason` key at all, with stream-json input and with `-p`, with and without
+  `CLAUDE_CODE_STARTUP_FAILURE_RESULTS`, so the `null` above is what 2.1.284 and 2.1.292 wrote; exit 1 and the stderr line as above. With
+  `--fork-session --session-id` its `session_id` is the new id and the text names the `--resume` value; for a transcript path that does
+  not exist both are random ids, never the path. `startupFailureOf` reads an absent key as it read `null`, so MuxCode is unaffected. In
+  the same pass a `--resume` of a session that a live stream-json (`sdk-ts`) process held was not refused: it started and ran a turn on
+  both binaries, so the CLI does not stop a second writer there either, and MuxCode's lock is the only guard.
 
 ### 3.4 What happens on a cross-account resume or fork (verified behaviours)
 
@@ -1037,10 +1114,10 @@ Use SQLite (GRDB) in the app's Application Support dir. Also index sessions the 
 |---|---|---|---|---|---|
 | `rate_limit_event` (stream) | stdout of a session the app drives | `utilization` & `unifiedWindows.*.utilization`: fraction (usually 0–1, **can exceed 1**); `resetsAt`: epoch s | Every response that changes status or rounded % | Rides on real turns | [R][S] |
 | `result` with `is_error:true, api_error_status:429` | stdout | text | Turn end | yes | [R] (Conductor DB) |
-| `assistant` frame `error:"rate_limit"` | stdout | text only, **no `quotaLimits` on the wire** | Turn end | yes | [R] |
+| `assistant` frame `error:"rate_limit"` | stdout | text only, **no `quotaLimits` on the wire** (2.1.321 and 2.1.322 add the internal `api_error_params.rate_limit_info`, in none of the SDK's types; 4.2) | Turn end | yes | [R][E] |
 | JSONL `quotaLimits` record | `projects/**/<sid>.jsonl` incl. `subagents/` | `resetsAt` epoch s | On hit | yes | [E] |
-| `get_usage` control request | stream-json control | 0–100, ISO `resets_at` | Live fetch (falls back to header or ≤1 h cache on failure) | **no** | [R][S] |
-| `cachedUsageUtilization` in `.claude.json` | file | 0–100, ISO | Written only by `get_usage`/`/usage`, ≥5 min apart | no | [E][S] |
+| `get_usage` control request | stream-json control | 0–100, ISO `resets_at` | The endpoint's reply, or the CLI's own copy of it up to 60 s old; on any failure a seed without `limits` (headers, or the ≤1 h cache; 4.3, **corrected** 2026-11-12) | **no** | [R][S][B][E] |
+| `cachedUsageUtilization` in `.claude.json` | file | 0–100, ISO | Written only by `get_usage`/`/usage`, ≥60 s apart (not 5 min: **corrected** 2026-11-12, 4.3) | no | [E][S][B] |
 | `GET /api/oauth/usage` | network, own token | 0–100, ISO | Live | no | [S] (not for the app, see 4.3) |
 | StopFailure hook | `--settings` injection (TUI sessions) | error kind | Turn end | yes | [S] |
 | statusLine stdin `rate_limits` | `--settings` injection | `used_percentage` 0–100, `resets_at` epoch s | After first response; docs name Pro/Max only (Team may lack it) | yes | [D][S] |
@@ -1072,9 +1149,40 @@ changes, both in a text's tail or for a model other than Fable:
   writes it only for the Fable family and `${model} requires usage credits.` for any other — "Opus 5.5 requires usage credits. Switch to
   another model, or manage usage credits at <link>, to continue." — which matches no SDK prefix, so MuxCode shows it as a plain error
   unless a rejected `rate_limit_event` came before it in the turn (§4.5). The SDK's docs now cite `getUsageCreditsOnlyModelRejectionContent`
-  where they cited `getFableCreditsRequiredContent`.
+  where they cited `getFableCreditsRequiredContent`. **2.1.321 and 2.1.322** [E][B] (offline, below): with the flags at their defaults
+  only the Fable family is credits-only (`tengu_calm_seal`, which can list another family, is null), so the credits branch is Fable's
+  alone. A credits refusal (`error.details.error_code: "credits_required"` in the 429 body) on Fable reads "Fable 5.2 requires usage
+  credits. Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue."
+  (Fable 5.1 and Fable 5 likewise, by display name), and "You've reached your Fable limit. …" is the text of the Fable-window claim
+  (`seven_day_overage_included`) on a Fable model. Opus 5.5, Sonnet 5.5 and Haiku 5.5 got "You've hit your limit" for the same answer;
+  "Opus 5.5 requires usage credits." needs the server flag to list Opus [B]. Whether 2.1.292 already worded Fable's credits refusal by
+  display name was not checked.
 
-The limited path is still unexercised, and the subscriber no-retry rule below was not re-read on 2.1.292.
+On 2.1.292 the limited path was still unexercised, and the subscriber no-retry rule below was not re-read; both were exercised offline
+on 2.1.321 and 2.1.322 (below).
+
+**On 2.1.321 and 2.1.322, the limited path offline** [E][B][S] (2026-11-12, §8.4's 2.1.321 → 2.1.322 pass, the first to reach it: a
+made-up plaintext claude.ai login on Max, Pro, Team and Enterprise seats, a mock Messages API scripted with the unified headers the
+binary parses, every server flag at its default). Every result was the same on the two binaries, and the limit code is the same but for
+names [B]. It shows what the CLI does with answers the mock made up, not what the server sends. A 429 with
+`anthropic-ratelimit-unified-status: rejected` and a representative claim is sent once and not retried (also with `x-should-retry:
+true`), and gives one `rate_limit_event {status: "rejected", rateLimitType, resetsAt, overageStatus, overageDisabledReason,
+isUsingOverage, unifiedWindows}`, then an `assistant` frame `{message: {model: "<synthetic>", …}, error: "rate_limit",
+is_api_error_message: true, api_error_status: 429, api_error: "usage_limit_reached", api_error_params: {rate_limit_info}}`, then `result
+{subtype: "success", is_error: true, api_error_status: 429, api_error: "usage_limit_reached", terminal_reason: "api_error"}`; `api_error`,
+`api_error_params` and the record's `apiError` / `apiErrorCode` / `apiErrorParams` are internal, in none of the SDK's types [S]. The
+transcript record carries `quotaLimits`, the process takes the next turn, and closing stdin after a limited last turn exits 1 (§5.4).
+The same rejection again within 30 s has no event, 31 s later it has one again, and another claim gets its own: the throttle below,
+seen. When a subagent meets the limit, the turn ends with a second, empty `result` (`is_error: false`, `num_turns: 0`) about 30 ms after
+the limited one, and the subagent's error frame carries `agent_id` but no `api_error_status`. A served subscriber turn's event also
+carries `overageEnabled` and a `status` inside each `unifiedWindows` entry whose `-status` header was sent. Two rejection texts start with
+no usage-limit prefix (none of the SDK's twelve, nor the binary's own test) and come from headers only: "Usage is paused for your
+organization. For help, please contact support." (in no list at all, the SDK's or the binary's; any 429 the parser reads as unified that
+carries `anthropic-ratelimit-unified-overage-daily-cap-paused: true`, which wins over a credits body; the event carries `dailyCapPaused:
+true`; that header alone makes a bare 429, which the CLI retries) and "This service is disabled for your org" (the one entry of the SDK's
+`ORG_POLICY_LIMIT_PREFIXES`, which the binary holds too and `classify.ts` does not read; overage `rejected` with
+`org_service_level_disabled` and no plan-window claim; its result has no `api_error`). What else the pass found is marked "2.1.321 and
+2.1.322" below; what it means for MuxCode's classification is §4.5.
 
 **Stream `rate_limit_event`.** Real example, work profile, `allowed`. [R]
 ```json
@@ -1113,7 +1221,8 @@ When it is emitted [S]:
 - **Only for claude.ai subscribers** (or a gateway).
 - Its position in the stream varies: it has arrived before `system/init` and after assistant frames. [R]
 
-A rejected event is source-derived and was not observed live: `status:"rejected"` with `rateLimitType` and `resetsAt`. `rejected` together with `isUsingOverage:true` means the plan window is exhausted but paid extra usage is serving requests. That is **not a stop**; `isUsingOverage = status==="rejected" && overageStatus ∈ {allowed, allowed_warning}`. Both real accounts have extra usage disabled. [S][E]
+A rejected event is source-derived and was not observed live: `status:"rejected"` with `rateLimitType` and `resetsAt` (seen offline on
+2.1.321 and 2.1.322 [E], on a mock's answers: above). `rejected` together with `isUsingOverage:true` means the plan window is exhausted but paid extra usage is serving requests. That is **not a stop**; `isUsingOverage = status==="rejected" && overageStatus ∈ {allowed, allowed_warning}`. Both real accounts have extra usage disabled. [S][E]
 
 **Stream `assistant` frame on a limit hit.** Real, from Conductor's DB. [R]
 ```json
@@ -1159,28 +1268,45 @@ in the lab). MuxCode keys on `error`, which every such frame has (`classify.ts`,
 - The legacy formats `Claude AI usage limit reached|<epoch>` and `5-hour limit reached` exist nowhere.
 - **Since 2.1.312** the `five_hour` label is "5-hour limit" (`You've hit your 5-hour limit · resets …`; the changelog, and the 2.1.316 and 2.1.319 binaries' map [S]); `classify.ts` matches both, as older CLIs and transcripts keep the old one. The other labels are unchanged.
 - Label map `o$` until then: `five_hour` → "session limit", `seven_day` → "weekly limit", `seven_day_opus` → "Opus limit", `seven_day_sonnet` → "Sonnet limit", `seven_day_overage_included` → "Fable limit", `overage` → "usage credit limit".
+- **2.1.321 and 2.1.322** [E][B] (offline, above): the `seven_day_sonnet` label depends on the plan — "You've hit your Sonnet limit" on
+  Max, "You've hit your weekly limit" on Pro — so with no event (a repeat) MuxCode reads a Pro seat's Sonnet block as `seven_day` /
+  account. A plan-window rejection with overage `rejected` and no reason reads "You've hit your limit · resets …", naming no window,
+  for which the text alone gives kind `unknown`.
 
 **SDK prefix constants.** [S]
 - `USAGE_LIMIT_ERROR_PREFIXES`: `"You've hit your"`, `"You've reached your"`, `"You're out of usage credits"`, `"Your org is out of usage · add funds to continue"`, `"Your org is out of usage · contact your admin"`, `"Your seat type doesn't include usage credits"`, `"Your seat type doesn't include usage"`, `"Your usage allocation has been disabled by your admin"`, `"Your group's usage limit is set to $0"`, `"Fable 5 requires usage credits"`, `"You're out of extra usage"`, `"Your seat type doesn't include extra usage"`.
   - Caveat: "You've hit your" also matches team shared-budget denials.
   - Caveat: the CLI builds `${model} requires usage credits.`, so other model names won't match. On 2.1.292 every credits-only model but
-    the Fable family gets that sentence (above), so it is no longer rare.
+    the Fable family gets that sentence (above), so it is no longer rare. On 2.1.321 and 2.1.322 at the default flags it is the Fable
+    family's own sentence ("Fable 5.2 requires usage credits.", "Fable 5.1 …"), which of the twelve only `"Fable 5 requires usage
+    credits"` matches, and only for Fable 5; the binary's own test is the twelve or `/^(?:Fable|Haiku|Mythos|Opus|Sonnet)(?: [^·\n]{1,40})?
+    requires usage credits\./` [B][E] (§4.5).
 - `USAGE_WARNING_PREFIXES`: `"You've used"`, `"You're close to"`.
-- `USAGE_TRANSITION_PREFIXES` has 6 entries.
+- `USAGE_TRANSITION_PREFIXES` has **7** entries (0.3.321 and 0.3.322 [S]; **corrected** 2026-11-12, this said 6): `"You're now using
+  usage credits"`, `"You're now using your usage allocation"`, `"Now using your usage allocation"`, `"Now using usage credits"`, `"Now
+  using credits"`, `"You're now using extra usage"`, `"Now using extra usage"`.
 - `ORG_POLICY_LIMIT_PREFIXES`: `"This service is disabled for your org"`.
 
 **False positives.** `error:"rate_limit"` does **not** always mean a usage limit. [S] LB
-- `API Error: Server is temporarily limiting requests (not your usage limit) · …` (transient)
+- `API Error: Server is temporarily limiting requests (not your usage limit) · …` (transient). On 2.1.321 and 2.1.322 [E] it is also what
+  a `credits_required` body with no unified header gets on Opus, Sonnet and Haiku, behind a rejected `errorCode: credits_required`
+  event from which MuxCode takes a billing block (§4.5).
 - `API Error: Request rejected (429) · …`
 - `Opus is experiencing high load, please use /model to switch to Sonnet`, and the Fable variant
 - `API Error: Usage credits required for 1M context · …`
 - Per-model block overrides
 - `No response requested.`
-- A raw server message when only an overage-disabled-reason header is present
+- A raw server message when only an overage-disabled-reason header is present. On 2.1.321 and 2.1.322 [E] it still comes with a rejected
+  `rate_limit_event` (only that reason in it), so MuxCode blocks the account from the event (unknown / account) and reads a repeat as
+  transient.
 
 **Retries.** [S] LB
-- A subscriber usage-limit 429 is not retried: no `system/api_retry` frame, immediate error. **Exceptions:**
-  - `subscriptionType === "enterprise"` retries.
+- A subscriber usage-limit 429 is not retried: no `system/api_retry` frame, immediate error (seen offline on 2.1.321 and 2.1.322 [E]: 240
+  such turns on Max, Pro and Team, each sent once; only a "bare" 429, with no claim, overage status or reason header, is retried as
+  transient [B][E]). **Exceptions:**
+  - `subscriptionType === "enterprise"` retries. **2.1.321 and 2.1.322** [E]: only when `retry-after` is absent (backoff, about 0.6 s
+    and 1.2 s) or at most 60 s (one `api_retry` of exactly that delay); at 61 s, or the time to the reset, it is not retried and ends as on
+    Max. A retry delay over 60 s is given up [B].
   - `CLAUDE_CODE_RETRY_WATCHDOG` sleeps until `anthropic-ratelimit-unified-reset`, capped at 6 h.
   - An `x-should-retry:false` header forces no retry.
   - Fast mode turns itself off and loops.
@@ -1192,7 +1318,8 @@ in the lab). MuxCode keys on `error`, which every such frame has (`classify.ts`,
   2.1.292's `CLAUDE_CODE_OVERLOADED_RETRY_BASE_DELAY_MS` (a longer backoff base for 529) is a `CLAUDE*` variable `buildChildEnv` drops.
 - Approaching-limit warnings are **not** written to JSONL. Flag-gated wrap-up hints (`usageLimitNote:"wrap_up"|"release"`) exist but are off by default.
 - **Behaviour of the process after a hit:**
-  - `-p` single-prompt mode exits after the error result. Its exit code is untested.
+  - `-p` single-prompt mode exits after the error result. Its exit code is 1 (2.1.321 and 2.1.322 [E], offline: 1 after a usage-limited
+    turn, 0 after an answered one).
   - stream-json input mode stays alive; the app must stop sending turns.
   - Interactive sessions with `autoContinueAtUsageLimit` wait for the reset.
 
@@ -1233,8 +1360,34 @@ Response (real, default profile, trimmed):
 - **Server resolution** [S]:
   - It tries a live `GET /api/oauth/usage` (refresh-if-needed first; on 401, force refresh and retry once).
   - On failure (HTTP 429 or an in-band `{error:{type:"rate_limit_error"}}`), it returns "seeded" data from that process's response headers, else from the persisted cache if it is under 1 h old. **An answer can be stale.**
+  - **Corrected (2026-11-12, 2.1.321 and 2.1.322)** [B][E] (a made-up claude.ai `max` login; the usage endpoint played by a loopback
+    stand-in that ends TLS for `api.anthropic.com`, reached through the CLI's own `HTTPS_PROXY`, since `ANTHROPIC_BASE_URL` does not move
+    it; 69 answer pairs, equal on both, and the code equal but for names). A subscriber's `get_usage` answers from one of four places.
+    (1) Its **saved copy** of the endpoint's last reply (`cachedUsageUtilization`, which any process of the profile may have written), when
+    that copy is under 60 s old, is of this account and no rate-limit header of this process is newer: the endpoint is not asked (debug
+    line `Usage read answered from a snapshot Ns old; endpoint not asked`). (2) The endpoint, with a 5 s limit; a 2xx usage body is passed
+    on whole. (3) When that fails — **any** failure: no route, a refused or cut connection, no answer in 5 s, HTTP 500, 429, 403 or 401, or
+    a 200 whose body is an error — a **seed**: this process's rate-limit headers if it has had a served turn (only `five_hour` and
+    `seven_day`, no Fable window), else the persisted copy up to 1 h old. (4) `rate_limits: null` with no seed (a copy over 1 h old, of
+    another account or dated ahead), and for an empty 200 body. `rate_limits_available` stays true through every failure. A failure is
+    remembered in the process **per bearer** (flag `tengu_federated_robin`, default on): a 401, or a 403 with an API-shaped error body,
+    for 3,600 s; a 429 or any other 403 for its `retry-after`, else 300 s, at most 3,600 s; meanwhile the endpoint is not asked and the
+    answer is the failure's. A 500 is not remembered, and a new process asks again. On a 401 the CLI tried one token refresh, which the lab
+    refused, then did not ask the endpoint again and left the credentials unchanged [E]; a refresh that succeeds was not run.
+  - **A seeded answer has no `limits` key** [B][E] (46 seeded answers, and the binary's builder: `if(m!==null&&o?.status==="seeded")
+    {let{limits:l,...R}=m;f=R}`): the persisted body with that one key removed, or, from headers, `five_hour` and `seven_day` alone. It is
+    never `limits: null`, which `get_usage` answers only when the endpoint's own body says so. So `Array.isArray(rate_limits.limits)` is the
+    sign of the endpoint's reply or its saved copy, which nothing in the answer tells apart. The SDK's "null too while the usage fetch is
+    failing" is `SDKUsageReport.rate_limits.limits`'s, the `/usage` twin's (below), not `SDKControlGetUsageResponse`'s [S].
 - **Side effects:**
-  - It writes `cachedUsageUtilization` when the last write was ≥5 min ago and `accountUuid` matches.
+  - It writes `cachedUsageUtilization` when the last write was ≥5 min ago and `accountUuid` matches. **Corrected (2026-11-12, 2.1.321
+    and 2.1.322)** [B][E]: when the last write for this account is **60 s** old or more, not 5 minutes (not rewritten 3 s and 59.5 s after
+    a write, rewritten 62.6 to 65.4 s after one). Only an endpoint reply writes it; a seeded or failed answer writes nothing. A copy of
+    another `accountUuid`, or of none, is deleted when `get_usage` reads it, and one dated ahead is ignored. `fetchedAtMs` is stamped in
+    the locked write of `.claude.json`, after the reply and after the answer: 2 to 401 ms later in the lab's runs [E], and by the code up
+    to the 5 s request limit plus the wait for the lock, about 1.5 s in a process's first 30 s and about 20 s at most after that [B]. So a
+    saved copy's figures can be older than its stamp, and an answer from it more than 60 s older than the probe that got it (MuxCode
+    allows 90 s, §4.5).
   - It refreshes the OAuth token through the CLI's own locks, which is safe.
 - `skip_behaviors:true` skips a 7-day local transcript scan. Conductor omits it and pays for that scan.
 - The SDK exposes this as `query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({skipBehaviors:true})`.
@@ -1242,7 +1395,10 @@ Response (real, default profile, trimmed):
 **`cachedUsageUtilization`.** Zero-network fallback. [E][S] LB
 - Shape: `{fetchedAtMs, accountUuid, utilization:<full /api/oauth/usage body>}`.
 - The only writer is `HEr()`, reached from `get_usage` or `/usage`. **Normal turns never refresh it. Corrected.** An idle profile's cache can be arbitrarily stale.
-- The CLI trusts it for up to 1 h as a fallback seed, and wipes it on an `accountUuid` mismatch.
+  On 2.1.321 and 2.1.322 one function writes it, from one place: the resolver that `get_usage`, `/usage`, the terminal's usage screen
+  and a feature-gated promo-credit timer all use [B; the last two not run]; a served model turn did not write it [E].
+- The CLI trusts it for up to 1 h as a fallback seed, and wipes it on an `accountUuid` mismatch. Under 60 s old it is also answered
+  as is, without asking the endpoint (2.1.321 and 2.1.322 [B][E], above).
 - App rule: use it only if `accountUuid == oauthAccount.accountUuid`, and label it with its age.
 
 **Body quirks.** [E][S]
@@ -1259,6 +1415,9 @@ Response (real, default profile, trimmed):
   `spend`, and the rotating codename keys still come and go. `packages/shared/src/protocol.ts` already decodes all of this leniently, so
   no app change was needed. The SDK also now documents `usage_report.rate_limits.limits` as **null while the usage fetch is failing**,
   instead of holding a row the CLI synthesized from rate-limit response headers — an empty list and a null are different answers. [S]
+  That is `usage_report`'s, the twin of `/usage` (`limits: answer.limits ?? null` [B]; seen on 2.1.321 and 2.1.322 with HTTP 500 and a
+  10-minute copy, and when the reply has no rows [E]), not `get_usage`'s: in the same session `get_usage` answered without the key
+  (above). MuxCode's early-reset rule read it as `get_usage`'s until the 2.1.322 pin (§4.5).
 - Window objects carry `limit_dollars, used_dollars, remaining_dollars, locked_reason`.
 - Codename top-level keys come and go: `nimbus_quill`, `tangelo`, `cinder_cove`, … Decode leniently.
 
@@ -1337,15 +1496,41 @@ fresh reading: no event reaches an account that runs nothing (or whose session i
 its old `resetsAt`, days away for `seven_day`. MuxCode lifts an account- or model-scoped block when a fresh, trusted reading shows the
 block's own window (same key; `unknown` = every five_hour / seven_day window present) with utilization below 100; a missing window keeps it,
 and billing/policy blocks are never lifted this way. Because `get_usage` may answer with seeded data (4.3: response headers, or the
-persisted cache up to 1 h old), a reading counts only when the probe did not fail, is not the stale identical case (4.7), has no
-`rate_limits.limits: null` (the fetch-failed sign), and was read no earlier than the block was observed (identical numbers date from when
-they were first read by a probe, live data in between notwithstanding). A block a reading lifted that the server sets again within 30 min is no longer lifted by readings until its reset or
+persisted cache up to 1 h old) or from its saved copy of a reply up to 60 s old, a reading counts only when the probe did not fail, is
+not the stale identical case (4.7) and carries a `rate_limits.limits` array (only the endpoint's reply, or the CLI's copy of one, has
+it); it dates from 90 s (`USAGE_SNAPSHOT_MAX_AGE_MS`) before its probe started, or from the start of the first probe that read the same
+numbers when that is earlier (live data in between notwithstanding), and lifts only a block observed no later than that. **Corrected
+(2026-11-12, 2.1.321 and 2.1.322)** [E][B]: until the 2.1.322 pin the rule took `rate_limits.limits: null` as the fetch-failed sign and
+dated a reading from its probe's start. No seeded answer has that value (the key is absent, 4.3), so fed through MuxCode's
+`UsageMonitor` every one of the lab's 46 seeded answers lifted a `seven_day` and a `five_hour` block. 90 s covers the copy's 60 s, the
+5 s request limit and one write's wait for the config lock, about 20 s at most (4.3); 60 s, which the lab first proposed, is too short. A
+write that also queued behind earlier writes of its process can be stamped later still [B], which no margin covers: that case is left to
+the 30-minute guard below. Whether the
+real endpoint always sends `limits` as an array, which the rule needs in order to lift at all, rests on 2.1.280's [R] shape (4.3) and was
+not measured again (§8.4). A block a reading lifted that the server sets again within 30 min is no longer lifted by readings until its reset or
 a live `allowed` event. Nothing requires the window's `resets_at` to change: a reset credit keeps it (below).
 
 [E] 2026-11-11, owner's accounts: a spent reset credit keeps `resets_at` and zeroes utilization. Right after spending reset credits, the
 CLI's `cachedUsageUtilization` (4.3) read `seven_day` utilization 0 with `resets_at` `2026-11-16T20:00:00+00:00`, and utilization 5 with
 `resets_at` `2026-11-16T13:00:00.111541+00:00`: exactly the reset times of the stored `seven_day` blocks. So the lift goes by utilization
 alone; a reading equal to one made before the block (same numbers, same reset) is what keeps it.
+
+**Texts the classification misses, 2.1.321 and 2.1.322** [E][B][S] (2026-11-12, offline on the mock's answers, 4.2; `classify.ts` fed
+every frame and record in the order SessionManager reads them; the same on both binaries). Open for the owner (ARCHITECTURE §9.81):
+- **A credits-only refusal.** "Fable 5.2 requires usage credits. …" (and the 5.1 form) matches no SDK prefix. With the turn's event
+  (`rejected`, `errorCode: "credits_required"`, no `rateLimitType` or `resetsAt`) it is a block of kind `unknown`, scope `billing`, no
+  reset, which MuxCode applies to every model for 24 h (`UsageMonitor`'s expiry and `rank.ts`, read in the code), though at the default
+  flags only the Fable family needs the credits and the text says "Switch to another model". A repeat within 30 s has no event and reads
+  `transient`, and the transcript record (no `quotaLimits`) gives nothing, so the Claude terminal's tail, which reads only the transcript
+  (`TerminalManager`, read in the code, not run), never blocks it, the first refusal included. "Fable 5 requires usage credits" alone
+  matches a prefix (`seven_day_overage_included` / billing). Reading the text as a limit text alone would carry the every-model block to
+  the terminal path, so the fix needs a decision on how a credits-only refusal is scoped: the refused model's family, not the account.
+  The frames and records carry `api_error_code` / `apiErrorCode: "credits_required"` on every refusal, the repeat included, but those
+  fields are internal (4.2).
+- **The paused and org-service texts** ("Usage is paused for your organization. …", "This service is disabled for your org") are in no
+  list `classify.ts` holds. They are blocked through their event and through their transcript record's `quotaLimits` — the paused text
+  as `five_hour` / account until the 5-hour reset, a policy stop read as a plan window that lifts at its reset; the org-service text as
+  billing with the claim `overage`, account without — and a repeat's `result` reads `transient`.
 
 ### 4.6 Ranking accounts by headroom
 
@@ -1380,7 +1565,7 @@ UI text:
 - **Active account:** rely on `rate_limit_event`. No polling.
 - **Idle accounts:** `get_usage` probe every 10 min, never less than 3 min apart per account. When the active account hits `allowed_warning`, or ≥80% on 5h, or ≥90% on 7d, poll the top two candidates every 3 min.
 - **On a limit card:** refresh all candidates whose data is more than 60 s old, in parallel. Each probe takes about 0.2 s to initialize, plus a network round trip.
-- **On a probe failure or rate limit:** double the interval up to 30 min and serve the last-known value with its age. `get_usage` may return seeded data silently. If `resets_at` and values are identical across many polls, treat the data as possibly stale. [I]
+- **On a probe failure or rate limit:** double the interval up to 30 min and serve the last-known value with its age. `get_usage` may return seeded data silently, but without its `limits` key (4.3, 2.1.321 and 2.1.322): an answer with no `limits` array cannot be taken for a fresh reading (an endpoint reply that sent none would lack one too, 4.3). If `resets_at` and values are identical across many polls, treat the data as possibly stale. [I]
 - **After a reset:** re-poll at `resetsAt + 60 s`.
 - **While limited** (2026-11-11): a Claude account holding an account or model block is polled on the idle interval even while a
   session holds it (a limited session gets no `rate_limit_event`), so an early reset (4.5) shows within one interval; the account's
@@ -1393,7 +1578,8 @@ UI text:
 ### 4.8 Settings and env traps for limit handling
 
 - **Scrub `CLAUDE_CODE_RETRY_WATCHDOG`.** It turns limit hits into sleeps of up to 6 h. [S]
-- **Enterprise subscriptions retry usage 429s.** Detect `subscriptionType:"enterprise"` and apply a timeout. [S]
+- **Enterprise subscriptions retry usage 429s.** Detect `subscriptionType:"enterprise"` and apply a timeout. [S] (2.1.321 and 2.1.322 [E]:
+  only with `retry-after` absent or at most 60 s, §4.2.)
 - **Set `autoContinueAtUsageLimit:false`** in injected settings for any TUI session the app hosts, so the session stops instead of waiting. [S][D]
 - **Low-priority continuation:** an experimental `/low-priority` ("Continue now at lower priority · uses your weekly limit"), flag `tengu_toasty_breeze`, may make some 5h rejections non-terminal. Treat `quotaLimits.lowPriorityOffer` as informational. [S][E]
 
@@ -1403,15 +1589,22 @@ UI text:
 
 ### 5.1 Integration surface and binary
 
-- **The integration surface is the stream-json control protocol.** `@anthropic-ai/claude-agent-sdk` (0.3.273, 0.3.280, 0.3.284, and 0.3.292 as pinned now) is a wrapper around it (`ProcessTransport` + `Query`). [S][R]
+- **The integration surface is the stream-json control protocol.** `@anthropic-ai/claude-agent-sdk` (0.3.273, 0.3.280, 0.3.284, 0.3.292, and 0.3.322 as pinned now) is a wrapper around it (`ProcessTransport` + `Query`). [S][R]
 - **The SDK ships the CLI as a native binary** in platform optionalDependencies (`@anthropic-ai/claude-agent-sdk-{darwin-arm64,darwin-x64,linux-*,win32-*}`). There is no `cli.js`.
   - `manifest.json` carries sha256 and size for all 8 binaries.
   - `sdkCompat.testedWrapperVersions` lists 0.3.233–0.3.272; 0.3.273 itself is not listed (read on 0.3.273; not re-read on 0.3.280). [E]
     On 0.3.284 it runs 0.3.245–0.3.282 with gaps; 0.3.283 and 0.3.284 are not listed. [E]
     On 0.3.292 it is 26 entries, 0.3.251–0.3.285 with gaps, beside `harnessSchema: 1`; 0.3.286 to 0.3.292 are not listed. MuxCode's
     wrapper is its own (`ClaudeProcess`), so the list says nothing about it. [E]
+    On 0.3.321 it runs 0.3.287–0.3.319 without 0.3.297, 0.3.298, 0.3.313 or 0.3.321 itself; on 0.3.322 it is 30 entries, 0.3.288–0.3.321,
+    without 0.3.297, 0.3.298, 0.3.313, 0.3.320 and 0.3.322 itself (`manifest.zst.json` holds the same `sdkCompat`). The words
+    `testedWrapperVersions`, `sdkCompat` and `harnessSchema` are in no SDK file but the manifests and in neither binary, so nothing that
+    ships reads the list. [S][B]
   - The manifest also carries `manifestSignatureEnforcement: "flag"` and a `modsCommit` beside `commit` (0.3.284 and 0.3.292 alike).
     MuxCode checks the binary's sha256 and size against it by hand at each pin move (§8.4 item 6), not at run time. [E]
+    **Corrected (2026-11-12)** [S]: 0.3.321's and 0.3.322's `manifest.json` and `manifest.zst.json` have six top-level keys (`version`,
+    `manifestSignatureEnforcement`, `commit`, `buildDate`, `platforms`, `sdkCompat`) and **no `modsCommit`**. The binary embeds the
+    manifest's `commit` but not its `buildDate` [B].
 - **Resolution without `pathToClaudeCodeExecutable`:** `createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk-<platform>-<arch>/claude")`, which must also exist on disk. On failure it throws `Native CLI binary for <platform>-<arch> not found. Reinstall … without --omit=optional, or set options.pathToClaudeCodeExecutable.` [S][E]
 - **How the SDK launches a path:** a path not ending in `.js/.mjs/.ts/.tsx/.jsx` is spawned directly. `executableArgs` are still put in front of the CLI args. [E]
 - **The SDK spawns without `-p`.** Captured argv [R]:
@@ -1567,13 +1760,18 @@ note and vanished on reload, and the rest never showed.
   - A `result` ends a turn, but informational frames can follow it.
 - **Exit.** Closing stdin while idle exits 0. [R] More exactly (2.1.280 and 2.1.284 [E]): the exit code follows the last `result` — 1 after an
   error turn, 0 otherwise. Seen again on 2.1.319 and 2.1.321 [E] (2026-11-10): a session whose last turn was the signed-out "Not logged in"
-  or a login whose time limit ended (§1.6) exits 1 on the close, one whose last turn succeeded exits 0.
+  or a login whose time limit ended (§1.6) exits 1 on the close, one whose last turn succeeded exits 0. And on 2.1.321 and 2.1.322 [E]
+  (2026-11-12, without exception: 96 signed-out and dummy-key sessions with a turn, the error and interrupt cases named here, and the
+  205 subscriber sessions of §4.2): 1 after a turn that ended in a 429 (`x-should-retry: false`), a usage
+  limit (§4.2), a 400 that kept coming (6 requests, no `api_retry` frame), a 401 that kept coming (with an API key, 10 `api_retry` frames
+  and about 3 minutes) or an interrupt; 0 after a 400 the next request got past, and otherwise.
   - **2.1.292 waits for a background shell** [E][S] (2026-10-07; mock API, scratch profile, fake `security`). After stdin closes, the CLI
     does not exit while a main-agent background shell runs and that shell's background time limit is ahead (flag `tengu_tidy_sloth`,
     default on): it holds until the limit (30 min by default for a stream-json session), and with no limit up to the 10-minute ceiling it
     had before. 2.1.284 killed the shell after a 5 s grace and exited 0 (5.2 s after the close); 2.1.292 was still running 18 s after it.
     MuxCode keeps stdin open and closes it only to stop a session, so that stop now ends in the SIGTERM after `STOP_WAIT_MS` (exit 143,
-    clean because the session is stopping).
+    clean because the session is stopping). Held on 2.1.321 and 2.1.322 [E] (2026-11-12): still running 25 s after the close with the
+    shell alive, no frame meanwhile, `sessions/<pid>.json` kept with `status: "idle"`.
   - **A host that dies leaves the CLI running** [E] (2.1.292 only). A crash or a force-quit of the host closes the pipes the same way, and
     the CLI holds as above. It keeps `<profile>/sessions/<pid>.json` (`entrypoint: "sdk-ts"`, `status: "idle"`), so §0 rule 6 sees the
     session held ("open in another Claude Code process"). At the deadline it stops the shell, makes one more model call on that account and
@@ -1583,9 +1781,20 @@ note and vanished on reload, and the rest never showed.
     a process group of its own (its wrapper `zsh -c …` leads it), not in the CLI's. A SIGKILL to the CLI's group never reaches them: they
     are orphaned to launchd. Only the CLI's SIGTERM handling stops them. On SIGTERM it emits `task_notification` (status `stopped`,
     `summary` the bare description, `output_file` ""), then `task_updated` (killed) and `background_tasks_changed` ([]), stops the shell and
-    exits 143: about 35 ms after the signal with its pipes open, about 2 s for a CLI whose host had died.
+    exits 143: about 35 ms after the signal with its pipes open, about 2 s for a CLI whose host had died. **Corrected (2026-11-12, 2.1.321
+    and 2.1.322)** [E]: after a stdin close the last two frames are not certain. In 18 of 47 close-then-SIGTERM runs (10 of 24 on
+    2.1.321, 8 of 23 on 2.1.322) the process exited 143 after the `task_notification` alone; with stdin open all three came (4 of 4).
+    Every run exited 143, 114 to 2,855 ms after the signal (mostly 0.1 to 0.5 s; medians 214 and 161 ms), 150 to 292 ms with stdin open,
+    and 21 to 113 ms with no frame when idle with no shell. The shell, the socket and `sessions/<pid>.json` were gone in every run.
   - **A SIGTERM stop leaves no task-notification in the transcript** [E] (also on 2.1.284). A resumed or forked session's history never says
-    that its background shell was stopped.
+    that its background shell was stopped. **Corrected (2026-11-12, 2.1.321 and 2.1.322)** [E]: no `user` record, but in 32 of 45 runs a
+    `queue-operation` `enqueue` record holding a `<task-notification>` with `<status>killed</status>` and `<summary>Background command
+    "<d>" was stopped</summary>`, written 6 to 1,655 ms after the signal. And a later resume or fork, with or without that record, opens with
+    a `task_notification` (`stopped`, "Background shell command didn't finish before the previous session ended"), written before the
+    `initialize` answer, then a zero-turn `result` of origin `task-notification` (no producer, no `user_message_uuids`) before the person's
+    turn, and no model request for it; it writes a `user` record with that summary and a `<note>` ("No completion record was found for it
+    in the previous session…"), which reaches the model with the next turn. MuxCode's `resultEndsTurn` lets such a result end only a turn
+    MuxCode did not start (read in the source, not run). What the reducer then shows is §5.8.
 - **Warm processes.** `startup({options, initializeTimeoutMs})` returns a pre-initialized `WarmQuery`. The raw-protocol equivalent is to spawn and send `initialize` ahead of time. SDK 0.3.284 adds an @alpha spare process bound later (`prewarm()`, `--await-claim`, `claim_session`; §5.18).
 - **Query methods and the control subtypes they send:**
   - `interrupt({cancelQueued})` → `interrupt`. Response: `{still_queued[], cancelled?}`.
@@ -1632,6 +1841,8 @@ type PermissionResult =
    "input":{…},"description":"…","permission_suggestions":[{"type":"setMode","mode":"acceptEdits","destination":"session"}],"tool_use_id":"toolu_…"}}
   ```
   Other possible fields: `blocked_path, decision_reason, decision_reason_type, classifier_approvable, suppress_always_allow_rule, default_to_no, matched_ask_rule, title, agent_id, requires_user_interaction`.
+  On 2.1.321 and 2.1.322 a `can_use_tool` for an sdk MCP tool also carries `server_policy_ask_only: true` [E], a key in neither SDK's
+  `sdk.d.ts` [S]; MuxCode ignores unknown keys.
 - **AskUserQuestion** [S][B] (2.1.273, the binary read statically; the answer path exercised against the fake CLI only). With
   `--permission-prompt-tool stdio` the question arrives as an ordinary `can_use_tool` request: `tool_name`/`display_name`
   `"AskUserQuestion"`, `input: {questions, metadata?}` (any `answers` the model wrote are dropped), `requires_user_interaction: true`, no
@@ -1662,6 +1873,14 @@ type PermissionResult =
     key but `title`, `questions` and `metadata` is set and no lasting permission update rides along [B]. MuxCode never sets the key and
     echoes `request.input`, which never held it, so its answers take the normal path; with the offer flag on, the echoed `metadata` alone
     still would [B].
+  - **2.1.321 and 2.1.322** [E] (2026-11-12, the 2.1.322 pass's lab, MuxCode's answer path bundled): the `can_use_tool` keys are
+    `subtype, tool_name, display_name, input, tool_use_id, requires_user_interaction`, `input` holds `questions` only, and MuxCode's three
+    kinds of answer (labels only; typed text, the questions left out annotated `unanswered: "skipped"`; Skip) get the three texts above;
+    an answer that adds `afkTimeoutMs` is refused on both, with or without answers. **Seen otherwise**: a model call that itself carries
+    `afkTimeoutMs` got **no card** on either binary (twice per binary): it failed at once with "InputValidationError: AskUserQuestion
+    failed due to the following issue: An unexpected parameter `afkTimeoutMs` was provided". The 2026-11-10 lab recorded a card first on
+    the same 2.1.321 binary; what the two labs did differently was not found, so either may happen. The call fails and the turn goes on
+    both ways, and MuxCode's answer path is the same.
 - **`suppress_always_allow_rule` and `default_to_no`** [S][E] (2.1.284 and 2.1.292 read side by side, and lab probes, on 2026-10-07).
   Both have been on the wire since 2.1.268 (SDK 0.3.268); `SDKControlPermissionRequest` is byte-identical in 0.3.284 and 0.3.292, and the
   SDK hands them to `canUseTool` unchanged as `suppressAlwaysAllowRule` and `defaultToNo`.
@@ -1715,7 +1934,15 @@ output was found to differ from what this section said on **both** versions (cor
 **Re-verified on 2.1.292 offline** [E] (2026-10-07, signed-out lab, both binaries side by side, model turns from a mock API where needed):
 the `initialize` keys, `list_models`, `get_settings` (the same `applied` keys), `get_usage` (signed-out shape), the unknown-subtype error
 (`Unsupported control request subtype: …` on both), §5.10's `set_model` rows and the in-process MCP servers (§5.14). Changes are marked
-"2.1.292".
+"2.1.292". **Re-verified on 2.1.322 offline** [E] (2026-11-12, both binaries side by side, signed out and with a dummy key against a mock
+API): the `initialize` keys (23; 24 with `sdk_mcp_manifests_parked`), `system/init`, `list_models`, `get_settings`, `get_usage`
+(signed-out shape), `get_context_usage` (13,684 tokens before a turn signed out on both), `get_binary_version`, `mcp_status`, the
+unknown-subtype error, 41 answers of 14 other control requests (`set_permission_mode`, `set_model`, `apply_flag_settings`,
+`rename_session`, `interrupt`, `stop_task`, `get_task_output`, `mcp_call`, `get_session_cost`, `get_hooks_listing`,
+`list_permission_rules`, `background_tasks`, `set_max_thinking_tokens`, `reload_skills`, their `error_code`s included) and the whole
+Messages request: no change but the version (and, in the billing header line, the 3-hex value after it). `system/init` has 30 keys on
+both, with MuxCode's two servers or none (29 where `fast_mode_disabled_reason` is absent), where the 2.1.319 → 2.1.321 pass counted 31 on
+2.1.321 (§8.4; not reconciled). What the pass found on both binaries is marked "2.1.321 and 2.1.322"; fast mode follows the lineup.
 
 **Spawn** (no `-p`):
 ```text
@@ -1760,7 +1987,9 @@ cwd = project dir (CLI uses its realpath); env = childEnv(account) (1.5)
   session_state, user_output_styles_dir` (61 commands on a neutral cwd). [R] Decode leniently: the `remote_control_*` and `fast_mode_*`
   families have grown between releases.
 - **2.1.284 adds `feedback_mode`** to that set [E] — `{kind:"bundle"}` signed out, `{kind:"disabled"}` with a dummy API key; it is not in
-  `sdk.d.ts`, and MuxCode does not read it. Signed out the command list grows from 46 (2.1.280) to 47: the new built-in is `focus` (§ Slash
+  `sdk.d.ts`, and MuxCode does not read it. On 2.1.321 and 2.1.322 [E] it read `{kind:"bundle"}` signed out and with a dummy key whose
+  `ANTHROPIC_BASE_URL` is a mock, and was absent with a dummy key and no base URL (22 keys then, and no `heapdump` command);
+  `{kind:"disabled"}` was not seen. Signed out the command list grows from 46 (2.1.280) to 47: the new built-in is `focus` (§ Slash
   commands below). Each `commands[]` entry also carries `builtin` (both versions).
 - **2.1.292 adds `capabilities: ['ui_surface_v1']`** to the response [E], and **`sdk_mcp_manifests_parked`** when the request carried
   `sdkMcpServerManifests` and named `sdkMcpServers` (§5.14; SDK 0.3.292 types it, MuxCode reads it for a log line). The command list gains
@@ -1787,7 +2016,9 @@ cwd = project dir (CLI uses its realpath); env = childEnv(account) (1.5)
   or any stream frame, even across a turn. An unknown key loads on both; an invalid value of some keys (`effortLevel: 123`) is dropped
   alone, silently, with no error. `attribution: false` skips the file on 2.1.280 (path `attribution`) and loads on 2.1.284 (the type
   widened, §5.18). MuxCode reads `errors` from every get_settings it sends and notes each skipped file once in the transcript
-  (ARCHITECTURE §5.8, since 2026-09-29).
+  (ARCHITECTURE §5.8, since 2026-09-29). On 2.1.321 and 2.1.322 the message names the fault [E] ("Invalid or malformed JSON", "Expected
+  number, but received string", "Expected object, but received array"), for a user or a project `settings.json` alike, with nothing on
+  stderr; MuxCode still leaves it out (`settingsErrors.ts`).
 - **2.1.284: control errors carry an `error_code`** beside the unchanged `error` text [E]. `set_permission_mode`: `invalid_mode`,
   `bypass_restricted`, `bypass_disabled`, `bypass_not_launched`, `auto_mode_{settings,circuit_breaker,fast_mode,model,unavailable}`.
   `set_model`: `invalid_request`, `catalog_unknown`, `restricted_by_org`, `unavailable_for_account`, `not_offered`, `alias_1m_disabled`,
@@ -1797,7 +2028,11 @@ cwd = project dir (CLI uses its realpath); env = childEnv(account) (1.5)
   `modelSettings.<model>.effortLevel`, and a `theme` key answers `update_settings keys not allowed: theme`; `stop_task` with an unknown
   non-agent id answers success `{}` (§5.8 said it errors — it does not); `get_context_usage` reports 1,000,000 / 967,000 for a 1M model and
   200,000 / 167,000 for Haiku. `set_model` with a full model id is validated against the API even for a known id (offline: "Unable to
-  validate model…", code `check_failed` on 2.1.284); an alias switches without that call.
+  validate model…", code `check_failed` on 2.1.284); an alias switches without that call. **`set_model`'s answers on 2.1.321 and 2.1.322**
+  [E]: success carries `{model: <the id the session now runs>}`, not an empty object; an error carries `error_code` and `model` (the model
+  kept), the level and the flag untouched. Signed out every full id but `claude-opus-5-5` gets `check_failed` (`sonnet-5-5`, no alias,
+  included); with a dummy key each makes one `max_tokens: 1` validation request, and `claude-opus-5-5`, the id the default resolves to,
+  makes none and is accepted signed out too. MuxCode reads nothing from the answer.
 
 **Requests the host must answer.** Each reply is `{"type":"control_response","response":{"subtype":"success","request_id":"<same>","response":{…}}}`, or `subtype:"error"`.
 
@@ -1872,6 +2107,10 @@ Measured through `get_settings.applied` and `get_context_usage` [E]:
   `value` equals such an id, so a host that marks the running row by value marks none; the row's `resolvedModel` is what equals it. A
   row's name carries no version either (`displayName` "Sonnet"): the version is in `resolvedModel` and `description`. MuxCode names and
   checks a row through `resolvedModel`, and a stored `opus[1m]` as the `opus` row (ARCHITECTURE §6 `lib/models`).
+  **Corrected (2026-11-12, 2.1.321 and 2.1.322)** [E]: the reported id no longer keeps `[1m]`. `--model opus[1m]`, `sonnet[1m]` and
+  `claude-fable-5-1[1m]`, and `set_model` with them, read `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-fable-5-1` in
+  `get_settings.applied.model` and `system/init.model`, and the Messages request carries that id, as does the validation request of a
+  `set_model claude-fable-5-1[1m]`.
 
 **A subscriber's lineup on 2.1.284** [R] (2026-09-30, `tests/live/realSetup.test.ts` run on its own under `MUXCODE_LIVE=1`, the
 header, on a personal Max account and a Team seat in another organisation; its diagnostics record each row's `value` and
@@ -1906,7 +2145,9 @@ model without effort" (and without ultracode). Haiku 5.5 lists all five levels (
 ultracode/effort coupling of §5.10 is unchanged; a settings-file `{"ultracode":true}` start on it runs medium with ultracode on). Naming
 **`claude-haiku-4-5-20251001`** explicitly still works: a row for it is appended to the list with no effort levels, and ultracode is
 unavailable there. Whether a subscriber's list differs is unmeasured, as before; Haiku 5.5's context window was not measured (the fake CLI
-assumes 200k). A stored `haiku` conversation is run as `--model haiku`, so it moves to Haiku 5.5 silently; one stored as the id of 4.5 stays
+assumes 200k). **Measured on 2.1.321 and 2.1.322** [E] (2026-11-12, signed out, `get_context_usage` after `set_model haiku`): Haiku 5.5's
+window is **1,000,000** (autocompact 967,000), so Haiku 4.5 named by id is the only 200k model of the lineup; the fake CLI assumed 200k
+until the 2.1.322 pin. A stored `haiku` conversation is run as `--model haiku`, so it moves to Haiku 5.5 silently; one stored as the id of 4.5 stays
 on 4.5. The fake CLI follows all of this (`tests/fixtures/fake-claude.mjs`); it kept Fable's 2.1.280 `[1m]` value until the 2.1.321 pin.
 
 **The model lineup on 2.1.321** [E] (signed out, 2026-11-10, beside 2.1.319; one process per `--model`, then `initialize`, `get_settings`
@@ -1936,7 +2177,10 @@ the Fable row as `fable[1m]`, and `--model claude-fable-5-2` as `claude-fable-5-
 "Fable 5.1 · Most capable for your hardest and longest-running tasks"}` (no price, no fast mode, low to max) [E]; the binary builds it from
 any `claude-fable-…` id, the same way for an `[1m]` form [B]. A signed-out probe, which names no model, lists none of this, so
 there an account's catalog gains the Fable 5.1 row only from a session's `initialize` on that id (ARCHITECTURE §5.5
-`modelsForInitialize`); a subscriber's probe lists one anyway (below).
+`modelsForInitialize`); a subscriber's probe lists one anyway (below). **2.1.321 and 2.1.322** [E] (2026-11-12): other unlisted ids get a
+row too — `claude-sonnet-5` ("Sonnet 5", "Newer version available · select Sonnet for Sonnet 5.5"), a string that is no alias ("Custom
+model"), and `claude-haiku-4-5-20251001` ("Haiku 4.5", "Newer version available · select Haiku for Haiku 5.5", with `supportsThinkingOff:
+true` where every listed row's is `false`) — and for `claude-fable-5-1[1m]` the row's `resolvedModel` is `claude-fable-5-1`.
 
 **A subscriber's lineup on 2.1.321** [R] (2026-11-10, `tests/live/realSetup.test.ts` on the owner's two real profiles, a personal
 account and a Team seat, the bundled binary; the diagnostics of a run of its cases a and b right after the passing `npm run test:live`
@@ -1954,6 +2198,41 @@ a Fable weekly usage window. The personal account's `initialize.account.subscrip
 `Claude <planDisplayName>`, the server's name for the plan, which it prefers to the stored type's name (`Claude Max`) on 2.1.319 and
 2.1.321 alike [B]. MuxCode's plan label and kind read the profile's stored organisation type first (`naming.ts`), so that account still
 shows "Max 20x", personal.
+
+**The model lineup on 2.1.322** [E] (signed out and with a dummy key, 2026-11-12): 2.1.321's five rows unchanged, row for row and key for
+key (`default` and `opus` → `claude-opus-5-5`, `fable` → `claude-fable-5-2`, `sonnet` → `claude-sonnet-5-5`, `haiku` →
+`claude-haiku-5-5`; `supportsFastMode` on `default`, `opus` and `fable`), and `list_models` equals `initialize.models`. The baked catalog
+is the same 24 models and 12 price tiers but for one new capability on Fable 5.2 and Mythos 5.2, `vertex_fast_mode` [B] (below). **In
+plan mode the alias `haiku` plans on Sonnet** [B][E] (2.1.321 and 2.1.322 alike): by a built-in rule, the CLI's "haiku plan upgrade" (like
+`opusplan` on Opus), a session whose model is the alias `haiku` plans on the default Sonnet, and a full Haiku id is not upgraded [B];
+MuxCode's one-shot argv (`--permission-mode plan`) with `--model haiku` sent its loop request to `claude-sonnet-5-5`, and with Haiku
+4.5's id stayed on it [E]. MuxCode's one-shot (`oneShotArgs`, the handoff summary's regenerate) defaults to `sonnet`, so it meets this
+only when a caller names `haiku`.
+
+**Fast mode in a stream-json session, 2.1.321 and 2.1.322** [E][B] (2026-11-12, signed out and with a dummy key against a mock; 21
+first-party cases, identical on both). `fast_mode_state` (`on`, `cooldown`, `off`) and `fast_mode_disabled_reason` ride on `initialize`,
+`system/init` and every `result`. A session started as MuxCode starts one reads `off` / `sdk_opt_in_required`; the reason key is absent
+when fast mode is `on` or in `cooldown`, and with the opt-in on a model without fast mode (`--model sonnet`: `off`, no reason). A
+`fastMode: true` in the user's `settings.json` does not turn it on (`get_settings.effective` shows it; the request carries no `speed` key
+and no fast-mode beta), with or without `CLAUDE_CODE_ENTRYPOINT`. Only the flag layer opts in — `--settings '{"fastMode":true}'`,
+`apply_flag_settings {settings:{fastMode:true}}`, or the launch flag `--fast-mode on` [B] — and then each loop request carries `speed:
+"fast"` and the beta `fast-mode-2026-02-01` (`{fastMode:false}` drops `speed` from the next request; the beta stays), and a reply whose
+usage says `speed: "fast"` is priced in `total_cost_usd` at twice the list price. Both builds return `sdk_opt_in_required` from one
+expression, which comes before the organisation's fast-mode status is looked at [B], so a subscriber should read the same [I]; the
+made-up claude.ai login of §4.3 did, in `initialize`, on both binaries (offline, so no organisation status came from a server) [E]. `/fast`
+and `/fast on` as user text answer "Fast mode unavailable: Fast mode is not available in the Agent SDK" with no model call. MuxCode's "/"
+menu offers `/fast` as the CLI lists it, and MuxCode reads none of these fields.
+
+**2.1.322: fast mode on Vertex** [D][E][B], the release's one change, outside MuxCode's use: `CLAUDE_CODE_USE_VERTEX` is a `CLAUDE*`
+name `buildChildEnv` drops (only a profile's own settings `env` could still set it), and what 2.1.322 newly does with `CLOUD_ML_REGION`
+and `VERTEX_REGION_CLAUDE_*` sits behind it [B]. In a Vertex-shaped session against the mock, 2.1.321 reads `off / not_first_party`
+and 2.1.322 `off / sdk_opt_in_required`. With the flag-layer opt-in on Fable 5.2 in the regions `global`, `us` or `eu`, 2.1.322 reads
+`on` and sends `speed: "fast"` in the body with no fast-mode beta, another region reads `disabled_by_env`, and the Fable row gains
+`supportsFastMode: true`. A 403 or 404 to that request is retried at once without `speed` and puts fast mode into `cooldown` [E], for
+30 minutes [B]; a 400 naming `speed` ("Extra inputs are not permitted") is retried the same way and turns it off for that model
+(`off / model_not_allowed`) [E]; neither fallback has a frame of its own. The refusals were the mock's, in an Anthropic-shaped body; a
+real Vertex endpoint was not asked. Every other provider still reads `not_first_party`, now worded "Fast mode is not available on this
+provider" [B]. On the first party nothing moved [E][B].
 
 **MCP provenance on a permission request** (2.1.280; §5.14) [S]. `can_use_tool` now carries `mcp_server?: {name, source}`
 (`McpServerProvenance`), and `mcp_status` entries gained the same `source`. `source: 'sdk'` means an in-process server **the SDK host itself
@@ -2316,6 +2595,23 @@ dirs, a refusing fake `security`; [S] the binaries and `sdk.d.ts`):
   sleeper"), with no reason, on both: the stop came 11–12 ms after `task_started`, so a later one may read as above (not a 2.1.321
   change). MuxCode reads no reason from a stop's summary.
 
+**CLI 2.1.321 and 2.1.322** (2026-11-12; [E] the 2.1.322 pass's lab, the mock playing the model; MuxCode's `background.ts` bundled and run
+over its logs):
+- **Held**: a shell's own end (`task_updated` → `task_notification` → `background_tasks_changed` within 6 ms, "completed (exit code 0)" /
+  "failed with exit code 3", the wake turn), `get_task_output` as in the 2.1.292 block (the tail ends `\n[killed]\n` after a `stop_task`
+  too), and the time-limit stop over 1,000 characters (the frame's summary whole, the transcript's 838 characters, the suffix kept, read as
+  `time_limit` live and on reload).
+- **`stop_task`'s summary, corrected**: the frame's summary is the bare description 0–1 ms and 3.1 s after the start alike, so a stop
+  3.1 s in did not read as above either (no later one was run). The transcript gets a `queue-operation` `enqueue`, then `remove`,
+  holding `<status>killed</status>` and `Task "<d>" was stopped by the user or by the app connected to this session`, no `user` record,
+  and no turn of the CLI's own follows.
+  So a stopped shell now has three wordings: the frames' bare description (`stop_task` and SIGTERM), that `Task "<d>" was stopped…`
+  (`stop_task`, in the transcript) and `Background command "<d>" was stopped` (SIGTERM, a `queue-operation` record; §5.4).
+- **The reload gap** (open, ARCHITECTURE §9.81): on reload MuxCode's reducer shows **no task** for a background shell that `stop_task` or
+  SIGTERM stopped, with or without that `queue-operation` record, since that record is its only trace and the reducer reads no Bash
+  launch; after a resume or fork the shell shows as `other`, `stopped`, from the CLI's "didn't finish" record (§5.4). Live, a SIGTERM
+  stop shows as `stopped`, also when only the `task_notification` came. `backgroundDisk.ts` was not run.
+
 ### 5.9 Permission modes
 
 Verified against CLI 2.1.273 / SDK 0.3.273 by read-only inspection of the SDK (`sdk.d.ts`/`sdk.mjs`) and the bundled binary
@@ -2440,7 +2736,11 @@ ultracode starts a Haiku 5.5 session at medium / on, which `{effortLevel:'high'}
 (2026-11-10, signed out, both binaries side by side): item 7's 18 steps with Haiku 4.5 named by id are identical and equal the
 `set_model` table below, and the coupling table's rule holds at every step on `--model fable`; but 2.1.321's `fable` is Fable 5.2, which starts at
 **medium**, so its `{effortLevel:null}` row reads medium / off there, the other 12 rows as below (2.1.319, on Fable 5.1, matches the
-table exactly). **Cite this subsection as TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the control protocol; there is no launch argument for it.
+table exactly). **Held on 2.1.322** [E] (2026-11-12, both binaries side by side, signed out and with a dummy key against a mock): with
+the key, item 7's 18 steps with Haiku 4.5 named by id are identical and equal the `set_model` table below; signed out they are identical
+too, but there each `set_model` to the id answers `check_failed` and the session keeps its model (§5.6). The coupling table reads the same
+at every step on `--model fable`, both ways, its `{effortLevel:null}` row at medium / off as on 2.1.321, and Haiku 5.5, Opus 5.5 and
+Sonnet 5.5 read the Fable column. **Cite this subsection as TF 5.10.** Ultracode is a session-scoped boolean that MuxCode drives over the control protocol; there is no launch argument for it.
 
 - **What it is** [S]. `Settings.ultracode?: boolean` (sdk.d.ts). 0.3.280 described it as "**xhigh effort plus standing dynamic-workflow
   orchestration**"; 0.3.284 as "standing dynamic-workflow orchestration **at any effort level** … Requires workflows to be enabled and a
@@ -2478,6 +2778,10 @@ table exactly). **Cite this subsection as TF 5.10.** Ultracode is a session-scop
   effect — and `applied.ultracodeAvailable` — workflows on and a model that supports it ("Hosts should offer an Ultracode control only while
   this is true", the CLI's own schema text). `applied.ultracode` is now `requested && available` (`Dx(ultracode, model)`), independent of
   effort; on 2.1.280 it was `requested && workflows && effort === 'xhigh'`.
+  **`effective` is not `applied`** [E] (2.1.321 and 2.1.322, 2026-11-12): after a level move has turned ultracode off,
+  `get_settings.effective.ultracode` still reads `true` (the flag layer keeps the key) while `applied.ultracode` and
+  `applied.ultracodeRequested` read false. MuxCode reads `applied`. With `{"disableWorkflows": true}` in the user settings, or
+  `CLAUDE_CODE_DISABLE_WORKFLOWS=1`, the table's 13 requests all answer success, with `ultracode` and `ultracodeAvailable` false throughout.
 - **The coupling with effort** [E] — the same sequence of `apply_flag_settings` requests, each followed by `get_settings`, on Fable (default
   effort `high`) with both binaries (`effort` / `ultracode` applied):
 
@@ -2530,7 +2834,11 @@ table exactly). **Cite this subsection as TF 5.10.** Ultracode is a session-scop
   `userSettings` save) does not replace a session level: a paired session read xhigh / on after `set_model sonnet` with
   `modelSettings.claude-sonnet-5-5.effortLevel: "low"` in the file, and after `set_model opus` with `"low"` saved for Opus through
   `update_settings`. So a model change needs nothing sent to keep the session's level and flag, and a host that shows ultracode reads
-  `applied.ultracode` back after every model change (ARCHITECTURE §5.8 `syncEffort`).
+  `applied.ultracode` back after every model change (ARCHITECTURE §5.8 `syncEffort`). **But it is the level a session starts at**
+  [E] (2.1.321 and 2.1.322, 2026-11-12, signed out, the settings-file half; the `update_settings` half was not run): with
+  `modelSettings.claude-sonnet-5-5.effortLevel: "low"` in the file, `--model sonnet` with no `--effort` starts at low; `{effortLevel:null}`
+  then reads medium (the model's own default, not the saved level) and counts as a move (ultracode off), and the saved level does not
+  come back after `set_model` to another model and back. A paired session keeps xhigh / on across `set_model sonnet`, as above.
 - **What a host that keeps the two independent sends** [E] (MuxCode since 2026-10-28, ARCHITECTURE §5.8): ON as `{ ultracode: true }`
   and OFF as `{ ultracode: null }`, neither touching the level; a level as `{ effortLevel, ultracode: true }` while ultracode is on — a
   bare level that moves the session's level would turn it off (the rule above) — and alone otherwise. On a session that cannot run it the
@@ -2544,6 +2852,11 @@ table exactly). **Cite this subsection as TF 5.10.** Ultracode is a session-scop
   binary on Fable and Haiku, gives the same `effort`, `ultracode`, `ultracodeRequested` and `ultracodeAvailable` at every step [E]. It also
   starts a session with ultracode on from the profile's `settings.json` `"ultracode": true`, at the session's own level, as above, and its
   `set_model` keeps the level and the flag: `fake-claude.smoke.mjs` runs the `set_model` rows above against it and gets the same answers.
+  Re-run beside 2.1.321 and 2.1.322 on 2026-11-12 [E], with the same answers: the coupling table gives the same `effort`, `ultracode`,
+  `ultracodeRequested` and `ultracodeAvailable` at every step on Fable 5.2, Haiku 5.5, Haiku 4.5 by id, Opus 5.5 and Sonnet 5.5, and so
+  do the `set_model` rows, with Haiku 4.5 named by id and a dummy key and with the alias `haiku` both ways. Signed out, its `set_model` to
+  a full id switches the model where the binary answers `check_failed` and keeps its own, and it reads neither `disableWorkflows`,
+  `CLAUDE_CODE_DISABLE_WORKFLOWS` nor `modelSettings` (ARCHITECTURE §7).
 
 ### 5.11 Scheduled prompts: routines, `/loop` and Desktop scheduled tasks
 
@@ -2695,7 +3008,13 @@ Both binaries connect both servers from the manifests with no `mcp_message` at a
 way (§8.4's pass, the first since 2.1.292 to run it): both servers `parked`, no `mcp_message` before or during a turn, `mcp_status` 18 and
 10 tools at once, `already_connected` on a second `initialize`, and manifests re-stamped 2025-06-18 `protocol_version_mismatch`, then a
 live handshake asking 2025-11-25 for both; the manifest constant is still `2025-11-25`, beside `2026-07-28` [B]. The description cap is
-corrected below.
+corrected below. **Re-run on 2.1.321 and 2.1.322 on 2026-11-12** [E], the same way, identical on both: both `parked`, no `mcp_message`
+before a `tools/call` (nor during a signed-out turn), `mcp_status` 18 and 10 tools at once, `already_connected` on a second `initialize`,
+and `mcp_set_servers` with the same set `{added: [], removed: [], errors: {}}` with no handshake; manifests re-stamped 2025-06-18 or
+2026-07-28 read `protocol_version_mismatch`, then both handshake live, frame for frame the same; a manifest whose `initializeResult` is a
+string reads `malformed` and only that server handshakes. With the dummy key, one call to a tool of each server got one `can_use_tool`
+and one `tools/call` each (`_meta` `claudecode/toolUseId` and `progressToken`), and the first loop request's `tools` was byte-identical on
+both: the five `alwaysLoad` tools in full (2,246 characters), the other 23 by name only. Tool search is corrected below.
 
 **SDK MCP servers (a host-side MCP server with no process, port or flag).**
 - **Declaring.** Only in `initialize`: `sdkMcpServers: [name]`, `sdkMcpServerConfigs: {[name]: {timeout}}` (ms, at least 1000: the
@@ -2778,7 +3097,11 @@ corrected below.
   in mode `tst` (debug: "[ToolSearch:optimistic] mode=tst, ENABLE_TOOL_SEARCH=undefined, result=true"; off for a non-first-party
   `ANTHROPIC_BASE_URL`, where `ENABLE_TOOL_SEARCH=true` gives the same mode), so an MCP tool goes to the API as a name in a system-reminder
   behind `ToolSearch` and `DeferredToolPlaceholder`, not as a tool definition, and the model searches before its first call of it (2.1.292:
-  `if(e.alwaysLoad===!0)return!1;…` then `if(e.isMcp===!0)return!0`) [B]; until 2026-10-08 that was all 28 of MuxCode's tools. A tool
+  `if(e.alwaysLoad===!0)return!1;…` then `if(e.isMcp===!0)return!0`) [B]; until 2026-10-08 that was all 28 of MuxCode's tools.
+  **Corrected (2026-11-12, 2.1.321 and 2.1.322)** [E][B]: against a loopback mock with no `ENABLE_TOOL_SEARCH`, both binaries sent the
+  same first loop request as with `ENABLE_TOOL_SEARCH=true` (`ToolSearch` and `DeferredToolPlaceholder` present, 23 MuxCode tools
+  deferred), so the "off for a non-first-party `ANTHROPIC_BASE_URL`" above was not seen there; the mode function ends `return "tst"` in
+  both builds [B]. A mock lab therefore sees the deferral a first-party session sees. A tool
   listed with `_meta: {"anthropic/alwaysLoad": true}` in the manifest's `tools/list` is sent in full and called normally (probed on both);
   the SDK's own `createSdkMcpServer({alwaysLoad})` works the same way, by stamping that `_meta` on each tool. `sdkMcpServerConfigs` reads
   only `timeout` on 2.1.284, and `timeout` plus the @internal `disableAutoBackground` on 2.1.292 — never `alwaysLoad`, so a host cannot set
@@ -3156,7 +3479,14 @@ kind of thing a host either uses or trips over later.
   of a retry. **Precisely (2.1.280 and 2.1.284)** [S][E]: every such result — `cli_version_too_old` and `session_held_by_background` included
   — is written only when that variable is set **and** the output is stream-json, before any `initialize` answer; without it the process
   prints stderr and exits 1 (a bad `HTTPS_PROXY` proved it both ways). The worktree refusals and "No conversation found" are written
-  regardless. A cwd deleted before exec never reaches the CLI (Bun itself exits 1). The enum is the same 16 values on 2.1.284, and **17 on
+  regardless. A cwd deleted before exec never reaches the CLI (Bun itself exits 1). **Corrected (2026-11-12, 2.1.321 and 2.1.322)**
+  [E][B]: `config_file_invalid` is written without the variable too [E], and the code writes `org_config_required_unavailable` and
+  `org_config_refused` regardless as well, and `sandbox_required_unavailable` straight to the stream with no check of the variable at all
+  [B] (not produced offline); without it an invalid proxy is stderr only and exit 1, with no frame [E]. And a cwd removed
+  after the spawn's chdir and before the CLI starts now reaches the CLI's own check: `cwd_unavailable`, `errors: ["The current directory
+  no longer exists (it was deleted or moved). Start Claude Code from an existing directory."]`, exit 1 [E], so MuxCode's sentence for it
+  can appear; any other `process.cwd()` error reads "Can't read the current directory (`<code>`). Start Claude Code from a different
+  directory." [B]. The enum is the same 16 values on 2.1.284, and **17 on
   2.1.292**: `provider_not_allowed` (second, after `org_pin_api_key_conflict`) — managed settings list the API providers the machine may
   use (`allowedProviders`, 2.1.285) and the session is set up for one that is not listed [S]. Its text names the allowed providers, the
   cause, a blank line, "To continue: …" and an "Admins: …" line, e.g. for a claude.ai sign-in where only Amazon Bedrock is allowed:
@@ -3177,7 +3507,7 @@ kind of thing a host either uses or trips over later.
   bubblewrap is missing or the platform is not supported; make the sandbox available or have the requirement changed") [S]. Its `errors[]`
   text was not captured. MuxCode gives it its own sentence, not the policy group's, since what is wrong is the sandbox: "Claude Code requires
   a sandbox here and can't run one in this session. Make a sandbox available, or ask your administrator to change the requirement.", then
-  the CLI's first line, redacted (`startupFailure.ts`). The fake CLI emits it by name with a synthetic text. **22 on 2.1.318**, which adds `config_file_invalid` ("a configuration file read at start-up is not valid JSON; `errors` names the file and, for the global configuration file, how to restore or repair it" [S]; MuxCode: "Claude Code can't start: one of its configuration files isn't valid JSON. Repair or remove that file, then try again." plus the CLI's first line, redacted) and `initialize_not_first` (only with `--await-initialize`, which MuxCode never passes; it shows the CLI's own line). `initialize_not_first`'s `errors[]` text was not captured; `config_file_invalid`'s was, on 2.1.319 and 2.1.321 [E] (2026-11-10, an invalid scratch `.claude.json`): one three-line string, the same on both — "Configuration error in <path>: JSON Parse error: …" / "No backup of this file was found." / "Fix the JSON in <path>, or move the file aside to start with default settings." (with a backup, "… A backup file exists at: <backup>" / "You can manually restore it by running: cp -f "<backup>" "<path>"") — while stderr says the file was copied to `backups/.claude.json.corrupted.<ms>`; MuxCode's sentence keeps the first line. 0.3.314 also words the
+  the CLI's first line, redacted (`startupFailure.ts`). The fake CLI emits it by name with a synthetic text. **22 on 2.1.318**, which adds `config_file_invalid` ("a configuration file read at start-up is not valid JSON; `errors` names the file and, for the global configuration file, how to restore or repair it" [S]; MuxCode: "Claude Code can't start: one of its configuration files isn't valid JSON. Repair or remove that file, then try again." plus the CLI's first line, redacted) and `initialize_not_first` (only with `--await-initialize`, which MuxCode never passes; it shows the CLI's own line). `initialize_not_first`'s `errors[]` text was not captured then; on 2.1.321 and 2.1.322 it is "Error: --await-initialize requires the initialize control request as the first stdin line, and the first line is a different message." [E] (2026-11-12). `config_file_invalid`'s was captured on 2.1.319 and 2.1.321 [E] (2026-11-10, an invalid scratch `.claude.json`): one three-line string, the same on both — "Configuration error in <path>: JSON Parse error: …" / "No backup of this file was found." / "Fix the JSON in <path>, or move the file aside to start with default settings." (with a backup, "… A backup file exists at: <backup>" / "You can manually restore it by running: cp -f "<backup>" "<path>"") — while stderr says the file was copied to `backups/.claude.json.corrupted.<ms>`; MuxCode's sentence keeps the first line. **The same 22 on 2.1.321 and 2.1.322** [S][B][E] (2026-11-12): the enum, its description and the 35 sites that raise them identical, and `config_file_invalid`, `proxy_invalid`, `temp_dir_unusable`, `cwd_unavailable` and `initialize_not_first` produced offline with the same frames, stderr, exit 1 and MuxCode sentence on both. **`temp_dir_unusable`** (produced through `CLAUDE_CODE_TMPDIR`, which MuxCode never sets) [E][B]: `errors[]` is the raw error, "EEXIST: file already exists, mkdir '<dir>/claude-<uid>'" or "EACCES: permission denied, mkdir '…'"; the folder is the CLI's per-user one under `CLAUDE_CODE_TMPDIR`, else under the literal `/tmp`, and `$TMPDIR` is not read for it [B]. Since the 2.1.322 pin MuxCode's sentence says so — "Claude Code can't start: it can't write to its temporary folder in /tmp. Check that /tmp is writable, then try again." — and adds the CLI's first line, redacted, which names the path; it named `TMPDIR` and dropped that line before. `buildChildEnv` drops `CLAUDE_CODE_TMPDIR` with every `CLAUDE*` name, so unless a profile's own settings `env` sets it, a MuxCode session's folder is `/tmp/claude-<uid>` [I]. `sandbox_required_unavailable` was attempted and not produced: with `sandbox.enabled` and `sandbox.failIfUnavailable` in `--settings` both binaries started, nothing on stderr, so its text is still not captured [E]. 0.3.314 also words the
   `errors` field's doc as "the failure message" rather than "the same text as stderr" [S]; MuxCode reads `errors[0]` either way. Two cautions
   for a host that sets it: `errors[]` echoes the environment verbatim (a proxy URL's password with it), and the kill switch's text is five
   stderr lines. **MuxCode sets it** (since 2026-09-29, `buildChildEnv`; ARCHITECTURE §5.2, §5.8): the failed start's error is the reason in
@@ -3194,7 +3524,11 @@ kind of thing a host either uses or trips over later.
   feature-flag call to a fixed `api.anthropic.com` host [B], and a scratch `.claude.json` caching `tengu_version_config.minVersion:
   "9.9.9"` did not trigger it [E]. In the same lab an invalid proxy gave `proxy_invalid` and exit 1 before any `initialize` answer, with a
   three-line `errors[]` text byte-identical on both and the value echoed raw; the CLI reads only the first of `https_proxy`, `HTTPS_PROXY`,
-  `http_proxy` and `HTTP_PROXY` that is set, so an invalid `ALL_PROXY` starts normally [E][B].
+  `http_proxy` and `HTTP_PROXY` that is set, so an invalid `ALL_PROXY` starts normally [E][B]. **2.1.321 and 2.1.322** [B][E]
+  (2026-11-12): the template is identical, and filled with the running version and 2.1.400 MuxCode's two regexes read both versions from
+  each build; not raised for real. An unparsable `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` or `http_proxy` each gives `proxy_invalid`, the
+  value echoed raw in `errors[]` and only the variable's name in MuxCode's sentence; a valid `https_proxy` beside an invalid `HTTP_PROXY`
+  starts normally [E].
 - **The `TaskOutput` tool was removed**: `TaskOutputInput`, `REPLInput` and `REPLOutput` left the tool union, and `maxTaskOutputLength` /
   `TASK_MAX_OUTPUT_LENGTH` are documented no-ops (read a background task's output file with `Read` instead). MuxCode names `TaskOutput` only
   in a checklist-filter test fixture, so nothing breaks.
@@ -3202,7 +3536,8 @@ kind of thing a host either uses or trips over later.
   dispatch — plus `pasted_content` / `inline_pastes` on `SDKUserMessage` for text the user pasted rather than typed.
 - **`projectConfigRoot`** names the trusted checkout a worktree's settings, `.mcp.json` and `.claude` trees come from.
 - **`usage_report.rate_limits.limits` is `null` while the usage fetch is failing** (§4.3), instead of holding a row the CLI synthesized from
-  rate-limit response headers.
+  rate-limit response headers. That is `usage_report`'s, the `/usage` twin's; `get_usage` leaves the key out of a seeded answer instead
+  (§4.3, seen on 2.1.321 and 2.1.322).
 - **A resumed *or forked* transcript's totals continue**: the result frame's `total_cost_usd` and `modelUsage` carry on from what the
   transcript saved rather than starting at zero — which matters to anyone summing them across a handoff (§3.5).
 
@@ -3975,7 +4310,9 @@ granted or prompted and no model call:
   (v0.2.0) by `claude --computer-use-mcp`. A session adds it as `{type: "stdio", command: <the binary>, args: ["--computer-use-mcp"],
   scope: "dynamic"}` with its tools allowed (`setupComputerUseMCP`).
 - **Its gate** [B][R]. `qar()`: not a HIPAA organisation, a claude.ai subscription of `pro` or `max`, and the `tengu_malort_pedway`
-  server flag's `enabled`. Otherwise `tools/list` is empty. On a Max 20x account the server listed 24 tools [R]: request_access,
+  server flag's `enabled`. Otherwise `tools/list` is empty. (`qar()` is its 2.1.321 name: in 2.1.322 the same gate is `Yar()`, and
+  `qar()` is another function, the host adapter [B]. A minified name holds for one build only.) On a Max 20x account the server listed
+  24 tools [R]: request_access,
   screenshot, zoom, left/double/triple/right/middle_click, type, key, scroll, left_click_drag, mouse_move, open_application,
   switch_display, list_granted_applications, read_clipboard, write_clipboard, wait, cursor_position, hold_key, left_mouse_down,
   left_mouse_up and computer_batch. On a Team seat it listed none [R].
@@ -3989,7 +4326,8 @@ granted or prompted and no model call:
   other name `mcp_call` reached the stub above.
 - **So**: the engine works only in Claude Code's interactive terminal sessions and in Anthropic's desktop app, on Pro and Max accounts. In
   MuxCode it could run only in a terminal tab, with the grants then on MuxCode.app, which is the inheritance rule 10 forbids. MuxCode keeps
-  its helper. Re-check on each CLI bump (§8.4 item 8). Worth porting from it into the helper: typing and keys, clipboard read and write
+  its helper. Re-check on each CLI bump (§8.4 item 8; on 2.1.322 read only [B]: the stand-alone stub, the interactive-only condition and
+  the gate are unchanged). Worth porting from it into the helper: typing and keys, clipboard read and write
   behind their own grant, open application, zoom, screenshots that leave out apps not granted (at the compositor level), and a read-only
   tier for browsers.
 
@@ -4108,6 +4446,25 @@ passes). What matters to MuxCode:
 - The `claim()` documentation changed (the overlay is written ahead of the claim, so MCP-server and plugin denies decide what the claim
   starts); MuxCode uses neither `prewarm()` nor `claim()`.
 - `package.json` (header): `engines.node` `>=18.14.0` and renamed `core-*.mjs` chunks, which `electron-builder.yml` already leaves out.
+
+**SDK 0.3.322 (type diff 0.3.321 → 0.3.322)** [S], from every file of both packages (21 each), read as data on 2026-11-12. One
+sentence: `sdk.d.ts` (586,690 to 586,750 bytes) differs in one line alone, the doc comment of `Settings.fastMode`, which gains "On Vertex a
+saved value is ignored: use /fast each session." (2.1.322's fast mode on Vertex [D], §5.6). It adds or removes no exported name, field or
+union member: its 333 top-level declarations keep their names and order, and their code is equal token for token. `sdk-tools.d.ts`,
+`bridge.d.ts`, `browser-sdk.d.ts`, `core.d.ts` and `agentSdkTypes.d.ts` are byte-identical, and so are `SDKMessage` (40 members),
+`SDKRateLimitInfo` (15 fields), `SDKControlRequestInner` (41), `EffortLevel`, `SDKStartupFailureReason` (22) and
+`SDKControlInitializeResponse` (13 typed fields). `USAGE_LIMIT_ERROR_PREFIXES` is the same twelve strings, and `USAGE_WARNING_PREFIXES`
+(2), `USAGE_TRANSITION_PREFIXES` (7, §4.2) and `ORG_POLICY_LIMIT_PREFIXES` (1) are unchanged too, byte-identical in `sdk.mjs`. The JS
+differs only in the version literal, the names of the four `core-*.mjs` chunks (renamed again; `electron-builder.yml`'s pattern still
+leaves them out) and that sentence in the settings schema; no identifier was renamed. `engines.node` (`>=18.14.0`) and the peers are
+unchanged. The manifest's `testedWrapperVersions` is 0.3.288–0.3.321 without 0.3.322 itself (§5.1), which nothing that ships reads. What
+2.1.322 changed on the wire is not in the types: `FastModeDisabledReason` already held `not_first_party` and `sdk_opt_in_required` on
+0.3.321. MuxCode reads none of the fast-mode fields. `packages/shared/src/protocol.ts` and `contracts.test.ts` type-check against both
+versions (a scratch `tsc`, exit 0 on each; an error injected into a scratch copy of the test gives exit 2). Of seven changes injected into
+a scratch copy of `sdk.d.ts`, the untouched `protocol.ts` and contract test caught six (the renamed `SDKRateLimitInfo` export in
+`protocol.ts`, the other five in the test) and missed one: a renamed `ModelInfo.resolvedModel`, which `probe.ts` reads from `initialize`
+(not new in 0.3.322). Since the 2.1.322 pin the contract test pins the `initialize` keys `probe.ts` reads (the model rows', the
+account's and the commands'), so such a rename fails the typecheck (ARCHITECTURE §9.81).
 
 **SDK 0.3.321 (type diff 0.3.319 → 0.3.321)** [S], from `sdk.d.ts`, `sdk-tools.d.ts`, `core.d.ts` and `agentSdkTypes.d.ts` (the last two
 identical). Wording only: `sdk.d.ts` adds or removes no exported name, field or union member; it changes blank lines and the texts of
@@ -4418,9 +4775,9 @@ Known quirks if that OAuth code is ever reused [S]:
 | 5 | Behaviour of two processes appending to one JSONL | Validates the need and strictness of the app lock | Lab test with dummy key and mock API |
 | 6 | Is Opus with 1M context available/default on the Team plan? What happens when a >200K Max session continues there? | Switch pre-checks | `initialize.models` on Team; small experiment |
 | 7 | Tier capacity ratios (`default_claude_max_20x` vs Team `default_team` + seat `default_claude_max_5x`) | Absolute-headroom ranking | Not observable locally; keep `tierWeight` user-configurable |
-| 8 | How often can `get_usage` be polled per account before the usage endpoint throttles? Does the response reveal "seeded" (stale) data? | Meter freshness | Poll one account every 60 s for an hour; watch for repeats |
+| 8 | How often can `get_usage` be polled per account before the usage endpoint throttles? Does the response reveal "seeded" (stale) data? (The second, offline on 2.1.321 and 2.1.322: a seeded answer has no `limits` key, but the CLI's saved copy of a reply up to 60 s old cannot be told from a fresh one; §4.3.) | Meter freshness | Poll one account every 60 s for an hour; watch for repeats |
 | 9 | Keychain ACL after `add-generic-password -U`: can a differently signed process read without a prompt? | Only matters if the app ever reads secrets (it should not) | Throwaway item in a throwaway keychain |
-| 10 | Exit code of `claude -p` when a turn ends on a usage limit | Detection in `-p` mode | Mocked limit, or `/mock-limits` if usable externally |
+| 10 | Exit code of `claude -p` when a turn ends on a usage limit (**settled** offline on 2.1.321 and 2.1.322, on a mock's 429: 1, and 0 after an answered turn; §4.2) | Detection in `-p` mode | Mocked limit, or `/mock-limits` if usable externally |
 | 11 | Is `mock-limits` / `simulate-usage` (scenarios `session-limit-reached`, `weekly-limit-reached`, …) usable in external builds? | End-to-end limit testing without exhausting quota | Try the slash command in a lab profile |
 | 12 | `unifiedRateLimitFallbackAvailable` semantics (true on 89 seven_day rejections) | Possible model fallback path | Watch next occurrence |
 | 13 | Does the interactive `claude --resume` picker show `entrypoint:"sdk-ts"` sessions and forks? | "Open in Terminal" UX | Create an sdk-ts session in a lab profile; open picker |
@@ -4640,6 +4997,110 @@ live login (the scan ran `auth status` on every real profile it found, but no di
 5.5's thinking across organisations stays unverified, as do Fable 5.2's and Haiku 5.5's (summary item 5, §3.4), and the limited path
 (§4.2), which no case reaches; `npm run dist` and the packaged binary's `cmp`, `--version` and signature, so the installed app keeps
 2.1.312 until `npm run install:local`.
+
+**What the 2.1.321 → 2.1.322 pass (2026-11-12) ran**, offline and on both binaries side by side (both unpacked from their npm tarballs;
+2.1.322's is byte-identical to `node_modules`), through a lab kit and throwaway probe scripts (not committed). The kit's rules: every
+claude went through one launcher, which ran it under `env -i` with a scratch `HOME` and `TMPDIR` and, by default, a scratch
+`CLAUDE_CONFIG_DIR`, `USER=alex` and what `buildChildEnv` sets for a claude child (`CLAUDE_CODE_ENTRYPOINT=sdk-ts`,
+`CLAUDE_AGENT_SDK_CLIENT_APP`, `CLAUDE_CODE_STARTUP_FAILURE_RESULTS=1`), and a fake `security` (logs its argv, exits 44), `open` and
+`osascript` first on `PATH`, inside a `sandbox-exec` profile that allows no network beyond the Mac itself and no name lookups, refuses to
+exec `security`, `open`, `osascript` and `launchctl`, leaves nothing under `/Users` readable, and allows writes only in the lab folder,
+the per-user temp folders under `/private/var/folders`, `/dev`, and the CLI's own names and zsh's here-document files directly in `/tmp`.
+Model turns ran only against a mock Messages API on 127.0.0.1, with `ANTHROPIC_API_KEY=sk-dummy` or, in the subscriber cases below, the
+made-up login's bearer token, so every server feature flag sat at its built-in default, but for the per-model allowlist
+`tengu_usage_overage_included_models`, which four `get_usage` cases put into the scratch `.claude.json` as a profile that has fetched its
+flags holds it. For the subscriber cases the probes used a made-up claude.ai login (made-up token strings and a placeholder
+`oauthAccount` in a scratch plaintext `.credentials.json` and `.claude.json`, which the CLI read once the fake `security` failed, deleted
+after each run), the mock scripted with the unified rate-limit headers the binary parses, and for the usage endpoint a loopback stand-in
+that ends TLS for `api.anthropic.com`, reached through the CLI's own `HTTPS_PROXY` with a throwaway CA: so the limited path ran, for the
+first time in any pass, on answers the lab made up. MuxCode's own code (`McpServerSession` and both servers' tool lists,
+`startupFailure.ts`, `settingsErrors.ts`, `classify.ts`, `signInLossFromText`, `background.ts`, `UsageMonitor`) was bundled from the
+repo's sources with its esbuild. Every process ended, no made-up credential file was left, and the fakes logged only `security
+find-generic-password` calls but for item 2's eight `security delete-generic-password` (its `auth logout` runs, four per binary) and two
+`open` with the automatic URL (its login with `BROWSER` unset, one per binary); no `add-generic-password`, `security -i` or `osascript`
+anywhere. Two verifiers re-read the subscriber probes' raw logs with code of their own (§4.3, §4.5).
+- Item 1 (§1.3): 17 cases × `auth status` and `auth status --json` × both binaries (68 runs), each in a fresh scratch root at the same path
+  for both: the 2.1.321 pass's nine, the `/private` path's `/tmp` spelling, a path through a symlink (hashed as given; the files land in
+  the target), `CLAUDE_CONFIG_DIR=""` (the default account's unsuffixed items, `configDirectory: ""`), a literal `$HOME/.claude`, and the
+  rows that pass skipped: `USER` unset (account `unknown`, with `LOGNAME` set or not), `USER=""`, `bad user` and `bad!user`
+  (`claude-code-user`). Two calls per run, four when a record sits in the plaintext fallback; the sorted argv logs (68 lines per
+  binary) byte-identical; every suffix the sha8 of the exact NFC string, by two tools; MuxCode's `credentialsServiceName()` agreeing in
+  every case that leaves SECURESTORAGE unset. The naming functions, the keychain chunk and the prefetch are equal but for names, the
+  constants unchanged [B]. **Held.**
+- Item 2 (§1.8), not run since 2.1.316: 23 scenarios × both binaries, 20 of them twice — the three stdout lines, the manual and automatic
+  URLs, `BROWSER` and `open`, the listener, a wrong or missing state, no code, bad pastes, stdin EOF, OSC-8 under three triggers, the
+  `--email`, `--sso` and `--console` URLs — and `auth logout` and `auth status` with a dummy key and in Vertex mode. All identical, and
+  `LoginRunner`'s patterns read all 46 outputs as they should. **Held**; what turned up beside the scope is in §1.8.
+- Item 3 (§3.2–§3.4, §5.9) with the mock: `--help` (byte-identical), a new session, resume by id and by absolute path (the same profile,
+  the other, another cwd, a renamed copy), MuxCode's continuation across two scratch profiles, the not-found outputs, the slug of seven
+  folders, all four writer/reader pairs with model turns (a fork keeps each copied record's `version`, a resume appends with the
+  reader's), the same 20 record kinds, and plan mode on a resume and a fork. **Held**, with §3.2's NFC and §3.3's missing key corrected on
+  both.
+- Item 4 (§5.6, §5.14), signed out and with the dummy key: `initialize` (23 keys; 24 with a manifest), `system/init` (30 keys, 15
+  capabilities, 26 built-in tools; 30 keys with MuxCode's two servers too, where the 2.1.321 pass counted 31: not reconciled),
+  `get_settings`, `get_usage`, `list_models`, `get_context_usage`, `mcp_status`, the unknown-subtype error, 41 answers of 14 other control
+  requests, the whole Messages request and the transcripts: identical but for the version. MuxCode's own `initialize` with both in-process
+  servers, answered by its bundled `McpServerSession`: both `parked`, no `mcp_message` before a `tools/call`, 18 and 10 tools at once,
+  `already_connected`, and the mismatched and malformed manifests and one tool call per server as before (§5.14). **Held.**
+- Item 5 (§5.19), a lab step this time: every file of the two SDK packages read as data; one doc-comment line; the key types and the four
+  prefix constants byte-identical; a scratch `tsc` of `protocol.ts` and the contract test against both versions, exit 0, and exit 2 for an
+  injected error; the contract test's one gap, a renamed `resolvedModel`. **Held.**
+- Item 6 (the header): sha256 and size against 0.3.322's `manifest.json`, the npm copy and `node_modules` alike; `codesign --verify
+  --strict`; `--version` (writing nothing, no keychain call) and `get_binary_version`. **Match.**
+- Item 7 (§5.10): with the dummy key, the 18 steps with Haiku 4.5 named by id (one validation request per `set_model` to the id, three per
+  binary) identical on both and equal to the table; signed out each `set_model` to the id answers `check_failed`; the alias `haiku`
+  identical both ways, and `--model haiku` with a settings-file ultracode starts at medium / on. The coupling table on `--model fable`,
+  both ways, equal to the table with 2.1.321's medium row. The handlers behind them are the same code but for names [B]. **Held.**
+- Item 8 (§5.17): its live half needs a Pro or Max account and was not run; read in 2.1.322 [B], the stub, the interactive-only
+  condition and the gate are unchanged.
+- The two binaries compared as data [B]: every Mach-O section outside `__BUN,__bun` byte-identical (the same Bun runtime); 3,166 embedded
+  modules in each, and 2,908 of the 2,917 JavaScript modules the same once the minifier's names, the version comment and the version,
+  build-time and commit literals are set aside (every identifier's binding checked); the other nine hold fast mode's own code (the catalog
+  capability `vertex_fast_mode`, the availability rules, the request retry's refusal handling, `/fast`, the settings panel, interactive
+  texts, one settings description) and two naming accidents in code that never runs. The same environment-variable names, settings schema
+  (200 entries), feature flags (3,655 `tengu_*` names), control-request subtypes, limit prefixes and texts, sign-in texts and start-up
+  failure sites in both. The 134 MB bytecode cache beside the sources was not decoded; its printable strings differ only where the sources
+  do.
+- This release's change, fast mode on Vertex, ran in a Vertex-shaped session against the mock (§5.6), which MuxCode never starts by
+  itself; the 21 first-party fast-mode cases were identical on both. **Changed**, outside MuxCode's use.
+- The subscriber path on the made-up login (§4.2, §4.3, §4.5): the limited path in 49 cases on Max, Pro, Team and Enterprise seats, with
+  the base URL at the mock and again with the CLI told to treat it as first party (`_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=1`, which
+  MuxCode never sets), credits refusals on six models and every credits reason, the paused and org-service texts, the one-shots and `auth
+  status`; and `get_usage` in 53 scenarios per binary through the TLS stand-in (the endpoint answering, failing nine ways, a cache under and
+  over 1 h old, calls within and beyond 60 s, a session after a served turn, `/usage`). All the same on both binaries (49 of 49 cases in
+  each mode, 31 error texts, 72 of 72 `get_usage` answers in the limited sessions, 69 of 69 probe answer pairs), and the limit and usage
+  code the same but for names [B]. **Held**; what it showed about MuxCode is in §4.3, §4.5 and ARCHITECTURE §9.81.
+- **Corrected in the docs**, each the same on both binaries: §1.6 (a name lookup on every `auth status` run, the `--text` line of an
+  unusable login, the lock folder left by most runs, not all), §1.8 (the refused-code, `error=` and failed-exchange texts), §3.2 (NFC),
+  §3.3 (no `startup_failure_reason` key), §4.1 (the `get_usage`, `cachedUsageUtilization` and error-frame rows), §4.2 (seven transition
+  prefixes, the Fable-only credits sentence at default flags, the plan-dependent Sonnet label, Enterprise retries), §4.3 (a seeded answer
+  has no `limits` key, the 60 s write throttle, the saved copy answered without asking while under 60 s old, every failure seeds,
+  failures remembered per bearer, `usage_report` against `get_usage`), §4.5 (the early-reset rule), §5.1 (no `modsCommit`), §5.4
+  (SIGTERM's frames and timing, the `queue-operation` record, a resume or fork after a SIGTERM stop), §5.5 (`afkTimeoutMs` in a model
+  call, `server_policy_ask_only`), §5.6 (Haiku 5.5's window, `[1m]` ids, rows for unlisted ids, `feedback_mode`, `set_model`'s answer,
+  `haiku` in plan mode, fast mode), §5.8 (`stop_task`'s summary, the reload gap), §5.10 (`modelSettings`, `effective.ultracode`), §5.14
+  (tool search against a loopback base URL), §5.15 (`cwd_unavailable`, `initialize_not_first`'s text, the reasons written without the
+  variable, `temp_dir_unusable`'s folder). And §5.17, the one that differs between them: its gate is `Yar()` in 2.1.322, where 2.1.321
+  named it `qar()`.
+
+In the repo: the bump (`npm install -w apps/desktop --save-exact @anthropic-ai/claude-agent-sdk@0.3.322` from the root; in
+`package-lock.json` only the SDK and its eight platform packages moved), the fake CLI and the literal tests moved to 2.1.322 (Haiku 5.5's
+window is 1M in the fake now), `UsageMonitor.applyProbe` lifts a block only on a reading with a `limits` array, dated 90 s before its
+probe (§4.5), the contract test pins the `initialize` keys `probe.ts` reads, `temp_dir_unusable`'s sentence names `/tmp` and keeps the
+CLI's line, two code comments were corrected, and E2E journey 04's world was fixed, which is no pin change (ARCHITECTURE §7, §9.81); the
+checks and their counts are in the change's commit. **Not run in this pass:** anything on a real account — `npm run test:live` is the
+owner's: the lineup and `get_usage` a subscriber sees on 2.1.322, and whether the real endpoint always sends `limits` as an array, which
+the early-reset rule needs in order to lift at all (§4.5) — so the limited path stands on the mock's made-up answers; a real Vertex
+endpoint, fast mode for a subscriber and the cooldown's end; whatever a server feature flag decides (`tengu_calm_seal`'s credits-only
+families, `tengu_mellow_kestrel`'s no-answer offer, `tengu_lexical_glade`'s org-thinking warning, `tengu_malort_pedway`'s computer use and
+the rest, all at their defaults but the allowlist above); a sign-in's end date printed (no lab run produced one, §1.6), a successful
+login and a code the server refuses; the terminal's own texts (they need a pty); a `security` failing with a status other than 44; the
+start-up failures that need managed policy, a sign-in, a gateway or a server answer, `cli_version_too_old` raised for real,
+`sandbox_required_unavailable` (attempted, not produced) and the background-holder and worktree reasons; §5.4's host-dies case; a credits
+refusal repeated after more than 30 s and the Claude terminal's path for one ([B] and code only, §4.5); MuxCode's `usageReset.test.ts` in
+the lab (its imports reach `/usr/bin/security`, `launchctl` and `/usr/bin/open`) and `backgroundDisk.ts`; item 8's live half; and
+`npm run dist` with the packaged binary's `cmp`, `--version` and signature, so the installed app keeps its CLI until
+`npm run install:local`.
 
 **`permissions.blockWritesOutsideWorkingDirectories`, new in 2.1.314** [E] (2026-10-30, the same lab; a cwd that is a git worktree, one
 `--add-dir`, a mock that scripts each tool call, about 45 calls in each of 30 sessions on 2.1.314 with the key on and off, and 15 on 2.1.312, which

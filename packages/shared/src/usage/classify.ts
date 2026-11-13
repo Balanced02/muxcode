@@ -7,7 +7,7 @@
 import type { LimitBlock, LimitWarning, UsageWindow, WindowKey } from '../models';
 import type { GetUsageResponse } from '../protocol';
 
-/** SDK `USAGE_LIMIT_ERROR_PREFIXES` (TF 4.2): the same twelve strings from SDK 0.3.273 through 0.3.321 (CLI 2.1.321), checked by the contract test. */
+/** SDK `USAGE_LIMIT_ERROR_PREFIXES` (TF 4.2): the same twelve strings from SDK 0.3.273 through 0.3.322 (CLI 2.1.322), checked by the contract test. */
 export const USAGE_LIMIT_ERROR_PREFIXES: string[] = [
   "You've hit your",
   "You've reached your",
