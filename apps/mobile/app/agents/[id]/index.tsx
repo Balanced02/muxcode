@@ -15,6 +15,9 @@
 // The scope on screen stays put, as on the Mac (its Agents view's `shownKey`): the default follows the live work only until a scope
 // is shown, so the wall, the sheet's workflow hold that names it and the monitor a tile opens never swap to another workflow because
 // two live counts crossed.
+//
+// Two tiles across on every phone, as the canvas draws them; on a tablet as many as fit at 220 pt or wider, up to four
+// (src/layout `wallColumns`, DESIGN §6.17 "On a tablet"), re-counted when the window turns or resizes.
 
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import ChevronLeft from 'lucide-react-native/icons/chevron-left';
@@ -32,6 +35,7 @@ import { StopSheet, useSheetStops, useStopControl, useStopTask } from '../../../
 import { wallModel } from '../../../src/agents/wall';
 import { HoldToConfirm } from '../../../src/approvals';
 import { Notice, OptionRow, Screen, Sheet, Text } from '../../../src/components';
+import { TILE_GAP, tileWidth, wallColumns } from '../../../src/layout';
 import { deckMemory } from '../../../src/inbox/memory';
 import { LiveRemote } from '../../../src/session/live';
 import { useAgents, useCatalogue, useConversation, useRemoteStatus, useSummary } from '../../../src/session/remote';
@@ -80,7 +84,8 @@ function AgentsWall() {
   // The lead's request is read from the session this screen holds open when it has it: fresher than the debounced summary.
   const lead = summary && conv.live ? { ...summary, live: conv.live } : summary;
   const wall = wallModel(view, { ...(lead ? { summary: lead } : {}), projects: catalogue.projects, accounts: catalogue.accounts, now });
-  const tileWidth = Math.floor((width - theme.layout.cardGutter * 2 - 8) / 2);
+  const across = width - theme.layout.cardGutter * 2;
+  const tile = tileWidth(across, wallColumns(across));
   const stop = useStopControl(now);
   const stopper = useStopTask(conversationId);
   const all = useMemo(() => stopAllModel(agents.tasks ?? []), [agents.tasks]);
@@ -127,7 +132,7 @@ function AgentsWall() {
             </View>
             <PhaseStrip phases={wall.phases} />
             <View style={styles.grid}>
-              {wall.tiles.map((t) => <Tile key={t.key} tile={t} width={tileWidth} onOpen={open} onAnswer={answer} onStop={stopper.open} />)}
+              {wall.tiles.map((t) => <Tile key={t.key} tile={t} width={tile} onOpen={open} onAnswer={answer} onStop={stopper.open} />)}
             </View>
             <Text variant="meta" style={styles.note}>
               {agents.live
@@ -220,7 +225,7 @@ const styles = StyleSheet.create({
   grow: { flex: 1 },
   liveRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 22 },
   count: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: TILE_GAP },
   note: { marginTop: 4 },
   section: { marginTop: 6 },
 });

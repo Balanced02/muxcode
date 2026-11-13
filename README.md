@@ -433,8 +433,12 @@ DMG or the app, or attach it to issues or pull requests; build it yourself (see 
 
 ## The phone app
 
-The phone app lives in `apps/mobile` (Expo SDK 57, React Native). It is built for iPhone first, and it also builds as an Android APK
+The phone app lives in `apps/mobile` (Expo SDK 57, React Native). It is built for iPhone and iPad, and it also builds as an Android APK
 you can sideload. It isn't in any app store, and there is no TestFlight build, so you build it yourself.
+
+On an iPad it has a tablet layout of its own rather than a phone's screen scaled up: a rail down the left instead of the tab bar, the
+open session beside the sessions list, the Inbox's queue beside its card, and sheets as centred cards. It turns every way and works in
+Split View, Slide Over and Stage Manager; a window narrower than 700 points gets the phone's layout.
 
 ```bash
 npm run ios -w apps/mobile               # build and run on the iOS Simulator (needs Xcode)
@@ -442,6 +446,7 @@ npm run ios -w apps/mobile -- --device   # build and run on a connected iPhone (
 npm run android -w apps/mobile           # build and run on an Android emulator or device
 npm run mobile                           # start the Expo dev server (Metro) on its own, for a build already installed
 npm run apk -w apps/mobile               # Android release APK, for your own devices
+npm run mobile:eas -- build --platform ios --profile preview   # an iPhone or iPad build from EAS, installed from a link
 ```
 
 - `npm run ios` and `npm run android` make Debug builds that load their JavaScript from the Expo dev server on your Mac. For a phone
@@ -454,6 +459,12 @@ npm run apk -w apps/mobile               # Android release APK, for your own dev
   them.
 - The APK is written to `apps/mobile/android/app/build/outputs/apk/release/app-release.apk` and signed with Expo's debug keystore,
   so it is for your own devices only. Install it with `adb install -r <path>`.
+- To install on an iPad or iPhone without Xcode and a cable, build it with EAS (`apps/mobile/eas.json`): sign in
+  (`npm run mobile:eas -- login`), create the project on expo.dev (or with `-- init`, which creates it but cannot finish linking a
+  dynamic config) and put its ID from expo.dev in `apps/mobile/eas.local.json` as `{ "projectId": "…" }` (gitignored), register the
+  device (`-- device:create`, opened on the device), then build. EAS asks for
+  your Apple Developer account and makes an ad hoc build for your registered devices. On the device, open the install link and turn on
+  Settings › Privacy & Security › Developer Mode. The steps are in [docs/REMOTE.md](docs/REMOTE.md) §7, "Building through EAS".
 
 ### Pair your phone
 

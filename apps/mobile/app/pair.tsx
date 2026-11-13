@@ -16,6 +16,9 @@
 // The shape is the design canvas's four pairing frames: a welcome that is a hero and one call to action pinned to the foot, a
 // viewfinder that is camera and nothing else, six digits in six tiles, and a single field. Every state the canvas does not draw —
 // the camera switched off, a code that will not parse, a Mac that never answers — is still here, in the same type.
+//
+// On a tablet every page but the viewfinder keeps the composition's own narrow column, centred (src/layout `NARROW_COLUMN_WIDTH`,
+// DESIGN §6.17 "On a tablet"); the camera still runs edge to edge.
 
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { router } from 'expo-router';
@@ -34,6 +37,7 @@ import {
 } from 'react-native';
 
 import { Banner, Button, Notice, Screen, Text } from '../src/components';
+import { Column, NARROW_COLUMN_WIDTH } from '../src/layout';
 import { SasDigits } from '../src/pairing/SasDigits';
 import { ScanFrameIcon } from '../src/pairing/ScanFrameIcon';
 import { RETICLE_SIZE, SCAN_DIM, ScanReticle } from '../src/pairing/ScanReticle';
@@ -161,42 +165,44 @@ export default function PairScreen() {
 
   return (
     <Screen edges={PAGE_EDGES}>
-      {stage.name === 'intro' ? (
-        <Intro
-          theme={theme}
-          permission={permission}
-          onBack={leave}
-          onAsk={() => {
-            void requestPermission().then((next) => {
-              if (next.granted) setStage({ name: 'scanning' });
-            });
-          }}
-          onScan={() => setStage({ name: 'scanning' })}
-          onType={() => setStage({ name: 'typing' })}
-        />
-      ) : null}
+      <Column max={NARROW_COLUMN_WIDTH}>
+        {stage.name === 'intro' ? (
+          <Intro
+            theme={theme}
+            permission={permission}
+            onBack={leave}
+            onAsk={() => {
+              void requestPermission().then((next) => {
+                if (next.granted) setStage({ name: 'scanning' });
+              });
+            }}
+            onScan={() => setStage({ name: 'scanning' })}
+            onType={() => setStage({ name: 'typing' })}
+          />
+        ) : null}
 
-      {stage.name === 'typing' ? (
-        <Typing
-          theme={theme}
-          value={typed}
-          problem={typedProblem}
-          onChange={(next) => {
-            setTyped(next);
-            setTypedProblem(null);
-          }}
-          onSubmit={submitTyped}
-          onBack={restart}
-        />
-      ) : null}
+        {stage.name === 'typing' ? (
+          <Typing
+            theme={theme}
+            value={typed}
+            problem={typedProblem}
+            onChange={(next) => {
+              setTyped(next);
+              setTypedProblem(null);
+            }}
+            onSubmit={submitTyped}
+            onBack={restart}
+          />
+        ) : null}
 
-      {stage.name === 'handshaking' ? <Handshaking theme={theme} onCancel={leave} /> : null}
+        {stage.name === 'handshaking' ? <Handshaking theme={theme} onCancel={leave} /> : null}
 
-      {stage.name === 'confirming' ? (
-        <Confirm theme={theme} sas={stage.sas} scannedAt={scannedAt.current} onCancel={leave} />
-      ) : null}
+        {stage.name === 'confirming' ? (
+          <Confirm theme={theme} sas={stage.sas} scannedAt={scannedAt.current} onCancel={leave} />
+        ) : null}
 
-      {stage.name === 'failed' ? <Failure theme={theme} copy={stage.copy} onRetry={restart} onBack={leave} /> : null}
+        {stage.name === 'failed' ? <Failure theme={theme} copy={stage.copy} onRetry={restart} onBack={leave} /> : null}
+      </Column>
     </Screen>
   );
 }

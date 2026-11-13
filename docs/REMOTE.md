@@ -1022,6 +1022,12 @@ apps/mobile/              Expo SDK 57, expo-router, zustand, FlashList, expo-sec
                           `parsing.ts` (the `TextInput` edits over `@shared/mentions` and `@shared/slashCommands`) and
                           `history.ts` (prompt history as a list, because a phone has no ↑), beside the RN components that
                           render them
+  src/layout/             the tablet layout (DESIGN §6.17 "On a tablet"): `windowClass.ts` is the one breakpoint — a window 700 pt
+                          or wider is regular — and the widths measured against it (the list pane, the readable measure, the
+                          wall's columns); `selection.ts` the session the Sessions split has open; `hooks.ts` the live window, the
+                          inset a tab's screen owes the bottom edge and `useOpenSession` (pushed on a phone, chosen in the split on
+                          a tablet); `SideRail.tsx` the tab bar as a rail; `Column.tsx` a page's centred column. The session screen
+                          itself is `src/session/SessionView.tsx`, drawn by the `/session/[id]` route and by the split's pane
 ```
 
 There is **no `apps/relay`**: the workspace stays `apps/desktop`, `apps/mobile`, `packages/shared` and `packages/protocol`. The
@@ -1044,7 +1050,9 @@ token module; the renderer's Tailwind, Radix and Monaco stack does not cross ove
 `expo-glass-effect` (57.0.3) for iOS 26 glass surfaces, with `expo-blur` as the fallback on older systems. Screens are deliberately a
 *subset* with an explicit "Do this on the Mac" affordance rather than a half-finished clone; the tabs are Sessions, Inbox
 and Settings (an Accounts tab is planned and not built), and the Inbox — everything that needs the owner, one decision at a time —
-is the screen the app exists for (§7.1).
+is the screen the app exists for (§7.1). On an iPad, or any window 700 pt or wider, the same screens take a tablet layout (DESIGN §6.17
+"On a tablet"): a rail instead of the tab bar, the session beside its list, the Inbox's queue beside its card, centred sheets and a
+readable measure. It is a different frame for the same subset: the policy table, the capabilities and every guard are the phone's.
 
 **Running it on a device.** `ios/` and `android/` are gitignored (§11.2), so the native projects are generated on demand:
 `npm run prebuild -w apps/mobile` writes them from `app.config.ts`, and `npm run apk -w apps/mobile` goes on to produce
@@ -1052,12 +1060,51 @@ is the screen the app exists for (§7.1).
 `adb install -r` puts on an emulator or a real phone. It is **signed with the debug keystore** Expo generates, which is what lets it
 install without a Play account; it is a build for the owner's own devices and nothing more. The one asset this needs is
 `assets/splash-icon.png`, 96 transparent bytes: `expo-splash-screen` always points its generated Android theme at
-`drawable/splashscreen_logo`, so the Gradle build fails on a colour-only splash without it. iOS needs the Apple account and a dev
-build; the phases below reach TestFlight at 8.
+`drawable/splashscreen_logo`, so the Gradle build fails on a colour-only splash without it. An iPhone or an iPad is built through
+EAS (below); the phases below reach TestFlight at 8. **iOS 27 will not launch an app built with its SDK unless the app has adopted
+the UIScene life cycle** — UIKit traps in `_UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption` before the first frame, on
+an iPhone and an iPad alike — and Expo SDK 57's prebuild template has not, though Expo ships the scene delegate itself
+(`ExpoAppSceneDelegate`). `plugins/withSceneLifecycle.ts` wires it in: a scene manifest in Info.plist (one scene: one connection, one
+store) and an `AppDelegate` that makes the React Native factory but leaves the window to the scene. It checks the template's lines
+before it edits them, so a template that changes fails the prebuild with a sentence; one that adopts scenes itself is left alone, and
+the plugin can go.
+
+**Building through EAS.** `apps/mobile/eas.json` is how an iPhone or an iPad gets the app: Expo's builders run the same `expo prebuild`
+from `app.config.ts` on a Mac in the cloud, sign the result and hand back an install link. Two profiles, both extending `base`:
+**`preview`**, `distribution: internal` — an ad hoc build for the devices registered to the owner's Apple team (an APK on Android) —
+and **`production`**, a store build for TestFlight, with EAS counting the build numbers (`appVersionSource: remote`). Neither has a
+`channel`: EAS here builds, it never updates (below). Every step is the owner's, because each is a sign-in or a device in hand, and
+all of them run from the repo root through `npm run mobile:eas -- …` (`npx eas-cli@^27.9.0`, run in `apps/mobile`):
+
+1. `npm run mobile:eas -- login`, with an Expo account (a free one is enough);
+2. create the EAS project — on expo.dev, or with `npm run mobile:eas -- init` once — and put its ID, from the project's page on
+   expo.dev, in `apps/mobile/eas.local.json` as `{ "projectId": "…" }`. `init` cannot finish here, and says so: it writes the id and an
+   `owner` into the app config, which it cannot do to a dynamic `app.config.ts` (its bundled config loader cannot even load this one's
+   TypeScript plugins), and it never prints the id. Nothing needs it to finish: with the id in `eas.local.json`, `eas build` checks the
+   project's slug against `muxcode-remote` and goes on. Run `init` no more after that;
+3. `npm run mobile:eas -- device:create`, and open the link it gives on the iPad (or the iPhone): that registers the device's UDID
+   with the Apple team;
+4. `npm run mobile:eas -- build --platform ios --profile preview`, signing in to the Apple Developer account when asked and letting
+   EAS make the distribution certificate and an ad hoc profile with the device in it;
+5. on the device, open the build's install link, then turn on Settings › Privacy & Security › Developer Mode, which iOS asks for
+   before it opens an ad hoc app.
+
+A device registered after a build needs the profile regenerated (`npm run mobile:eas -- credentials`) and another build.
+**The project id stays off the tree.** It is a UUID that belongs to the owner's Expo account, and this repo is public (CLAUDE.md), so
+`app.config.ts` never names it: `easProjectId` reads `EAS_BUILD_PROJECT_ID` on EAS's own builders, else `MUXCODE_EAS_PROJECT_ID`, else
+`eas.local.json` — gitignored, so never committed and never uploaded. There is no `owner` either; EAS takes the signed-in account.
+Nor can the EAS CLI write anything else into `app.config.ts`, for the same reason, so whatever it would ask at a build and save is
+declared there instead: today that is export compliance (`ios.config.usesNonExemptEncryption: false`, the owner's answer of
+2026-11-13 — the app's only cryptography is the standard Noise suite of §5.2 and the Keychain; recheck it with App Store Connect's
+questions before TestFlight).
+The builder installs the whole workspace to reach `packages/shared` and `packages/protocol`, so two things keep that install to what
+the phone needs: the desktop's `postinstall` skips its Electron rebuild when `EAS_BUILD` is set (`apps/desktop/scripts/postinstall.mjs`;
+npm runs it as the workspace's own and again through the root's, so the gate sits in the one script both reach), and `eas.json` sets
+`ELECTRON_SKIP_BINARY_DOWNLOAD`.
 
 **No over-the-air updates: a change to the phone is a rebuild.** Settled, not pending. `expo-updates` is not installed, `app.config.ts`
-declares no `updates` URL and no `runtimeVersion`, and there is no `eas.json` — so every change to `apps/mobile`, down to a copy fix,
-means `npm run apk` and a reinstall. Adopting OTA would cost exactly one native rebuild and would then cover the whole JS bundle, but two
+declares no `updates` URL and no `runtimeVersion`, and `eas.json` builds without a `channel` — so every change to `apps/mobile`, down
+to a copy fix, means a rebuild (`npm run apk`, or an EAS build) and a reinstall. Adopting OTA would cost exactly one native rebuild and would then cover the whole JS bundle, but two
 things here argue against it. `plugins/withAndroidLanCleartext.ts` justifies the app's blanket Android cleartext permission with "there is
 no WebView, no third-party SDK phoning home and no other HTTP in the app, so the permission cannot be spent on anything else" — a sentence
 it also ships *into the APK's network security config* — and a hosted updater makes it false, while handing a third party the ability to
@@ -1291,9 +1338,10 @@ the README's note on Anthropic's terms carries the sentence about remote control
 | 2 | **A phone to pair, and physical access to the Mac** | Pairing needs six digits typed at the Mac, and so does arming any capability. |
 | 3 | **A Wi-Fi network where the Mac and the phone can see each other** | Same LAN, peer traffic allowed, no full-tunnel VPN in the way (§5.4). In practice, the owner's home network. |
 | 4 | **Ideally, a reserved DHCP lease for the Mac** | Not required — the phone finds a Mac that moved through its DNS-SD announcement (§2.2, §5.1) — it just stops the address moving in the first place, and it is what keeps a network that filters multicast working (§5.4). |
+| 5 | **An Expo account** (a free one is enough), for an iPhone or iPad build | EAS builds and signs the iOS app (§7, "Building through EAS"); the paid Apple enrolment above is what it signs with. The EAS project id stays on the owner's Mac (`apps/mobile/eas.local.json`), never in the tree. Not needed for the Android APK. |
 
 **No hosted service, no relay app, no region to choose, no domain and no monthly cost.** The running cost of remote control is the
-Apple enrolment and nothing else.
+Apple enrolment and nothing else; EAS's free tier covers an owner's own builds.
 
 ### 11.1 Decisions still open
 
@@ -1323,4 +1371,10 @@ Apple enrolment and nothing else.
   orphaned announcement is swept at the next launch — and nothing in it trusted.
 - **Expo prebuild artefacts are not committed.** `ios/` and `android/` are gitignored and regenerated by `expo prebuild --clean` from
   `app.config.ts`, which keeps the Apple team id, bundle identifiers and provisioning references out of the public tree. A native edit
-  therefore has to become a config plugin, as `plugins/withAndroidLanCleartext.ts` does.
+  therefore has to become a config plugin, as `plugins/withAndroidLanCleartext.ts` and `plugins/withSceneLifecycle.ts` do.
+- **The iPad is a tablet layout, not a scaled phone** (2026-11-12). `supportsTablet` is on, an iPad turns every way and multitasks,
+  and the layout follows the window — 700 pt and wider is the tablet's (DESIGN §6.17 "On a tablet"). The subset, the policy table and
+  the capabilities are the phone's: a tablet is the same paired device in a bigger frame, and counts against the same eight.
+- **iOS builds through EAS** (2026-11-12). `apps/mobile/eas.json`: an internal (ad hoc) `preview` build for the owner's registered
+  devices and a store `production` build for TestFlight, with no `channel` (no over-the-air updates, §7). The EAS project id and the
+  Expo account stay off the tree (`app.config.ts` `easProjectId`); EAS holds the signing credentials, as it does for any EAS app.

@@ -227,10 +227,14 @@ export function useAccess(): RemoteAccess {
   return useStoreValue(selectAccess, sameAccess);
 }
 
-/** A conversation's transcript, following it for as long as the screen is mounted. */
-export function useConversation(conversationId: string): ConversationView {
+/**
+ * A conversation's transcript, following it for as long as the screen is mounted (and `live` is true). A tablet's split keeps its
+ * session pane mounted under the other tabs, so it passes whether its tab is in front: let go while the Inbox moves the Mac's focus
+ * on, and taken up again on the way back — the same watch a phone makes by pushing the session again (DESIGN §6.17 "On a tablet").
+ */
+export function useConversation(conversationId: string, live = true): ConversationView {
   const store = useRemoteStore();
-  useEffect(() => store.watch(conversationId), [store, conversationId]);
+  useEffect(() => (live ? store.watch(conversationId) : undefined), [store, conversationId, live]);
   const select = useCallback((s: RemoteStore) => s.conversation(conversationId), [conversationId]);
   return useStoreValue(select);
 }

@@ -20,6 +20,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { Account, HandoffMode, HandoffPreview, SwitchPreview } from '@shared/models';
 
+import { Column } from '../../layout/Column';
+
 import { alpha } from '../../theme/colour';
 import { useTheme } from '../../theme/ThemeProvider';
 import type { ControlState } from '../../session/controls';
@@ -28,6 +30,7 @@ import {
 } from '../../session/switching';
 import { AccountBadge } from '../AccountBadge';
 import { Button } from '../Button';
+import { ALL_ORIENTATIONS } from '../sheets/Sheet';
 import { Text } from '../Text';
 import { CapabilityNote, OptionRow } from '../sheets/OptionRow';
 
@@ -67,158 +70,162 @@ export function HandoffScreen({
   const pkg = mode === 'summary' && isHandoffPreview(preview) ? preview.package : undefined;
 
   return (
-    <Modal visible={open} animationType="slide" onRequestClose={onBack}>
+    // Every orientation (an iPad held sideways; Info.plist keeps a phone portrait), and on a tablet the page keeps a column's width,
+    // centred (src/layout `Column`, DESIGN §6.17 "On a tablet").
+    <Modal visible={open} animationType="slide" supportedOrientations={[...ALL_ORIENTATIONS]} onRequestClose={onBack}>
       <View style={[styles.fill, { backgroundColor: theme.colours.bg, paddingTop: insets.top }]}>
-        <View style={styles.header}>
-          <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={onBack} hitSlop={12} style={styles.back}>
-            <ChevronLeft size={22} color={theme.colours.text2} strokeWidth={1.8} />
-          </Pressable>
-          <Text variant="screenTitle" numberOfLines={1} style={styles.headerTitle}>
-            {handoffTitle(alias)}
-          </Text>
-        </View>
-
-        <ScrollView
-          style={styles.body}
-          contentContainerStyle={[styles.bodyContent, { paddingHorizontal: theme.layout.gutter }]}
-          keyboardShouldPersistTaps="handled"
-        >
-          {/* The two accounts, in the order the move happens. Drawn even while the preview loads, because the one thing the
-              owner already knows is which two accounts this is about. */}
-          <View style={styles.accounts}>
-            <AccountTile account={from} fallbackAlias="this account" />
-            <ArrowRight size={22} color={theme.colours.text4} strokeWidth={1.8} />
-            <AccountTile account={target} fallbackAlias={alias ?? 'the other account'} />
+        <Column>
+          <View style={styles.header}>
+            <Pressable accessibilityRole="button" accessibilityLabel="Back" onPress={onBack} hitSlop={12} style={styles.back}>
+              <ChevronLeft size={22} color={theme.colours.text2} strokeWidth={1.8} />
+            </Pressable>
+            <Text variant="screenTitle" numberOfLines={1} style={styles.headerTitle}>
+              {handoffTitle(alias)}
+            </Text>
           </View>
 
-          <Text variant="paragraph" style={styles.intro}>
-            {handoffIntro(alias)}
-          </Text>
-
-          {!control.enabled && control.reason ? <CapabilityNote reason={control.reason} /> : null}
-
-          {state === 'loading' ? (
-            <Text variant="secondary">Working out what changes…</Text>
-          ) : state === 'failed' ? (
-            <View style={styles.block}>
-              <Text variant="secondary" tone="errorText">
-                {failure ?? 'Your Mac did not answer.'}
-              </Text>
-              <Button label="Try again" variant="secondary" onPress={onRetry} style={styles.retry} />
+          <ScrollView
+            style={styles.body}
+            contentContainerStyle={[styles.bodyContent, { paddingHorizontal: theme.layout.gutter }]}
+            keyboardShouldPersistTaps="handled"
+          >
+            {/* The two accounts, in the order the move happens. Drawn even while the preview loads, because the one thing the
+                owner already knows is which two accounts this is about. */}
+            <View style={styles.accounts}>
+              <AccountTile account={from} fallbackAlias="this account" />
+              <ArrowRight size={22} color={theme.colours.text4} strokeWidth={1.8} />
+              <AccountTile account={target} fallbackAlias={alias ?? 'the other account'} />
             </View>
-          ) : preview && view ? (
-            <>
-              <View style={styles.options}>
-                {/* A way the target can't take (Full history to or from Grok) stays listed with why, and does nothing when pressed. */}
-                {view.modes.map((o) => (
-                  <OptionRow
-                    key={o.value}
-                    title={o.title}
-                    description={o.description}
-                    selected={mode === o.value}
-                    {...(o.recommended ? { badge: 'Recommended' } : {})}
-                    {...(o.unavailable ? { unavailable: o.unavailable } : {})}
-                    onPress={() => onModeChange(o.value)}
-                  />
-                ))}
+
+            <Text variant="paragraph" style={styles.intro}>
+              {handoffIntro(alias)}
+            </Text>
+
+            {!control.enabled && control.reason ? <CapabilityNote reason={control.reason} /> : null}
+
+            {state === 'loading' ? (
+              <Text variant="secondary">Working out what changes…</Text>
+            ) : state === 'failed' ? (
+              <View style={styles.block}>
+                <Text variant="secondary" tone="errorText">
+                  {failure ?? 'Your Mac did not answer.'}
+                </Text>
+                <Button label="Try again" variant="secondary" onPress={onRetry} style={styles.retry} />
               </View>
-
-              {/* What the other account will actually be given. It is shown because "continue with a summary" is usually the
-                  recommendation, and agreeing to send a paragraph you have not read is not agreeing. */}
-              {pkg ? (
-                <View style={[styles.summary, { backgroundColor: theme.colours.surface2, borderRadius: theme.radii.control }]}>
-                  <Text variant="mono" tone="transcript" style={styles.summaryText}>
-                    {summaryPreview(pkg)}
-                  </Text>
-                  <Text variant="meta" tone="text4" style={styles.counter}>
-                    {summaryMeta(pkg)}
-                  </Text>
-                </View>
-              ) : null}
-
-              {preview.configDiffs.length > 0 ? (
-                <View style={styles.block}>
-                  <Text variant="section">What changes</Text>
-                  {preview.configDiffs.map((line) => (
-                    <Text key={line} variant="secondary">
-                      {`· ${line}`}
-                    </Text>
+            ) : preview && view ? (
+              <>
+                <View style={styles.options}>
+                  {/* A way the target can't take (Full history to or from Grok) stays listed with why, and does nothing when pressed. */}
+                  {view.modes.map((o) => (
+                    <OptionRow
+                      key={o.value}
+                      title={o.title}
+                      description={o.description}
+                      selected={mode === o.value}
+                      {...(o.recommended ? { badge: 'Recommended' } : {})}
+                      {...(o.unavailable ? { unavailable: o.unavailable } : {})}
+                      onPress={() => onModeChange(o.value)}
+                    />
                   ))}
                 </View>
-              ) : null}
 
-              {view.warnings.length > 0 ? (
-                <View style={styles.block}>
-                  <Text variant="section">Worth knowing</Text>
-                  {view.warnings.map((line) => (
-                    <Text key={line} variant="secondary" tone="warningText">
-                      {`· ${line}`}
+                {/* What the other account will actually be given. It is shown because "continue with a summary" is usually the
+                    recommendation, and agreeing to send a paragraph you have not read is not agreeing. */}
+                {pkg ? (
+                  <View style={[styles.summary, { backgroundColor: theme.colours.surface2, borderRadius: theme.radii.control }]}>
+                    <Text variant="mono" tone="transcript" style={styles.summaryText}>
+                      {summaryPreview(pkg)}
                     </Text>
-                  ))}
-                </View>
-              ) : null}
+                    <Text variant="meta" tone="text4" style={styles.counter}>
+                      {summaryMeta(pkg)}
+                    </Text>
+                  </View>
+                ) : null}
 
-              {/* The organisation notice. `continueOn` refuses without it, and it names the organisation rather than merely
-                  admitting one exists (ARCHITECTURE §0 rule 7). A change of provider always asks, and names the other company. */}
-              {view.needsAck ? (
-                <Pressable
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: acknowledged }}
-                  accessibilityLabel={view.ackLabel}
-                  accessibilityHint={view.ackDetail}
-                  onPress={() => onAcknowledge(!acknowledged)}
-                  style={[
-                    styles.ack,
-                    {
-                      backgroundColor: alpha(theme.colours.warning, 6),
-                      borderColor: alpha(theme.colours.warning, 40),
-                      borderRadius: theme.radii.card,
-                    },
-                  ]}
-                >
-                  <View
+                {preview.configDiffs.length > 0 ? (
+                  <View style={styles.block}>
+                    <Text variant="section">What changes</Text>
+                    {preview.configDiffs.map((line) => (
+                      <Text key={line} variant="secondary">
+                        {`· ${line}`}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
+
+                {view.warnings.length > 0 ? (
+                  <View style={styles.block}>
+                    <Text variant="section">Worth knowing</Text>
+                    {view.warnings.map((line) => (
+                      <Text key={line} variant="secondary" tone="warningText">
+                        {`· ${line}`}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
+
+                {/* The organisation notice. `continueOn` refuses without it, and it names the organisation rather than merely
+                    admitting one exists (ARCHITECTURE §0 rule 7). A change of provider always asks, and names the other company. */}
+                {view.needsAck ? (
+                  <Pressable
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: acknowledged }}
+                    accessibilityLabel={view.ackLabel}
+                    accessibilityHint={view.ackDetail}
+                    onPress={() => onAcknowledge(!acknowledged)}
                     style={[
-                      styles.box,
+                      styles.ack,
                       {
-                        borderColor: acknowledged ? theme.colours.primary : theme.colours.borderStrong,
-                        backgroundColor: acknowledged ? theme.colours.primary : 'transparent',
-                        borderRadius: theme.radii.chip - 2,
+                        backgroundColor: alpha(theme.colours.warning, 6),
+                        borderColor: alpha(theme.colours.warning, 40),
+                        borderRadius: theme.radii.card,
                       },
                     ]}
                   >
-                    {acknowledged ? <Check size={11} color={theme.colours.onPrimary} /> : null}
-                  </View>
-                  <View style={styles.ackBody}>
-                    <Text variant="ui" tone="warningText">
-                      {view.ackLabel}
-                    </Text>
-                    <Text variant="meta">{view.ackDetail}</Text>
-                  </View>
-                </Pressable>
-              ) : null}
-            </>
-          ) : null}
-        </ScrollView>
+                    <View
+                      style={[
+                        styles.box,
+                        {
+                          borderColor: acknowledged ? theme.colours.primary : theme.colours.borderStrong,
+                          backgroundColor: acknowledged ? theme.colours.primary : 'transparent',
+                          borderRadius: theme.radii.chip - 2,
+                        },
+                      ]}
+                    >
+                      {acknowledged ? <Check size={11} color={theme.colours.onPrimary} /> : null}
+                    </View>
+                    <View style={styles.ackBody}>
+                      <Text variant="ui" tone="warningText">
+                        {view.ackLabel}
+                      </Text>
+                      <Text variant="meta">{view.ackDetail}</Text>
+                    </View>
+                  </Pressable>
+                ) : null}
+              </>
+            ) : null}
+          </ScrollView>
 
-        <View style={[styles.footer, { paddingHorizontal: theme.layout.gutter, paddingBottom: insets.bottom + theme.space['4xl'] }]}>
-          {view?.blocker ? (
-            <Text variant="meta" tone="warningText">
-              {view.blocker}
-            </Text>
-          ) : null}
-          <Button
-            label="Continue"
-            variant="primary"
-            busy={state === 'continuing'}
-            disabled={state !== 'ready' || view?.blocker != null || !control.enabled}
-            {...(view?.blocker
-              ? { disabledReason: view.blocker }
-              : control.reason
-                ? { disabledReason: control.reason }
-                : {})}
-            onPress={onContinue}
-          />
-        </View>
+          <View style={[styles.footer, { paddingHorizontal: theme.layout.gutter, paddingBottom: insets.bottom + theme.space['4xl'] }]}>
+            {view?.blocker ? (
+              <Text variant="meta" tone="warningText">
+                {view.blocker}
+              </Text>
+            ) : null}
+            <Button
+              label="Continue"
+              variant="primary"
+              busy={state === 'continuing'}
+              disabled={state !== 'ready' || view?.blocker != null || !control.enabled}
+              {...(view?.blocker
+                ? { disabledReason: view.blocker }
+                : control.reason
+                  ? { disabledReason: control.reason }
+                  : {})}
+              onPress={onContinue}
+            />
+          </View>
+        </Column>
       </View>
     </Modal>
   );

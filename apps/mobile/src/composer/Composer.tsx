@@ -93,11 +93,16 @@ export interface ComposerProps {
    * "/" and refused typed, with the Mac's sentence (grokMessageRefusal). Images attach as on Claude. Default Claude.
    */
   provider?: AgentProvider;
+  /**
+   * The side padding inside the composer's full-width footer: the card gutter on a phone, and on a wide pane whatever lines the
+   * field up with the transcript's readable column (src/layout `readableGutter`). The footer's fill and hairline still run edge to edge.
+   */
+  gutter?: number;
 }
 
 export function Composer({
   conversationId, cwd, live, connected, archived, controls, api, draft, onDraftChange, awaitingPermission, onNotice,
-  onNativeCommand, now, provider = 'claude',
+  onNativeCommand, now, provider = 'claude', gutter,
 }: ComposerProps) {
   const agent = PROVIDER_CAPS[provider].name;
   const theme = useTheme();
@@ -369,7 +374,7 @@ export function Composer({
   const queueNote = queueLine(queued);
 
   return (
-    <View style={[styles.wrap, { backgroundColor: theme.colours.elevatedFooter, borderTopColor: theme.colours.borderSoft, paddingHorizontal: theme.layout.cardGutter }]}>
+    <View style={[styles.wrap, { backgroundColor: theme.colours.elevatedFooter, borderTopColor: theme.colours.borderSoft, paddingHorizontal: gutter ?? theme.layout.cardGutter }]}>
       {slash && slashOpen ? (
         <CommandSuggestions
           query={slash.query}

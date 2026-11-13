@@ -11,8 +11,10 @@
 //    session waiting for an answer simply waits (§6).
 //
 // Everything that can fail says which of the named states it is in and what would fix it, never a spinner (§9).
+//
+// On a tablet the cards keep a page's column, centred (src/layout `COLUMN_WIDTH`, DESIGN §6.17 "On a tablet"): a paragraph about
+// what this device may do is not easier to read at 1,300 points.
 
-import { useBottomTabBarHeight } from 'expo-router/js-tabs';
 import { router } from 'expo-router';
 import { useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
@@ -21,6 +23,7 @@ import { CAP_LABELS, REMOTE_CAPS } from '@protocol/policy';
 import { timeAgo } from '@shared/format';
 
 import { CONNECTION_TONE_COLOUR, Card as Surface, Screen, Text } from '../../src/components';
+import { COLUMN_WIDTH, useTabBarInset } from '../../src/layout';
 import { readTypedAddress } from '../../src/remote/invite';
 import type { ConnectionTone } from '../../src/remote/machine';
 import { remoteActions, useRemote } from '../../src/state/remote';
@@ -28,7 +31,7 @@ import { useTheme, type Theme } from '../../src/theme';
 
 export default function SettingsScreen() {
   const theme = useTheme();
-  const tabBarHeight = useBottomTabBarHeight();
+  const bottomInset = useTabBarInset();
 
   const phase = useRemote((s) => s.machine.phase);
   const copy = useRemote((s) => s.copy);
@@ -45,7 +48,7 @@ export default function SettingsScreen() {
       <ScrollView
         contentContainerStyle={[
           styles.content,
-          { paddingHorizontal: theme.space['3xl'], paddingBottom: tabBarHeight + theme.space['3xl'], gap: theme.space['4xl'] },
+          { paddingHorizontal: theme.space['3xl'], paddingBottom: bottomInset + theme.space['3xl'], gap: theme.space['4xl'] },
         ]}
         keyboardShouldPersistTaps="handled"
       >
@@ -415,7 +418,8 @@ function DangerButton(props: { theme: Theme; label: string; onPress: () => void 
 }
 
 const styles = StyleSheet.create({
-  content: { paddingTop: 12 },
+  // A centred column on a tablet; on a phone the cap is wider than the screen and this is the full width it always was.
+  content: { paddingTop: 12, width: '100%', maxWidth: COLUMN_WIDTH, alignSelf: 'center' },
   button: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   input: { minHeight: 44, borderWidth: StyleSheet.hairlineWidth },
   stateRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },

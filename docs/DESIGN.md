@@ -1772,6 +1772,30 @@ accent. Its ramp is a step down from the desktop's, because a phone is held clos
 title 17/600** beside a back chevron (Enter address, Continue with <alias>), **row title 13.5/600** at 17.55 in a 64 pt row, body 13.5, secondary 12,
 mono 11.5, meta 11, and the uppercase section label 10.5/600 at 0.63 tracking. Screen gutter 20, list gutter 16, card gutter 14; buttons 50 pt for a
 full-width call to action and 44 pt in a row of them.
+- **On a tablet** (`apps/mobile/src/layout`). An iPad is a first-class layout, not the phone scaled up: the app declares iPad support
+  (`supportsTablet`), turns every way on an iPad (an iPhone stays portrait) and never asks for the whole screen, so it can sit in Split View,
+  Slide Over and a Stage Manager window. The layout follows the **window**, never the device: a window **700 pt or wider** is *regular* and
+  gets the tablet layout — every iPad full screen in either orientation, the narrowest being iPad mini in portrait at 744 — and anything
+  narrower, a Slide Over window or a Split View third or half, is *compact* and is the phone's layout exactly, re-decided on every resize. The
+  same type ramp, tokens and copy; only the frame changes, and never what a paired device may do. In the regular class:
+  - **The tab bar becomes a rail** down the left edge, 72 pt on `chrome` under a `border-soft` hairline: the same three tabs top to bottom,
+    each a 56 × 56 item (the 18 pt glyph over its 10.5/500 word, 5 apart), the chosen one on `chrome-selected` in `text` and the rest in
+    `text-3` — colour carries the selection, as on the bar — with the Inbox's terracotta pill on its glyph. Solid, not glass: nothing scrolls
+    under it.
+  - **Sessions is a split**: the list on the left at a third of the room (held between 300 and 380), a `border-soft` hairline, and the chosen
+    session filling the rest, the way the desktop keeps its sidebar beside the open session (§5). A tap chooses rather than pushes; the
+    chosen row sits on `surface-3`; the session pane has no back chevron. Before anything is chosen the pane says "No session open" over
+    "Choose one from the list to read it here, answer what it asks and send it a prompt." The choice outlives a tab switch, and an
+    archive from the pane empties it. Anything else that opens a session — the Inbox's Open session — opens it here.
+  - **Inbox is a split too**: "Everything in the deck" stands as a column on the left (the queue sheet's heading and rows, the heading on the
+    deck title's 44 pt line), and the deck — header, strip and card — keeps a 640 pt column in the room beside it. The header has no list
+    button: the list is on screen. Picking a row brings its card up.
+  - **A readable measure.** A session's transcript, banners, permission card, chips and composer field are held to the desktop's 760 pt
+    measure (§5), centred, as padding: the header and the composer's footer still run edge to edge. Settings, Archived sessions and the
+    handoff screen keep a 640 pt column, centred; the pairing pages 520 (the viewfinder stays full bleed).
+  - **Sheets are centred cards**: at most 520 wide, `surface-2`, radius 16 on every corner under a `border` hairline, 20 pt above the heading
+    and below the last row, a margin of scrim all round, fading in rather than sliding, lifted clear of the keyboard. No grabber.
+  - **The Agents wall** fits as many tiles across as stay at least 220 pt wide, up to four (two on every phone, as drawn).
 - **Sessions.** The sessions waiting on the owner are lifted out of their project groups into one block at the top: a 2 px `warning` rail down the left,
   a 6 % `warning` wash, rounded on the right only, under an uppercase amber "Awaiting you". It is the reason the app exists, so it is the first thing
   under the title. Then the project groups, their rows separated by `border-soft` hairlines.

@@ -5,19 +5,22 @@ import { Link } from 'expo-router';
 import { StyleSheet, View } from 'react-native';
 
 import { Screen, Text } from '../src/components';
+import { Column, NARROW_COLUMN_WIDTH } from '../src/layout';
 import { useTheme } from '../src/theme';
 
 export default function NotFound() {
   const theme = useTheme();
   return (
     <Screen>
-      <View style={[styles.centre, { padding: theme.space['3xl'], gap: theme.space.lg }]}>
-        <Text variant="pageTitle">That link went nowhere</Text>
-        <Text variant="secondary">The screen it points at is not in this version of the app.</Text>
-        <Link href="/" style={{ color: theme.colours.primaryText }}>
-          <Text tone="primaryText">Back to Sessions</Text>
-        </Link>
-      </View>
+      <Column max={NARROW_COLUMN_WIDTH}>
+        <View style={[styles.centre, { padding: theme.space['3xl'], gap: theme.space.lg }]}>
+          <Text variant="pageTitle">That link went nowhere</Text>
+          <Text variant="secondary">The screen it points at is not in this version of the app.</Text>
+          <Link href="/" style={{ color: theme.colours.primaryText }}>
+            <Text tone="primaryText">Back to Sessions</Text>
+          </Link>
+        </View>
+      </Column>
     </Screen>
   );
 }

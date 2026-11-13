@@ -15,11 +15,14 @@
 //   - a dangerous call is held, and may ask for Face ID (src/approvals);
 //   - a command at its time limit is never moved to a terminal from here: that is the Mac's, and the card says so;
 //   - "cleared today" is this phone's own record (src/inbox/memory.ts).
+//
+// On a tablet (the regular window class, src/layout; DESIGN §6.17 "On a tablet") the queue is not a sheet but a column beside the
+// deck, as the desktop's Mission Control keeps its list beside the detail pane, and the deck itself is held to a page's column in the
+// room left over. "Open session" opens the session in the Sessions split rather than pushing a copy of it.
 
-import { useBottomTabBarHeight } from 'expo-router/js-tabs';
 import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Animated, Easing, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { Animated, Easing, StyleSheet, View } from 'react-native';
 
 import { cardIdentity, type InboxItem } from '@shared/inbox/model';
 import { timeAgo } from '@shared/format';
@@ -30,6 +33,7 @@ import { ApprovalCard, DENY_MESSAGE, type AnsweredEvent } from '../../src/approv
 import { Notice, Screen } from '../../src/components';
 import { SwitchSheet } from '../../src/components/session/SwitchSheet';
 import { useReduceMotion } from '../../src/components/useReduceMotion';
+import { COLUMN_WIDTH, Column, RAIL_WIDTH, listPaneWidth, useOpenSession, useTabBarInset, useWindowClass } from '../../src/layout';
 import { DeckCard } from '../../src/inbox/DeckCard';
 import { DeckHeader } from '../../src/inbox/DeckHeader';
 import {
@@ -40,7 +44,7 @@ import {
 import { ErrorAction, LimitAction, ReviewAction, TimeLimitAction } from '../../src/inbox/KindActions';
 import { deckMemory } from '../../src/inbox/memory';
 import { CONFIRMATION_MS, cardEntrance } from '../../src/inbox/motion';
-import { QueueSheet } from '../../src/inbox/QueueSheet';
+import { QueuePanel, QueueSheet } from '../../src/inbox/QueueSheet';
 import { useDeckMemory } from '../../src/inbox/useDeck';
 import { controlFor, type ControlContext } from '../../src/session/controls';
 import { askBlocker } from '../../src/session/limitNotice';
@@ -71,8 +75,12 @@ function useCardConversation(id: string | undefined): ConversationView | undefin
 function InboxView() {
   const theme = useTheme();
   const router = useRouter();
-  const tabBarHeight = useBottomTabBarHeight();
-  const { width } = useWindowDimensions();
+  const openSession = useOpenSession();
+  const bottomInset = useTabBarInset();
+  const { regular, width } = useWindowClass();
+  // The queue's column on a tablet, and the deck's: the card slides in from a quarter of the room it is drawn in, not the window's.
+  const queueWidth = regular ? listPaneWidth(width - RAIL_WIDTH) : 0;
+  const deckWidth = regular ? Math.min(COLUMN_WIDTH, width - RAIL_WIDTH - queueWidth) : width;
   const reduceMotion = useReduceMotion();
   const store = useRemoteStore();
   const status = useRemoteStatus();
@@ -116,7 +124,7 @@ function InboxView() {
   const shown = useRef<string | undefined>(undefined);
   const order = useMemo(() => deck.cards.map((c) => c.conversationId), [deck.cards]);
   useLayoutEffect(() => {
-    const entrance = cardEntrance({ reduceMotion, width, from: shown.current, to: item?.conversationId, order });
+    const entrance = cardEntrance({ reduceMotion, width: deckWidth, from: shown.current, to: item?.conversationId, order });
     shown.current = item?.conversationId;
     if (entrance.kind === 'cut') {
       x.setValue(0);
@@ -131,7 +139,7 @@ function InboxView() {
     ]).start();
     // `order` is read, not reacted to: only the card changing moves anything.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [item?.conversationId, reduceMotion, width]);
+  }, [item?.conversationId, reduceMotion, deckWidth]);
 
   // ---- the confirmation over the next card ---------------------------------------------------------------------------------
   const [confirmed, setConfirmed] = useState<ReturnType<typeof confirmation> | undefined>(undefined);
@@ -184,52 +192,83 @@ function InboxView() {
   const position = positionLine(deck, currentId);
   const empty = deck.cards.length === 0;
 
+  const header = (
+    <DeckHeader
+      count={deck.needs}
+      strip={strip}
+      {...(position ? { position } : {})}
+      cleared={today.length}
+      {...(confirmed ? { confirmation: confirmed } : {})}
+      // On a tablet the queue is already on screen, beside the card.
+      {...(regular ? {} : { onOpenQueue: () => setQueueOpen(true) })}
+      {...(!connected ? { status: `${status.title}${catalogue.syncedAt ? ` · last synced ${timeAgo(catalogue.syncedAt, now, 'long')}` : ''}` } : {})}
+    />
+  );
+
+  const cards = (
+    <View style={[styles.deck, { paddingHorizontal: theme.layout.cardGutter, paddingBottom: bottomInset + 12 }]}>
+      {empty ? (
+        <EmptyDeck connected={connected} synced={catalogue.syncedAt !== undefined} status={status} />
+      ) : item ? (
+        <>
+          {/* The two cards peeking under this one: there is more behind it. */}
+          {deck.cards.length > 1 ? (
+            <>
+              <View style={[styles.peek, styles.peekFar, { bottom: bottomInset, backgroundColor: theme.colours.surface, borderColor: theme.colours.borderSoft }]} />
+              <View style={[styles.peek, styles.peekNear, { bottom: bottomInset + 6, backgroundColor: theme.colours.surface, borderColor: theme.colours.borderSoft }]} />
+            </>
+          ) : null}
+          <Animated.View style={[styles.fill, { opacity: fade, transform: [{ translateX: x }] }]}>
+            <Card
+              key={cardIdentity(item)}
+              item={item}
+              deck={deck}
+              conv={conv}
+              control={control}
+              now={now}
+              onAnswered={onAnswered(item)}
+              onSettle={settle}
+              onSwitch={() => setSwitchFor(item)}
+              onOpenSession={() => openSession(item.conversationId)}
+              onWatchAgents={() => router.push(`/agents/${item.conversationId}`)}
+              onNext={(id) => deckMemory.show(id)}
+            />
+          </Animated.View>
+        </>
+      ) : null}
+    </View>
+  );
+
   return (
     <Screen>
-      <DeckHeader
-        count={deck.needs}
-        strip={strip}
-        {...(position ? { position } : {})}
-        cleared={today.length}
-        {...(confirmed ? { confirmation: confirmed } : {})}
-        onOpenQueue={() => setQueueOpen(true)}
-        {...(!connected ? { status: `${status.title}${catalogue.syncedAt ? ` · last synced ${timeAgo(catalogue.syncedAt, now, 'long')}` : ''}` } : {})}
-      />
-
-      <View style={[styles.deck, { paddingHorizontal: theme.layout.cardGutter, paddingBottom: tabBarHeight + 12 }]}>
-        {empty ? (
-          <EmptyDeck connected={connected} synced={catalogue.syncedAt !== undefined} status={status} />
-        ) : item ? (
-          <>
-            {/* The two cards peeking under this one: there is more behind it. */}
-            {deck.cards.length > 1 ? (
-              <>
-                <View style={[styles.peek, styles.peekFar, { bottom: tabBarHeight, backgroundColor: theme.colours.surface, borderColor: theme.colours.borderSoft }]} />
-                <View style={[styles.peek, styles.peekNear, { bottom: tabBarHeight + 6, backgroundColor: theme.colours.surface, borderColor: theme.colours.borderSoft }]} />
-              </>
-            ) : null}
-            <Animated.View style={[styles.fill, { opacity: fade, transform: [{ translateX: x }] }]}>
-              <Card
-                key={cardIdentity(item)}
-                item={item}
-                deck={deck}
-                conv={conv}
-                control={control}
-                now={now}
-                onAnswered={onAnswered(item)}
-                onSettle={settle}
-                onSwitch={() => setSwitchFor(item)}
-                onOpenSession={() => router.push(`/session/${item.conversationId}`)}
-                onWatchAgents={() => router.push(`/agents/${item.conversationId}`)}
-                onNext={(id) => deckMemory.show(id)}
-              />
-            </Animated.View>
-          </>
-        ) : null}
-      </View>
+      {regular ? (
+        <View style={styles.split}>
+          <View style={[styles.queuePane, { width: queueWidth, borderRightColor: theme.colours.borderSoft }]}>
+            <QueuePanel
+              model={queue}
+              cleared={today}
+              accounts={catalogue.accounts}
+              onPick={(id) => deckMemory.show(id)}
+              onSessions={() => router.navigate('/')}
+              bottomInset={bottomInset}
+            />
+          </View>
+          <View style={styles.deckPane}>
+            <Column max={COLUMN_WIDTH}>
+              {header}
+              {cards}
+            </Column>
+          </View>
+        </View>
+      ) : (
+        <>
+          {header}
+          {cards}
+        </>
+      )}
 
       <QueueSheet
-        open={queueOpen}
+        open={queueOpen && !regular}
         onClose={() => setQueueOpen(false)}
         model={queue}
         cleared={today}
@@ -496,6 +535,9 @@ function EmptyDeck({ connected, synced, status }: { connected: boolean; synced: 
 }
 
 const styles = StyleSheet.create({
+  split: { flex: 1, flexDirection: 'row' },
+  queuePane: { borderRightWidth: StyleSheet.hairlineWidth },
+  deckPane: { flex: 1, minWidth: 0 },
   deck: { flex: 1 },
   fill: { flex: 1, zIndex: 2 },
   peek: { position: 'absolute', height: 40, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },

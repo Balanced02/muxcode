@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import type { ExpoConfig } from 'expo/config';
 
 // TypeScript rather than app.json so the Info.plist keys can carry the reason they exist. Every one of them below is load-bearing
@@ -13,12 +16,49 @@ const LOCAL_NETWORK_REASON = 'MuxCode connects to your Mac on this Wi-Fi network
 const CAMERA_REASON = 'MuxCode uses the camera once, to scan the pairing code your Mac shows.';
 const FACE_ID_REASON = 'MuxCode unlocks the key that identifies this phone to your Mac.';
 
+/**
+ * The EAS project this app builds under (eas.json; docs/REMOTE.md §7, "Building through EAS"). Never written in this file: it is a
+ * UUID that belongs to the owner's Expo account, and this tree is public (CLAUDE.md; `npm run check:privacy` rejects one). The first
+ * of three wins:
+ *   1. `EAS_BUILD_PROJECT_ID`, which EAS sets on its own builders, where this file is evaluated a second time for the native build;
+ *   2. `MUXCODE_EAS_PROJECT_ID`, for a shell or a CI job that exports it;
+ *   3. `eas.local.json` beside this file, `{ "projectId": "…" }` — gitignored, so never committed and never uploaded with a build —
+ *      which is where the id `eas init` prints goes on the owner's Mac.
+ * With none of them there is no `extra.eas` at all, which is what every command that is not EAS's (prebuild, start, the APK) wants.
+ */
+export function easProjectId(env: Readonly<Record<string, string | undefined>>, readLocal: () => string | undefined): string | undefined {
+  for (const candidate of [env.EAS_BUILD_PROJECT_ID, env.MUXCODE_EAS_PROJECT_ID, readLocal()]) {
+    const id = candidate?.trim();
+    if (id) return id;
+  }
+  return undefined;
+}
+
+/** `eas.local.json`'s `projectId`, or undefined when the file is absent or says nothing usable. */
+function readLocalEasProjectId(): string | undefined {
+  // `__dirname` where Expo's config loader and the EAS CLI evaluate this file (CommonJS); the working directory as a fallback,
+  // which is this app's folder whenever either is run as the docs say.
+  const here = typeof __dirname === 'string' ? __dirname : process.cwd();
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(here, 'eas.local.json'), 'utf8'));
+    const id = (parsed as { projectId?: unknown } | null)?.projectId;
+    return typeof id === 'string' ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const EAS_PROJECT_ID = easProjectId(process.env, readLocalEasProjectId);
+
 const config: ExpoConfig = {
   name: 'MuxCode',
   slug: 'muxcode-remote',
   version: '0.1.0',
   // The pairing invite is a `muxcode://pair?v=1&h=…` URL (docs/REMOTE.md §4.1), so the scheme is also the app's deep link.
   scheme: 'muxcode',
+  // The iPhone's orientation, and only the iPhone's: a phone is held one way, and the screens were drawn for it. An iPad gets all
+  // four from Expo's own plugin as soon as `supportsTablet` is on (`UISupportedInterfaceOrientations~ipad`, which is what iPad
+  // multitasking requires), and the layout follows the window rather than the orientation (src/layout).
   orientation: 'portrait',
   // Dark-first (docs/DESIGN.md §2), but light is a first-class theme: 'automatic' lets iOS report the system scheme and the
   // ThemeProvider follows it, falling back to dark when there is no preference.
@@ -32,8 +72,21 @@ const config: ExpoConfig = {
   // No `newArchEnabled`: SDK 57 has no old architecture to opt out of, and the key is gone from the config type.
   ios: {
     bundleIdentifier: 'com.muxcode.remote',
-    // A one-handed phone client, not a Mac replacement (docs/REMOTE.md §7: a deliberate subset).
-    supportsTablet: false,
+    // A first-class iPad app, not a phone app scaled up (DESIGN §6.17 "On a tablet"): a rail instead of the tab bar, the session
+    // beside its list, centred sheets, a readable measure. It is still the same deliberate subset of the Mac (docs/REMOTE.md §7) —
+    // the tablet changes the layout, never what a paired device may do.
+    supportsTablet: true,
+    // Off, explicitly: an iPad app that demands the whole screen cannot sit in Split View, Slide Over or a Stage Manager window,
+    // and the layout is built to be any of those (a window under 700 pt wide is the phone's layout, src/layout/windowClass.ts).
+    requireFullScreen: false,
+    // Export compliance, ITSAppUsesNonExemptEncryption = false: the owner's answer to EAS's "only standard/exempt encryption?"
+    // (2026-11-13). The app's cryptography is all published standards and none of it proprietary: the link to the Mac is
+    // Noise_XXpsk0_25519_ChaChaPoly_SHA256 (X25519, ChaCha20-Poly1305, SHA-256, HKDF; packages/protocol) and the key lives in the
+    // iOS Keychain. It is declared here rather than answered at each build because EAS writes the answer into the app config
+    // otherwise, and it cannot write into this dynamic one: its bundled config loader cannot load this project's TypeScript
+    // plugins, and that write is what stopped the first build. Check it against App Store Connect's own export questions before a
+    // TestFlight or App Store release; an ad hoc build never asks.
+    config: { usesNonExemptEncryption: false },
     infoPlist: {
       // iOS asks the owner before any connection to a LAN address or any Bonjour browse; without this string the prompt cannot be
       // shown and the connection simply fails (§5.3). A denial is indistinguishable from an unreachable Mac, so the app has to name
@@ -80,6 +133,9 @@ const config: ExpoConfig = {
     // Expo's debug manifest allows cleartext for Metro. The plugin file carries the full reasoning and the scope it can and
     // cannot express (docs/REMOTE.md §5.3).
     './plugins/withAndroidLanCleartext',
+    // iOS 27 will not launch an app built with its SDK unless the app adopts the UIScene life cycle, and Expo's template does not
+    // yet: this wires Expo's own scene delegate in (Info.plist and AppDelegate.swift). The plugin file carries the detail.
+    './plugins/withSceneLifecycle',
     // These three own their own usage strings: their config plugins write the Info.plist key themselves and run after the
     // `infoPlist` block above, so the value has to be given here or the plugin's generic default would overwrite it.
     ['expo-camera', { cameraPermission: CAMERA_REASON, recordAudioAndroid: false }],
@@ -98,6 +154,8 @@ const config: ExpoConfig = {
     // clean checkout where nobody has started the bundler.
     typedRoutes: false,
   },
+  // Only for EAS (see `easProjectId` above). No `owner`: EAS takes the signed-in account, and an account name is the owner's.
+  ...(EAS_PROJECT_ID ? { extra: { eas: { projectId: EAS_PROJECT_ID } } } : {}),
 };
 
 export default config;

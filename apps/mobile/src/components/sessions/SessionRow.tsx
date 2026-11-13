@@ -36,9 +36,14 @@ export interface SessionRowProps {
    * on each side so the dot still lands on the same centre line as every other dot in the list.
    */
   inset?: boolean;
+  /**
+   * The session open beside the list, on a tablet (DESIGN §6.17 "On a tablet"): the row sits on `surface-3`, the queue sheet's
+   * "on screen" fill, so the list says which session the pane is showing. A phone never sets it: its session covers the list.
+   */
+  selected?: boolean;
 }
 
-export const SessionRow = memo(function SessionRow({ summary, status, account, movedAt, now, onPress, divider, inset = false }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ summary, status, account, movedAt, now, onPress, divider, inset = false, selected = false }: SessionRowProps) {
   const theme = useTheme();
   const { conversation } = summary;
   const branch = summary.branch ?? conversation.worktree?.branch;
@@ -46,6 +51,7 @@ export const SessionRow = memo(function SessionRow({ summary, status, account, m
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityState={{ selected }}
       accessibilityLabel={`${conversation.title}. ${status.label}${status.detail ? `. ${status.detail}` : ''}`}
       onPress={() => onPress(conversation.id)}
       android_ripple={{ color: theme.colours.surface2 }}
@@ -58,6 +64,7 @@ export const SessionRow = memo(function SessionRow({ summary, status, account, m
           borderBottomColor: theme.colours.borderSoft,
           borderBottomWidth: divider ? StyleSheet.hairlineWidth : 0,
         },
+        selected && { backgroundColor: theme.colours.surface3 },
         pressed && { backgroundColor: theme.colours.surface2 },
       ]}
     >

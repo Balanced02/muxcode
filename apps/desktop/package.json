@@ -32,7 +32,7 @@
     "predist": "electron-vite build && npm run build:helper",
     "check:native": "ELECTRON_RUN_AS_NODE=1 electron ../../scripts/check-native.cjs",
     "check:terminal": "ELECTRON_RUN_AS_NODE=1 electron ../../scripts/check-terminal.cjs",
-    "postinstall": "electron-builder install-app-deps",
+    "postinstall": "node scripts/postinstall.mjs",
     "clean": "node ../../scripts/clean.mjs"
   },
   "dependencies": {
