@@ -206,11 +206,14 @@ function describe(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** `binarySource`: where `binary` came from (BinaryInfo.source), for a start-up failure's advice; default the built-in one. */
-type ProbeTarget = { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null; baseEnv: Record<string, string | undefined>;
+/**
+ * `binarySource`: where `binary` came from (BinaryInfo.source), for a start-up failure's advice; default the built-in one.
+ * `binaryBundled`: BinaryInfo.bundled, so that advice offers the built-in one only when this build has it.
+ */
+type ProbeTarget = { binary: string; binarySource?: BinaryInfo['source']; binaryBundled?: boolean; configDir: string | null; baseEnv: Record<string, string | undefined>;
   cwd: string; timeoutMs?: number; tracker?: ProbeTracker };
 
-export async function probeAccount(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+export async function probeAccount(o: { binary: string; binarySource?: BinaryInfo['source']; binaryBundled?: boolean; configDir: string | null;
   baseEnv: Record<string, string | undefined>; cwd: string; usage: boolean; timeoutMs?: number; tracker?: ProbeTracker }): Promise<ProbeResult> {
   // spawn(probeArgs) -> initialize -> list_models (best effort) -> (get_usage {skip_behaviors:true}) -> closeInput -> wait exit (kill after 3 s)
   const result: ProbeResult = { ok: false, durationMs: 0 };
@@ -243,7 +246,7 @@ export async function probeAccount(o: { binary: string; binarySource?: BinaryInf
  * hooks off (commandsProbeArgs), so neither the project's settings, hooks, plugins and MCP servers nor the profile's hooks run.
  * initialize only. `commands` is set when initialize lists them; ok: false as for probeAccount.
  */
-export async function probeCommands(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+export async function probeCommands(o: { binary: string; binarySource?: BinaryInfo['source']; binaryBundled?: boolean; configDir: string | null;
   baseEnv: Record<string, string | undefined>; cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: ProbeTracker }): Promise<CommandsProbeResult> {
   // spawn(commandsProbeArgs) -> initialize -> closeInput -> wait exit (kill after 3 s)
   const result: CommandsProbeResult = { ok: false, durationMs: 0 };
@@ -300,7 +303,7 @@ async function runProbe<R extends { ok: boolean; durationMs: number; error?: str
     result.ok = false;
     const tail = proc ? lastLine(proc.stderrTail(), env) : '';
     const why = redactForUi(describe(e), env);   // a control error can carry CLI text too
-    result.error = failure ? startupFailureMessage(failure, env, { source: o.binarySource ?? 'bundled', path: o.binary })
+    result.error = failure ? startupFailureMessage(failure, env, { source: o.binarySource ?? 'bundled', path: o.binary, bundled: o.binaryBundled })
       : tail && !why.includes(tail) ? `${why} — ${tail}` : why;
     if (proc && !proc.exited) {
       proc.closeInput();

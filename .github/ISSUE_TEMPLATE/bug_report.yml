@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in MuxCode doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Leave real data out: use placeholders like `alex@example.com`, `Acme Ltd` and `/Users/alex`, and never
+        paste tokens, API keys, pairing links or your own transcripts. Security issues go to
+        [private reporting](https://github.com/Balanced02/muxcode/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a session on an account at its 5-hour limit
+        2. Click Switch account
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: MuxCode version or commit
+      description: Settings › About, or `git rev-parse --short HEAD` for a build from source.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: macOS 26.1
+  - type: input
+    id: phone
+    attributes:
+      label: Phone model and OS (remote-control issues only)
+      placeholder: iPhone 16, iOS 26.1
+  - type: input
+    id: cli
+    attributes:
+      label: CLI and version
+      description: Which CLI the session ran, from Settings (Claude Code, Grok Build, Codex or Copilot).
+      placeholder: Claude Code 2.1.322 (bundled)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Check them for names, emails, paths and project names before you post.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before you post
+      options:
+        - label: I removed personal data, tokens and private project details from this report.
+          required: true

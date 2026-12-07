@@ -52,13 +52,20 @@
 //      assertions (verify alone passes a nested tool re-signed WITHOUT the runtime, P7), NO app left in Contents/Helpers, and the
 //      payload unpacked again into a temp folder and verified: signature valid, cdhash = the manifest's, runtime, identifier.
 // A build with MUXCODE_SKIP_HELPER=1 (or without a built helper) has neither the payload nor peercheck, and the log says so.
+//
+// A RELEASE build (MUXCODE_RELEASE=1, `npm run dist:release`; build/release.cjs, docs/RELEASING.md) changes four things on the way:
+// it insists on a Developer ID identity; every signature gets a secure timestamp, and the app and its Electron helpers the hardened
+// runtime with build/entitlements.mac.plist (on lines 1 and 5); step 1b signs the loose Mach-O files under Contents/Resources that
+// --deep does not reach (node-pty's pty.node and spawn-helper); and after step 6 it checks the Claude Code binary is absent, then
+// notarizes and staples the app, so the DMG is built around a stapled app.
 
 const { execFileSync, spawnSync } = require('node:child_process');
 const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { pickIdentity, describeCode, teamRequirement, CS_RUNTIME } = require('./identity.cjs');
-const { assertAsarIntegrity, checkFuses, closeFuses, describeFuses } = require('./fuses.cjs');
+const { asarHeader, assertAsarIntegrity, checkFuses, closeFuses, describeFuses } = require('./fuses.cjs');
+const release = require('./release.cjs');
 
 const HELPER_APP = 'MuxCode Computer Helper.app';
 const HELPER_ID = 'app.muxcode.computer';
@@ -164,6 +171,11 @@ exports.default = async function sign(context) {
   const app = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`);
   const identity = pickIdentity();
   const codesign = (...args) => execFileSync('codesign', args, { stdio: 'inherit' });
+  const releaseBuild = release.isRelease();
+  if (releaseBuild) release.assertReleaseIdentity(identity);
+  const timestamp = release.timestampFlag();
+  // The hardened runtime for MuxCode itself and its Electron helpers: release builds only (lines 1 and 5).
+  const appRuntime = releaseBuild ? ['--options', 'runtime', '--entitlements', release.ENTITLEMENTS] : [];
   const version = context.packager.appInfo.version;
 
   const helpers = path.join(app, 'Contents', 'Helpers');
@@ -184,8 +196,16 @@ exports.default = async function sign(context) {
   assertAsarIntegrity(app);
   console.log(`  • electron fuses    ${describeFuses(wire)}`);
 
-  // 1. `--timestamp=none`: a secure timestamp is for notarized distribution and needs the network; this build never leaves the Mac.
-  codesign('--force', '--deep', '--timestamp=none', '--sign', identity.sign, app);
+  // 1. `--timestamp=none` for a local build: a secure timestamp is for notarized distribution and needs the network, and a local
+  // build never leaves the Mac. A release build has both the timestamp and the hardened runtime.
+  codesign('--force', '--deep', timestamp, ...appRuntime, '--sign', identity.sign, app);
+
+  // 1b. Release only: the loose Mach-O files among the resources, which --deep does not reach and notarization rejects unsigned.
+  if (releaseBuild) {
+    const loose = release.looseMachOFiles(path.join(app, 'Contents', 'Resources'));
+    for (const file of loose) codesign('--force', timestamp, '--options', 'runtime', '--sign', identity.sign, file);
+    console.log(`  • loose binaries    ${loose.length} signed under Contents/Resources (${loose.map((f) => path.basename(f)).join(', ') || 'none'})`);
+  }
 
   const temps = [];
   try {
@@ -194,14 +214,14 @@ exports.default = async function sign(context) {
         console.log("  • WARNING           Computer control needs a Developer ID or Apple Development identity: the helper can't verify MuxCode without a team.");
       }
       // 2. peercheck, inside the app.
-      codesign('--force', '--timestamp=none', '--options', 'runtime', '--identifier', PEERCHECK_ID, '--sign', identity.sign, peercheck);
+      codesign('--force', timestamp, '--options', 'runtime', '--identifier', PEERCHECK_ID, '--sign', identity.sign, peercheck);
 
       // 3. The helper, signed in a staging copy BEFORE it is packaged, and asserted there.
       const stage = mkdtempSync(path.join(os.tmpdir(), 'muxcode-helper-sign-'));
       temps.push(stage);
       const staged = path.join(stage, HELPER_APP);
       execFileSync('ditto', [BUILT_HELPER, staged], { stdio: 'inherit' });
-      const signHelper = (...extra) => codesign('--force', '--timestamp=none', '--options', 'runtime',
+      const signHelper = (...extra) => codesign('--force', timestamp, '--options', 'runtime',
         '--entitlements', path.join(__dirname, 'computer-helper.entitlements'), ...extra, '--sign', identity.sign, staged);
       signHelper();
       // An Apple Development default pins the certificate's name, not the team: sign again naming the team (teamRequirement).
@@ -227,12 +247,11 @@ exports.default = async function sign(context) {
       execFileSync('ditto', ['-c', '-k', '--norsrc', '--noextattr', '--noqtn', '--keepParent', staged, zip], { stdio: 'inherit' });
       const manifest = payloadManifest({ described, version, bytes: folderBytes(staged) });
       writeFileSync(path.join(payloadDir, PAYLOAD_MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
-
-      // 5. The app again, without --deep: it seals the payload.
-      codesign('--force', '--timestamp=none', '--sign', identity.sign, app);
     } else {
       rmSync(payloadDir, { recursive: true, force: true });
     }
+    // 5. The app again, without --deep: it seals the payload (and, in a release build, the binaries step 1b re-signed).
+    if (withHelper || releaseBuild) codesign('--force', timestamp, ...appRuntime, '--sign', identity.sign, app);
 
     // 6. Verified rather than assumed: a signature that does not verify is exactly the state this hook exists to prevent, and it fails
     // silently at runtime — the app launches, and only notifications are missing.
@@ -262,6 +281,25 @@ exports.default = async function sign(context) {
       console.log(`  • computer helper   signed (hardened runtime, ${identity.adHoc ? 'ad hoc: no team, so computer control is off in this build' : 'same team as the app'}, no entitlements) and packaged: Resources/${PAYLOAD_DIR}/${PAYLOAD_ZIP} ${manifest.version} ${manifest.cdhash.slice(0, 8)}…; setup installs it in ~/Applications`);
     }
     console.log(`  • signed            identifier=${described.identifier} identity=${identity.kind}`);
+
+    // Release only: no Claude Code binary, the hardened runtime and Developer ID on the app, then notarized and stapled before the
+    // DMG is built around it (build/release.cjs).
+    if (releaseBuild) {
+      release.assertNoClaudeBinary(app, asarHeader);
+      if (!((described.flags ?? 0) & CS_RUNTIME)) throw new Error('Release build: the app has no hardened runtime');
+      for (const file of release.looseMachOFiles(path.join(app, 'Contents', 'Resources'))) {
+        const code = describeCode(file);
+        if (!code.ok || !((code.flags ?? 0) & CS_RUNTIME)) throw new Error(`Release build: ${path.relative(app, file)} is not signed with the hardened runtime`);
+      }
+      if (release.isDryRun()) {
+        console.log('  • release DRY RUN   not notarized (MUXCODE_RELEASE_DRY_RUN=1): this build is not for distribution');
+      } else {
+        if (!release.signedWithDeveloperId(app)) throw new Error('Release build: the app is not signed with a Developer ID Application certificate');
+        release.notarizeAndStaple(app);
+        if (!release.gatekeeperAccepts(app)) throw new Error('Release build: Gatekeeper does not accept the notarized app');
+        console.log('  • gatekeeper        accepts the app');
+      }
+    }
   } finally {
     for (const t of temps) rmSync(t, { recursive: true, force: true });
   }

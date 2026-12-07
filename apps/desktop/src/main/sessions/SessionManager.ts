@@ -2277,7 +2277,7 @@ export class SessionManager extends EventEmitter {   // emits 'event' (MuxEvent:
     const regenerate = this.o.regenerate ?? regenerateWithClaude;
     try {
       const pkg = await regenerate({
-        binary: binary.path, binarySource: binary.source, account: { configDir: to.configDir }, baseEnv: { ...this.o.baseEnv(), HOME: this.o.home }, cwd: conv.cwd,
+        binary: binary.path, binarySource: binary.source, binaryBundled: binary.bundled, account: { configDir: to.configDir }, baseEnv: { ...this.o.baseEnv(), HOME: this.o.home }, cwd: conv.cwd,
         package: local, excerpt: transcriptExcerpt(items), now: this.now,
       });
       this.o.activity.add({ kind: 'handoff_summarised', text: 'Summarised session for handoff', projectId: conv.projectId, conversationId, accountId: to.id });

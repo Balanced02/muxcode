@@ -5,7 +5,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import type { AppSettings } from '@shared/models';
 import { defaultSettings } from '../../../../src/main/settings';
 import {
-  BUNDLED_CLAUDE_SPECIFIER, bundledClaudePath, compareVersions, parseClaudeVersion, resolveClaudeBinary, resolveClaudeBinaryWith,
+  BUNDLED_CLAUDE_SPECIFIER, CLAUDE_NOT_INSTALLED, bundledClaudePath, compareVersions, parseClaudeVersion, resolveClaudeBinary, resolveClaudeBinaryWith,
   runVersion, systemClaudeCandidates, unpackedAsarPath, type BinaryResolveDeps,
 } from '../../../../src/main/claude/binary';
 import { FAKE_CLAUDE_BIN, FAKE_CLAUDE_VERSION, makeTempHome, type TempHome } from '../../../fixtures/home.mjs';
@@ -59,7 +59,7 @@ describe('helpers', () => {
 describe('resolveClaudeBinaryWith', () => {
   it('defaults to the bundled binary', async () => {
     const { d, versionCalls } = deps({ versions: { [BUNDLED]: '2.1.273' } });
-    expect(await resolveClaudeBinaryWith(settings(), d)).toEqual({ path: BUNDLED, version: '2.1.273', source: 'bundled' });
+    expect(await resolveClaudeBinaryWith(settings(), d)).toEqual({ path: BUNDLED, version: '2.1.273', source: 'bundled', bundled: true });
     expect(versionCalls).toEqual([BUNDLED]);
   });
 
@@ -76,7 +76,7 @@ describe('resolveClaudeBinaryWith', () => {
   it('custom path; a missing custom path falls back to bundled with a warning', async () => {
     const { d } = deps({ versions: { '/opt/tools/claude': '2.1.270', [BUNDLED]: '2.1.273' } });
     expect(await resolveClaudeBinaryWith(settings({ claudeBinary: 'custom', customBinaryPath: '/opt/tools/claude' }), d))
-      .toEqual({ path: '/opt/tools/claude', version: '2.1.270', source: 'custom' });
+      .toEqual({ path: '/opt/tools/claude', version: '2.1.270', source: 'custom', bundled: true });
     const fallback = await resolveClaudeBinaryWith(settings({ claudeBinary: 'custom' }), d);
     expect(fallback).toMatchObject({ path: BUNDLED, source: 'bundled' });
     expect(fallback.warning).toMatch(/custom/);
@@ -85,7 +85,7 @@ describe('resolveClaudeBinaryWith', () => {
   it('system: first executable candidate; no warning about itself', async () => {
     const { d, versionCalls } = deps({ executables: [BREW, '/usr/local/bin/claude'], versions: { [BREW]: '2.1.290' } });
     expect(await resolveClaudeBinaryWith(settings({ claudeBinary: 'system' }), d))
-      .toEqual({ path: BREW, version: '2.1.290', source: 'system', systemPath: BREW, systemVersion: '2.1.290' });
+      .toEqual({ path: BREW, version: '2.1.290', source: 'system', systemPath: BREW, systemVersion: '2.1.290', bundled: true });
     expect(versionCalls).toEqual([BREW]);
   });
 
@@ -114,16 +114,38 @@ describe('resolveClaudeBinaryWith', () => {
     expect(await resolveClaudeBinaryWith(settings(), unknown.d)).toMatchObject({ systemPath: LOCAL, systemVersion: null });
   });
 
-  it('bundled missing: system install, else an empty path with a warning', async () => {
+  it('no bundled binary (a release build): the system install runs without a warning, whatever the setting', async () => {
     const withSystem = deps({ bundled: null, executables: [LOCAL], versions: { [LOCAL]: '2.1.273' } });
-    const a = await resolveClaudeBinaryWith(settings(), withSystem.d);
-    expect(a).toMatchObject({ path: LOCAL, source: 'system', version: '2.1.273' });
-    expect(a.warning).toMatch(/bundled claude binary is missing/);
-    const nothing = deps({ bundled: null });
-    const b = await resolveClaudeBinaryWith(settings(), nothing.d);
-    expect(b).toMatchObject({ path: '', version: null, source: 'bundled' });
-    expect(b.warning).toMatch(/no system install/);
-    expect(nothing.versionCalls).toEqual([]);
+    for (const claudeBinary of ['bundled', 'system'] as const) {
+      expect(await resolveClaudeBinaryWith(settings({ claudeBinary }), withSystem.d)).toEqual({
+        path: LOCAL, version: '2.1.273', source: 'system', systemPath: LOCAL, systemVersion: '2.1.273', bundled: false,
+      });
+    }
+    // Custom with no path still says so, and names what runs instead: the system install, not a bundled binary that isn't there.
+    const custom = await resolveClaudeBinaryWith(settings({ claudeBinary: 'custom' }), withSystem.d);
+    expect(custom).toMatchObject({ path: LOCAL, source: 'system', bundled: false });
+    expect(custom.warning).toBe('No custom claude binary path is set; using the system install.');
+  });
+
+  it('no bundled binary and no install: an empty path, and one warning that says how to get one', async () => {
+    for (const claudeBinary of ['bundled', 'system'] as const) {
+      const nothing = deps({ bundled: null });
+      const info = await resolveClaudeBinaryWith(settings({ claudeBinary }), nothing.d);
+      expect(info).toEqual({ path: '', version: null, source: 'system', bundled: false, warning: CLAUDE_NOT_INSTALLED });
+      expect(nothing.versionCalls).toEqual([]);
+    }
+    const custom = await resolveClaudeBinaryWith(settings({ claudeBinary: 'custom' }), deps({ bundled: null }).d);
+    expect(custom.warning).toBe(`No custom claude binary path is set. ${CLAUDE_NOT_INSTALLED}`);
+    expect(CLAUDE_NOT_INSTALLED).toContain('https://code.claude.com/docs/en/setup');
+    expect(CLAUDE_NOT_INSTALLED).toContain('Settings › Claude Code › Binary');
+    expect(CLAUDE_NOT_INSTALLED).not.toMatch(/bundled/i);
+  });
+
+  it('a build that bundles claude says so, also when another binary is in use', async () => {
+    const { d } = deps({ env: { MUXCODE_CLAUDE_BIN: '/opt/fake/claude' } });
+    expect((await resolveClaudeBinaryWith(settings(), d)).bundled).toBe(true);
+    const custom = await resolveClaudeBinaryWith(settings({ claudeBinary: 'custom', customBinaryPath: '/opt/tools/claude' }), deps({ bundled: null }).d);
+    expect(custom).toMatchObject({ source: 'custom', bundled: false });
   });
 
   it('warns when --version fails', async () => {
@@ -162,7 +184,8 @@ describe('real runs against the fake CLI', () => {
       process.env.MUXCODE_HOME = h.home;
       process.env.MUXCODE_CLAUDE_BIN = FAKE_CLAUDE_BIN;
       const info = await resolveClaudeBinary(settings());
-      expect(info).toEqual({ path: FAKE_CLAUDE_BIN, version: FAKE_CLAUDE_VERSION, source: 'env' });
+      // A dev checkout has the SDK's platform package installed, so this build bundles claude (a release build would not).
+      expect(info).toEqual({ path: FAKE_CLAUDE_BIN, version: FAKE_CLAUDE_VERSION, source: 'env', bundled: true });
 
       // a "system" install inside the temp home: the fake CLI copied to ~/.local/bin/claude
       mkdirSync(h.path('.local/bin'), { recursive: true });

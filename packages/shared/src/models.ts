@@ -149,6 +149,8 @@ export interface AuthStatus {
 export interface BinaryInfo {
   path: string; version: string | null; source: 'bundled' | 'system' | 'custom' | 'env';
   systemPath?: string; systemVersion?: string | null; warning?: string;
+  /** Claude only: whether this build carries the pinned claude. A release build doesn't (docs/RELEASING.md); absent = it does. */
+  bundled?: boolean;
 }
 
 export interface ScanCandidate extends ProviderTagged {

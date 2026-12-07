@@ -42,9 +42,10 @@ export const DAY = 24 * HOUR;
 
 /**
  * `?mock=` scenarios (lib/api.ts). `default` is the design state: claude-work limited on "Carer home layout pass". `grok` adds a Grok
- * account (grok-personal, weekly credits) and a resolved grok, as a Mac with grok-native on its PATH (ARCHITECTURE §2e, §5.3b).
+ * account (grok-personal, weekly credits) and a resolved grok, as a Mac with grok-native on its PATH (ARCHITECTURE §2e, §5.3b). `release`
+ * is a release build, which carries no claude (docs/RELEASING.md): the system install runs, and Settings › Claude Code has no Bundled.
  */
-export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox', 'grok'] as const;
+export const MOCK_SCENARIOS = ['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox', 'grok', 'release'] as const;
 export type MockScenario = (typeof MOCK_SCENARIOS)[number];
 export const isMockScenario = (s: string): s is MockScenario => (MOCK_SCENARIOS as readonly string[]).includes(s);
 
@@ -188,12 +189,13 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
     // The shipped default: WebFetch monitors show MuxCode's own picture of the page (DESIGN §6.1).
     agentPageSnapshots: true,
   };
-  const binary: BinaryInfo = {
+  let binary: BinaryInfo = {
     path: '/Applications/MuxCode.app/Contents/Resources/app.asar.unpacked/node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude',
     version: '2.1.322',
     source: 'bundled',
     systemPath: `${HOME}/.local/bin/claude`,
     systemVersion: '2.1.284',
+    bundled: true,
   };
   const git: GitInstallInfo = { installed: true, version: '2.50.1', userName: 'Alex Example', userEmail: 'alex@example.com' };
 
@@ -620,6 +622,12 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
       changesByCwd.clear();
       discovered = [];
       activity = [];
+      break;
+    }
+    case 'release': {
+      // No bundled claude (BinaryInfo.bundled false): the stored default 'bundled' runs the system install, with no warning (§5.3).
+      const systemPath = `${HOME}/.local/bin/claude`;
+      binary = { path: systemPath, version: '2.1.284', source: 'system', systemPath, systemVersion: '2.1.284', bundled: false };
       break;
     }
   }

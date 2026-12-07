@@ -976,7 +976,7 @@ export class AccountService extends EventEmitter {
   private async runProbe(configDir: string | null): Promise<ProbeResult> {
     const probe = this.o.probe ?? probeAccount;
     const binary = this.o.binary();
-    return probe({ binary: binary.path, binarySource: binary.source, configDir, baseEnv: this.o.baseEnv(), cwd: this.o.probeCwd, usage: false })
+    return probe({ binary: binary.path, binarySource: binary.source, binaryBundled: binary.bundled, configDir, baseEnv: this.o.baseEnv(), cwd: this.o.probeCwd, usage: false })
       .catch((e: unknown) => ({ ok: false, durationMs: 0, error: errorMessage(e) }));
   }
 

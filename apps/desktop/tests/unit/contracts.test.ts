@@ -869,7 +869,7 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
       usage?: GetUsageResponse;
       snapshot?: UsageSnapshot }>();   // provider-neutral usage (a Grok probe's weekly credits, §2e); preferred over `usage` when set
     expectTypeOf<typeof Probe.commandsFromList>().toEqualTypeOf<(commands: unknown) => SlashCommandInfo[] | undefined>();
-    expectTypeOf<typeof Probe.probeAccount>().toEqualTypeOf<(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+    expectTypeOf<typeof Probe.probeAccount>().toEqualTypeOf<(o: { binary: string; binarySource?: BinaryInfo['source']; binaryBundled?: boolean; configDir: string | null;
       baseEnv: Env; cwd: string; usage: boolean; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.ProbeResult>>();
     expectTypeOf<Probe.ProbeTracker['closed']>().toEqualTypeOf<boolean>();
     expectTypeOf<Probe.ProbeTracker['size']>().toEqualTypeOf<number>();
@@ -880,7 +880,7 @@ describe('ARCHITECTURE §5.4 ClaudeProcess / §5.5 probe', () => {
     expectTypeOf<Probe.ProbeTracker['delete']>().toEqualTypeOf<(p: Probe.ProbeProcess) => void>();
     expectTypeOf<Probe.ProbeTracker['close']>().toEqualTypeOf<(graceMs?: number) => Promise<void>>();
     expectTypeOf<Probe.CommandsProbeResult>().toEqualTypeOf<{ ok: boolean; durationMs: number; error?: string; commands?: SlashCommandInfo[] }>();
-    expectTypeOf<typeof Probe.probeCommands>().toEqualTypeOf<(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+    expectTypeOf<typeof Probe.probeCommands>().toEqualTypeOf<(o: { binary: string; binarySource?: BinaryInfo['source']; binaryBundled?: boolean; configDir: string | null;
       baseEnv: Env; cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: Probe.ProbeTracker }) => Promise<Probe.CommandsProbeResult>>();
 
     expectTypeOf<ProjectCmds.CommandFolders>().toEqualTypeOf<{ dirs: string[]; mainCommands?: string }>();
@@ -1612,7 +1612,7 @@ describe('ARCHITECTURE §5.14 shell alias + MCP / §5.15 activity / §5.16 hando
     expectTypeOf<typeof Handoff.renderHandoffSummary>().toEqualTypeOf<(pkg: HandoffPackage, message?: string) => string>();
     expectTypeOf<typeof Handoff.transcriptExcerpt>().toEqualTypeOf<(items: ChatItem[], maxChars?: number) => string>();
     expectTypeOf<typeof Handoff.parseSectionsJson>().toEqualTypeOf<(text: string) => HandoffSections | null>();
-    expectTypeOf<Handoff.RegenerateOptions>().toEqualTypeOf<{ binary: string; binarySource?: BinaryInfo['source']; account: { configDir: string | null }; baseEnv: Env; cwd: string;
+    expectTypeOf<Handoff.RegenerateOptions>().toEqualTypeOf<{ binary: string; binarySource?: BinaryInfo['source']; binaryBundled?: boolean; account: { configDir: string | null }; baseEnv: Env; cwd: string;
       package: HandoffPackage; excerpt: string; model?: string; timeoutMs?: number; spawn?: typeof Proc.ClaudeProcess.spawn; now?: () => number }>();
     expectTypeOf<typeof Handoff.regenerateWithClaude>().toEqualTypeOf<(o: Handoff.RegenerateOptions) => Promise<HandoffPackage>>();
   });

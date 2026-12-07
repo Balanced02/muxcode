@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- MuxCode in a RELEASE build (build/release.cjs, docs/RELEASING.md): the hardened runtime's exceptions for MuxCode and the Electron
+     helpers that `codesign deep` signs with it. Only allow-jit, which V8 needs in the main, renderer and GPU processes (the
+     entitlement @electron/osx-sign gives each of them). No camera, microphone, location or Apple Events: MuxCode uses none, and the
+     hardened runtime denies what is not listed. Not disable-library-validation: the only native code MuxCode loads (node-pty's
+     pty.node) is signed with the same team. Local builds (`npm run dist`) carry no hardened runtime and do not use this file. -->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+</dict>
+</plist>

@@ -1,7 +1,9 @@
 // Resolve the claude binary (docs/ARCHITECTURE.md §5.3, TF 5.1). See docs/BUILD-NOTES.md §4 "Pinned CLI binary".
 //
 // Order: MUXCODE_CLAUDE_BIN (source 'env') > settings.claudeBinary: 'custom' (customBinaryPath) | 'system' | 'bundled' (default).
-// The bundled binary is the SDK's platform package; in a packaged app it lives under app.asar.unpacked. Versions come only from
+// The bundled binary is the SDK's platform package; in a packaged app it lives under app.asar.unpacked. A release build has none
+// (BinaryInfo.bundled false): 'bundled' then runs the system install without a warning, and with no install either the path is ''
+// and the warning is CLAUDE_NOT_INSTALLED. Versions come only from
 // `<bin> --version`, run with buildChildEnv (default profile, no config dir; it creates no files). The system install is always
 // reported too (systemPath / systemVersion), with a warning when it is newer than the binary in use.
 
@@ -101,10 +103,24 @@ function nonEmpty(v: string | undefined): string | undefined {
   return v !== undefined && v !== '' ? v : undefined;
 }
 
+/**
+ * The warning (and a session's start error) when there is no claude to run: no bundled one in this build, and none of the system
+ * candidates. Says where MuxCode looked and both ways out.
+ */
+export const CLAUDE_NOT_INSTALLED =
+  "Claude Code isn't installed: MuxCode looked in ~/.local/bin, /opt/homebrew/bin and /usr/local/bin. Install it " +
+  '(https://code.claude.com/docs/en/setup), or choose Custom under Settings › Claude Code › Binary and enter its path.';
+
 /** resolveClaudeBinary with injectable dependencies (tests). */
 export async function resolveClaudeBinaryWith(settings: AppSettings, d: BinaryResolveDeps): Promise<BinaryInfo> {
   const warnings: string[] = [];
   const systemPath = (d.systemCandidates ?? systemClaudeCandidates(d.home)).find((p) => d.isExecutable(p));
+  // A release build carries no pinned claude (docs/RELEASING.md: it is Anthropic's and isn't redistributed). The system install is
+  // then the expected choice, not a fallback worth a warning, and the setting's default 'bundled' simply runs it.
+  const bundled = d.resolveBundled();
+  const fallback = bundled
+    ? { path: bundled, source: 'bundled' as const, name: 'the bundled binary' }
+    : systemPath ? { path: systemPath, source: 'system' as const, name: 'the system install' } : undefined;
 
   let chosen: { path: string; source: BinaryInfo['source'] } | undefined;
   const envBin = nonEmpty(d.env.MUXCODE_CLAUDE_BIN);
@@ -114,21 +130,19 @@ export async function resolveClaudeBinaryWith(settings: AppSettings, d: BinaryRe
     if (settings.customBinaryPath && path.isAbsolute(settings.customBinaryPath)) {
       chosen = { path: settings.customBinaryPath, source: 'custom' };
     } else {
-      warnings.push('No custom claude binary path is set; using the bundled binary.');
+      warnings.push(fallback ? `No custom claude binary path is set; using ${fallback.name}.` : 'No custom claude binary path is set.');
     }
   } else if (settings.claudeBinary === 'system') {
     if (systemPath) chosen = { path: systemPath, source: 'system' };
-    else warnings.push('No system claude install found (~/.local/bin, /opt/homebrew/bin, /usr/local/bin); using the bundled binary.');
+    // With nothing bundled either, CLAUDE_NOT_INSTALLED below says it all.
+    else if (bundled) warnings.push('No system claude install found (~/.local/bin, /opt/homebrew/bin, /usr/local/bin); using the bundled binary.');
   }
   if (!chosen) {
-    const bundled = d.resolveBundled();
-    if (bundled) chosen = { path: bundled, source: 'bundled' };
-    else if (systemPath) {
-      warnings.push('The bundled claude binary is missing; using the system install.');
-      chosen = { path: systemPath, source: 'system' };
+    if (fallback) {
+      chosen = { path: fallback.path, source: fallback.source };
     } else {
-      warnings.push('The bundled claude binary is missing and no system install was found.');
-      chosen = { path: '', source: 'bundled' };
+      warnings.push(CLAUDE_NOT_INSTALLED);
+      chosen = { path: '', source: 'system' };
     }
   }
 
@@ -146,7 +160,7 @@ export async function resolveClaudeBinaryWith(settings: AppSettings, d: BinaryRe
     warnings.push(`The system claude (${sysVersion}) is newer than the ${chosen.source} binary in use (${version}).`);
   }
 
-  const info: BinaryInfo = { path: chosen.path, version, source: chosen.source };
+  const info: BinaryInfo = { path: chosen.path, version, source: chosen.source, bundled: bundled !== null };
   if (systemPath) {
     info.systemPath = systemPath;
     info.systemVersion = sysVersion;

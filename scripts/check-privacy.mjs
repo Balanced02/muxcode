@@ -3,7 +3,10 @@
 //
 // Three passes:
 //   1. working tree — the content of every project file, plus every file and directory NAME
-//   2. git identity — `git config user.name`/`user.email`, every author and committer in `git log --all`, remote URLs
+//   2. git identity — `git config user.name`/`user.email`, every author and committer in `git log --all`, remote URLs.
+//      A clone whose maintainer publishes under their real name sets `git config muxcode.publicCommitNames true`: the
+//      denylist then skips the NAMES on commits (author, committer, user.name). Emails, remote URLs, commit messages,
+//      blobs and files are checked as before. It is per clone and off by default, never a flag in package.json.
 //   3. git history — the content and path of every blob reachable from a ref, and every commit message.
 //      A string that was committed and later deleted still ships with a clone, so the working tree alone
 //      says nothing about what a push would carry. Skip this pass with --worktree-only for a fast local loop.
@@ -425,6 +428,15 @@ walk(root);
 
 let gitPassRan = false;
 let gitIdentityFindings = 0;
+let gitNameFindings = 0;
+
+/**
+ * `git config muxcode.publicCommitNames true`: this clone's maintainer publishes under their real name, as on their GitHub
+ * profile, so the denylist skips the name on a commit (and user.name). Only names: an email, a message or a file holding
+ * the same entry is still a finding. Per clone (local git config), so it never switches on for a contributor.
+ */
+const publicCommitNames =
+  insideRepo && git(['config', '--type=bool', '--get', 'muxcode.publicCommitNames'])?.trim() === 'true';
 
 /**
  * The identity this repo publishes under (`git config user.email`, e.g. a GitHub noreply address): it is on every commit
@@ -433,7 +445,7 @@ let gitIdentityFindings = 0;
  */
 const publishedEmail = (insideRepo ? git(['config', '--get', 'user.email'])?.trim() : '')?.toLowerCase();
 
-function scanIdentity(value, where, { noreplyIsFine = false } = {}) {
+function scanIdentity(value, where, { noreplyIsFine = false, isName = false } = {}) {
   if (!value) return;
   // The repo's own commit address is on every commit by choice, so the email rule would only repeat the obvious. Every
   // other rule still applies to it, and so does the email rule wherever the address turns up in a FILE.
@@ -442,24 +454,29 @@ function scanIdentity(value, where, { noreplyIsFine = false } = {}) {
   // it is the address GitHub itself gives an author who keeps their email private, and a fork or a fresh clone carries the
   // maintainers' addresses in `git log` while its own `user.email` says something else. Without this, the first contributor
   // to run the check would fail it on somebody else's commits.
+  // GitHub's own committer address (`noreply` at github.com) is on every commit merged or squashed in the web UI: it names
+  // GitHub, not a person.
   const isOwn = publishedEmail && value.toLowerCase() === publishedEmail;
-  const isCommitNoreply = noreplyIsFine && /@users\.noreply\.github\.com$/i.test(value);
-  const skipRules = isOwn || isCommitNoreply ? new Set(['email']) : undefined;
-  for (const f of scanText(value, where, { withLines: false, ...(skipRules ? { skipRules } : {}) })) {
+  const isCommitNoreply = noreplyIsFine && /(@users\.noreply\.github\.com|^noreply@github\.com)$/i.test(value);
+  const skipRules = new Set();
+  if (isOwn || isCommitNoreply) skipRules.add('email');
+  if (isName && publicCommitNames) skipRules.add('denylist');
+  for (const f of scanText(value, where, { withLines: false, skipRules })) {
     gitIdentityFindings += 1;
+    if (isName) gitNameFindings += 1;
     addFinding(f.where, 'git identity', f.detail);
   }
 }
 
 if (insideRepo && !worktreeOnly) {
   gitPassRan = true;
-  scanIdentity(git(['config', '--get', 'user.name'])?.trim(), 'git config user.name');
+  scanIdentity(git(['config', '--get', 'user.name'])?.trim(), 'git config user.name', { isName: true });
   scanIdentity(git(['config', '--get', 'user.email'])?.trim(), 'git config user.email');
 
-  const identities = new Set(
-    (git(['log', '--all', '--format=%an%n%ae%n%cn%n%ce']) ?? '').split('\n').map((l) => l.trim()).filter(Boolean),
-  );
-  for (const value of identities) scanIdentity(value, 'git log (author/committer identity)', { noreplyIsFine: true });
+  const logValues = (format) =>
+    new Set((git(['log', '--all', `--format=${format}`]) ?? '').split('\n').map((l) => l.trim()).filter(Boolean));
+  for (const value of logValues('%an%n%cn')) scanIdentity(value, 'git log (author/committer name)', { isName: true });
+  for (const value of logValues('%ae%n%ce')) scanIdentity(value, 'git log (author/committer email)', { noreplyIsFine: true });
 
   for (const line of (git(['config', '--get-regexp', '^remote\\..*\\.url']) ?? '').split('\n')) {
     if (!line.trim()) continue;
@@ -602,6 +619,10 @@ if (findings.length) {
   if (findings.some((f) => f.where.startsWith('history ')) || gitIdentityFindings) {
     console.error('check-privacy: hits in git identity or history cannot be fixed by editing files. Publish from a fresh');
     console.error('  history (git checkout --orphan) or rewrite the existing one, and set the repo identity accordingly.');
+  }
+  if (gitNameFindings && !publicCommitNames) {
+    console.error('check-privacy: if a name hit is your own name on your own commits and you publish under it, run');
+    console.error('  `git config muxcode.publicCommitNames true` in this clone: it accepts names on commits, nothing else.');
   }
   process.exit(1);
 }

@@ -16,9 +16,10 @@ import { redactForUi } from './stderrForUi';
 
 /**
  * The claude that failed to start (BinaryInfo's source and path; binary.ts). Only the built-in one is updated by updating MuxCode: a
- * system or custom install, or MUXCODE_CLAUDE_BIN, is updated where it lives. Unknown = the built-in one, the default.
+ * system or custom install, or MUXCODE_CLAUDE_BIN, is updated where it lives. Unknown = the built-in one, the default. `bundled` false
+ * (a build that carries no claude) drops the advice to switch to the built-in one.
  */
-export type StartupBinary = Pick<BinaryInfo, 'source' | 'path'>;
+export type StartupBinary = Pick<BinaryInfo, 'source' | 'path' | 'bundled'>;
 
 /** The env switch (TF 5.15): with it, and only in stream-json mode, a start-up failure is a `result` frame, not only stderr. */
 export const STARTUP_FAILURE_RESULTS_ENV = 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS';
@@ -83,10 +84,14 @@ export function startupFailureMessage(f: StartupFailure, env: Record<string, str
       // Updating MuxCode updates only the claude it ships; any other one is updated where it lives, and the CLI's own advice fits it.
       if (!binary || binary.source === 'bundled') return `MuxCode's built-in Claude Code${version} is too old: ${requires}. Update MuxCode to start sessions again.`;
       const where = tildePath(binary.path, env.HOME);
+      // A release build has no built-in one to point at (BinaryInfo.bundled false, docs/RELEASING.md).
+      const hasBundled = binary.bundled !== false;
       if (binary.source === 'env') {
-        return `The Claude Code in MUXCODE_CLAUDE_BIN (${where})${version} is too old: ${requires}. Update it, or unset MUXCODE_CLAUDE_BIN to use MuxCode's built-in one.`;
+        const instead = hasBundled ? "to use MuxCode's built-in one" : 'to use the one Settings › Claude Code › Binary chooses';
+        return `The Claude Code in MUXCODE_CLAUDE_BIN (${where})${version} is too old: ${requires}. Update it, or unset MUXCODE_CLAUDE_BIN ${instead}.`;
       }
-      return `The Claude Code at ${where}${version} is too old: ${requires}. Update it (\`claude update\` for a native install), or choose Bundled under Settings › Claude Code › Binary.`;
+      const orBundled = hasBundled ? ', or choose Bundled under Settings › Claude Code › Binary' : '';
+      return `The Claude Code at ${where}${version} is too old: ${requires}. Update it (\`claude update\` for a native install)${orBundled}.`;
     }
     case 'proxy_invalid': {
       // Only the variable's name: its value can hold a password (TF 5.15).

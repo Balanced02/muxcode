@@ -22,6 +22,7 @@ const REAL_UUID = ['7f3c9a12', 'b4d5', '4e6f', '9a2b', 'c1d2e3f40506'].join('-')
 const FIXTURE_UUID = ['00000000', '0000', '4000', '8000', '000000000001'].join('-');
 const CLIENT_ID = ['9d1c250a', 'e61b', '44d9', '88ed', '5944d1962f5e'].join('-'); // public OAuth client id
 const NOREPLY_EMAIL = ['maintainer', 'users.noreply.github.com'].join('@');
+const WEB_FLOW_EMAIL = ['noreply', 'github.com'].join('@'); // GitHub's committer on web-UI merges
 // Built at run time so the literal address is not in this file: the check would (rightly) flag it, and no real address belongs here.
 const PERSONAL_EMAIL = ['someone.real', 'mail.invalid'].join('@');
 const LOWER_HOME = ['/users', 'bob', 'notes.txt'].join('/');
@@ -90,8 +91,8 @@ function run(dir: string, args: string[] = [], extra: NodeJS.ProcessEnv = {}): {
   return { status: res.status ?? -1, out: `${res.stdout}${res.stderr}` };
 }
 
-function git(dir: string, args: string[]): void {
-  const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: env() });
+function git(dir: string, args: string[], extraEnv: NodeJS.ProcessEnv = {}): void {
+  const res = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: env(extraEnv) });
   if (res.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${res.stderr}`);
 }
 
@@ -302,10 +303,66 @@ describe('the git passes', () => {
     expect(status).toBe(1);
     expect(out).toContain('[git identity]');
     expect(out).toContain('git config user.name');
-    expect(out).toContain('git log (author/committer identity)');
+    expect(out).toContain('git log (author/committer name)');
     expect(out).not.toContain(TERM);
     expect(out).not.toContain(NOREPLY_EMAIL);
     expect(out).toMatch(/fresh\n?\s*history|git checkout --orphan/);
+    // Strict by default; the hint names the per-clone switch for a maintainer who publishes under their name.
+    expect(out).toContain('muxcode.publicCommitNames');
+  });
+
+  it('accepts a denylisted name on commits and in user.name once the clone sets muxcode.publicCommitNames', async () => {
+    const dir = await fixture({ 'README.md': 'clean prose\n' });
+    scratchRepo(dir, { name: `${TERM} Maintainer`, email: NOREPLY_EMAIL });
+    commitAll(dir, 'first commit');
+    git(dir, ['config', 'muxcode.publicCommitNames', 'true']);
+
+    const { status, out } = run(dir);
+    expect(status).toBe(0);
+    expect(out).toContain('clean');
+    expect(out).not.toContain(TERM);
+  });
+
+  it('muxcode.publicCommitNames covers names only: the term in an email, a file or a commit message is still caught', async () => {
+    const cases: Array<{ what: string; where: string; build: (dir: string) => void; files?: Record<string, string> }> = [
+      {
+        what: 'an email',
+        where: 'git log (author/committer email)',
+        build: (dir) => {
+          scratchRepo(dir, { name: `${TERM} Maintainer`, email: [TERM, 'users.noreply.github.com'].join('@') });
+          commitAll(dir, 'first commit');
+          git(dir, ['config', 'user.email', NOREPLY_EMAIL]);
+        },
+      },
+      {
+        what: 'a file',
+        where: 'README.md',
+        files: { 'README.md': `written by ${TERM}\n` },
+        build: (dir) => {
+          scratchRepo(dir, { name: `${TERM} Maintainer`, email: NOREPLY_EMAIL });
+          commitAll(dir, 'first commit');
+        },
+      },
+      {
+        what: 'a commit message',
+        where: 'commit message',
+        build: (dir) => {
+          scratchRepo(dir, { name: `${TERM} Maintainer`, email: NOREPLY_EMAIL });
+          commitAll(dir, `thanks to ${TERM}`);
+        },
+      },
+    ];
+    for (const c of cases) {
+      const dir = await fixture(c.files ?? { 'README.md': 'clean prose\n' });
+      c.build(dir);
+      git(dir, ['config', 'muxcode.publicCommitNames', 'true']);
+      const { status, out } = run(dir);
+      expect(status, c.what).toBe(1);
+      expect(out, c.what).toContain(c.where);
+      expect(out, c.what).toContain('denylist line 1');
+      expect(out, c.what).not.toContain('git log (author/committer name)');
+      expect(out, c.what).not.toContain(TERM);
+    }
   });
 
   it("accepts a GitHub noreply address on somebody else's commits, so a fork or a fresh clone passes", async () => {
@@ -322,6 +379,17 @@ describe('the git passes', () => {
     expect(out).not.toContain(NOREPLY_EMAIL);
   });
 
+  it("accepts GitHub's own web-flow committer, which every pull request merged in the web UI carries", async () => {
+    const dir = await fixture({ 'README.md': 'clean prose\n' });
+    scratchRepo(dir, { name: 'Maintainer', email: NOREPLY_EMAIL });
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-q', '-m', 'merged in the web UI'], { GIT_COMMITTER_NAME: 'GitHub', GIT_COMMITTER_EMAIL: WEB_FLOW_EMAIL });
+
+    const { status, out } = run(dir);
+    expect(status).toBe(0);
+    expect(out).toContain('clean');
+  });
+
   it('still rejects a real, non-noreply address in a commit', async () => {
     const dir = await fixture({ 'README.md': 'clean prose\n' });
     scratchRepo(dir, { name: 'Maintainer', email: PERSONAL_EMAIL });
@@ -330,7 +398,7 @@ describe('the git passes', () => {
 
     const { status, out } = run(dir);
     expect(status).toBe(1);
-    expect(out).toContain('git log (author/committer identity)');
+    expect(out).toContain('git log (author/committer email)');
     expect(out).not.toContain('someone.real');
   });
 
