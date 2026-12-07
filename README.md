@@ -36,29 +36,30 @@ The [user guide](docs/GUIDE.md) walks through every feature with screenshots.
 
 ## Install
 
-### Download
+There are no downloads: you build MuxCode on your own Mac, which is one command once the tools are in place. Your build includes the
+exact Claude Code version MuxCode is tested against.
 
-Signed and notarized builds are on the [Releases](https://github.com/Balanced02/muxcode/releases) page. Open the DMG and drag
-MuxCode to Applications.
+You need:
 
-Release builds don't include Claude Code itself (it isn't ours to redistribute), so
-[install Claude Code](https://code.claude.com/docs/en/setup) first. MuxCode looks for it in `~/.local/bin`, `/opt/homebrew/bin` and
-`/usr/local/bin`; for anywhere else, set the path in **Settings › Claude Code**.
-
-### Build from source
-
-You need macOS on Apple Silicon, Node.js 22.22.2+, 24.15+ or 26+ with npm 11, and the Xcode Command Line Tools
-(`xcode-select --install`).
+- macOS on Apple Silicon
+- Node.js 22.22.2+, 24.15+ or 26+, with npm 11
+- The Xcode Command Line Tools (`xcode-select --install`)
 
 ```bash
 git clone https://github.com/Balanced02/muxcode.git
 cd muxcode
-npm install   # about 2.6 GB: Electron, the pinned Claude Code binary and the Expo toolchain
-npm run dev   # the desktop app with hot reload
+npm install             # over 1 GB: Electron, the pinned Claude Code binary and the Expo toolchain
+npm run install:local   # builds MuxCode, installs it in /Applications and opens it
 ```
 
-`npm run dist` builds a DMG into `apps/desktop/dist`. A build from source embeds the pinned Claude Code binary, so keep it to
-yourself: don't share the DMG or the app. [RELEASING.md](docs/RELEASING.md) covers signing, notarization and the release builds.
+Computer control (agents using other apps on your Mac) needs your build signed with a certificate. It's free with any Apple ID, but
+only the Xcode app can make it: in Xcode, **Settings › Accounts**, add your Apple ID, then **Manage Certificates › + › Apple
+Development**. Without one, `npm run install:local -- --allow-adhoc` installs MuxCode with computer control off.
+
+To update, run `git pull`, `npm install` and `npm run install:local` again. MuxCode doesn't check for updates.
+
+Your build embeds Claude Code, which is Anthropic's (all rights reserved), so keep it to yourself: don't share the app or the DMG.
+For hot reload while you work on MuxCode itself, run `npm run dev`.
 
 On first launch MuxCode lists the Claude Code profiles it found on your Mac and imports only the ones you pick. Use **Add account**
 to sign in another.
@@ -143,7 +144,7 @@ docs                the user guide, contracts, UI spec and verified CLI behaviou
 | [technical-findings.md](docs/technical-findings.md) | Verified facts about each CLI, cited in code as TF x.y |
 | [REMOTE.md](docs/REMOTE.md) | Remote control: protocol, pairing, threat model |
 | [BUILD-NOTES.md](docs/BUILD-NOTES.md) | Pinned versions and build quirks |
-| [RELEASING.md](docs/RELEASING.md) | Signed, notarized release builds |
+| [RELEASING.md](docs/RELEASING.md) | Signed, notarized DMG builds (not published for now) |
 
 ## Contributing
 
@@ -155,6 +156,6 @@ fix, open an issue with a short design note first.
 
 [MIT](LICENSE). Two things in a build are not covered by it:
 
-- **Claude Code** (© Anthropic PBC, all rights reserved). `npm install` fetches it and a build from source embeds it; its use is
-  governed by [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance). Release builds leave it out.
+- **Claude Code** (© Anthropic PBC, all rights reserved). `npm install` fetches it from npm and your build embeds it; its use is
+  governed by [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance). Don't redistribute your build.
 - **Geist Sans and Geist Mono**, under the [SIL Open Font License 1.1](https://openfontlicense.org/).

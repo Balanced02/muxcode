@@ -62,15 +62,17 @@ rely on a maintainer's decision before code is written; those say so.
 
 ### Distribution and platforms
 
-- **Release follow-ups (S–M).** Signed, notarized releases are built (`npm run dist:release`, the Release workflow,
-  [docs/RELEASING.md](docs/RELEASING.md)); they leave out Anthropic's `claude` binary and use the user's own install. Still wanted: a
-  generated third-party notices file for the npm packages bundled into the app (the release ships only MuxCode's licence and Geist's
-  OFL), and a first-run screen that says plainly when no Claude Code install was found (today only Settings › Claude Code and a session's
-  start error say so, `CLAUDE_NOT_INSTALLED`). *Start here:*
+- **If releases are published (S–M; a maintainer decision first).** MuxCode is source-only for now (see the note below). A signed,
+  notarized release pipeline exists but is unused (`npm run dist:release`, the Release workflow,
+  [docs/RELEASING.md](docs/RELEASING.md)); it leaves out Anthropic's `claude` binary and uses the user's own install. Publishing
+  would still want a generated third-party notices file for the npm packages bundled into the app (the release ships only MuxCode's
+  licence and Geist's OFL), and a first-run screen that says plainly when no Claude Code install was found (today only Settings ›
+  Claude Code and a session's start error say so, `CLAUDE_NOT_INSTALLED`). *Start here:*
   `apps/desktop/electron-builder.release.cjs`, `apps/desktop/build/release.cjs`, `apps/desktop/src/main/claude/binary.ts`.
 - **Warn when a session runs on an untested CLI (S for a first slice).** TF §8.1 names a version gate on
   `system/init.claude_code_version` as the answer to drift in undocumented internals. The field is typed and nothing reads it, so a
-  custom, system or `MUXCODE_CLAUDE_BIN` binary gets no warning, and that is the normal case in a release build, which does not bundle the CLI.
+  custom, system or `MUXCODE_CLAUDE_BIN` binary gets no warning: anyone who picks System or Custom in Settings runs one, and a
+  release build, which does not bundle the CLI, would always run one.
   Partly built: `binary.ts` warns when a system `claude` is newer than the bundled one. A first slice is a pure version-compare
   function in `packages/shared` and a warning through the existing `notice` event (S). A surface in the UI also needs DESIGN.md and
   ARCHITECTURE.md updates and a mock scenario (M). *Start here:* `packages/shared/src/protocol.ts`,
@@ -88,11 +90,12 @@ rely on a maintainer's decision before code is written; those say so.
   `apps/desktop/src/main/index.ts`, `apps/desktop/src/main/browser/chrome.ts`, `apps/desktop/src/main/accounts/scanner.ts`,
   `apps/desktop/src/main/sessions/notifier.ts`.
 
-Notes on a release. Three routes are open: ship a build without the CLI and have MuxCode fetch the pinned platform package from the npm
-registry on first launch, verifying its size and checksum (TF §9.3 sketches such a manager, written for an earlier native design);
-require the user's own install, which Settings › Claude Code already supports through the `system` and `custom` sources; or stay
-source-only and document the build. Whether fetching the CLI counts as redistribution is a legal and maintainer decision, not a code
-question, so open an issue before writing code. A fetch is also new network traffic, and the README's privacy section says network
+Notes on a release. MuxCode is source-only for now: everyone builds it (README, Install), and each build embeds the pinned CLI that
+`npm install` fetched for its owner, the version MuxCode is tested against. A published DMG cannot embed it. Two routes would be open:
+require the user's own install, as the existing release pipeline does (Settings › Claude Code supports it through the `system` and
+`custom` sources), or have MuxCode fetch the pinned platform package from the npm registry on first launch, verifying its size and
+checksum (TF §9.3 sketches such a manager, written for an earlier native design). Whether fetching the CLI counts as redistribution is
+a legal and maintainer decision, not a code question, so open an issue before writing code. A fetch is also new network traffic, and the README's privacy section says network
 traffic comes from `claude`, git, Chrome and the LAN listener only. The phone has no public route either: there is no TestFlight
 build, and the APK is signed with a debug keystore.
 

@@ -42,7 +42,8 @@ npm test                         # vitest: desktop unit + integration, mobile, p
 npm run test:e2e                 # builds, then Playwright journeys against the real app (fake CLI, temporary HOME)
 npm run build                    # electron-vite build
 npm run dist                     # a local DMG in apps/desktop/dist (not notarized; embeds Claude Code, so keep it to yourself)
-npm run dist:release             # a release DMG: Developer ID, notarized, no Claude Code binary (docs/RELEASING.md)
+npm run install:local            # npm run dist, then installs the app in /Applications and opens it (README, Install)
+npm run dist:release             # a release DMG: Developer ID, notarized, no Claude Code binary (docs/RELEASING.md; not published)
 npm run check:native             # node-pty under Electron
 npm run check:terminal           # the terminal resume and fork path through a real pty, against the fake CLI
 npm run check:privacy            # personal-data scan of the tree and the full history (see below)

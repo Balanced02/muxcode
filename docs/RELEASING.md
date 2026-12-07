@@ -1,5 +1,9 @@
 # Releasing MuxCode
 
+> **Not in use.** MuxCode publishes no prebuilt DMGs for now: everyone builds it from source (README, Install), and that build
+> embeds the exact Claude Code version MuxCode is tested against, which a published DMG can't. This pipeline is kept, and tested,
+> so that a signed release can be made if that changes.
+
 How a downloadable MuxCode build is made: a DMG signed with a Developer ID certificate, with the hardened runtime, notarized by
 Apple and stapled, so it opens on any Mac without a Gatekeeper warning. GitHub Actions builds it from a version tag
 ([`.github/workflows/release.yml`](../.github/workflows/release.yml)); you can also build one on your own Mac.
@@ -118,7 +122,7 @@ After installing, `spctl --assess --type execute -v /Applications/MuxCode.app` s
 
 ## Not covered yet
 
-- **Updates.** MuxCode has no update check (README, Privacy), so people download each release by hand.
+- **Updates.** MuxCode has no update check (README, Privacy), so people would download each release by hand.
 - **Intel Macs.** Releases are arm64 only (CONTRIBUTIONS.md, Distribution and platforms).
 - **The phone app.** It isn't in an app store; people build it themselves (docs/GUIDE.md, The phone app).
 - **A full third-party notices file.** The release carries MuxCode's licence and Geist's OFL; Electron ships Chromium's notices in
