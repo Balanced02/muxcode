@@ -57,4 +57,8 @@ perl -e 'use POSIX qw(setsid); my $p = fork; exit if $p; setsid();
   open(STDIN, "<", "/dev/null"); open(STDOUT, ">>", $ARGV[0]); open(STDERR, ">&STDOUT");
   exec "/bin/bash", $ARGV[1], $ARGV[2], $ARGV[3]' \
   "$LOG" "$ROOT/scripts/install-local-apply.sh" "$APP" "$DELAY"
-echo "Installing in the background: MuxCode quits in ${DELAY} s and reopens on the new build. Log: $LOG"
+if [ -d /Applications/MuxCode.app ]; then
+  echo "Installing in the background: MuxCode quits in ${DELAY} s and reopens on the new build. Log: $LOG"
+else
+  echo "Installing in the background: MuxCode opens from /Applications in a few seconds. Log: $LOG"
+fi

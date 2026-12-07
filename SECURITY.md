@@ -30,8 +30,8 @@ published, and you are credited unless you ask not to be.
 
 ## Supported versions
 
-Fixes land on `main` and go out in the next release. Only the latest release and the latest `main` are supported. If you build
-MuxCode yourself, rebuild from `main` to pick them up.
+MuxCode publishes no prebuilt downloads: everyone builds it from source (README, Install). Only the latest `main` is supported, and
+fixes land there. To pick one up, pull and rebuild (`git pull`, `npm install`, `npm run install:local`).
 
 ## Scope
 
@@ -71,8 +71,7 @@ Out of scope:
   unlocked machine.
 - **Model behaviour, such as prompt injection, within permissions you granted,** including Bypass mode. It is in scope when MuxCode
   shows a request differently from what then runs.
-- **Builds from source and modified builds.** Release DMGs are signed with Developer ID and notarized
-  ([docs/RELEASING.md](docs/RELEASING.md)). A DMG from `npm run dist` is not notarized by design, and a build you have changed
-  yourself is outside this policy.
+- **Modified builds.** A build of `main` as it is, signed with your own certificate or ad hoc, is in scope. A build you have
+  changed yourself is not. Your own build is not notarized, by design: it never leaves your Mac.
 
 If you are unsure whether something is in scope, report it anyway.

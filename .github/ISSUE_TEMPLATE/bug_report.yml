@@ -29,7 +29,7 @@ body:
     id: version
     attributes:
       label: MuxCode version or commit
-      description: Settings › About, or `git rev-parse --short HEAD` for a build from source.
+      description: The commit you built, from `git rev-parse --short HEAD` in your clone (Settings › About shows the version).
     validations:
       required: true
   - type: input
