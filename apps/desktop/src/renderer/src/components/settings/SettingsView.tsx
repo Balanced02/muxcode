@@ -1,7 +1,7 @@
 // Settings (AppSettings via appStore.updateSettings, in the DESIGN §4 language: section labels over bordered cards of rows):
 // Claude Code binary (source, versions, warning) · Grok Build binary (system or custom, the version and the warn-and-run notice; DESIGN
 // §6.22, ARCHITECTURE §5.3b) · usage polling + warning threshold · safety (cross-organisation confirmation) ·
-// defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · browser ·
+// defaults (account and permission mode for new sessions, worktrees folder, project folders, shell aliases) · browser (Claude in Chrome) ·
 // notifications (DESIGN §6.16, settings.notifications) ·
 // remote control (DESIGN §6.15, its own section because remoteStore, not AppSettings, owns it) · appearance (theme, text size,
 // the Agents tab's default view, what the mouse wheel does on its graph) ·
@@ -30,7 +30,6 @@ import { SectionLabel } from '../ui/SectionLabel';
 import { Select } from '../ui/Select';
 import { Banner, EmptyState, Skeleton } from '../ui/Surfaces';
 import { BackButton } from '../layout/BackButton';
-import { BrowserProfilesSection } from './BrowserProfilesSection';
 import { COMPUTER_SECTION_ID, ComputerControlSection } from './ComputerControlSection';
 import { officeAvailability } from '../session/agents/office/officeAvailability';
 import { NotificationsSection } from './NotificationsSection';
@@ -171,7 +170,6 @@ function SettingsBody({ settings }: { settings: AppSettings }) {
               onCheckedChange={(v) => void updateSettings({ claudeInChrome: v })}
             />
           </Row>
-          <BrowserProfilesSection settings={settings} />
         </Section>
 
         {/* Computer control (plan §6.3) sits after Browser: both are Claude reaching outside the session. */}

@@ -78,7 +78,7 @@ describe('the main window shows a popped session as its card', () => {
     const card = await screen.findByTestId('popped-placeholder');
     expect(card.getAttribute('data-conversation-id')).toBe(OUT);
     expect(screen.getByText('“Carer home layout pass” is in its own window')).toBeTruthy();
-    expect(screen.getByText('Its chat, files, terminals and browser are there. Closing that window brings it back here.')).toBeTruthy();
+    expect(screen.getByText('Its chat, files and terminals are there. Closing that window brings it back here.')).toBeTruthy();
     expect(screen.getByTestId('popped-status')).toBeTruthy();
     // The mock session is at its usage limit: the card says where to go on with it.
     expect(screen.getByTestId('popped-hint').textContent).toBe('Continue it in its window');

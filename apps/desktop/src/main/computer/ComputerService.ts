@@ -21,7 +21,7 @@ import {
   type FuseState, type HelperPhase, type NeverReason, type OverlayAppChip, type TccState, computerActionLabel, menuPathLabel,
 } from '@shared/computer';
 import type { Conversation, PermissionMode } from '@shared/models';
-import type { McpContent, McpTool, McpToolResult } from '../browser/mcpServer';
+import type { McpContent, McpTool, McpToolResult } from '../mcp/mcpServer';
 import type { ComputerAccessAnswer, ComputerCallContext, SessionComputerHost } from '../sessions/SessionManager';
 import type { ComputerAudit } from './audit';
 import { COMPUTER_INSTRUCTIONS, computerToolList, isOfferedTool, parseArgs, type InputArgs, type MenuArgs, type ParsedArgs } from './computerTools';
@@ -928,8 +928,8 @@ export class ComputerService extends EventEmitter implements SessionComputerHost
     if (rec) {
       this.abortCalls(rec, { by: 'release' });
       if (why !== 'exit') {
-        // Grants survive a restart of the session's process (like the agent browser's sites), never a Stop, an archive, turning computer
-        // control off for the session, or quitting MuxCode.
+        // Grants survive a restart of the session's process, never a Stop, an archive, turning computer control off for the session, or
+        // quitting MuxCode.
         this.revokeAll(rec, why === 'stop' ? 'the session was stopped' : why === 'archive' ? 'the session was archived' : 'computer control was turned off for the session');
       }
       this.endUse(rec);

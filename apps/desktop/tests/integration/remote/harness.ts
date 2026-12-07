@@ -34,7 +34,6 @@ import type { PortReclaim } from '../../../src/main/remote/server';
 import { createServices, type CreateServicesOptions, type ElectronBindings, type Services } from '../../../src/main/services';
 import { RemoteProbe, type ProbeOptions } from '../../../tools/remote-probe';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
-import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import {
   addProfile, aliasLine, FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, writeDefaultProfile, writeRcFile,
   type ProfileInfo, type TempHome,
@@ -201,7 +200,6 @@ export async function startHarness(o: HarnessOptions = {}): Promise<RemoteHarnes
     copyText: () => undefined,
     trashItem: async (p) => fs.rmSync(p, { recursive: true, force: true }),
     ...fakeSecretCrypto(),
-    ...fakeBrowserBindings(),
   });
 
   const services = await createServices({

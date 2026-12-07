@@ -21,7 +21,7 @@ const full = (): SessionCarry => ({
     tabs: [{ ref: { terminalId: 'term-1' }, label: 'zsh' }, { ref: { local: { label: 'claude', error: 'Sign in again' } } }, { ref: { terminalId: 'term-2' }, limitDismissed: true }],
     active: 0, split: 2, dockOpen: true,
   },
-  browserDockOpen: false, editor: { openPaths: ['src/auth/session.ts', 'README.md'], active: 'README.md' },
+  editor: { openPaths: ['src/auth/session.ts', 'README.md'], active: 'README.md' },
 });
 
 describe('the routes a session window shows', () => {
@@ -67,7 +67,7 @@ describe('the carry', () => {
     const bad: unknown[] = [
       null, 'carry', [], { ...full(), v: 2 }, { ...full(), draft: 7 }, { ...full(), attachments: 'x' },
       { ...full(), attachments: [{ path: '', kind: 'file' }] }, { ...full(), attachments: [{ path: 'a', kind: 'video' }] },
-      { ...full(), hash: 5 }, { ...full(), commitMessage: ['x'] }, { ...full(), browserDockOpen: 'yes' },
+      { ...full(), hash: 5 }, { ...full(), commitMessage: ['x'] },
       { ...full(), terminal: { tabs: [{ ref: {} }] } },
       { ...full(), terminal: { tabs: [{ ref: { terminalId: 't', local: { label: 'x' } } }] } },
       { ...full(), terminal: { tabs: [{ ref: { terminalId: '' } }] } },

@@ -10,7 +10,6 @@ import path from 'node:path';
 import type { MenuAction, MuxEvent, MuxHandlers } from '@shared/ipc';
 import type { ActivityEntry, AppSettings, BinaryInfo, SignInLoss } from '@shared/models';
 import type { Routine } from '@shared/routines';
-import type { BrowserActivity, BrowserCursor } from '@shared/browser';
 import type { FuseState } from '@shared/computer';
 import type { SessionCarry, WindowsList } from '@shared/sessionWindows';
 import { runsOnDriver, providerOf } from '@shared/providers';
@@ -66,10 +65,6 @@ import { TranscriptIndex } from './sessions/TranscriptIndex';
 import { StaleSessions } from './sessions/StaleSessions';
 import { ToolImageStore } from './sessions/toolImages';
 import { buildChildEnv } from './env/childEnv';
-import { AgentBrowser } from './browser/AgentBrowser';
-import { BrowserProfiles, type BrowserProfilesFile } from './browser/BrowserProfiles';
-import { BROWSER_INSTRUCTIONS, browserToolList, browserToolSite, runBrowserTool } from './browser/browserTools';
-import { findChrome } from './browser/chrome';
 import { defaultSettings, migrateSettings } from './settings';
 import { JsonStore } from './store/jsonStore';
 import { RemoteService } from './remote/RemoteService';
@@ -106,20 +101,6 @@ export interface ElectronBindings {
    */
   encryptSecret(plain: string): string;
   decryptSecret(cipher: string): string;
-  /**
-   * The in-app browser (§5.19a). Its clipboard is the Mac's, never the agent Chrome's (a headless Chrome's clipboard is its own, and tests
-   * must stay hermetic): ⌘C / ⌘X write the page's selection here, ⌘V reads it. Async because Electron 44's clipboard is (W3C-shaped). Only
-   * these Electron calls: clipboard.readText / read / write and dialog.showOpenDialog, which is what the E2E harness stubs.
-   */
-  readClipboard(): Promise<{ text: string; html: string }>;
-  writeClipboard(c: { text: string; html?: string }): Promise<void>;
-  /**
-   * The owner's file chooser in a page: MuxCode's own open panel, a sheet on the window that holds the session (`conversationId`: its own
-   * window, else main; §5.10), never on whichever window has the focus. Cancel → null.
-   */
-  pickFiles(o: { multiple: boolean; conversationId: string }): Promise<string[] | null>;
-  /** The largest display's scale factor, rounded and clamped to [1, 2]: the headless Chrome renders at it (TF 5.14). */
-  displayScale(): number;
   /**
    * Session windows (§5.10): the part only index.ts can do — the BrowserWindows, where they open, which one holds a session, and the
    * carry held in its memory. Absent in a headless graph (tests, the preview mock): the `windows` handlers then refuse the acts ("Not
@@ -306,9 +287,6 @@ export interface Services {
   readonly toolImages: ToolImageStore;
   /** Dropped or pasted media with no path on disk, saved under <home>/.muxcode/attachments/<conversationId>/ (conversations.saveAttachment). */
   readonly attachments: AttachmentStore;
-  /** The agent browser (§5.19): its Chrome profiles and their running Chrome instances. */
-  readonly browserProfiles: BrowserProfiles;
-  readonly agentBrowser: AgentBrowser;
   readonly terminals: TerminalManager;
   readonly routines: RoutineService;
   readonly prompts: PromptHistory;
@@ -323,7 +301,7 @@ export interface Services {
   onEvent(cb: (e: MuxEvent) => void): () => void;
   /**
    * The windows that hear an event (§5.10 Who hears what, windows/audience.ts): the scopes answer who holds a terminal (none while it is
-   * parked) and who watches a session's browser or agents; `windows` (index.ts) who is main, focused, and which window a session is out
+   * parked) and who watches a session's agents; `windows` (index.ts) who is main, focused, and which window a session is out
    * in. Read at the moment of the call: `windows`' getters are asked only for the events that need them.
    */
   eventAudience(e: MuxEvent, windows: WindowsAudience): Audience;
@@ -334,7 +312,7 @@ export interface Services {
   /** MuxHandlers for one sender (a webContents id): git.watch / watchAgents refs and terminal ids it opens are tracked per owner. */
   handlersFor(owner: string): MuxHandlers;
   /**
-   * Releases everything an owner holds (its git and agent watch refs, its browser watches, its terminals): on reload, crash or destroy.
+   * Releases everything an owner holds (its git and agent watch refs, its terminals): on reload, crash or destroy.
    * Idempotent. `parkTerminals` (a session window's page went, §5.10): its terminals and tombstones are parked instead of closed, as the
    * first, synchronous step, before any await, so an adopt right after finds them; one of its terminal.open calls still in flight parks too.
    */
@@ -747,28 +725,6 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // App-owned, next to settings.worktreesRoot's default (<home>/.muxcode/worktrees): a path without spaces, so the @-mention stays unquoted.
   const attachments = new AttachmentStore({ dir: path.join(home, '.muxcode', 'attachments') });
 
-  // agent browser (§5.19): Chrome profiles MuxCode creates, driven through its in-process muxcode-browser MCP server
-  const browserProfiles = new BrowserProfiles({
-    store: new JsonStore<BrowserProfilesFile>({ path: path.join(userData, 'browser-profiles.json'), defaults: () => ({ version: 1, profiles: [] }), debounceMs: o.storeDebounceMs }),
-    root: path.join(userData, 'browser-profiles'), home,
-  });
-  await browserProfiles.load();
-  const agentBrowser = new AgentBrowser({
-    profiles: browserProfiles,
-    chrome: () => findChrome({ home }),
-    env: () => buildChildEnv(baseEnvFn(), { configDir: null }, { home }),
-    // Tests: a HOME that isn't the real account's has no login keychain, so Chrome would ask macOS where to store its key (chrome.ts).
-    mockKeychain: process.env.MUXCODE_BROWSER_MOCK_KEYCHAIN === '1' || home !== os.userInfo().homedir,
-    // The in-app browser (§5.19a): a session's profile is its conversation's; its clipboard is the Mac's; a page's file chooser is
-    // MuxCode's own open panel; a headless Chrome renders at the display's scale (TF 5.14).
-    profileFor: (conversationId) => {
-      const id = store.getConversation(conversationId)?.browserProfileId;
-      return id && browserProfiles.get(id) ? id : undefined;
-    },
-    clipboard: { read: () => o.electron.readClipboard(), write: (c) => o.electron.writeClipboard(c) },
-    pickFiles: (opts) => o.electron.pickFiles(opts),
-    deviceScale: () => o.electron.displayScale(),
-  });
   // computer control (§5.21): its rules and audit log live in <userData>; the service is SessionManager's computer host.
   const computerRules = new ComputerRules({ path: path.join(userData, 'computer-rules.json'), debounceMs: o.storeDebounceMs });
   await computerRules.load();
@@ -837,15 +793,6 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     copilotSessionsRoot: path.join(userData, COPILOT_SESSIONS_DIR),
     toolImages: (image) => toolImages.put(image),
     forgetToolImages: (paths) => toolImages.forgetFrom(paths),
-    browser: {
-      hasProfile: (id) => !!browserProfiles.get(id),
-      tools: () => browserToolList(),
-      instructions: BROWSER_INSTRUCTIONS,
-      version: o.electron.appVersion,
-      call: (conversationId, profileId, tool, args, ctx) => runBrowserTool(agentBrowser.session(conversationId, profileId), tool, args, ctx),
-      siteFor: (conversationId, profileId, tool, args) => browserToolSite(tool, args, agentBrowser.session(conversationId, profileId)),
-      release: (conversationId) => agentBrowser.releaseConversation(conversationId),
-    },
     computer,
     cliRegistry,
     mcpServers: (a, cwd) => accounts.mcpServers(a.id, cwd),
@@ -938,16 +885,6 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   // Sessions of runs from before Conversation.routineId move to the Runs tab: every activity entry the log keeps (at most ACTIVITY_MAX).
   backfillRoutineRuns(store, () => routines.list(), () => activity.list(Number.MAX_SAFE_INTEGER), routines.taggedSince());
   routines.on('changed', (list) => send({ type: 'routines.changed', routines: list }));
-  browserProfiles.on('changed', (profiles) => send({ type: 'browser.profiles', profiles }));
-  agentBrowser.on('status', (status) => send({ type: 'browser.status', status }));
-  // §5.19a: only while a Browser tab or dock is watching, and never onto a paired device — coalesce.ts drops them all before the socket.
-  agentBrowser.on('view', (view) => send({ type: 'browser.view', view }));
-  agentBrowser.on('frame', (frame) => send({ type: 'browser.frame', frame }));
-  agentBrowser.on('cursor', (c: { conversationId: string; tabId: string; cursor: BrowserCursor }) => send({ type: 'browser.cursor', ...c }));
-  agentBrowser.on('favicon', (f: { conversationId: string; tabId: string; favicon?: string }) => send({ type: 'browser.favicon', ...f }));
-  // B9: whether a session's agent is using its browser, pushed watched or not (desktop only too).
-  agentBrowser.on('activity', (activity: BrowserActivity) => send({ type: 'browser.activity', activity }));
-  store.on('conversation', (conversation: { id: string }) => agentBrowser.conversationChanged(conversation.id));
 
   // prompt history (§5.18): what the composer's ↑ recalls
   const prompts = new PromptHistory({
@@ -1020,9 +957,6 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     if (e.type === 'terminal.exit') sessions.endLimitHandoffs(e.terminalId);
   });
   terminals.on('dropped', (terminalId: string) => forgetTerminal(terminalId));
-  /** §5.19a, §5.10: the windows whose browser.watch of a session still stands (a released window's scope is gone from `scopes`). */
-  const browserWatchers = (conversationId: string): string[] =>
-    [...scopes.values()].filter((scope) => scope.browserWatches.has(conversationId)).map((scope) => scope.owner);
   /** §5.10 Who hears what: the owners with a conversations.watchAgents of the session standing (a phone's included). */
   const agentWatchers = (conversationId: string): string[] =>
     [...scopes.values()].filter((scope) => (scope.agentWatches.get(conversationId) ?? 0) > 0).map((scope) => scope.owner);
@@ -1034,15 +968,15 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   };
   const handlerDeps: HandlerDeps = {
     home, userData, electron: o.electron, settings, updateSettings, binary, grokBinary, copilotBinary, codexBinary, git, files, repos, activity, accounts, usage: monitor, store, index, stale,
-    sessions, agentActivity, terminals, routines, prompts, browserProfiles, agentBrowser, remote, attachments, computer, ...(notifications ? { notifications } : {}),
-    parking, windowsList, browserWatchers,
+    sessions, agentActivity, terminals, routines, prompts, remote, attachments, computer, ...(notifications ? { notifications } : {}),
+    parking, windowsList,
   };
 
   const scopeFor = (owner: string): HandlerScope => {
     let scope = scopes.get(owner);
     if (!scope) {
       scope = {
-        owner, released: false, watches: new Map(), agentWatches: new Map(), browserWatches: new Set(), browserSurfaces: new Map(), terminals: new Set(),
+        owner, released: false, watches: new Map(), agentWatches: new Map(), terminals: new Set(),
         handlers: undefined,
       };
       scope.handlers = createHandlers(handlerDeps, scope, terminalOwners);
@@ -1067,14 +1001,6 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
     scope.watches.clear();
     for (const [conversationId, count] of scope.agentWatches) for (let i = 0; i < count; i++) agentActivity.unwatch(conversationId);
     scope.agentWatches.clear();
-    // §5.19a: the window's browser surfaces go (their sizes stop deciding the tabs' layout), then its watches, unless another window
-    // still watches that session: the screencast stops and every tab goes back to its own size (AgentBrowser.unwatch). Another
-    // window's surfaces keep their sizes (§5.10: a session window's surface may say its size before its watch arrives).
-    for (const [conversationId, surfaceIds] of scope.browserSurfaces) for (const id of surfaceIds) agentBrowser.setViewport(conversationId, id, null);
-    scope.browserSurfaces.clear();
-    const browserWatches = [...scope.browserWatches].filter((id) => browserWatchers(id).length === 0);
-    scope.browserWatches.clear();
-    await Promise.allSettled(browserWatches.map((id) => agentBrowser.unwatch(id, { keepSurfaces: true })));
     // Parked, only the terminals whose close had started are left here, and they finish on their own.
     if (parked) return;
     const ids = [...scope.terminals];
@@ -1086,7 +1012,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
   let disposing: Promise<void> | undefined;
   const services: Services = {
     home, userData, settingsStore, settings, updateSettings, baseEnv: baseEnvFn, binary, grokBinary, copilotBinary, codexBinary, gitBinary, git, files, repos, activity, login,
-    accounts, usage: monitor, store, index, stale, sessions, agentActivity, toolImages, attachments, browserProfiles, agentBrowser, terminals, routines,
+    accounts, usage: monitor, store, index, stale, sessions, agentActivity, toolImages, attachments, terminals, routines,
     prompts, remote, computer, ...(notifications ? { notifications } : {}), ...(pageSnapshots ? { pageSnapshots } : {}),
     electron: o.electron,
     onEvent(cb) {
@@ -1105,7 +1031,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       get focused() { return windows.focused; },
       sessionWindowOf: (conversationId) => windows.sessionWindowOf(conversationId),
       projectWindowOf: (conversationId) => windows.projectWindowOf(conversationId),
-      terminalOwner, browserWatchers, agentWatchers,
+      terminalOwner, agentWatchers,
     }),
     notice,
     startupNotices: () => persistentNotices.map((n) => ({ ...n })),
@@ -1140,14 +1066,14 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
         await Promise.allSettled([...scopes.keys()].map((owner) => releaseOwner(owner)));
         agentActivity.dispose();
         pageSnapshots?.dispose();
-        const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), agentBrowser.dispose(), probesStopped]);
+        const results = await Promise.allSettled([terminals.dispose(), sessions.dispose(), accounts.dispose(), probesStopped]);
         for (const r of results) if (r.status === 'rejected') console.error('[muxcode] shutdown step failed', r.reason);
         await login.dispose().catch(() => undefined);
         await grokLogin.dispose().catch(() => undefined);
         await copilotLogin.dispose().catch(() => undefined);
         await codexLogin.dispose().catch(() => undefined);
         git.dispose();
-        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(), browserProfiles.flush(),
+        const flushed = await Promise.allSettled([settingsStore.flush(), store.flush(), activity.flush(), routines.flush(), prompts.flush(),
           computerRules.flush(), cliRegistry.flush()]);
         for (const r of flushed) if (r.status === 'rejected') console.error('[muxcode] saving app data failed', r.reason);
       })();

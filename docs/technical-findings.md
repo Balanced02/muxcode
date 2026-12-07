@@ -222,7 +222,7 @@ This is the implementation reference for a macOS app that manages several Claude
 | **[R]** | Verified against real accounts and/or with real model calls |
 | **[E]** | Verified empirically with the real CLI, but with a fake `security` shim, mock API, dummy key, or throwaway dir |
 | **[S]** | Read from the CLI's embedded JS, `sdk.d.ts`/`sdk.mjs`, or app bundles (Conductor, Claude.app, a menu-bar usage app) |
-| **[B]** | Read in the CLI binary's embedded JS, as data and never run: [S] for the binary alone, the tag the lab passes use (§5.14's browser notes also use it for the SDK's source) |
+| **[B]** | Read in the CLI binary's embedded JS, as data and never run: [S] for the binary alone, the tag the lab passes use (§5.14 also uses it for the SDK's source) |
 | **[D]** | Official docs (code.claude.com) or cited web sources |
 | **[I]** | Inference. Not verified. |
 | **LB** | Load-bearing: the app design depends on this |
@@ -2239,7 +2239,7 @@ provider" [B]. On the first party nothing moved [E][B].
 registered**; the SDK states only the host can register one, so a configured server of the same name can never read `sdk`. Every other value
 (`plugin`, `user`, `project`, `local`, `dynamic`, `managed`, `enterprise`, `claudeai`, `agent`) is a configured server whose `name` is
 untrusted, escape-before-display text. It is an open set: treat an unknown value as configured, never as `sdk`. This is the proof of origin
-the `mcp__<server>__` tool-name prefix is not — a project-supplied server may be named `muxcode-browser` too — so a host that fast-paths its
+the `mcp__<server>__` tool-name prefix is not — a project-supplied server may be named `muxcode-computer` too — so a host that fast-paths its
 own in-process tools should key that on `source === 'sdk'` and fall back to the name check only for a CLI that omits the field. Read from the
 type declaration, not from a live MCP tool call.
 
@@ -2996,11 +2996,15 @@ HOME and CLAUDE_CONFIG_DIR). Nothing here was run against a real extension; the 
 - **Open questions (live only).** Whether the extension accepts bridge calls when the native host manifest points at another binary; whether
   tab groups really are per session; what `gif_creator` export returns; whether one extension instance can serve two accounts.
 
-### 5.14 SDK MCP servers and the agent browser (Chrome profiles MuxCode launches)
+### 5.14 SDK MCP servers
 
-Two experiments: the pinned CLI with an in-process server over stdio (10 scenarios, temp HOME and `CLAUDE_CONFIG_DIR`, no user frames, no
-sign-in needed), and the installed Google Chrome 152 with throwaway profile folders; the in-app browser's facts (last block) were measured
-on Chrome 153. Tags: [E] seen, [B] read in the binary or SDK source, [I] inferred. **Re-run on 2.1.284 and 2.1.292 on 2026-10-07** [E][B]
+The agent browser (Chrome profiles MuxCode launched, and the in-app browser) was removed in December 2026, and with it this section's
+findings on Chrome, CDP and Playwright. What follows holds for any in-process MCP server; computer control's `muxcode-computer` is the
+one MuxCode runs now. The runs below that name two servers were made while MuxCode had a browser server too (18 tools, beside computer
+control's 10).
+
+The pinned CLI with an in-process server over stdio (10 scenarios, temp HOME and `CLAUDE_CONFIG_DIR`, no user frames, no sign-in
+needed). Tags: [E] seen, [B] read in the binary or SDK source, [I] inferred. **Re-run on 2.1.284 and 2.1.292 on 2026-10-07** [E][B]
 with MuxCode's own servers: its exact `initialize` (both servers, their timeouts, manifests at 2025-11-25, the real tool lists, bundled from
 the repo) under `env -i`, a scratch `CLAUDE_CONFIG_DIR` and a fake `security`, answered over `mcp_message` by MuxCode's `McpServerSession`.
 Both binaries connect both servers from the manifests with no `mcp_message` at all and `mcp_status` lists 18 and 10 tools, `scope:"dynamic"`,
@@ -3044,7 +3048,7 @@ both: the five `alwaysLoad` tools in full (2,246 characters), the other 23 by na
   asks (`i.protocolVersion !== t.protocolVersion` → `dropManifest("protocol_version_mismatch")`), a non-empty client capabilities object
   (`client_capabilities_declared`), then the MCP SDK's `InitializeResult` / `ListToolsResult` schemas and the version list — and a failure
   drops the manifest with only a debug line ("Host manifest toolsListResult is not a valid ListToolsResult — handshaking over the control
-  channel instead"): `initialize` already said `parked`, and the server handshakes live. A browser manifest whose `tools` was not a list
+  channel instead"): `initialize` already said `parked`, and the server handshakes live. A manifest whose `tools` was not a list
   showed exactly that on 2.1.292 (and 2.1.284 falls back the same way). Every fallback costs the first turn its head start: `mcp_status`
   right after `initialize` was `[]` for both servers until the live handshakes finished (the sdk connects are settled together), where
   replayed manifests are `connected` at once [E]; 2.1.292 also lifts the first-turn wait for streaming-input sessions with tool search on,
@@ -3108,21 +3112,21 @@ both: the five `alwaysLoad` tools in full (2,246 characters), the other 23 by na
   it per server through `initialize` or `mcp_set_servers`. `_meta["anthropic/searchHint"]` and `["anthropic/maxResultSizeChars"]` are read
   from MCP tools too [B]. Unless `CLAUDE_CODE_SIMPLE` is set (below), the hint (whitespace collapsed) serves only ToolSearch's keyword
   search (`Vrr`), which scores each query word against an MCP tool's server and tool names as substrings — 12 for one of their parts
-  (split on `[\s_.]+`) and 12 for a whole name, 6 and 4 for a word inside one, so `browser` already finds every `mcp__muxcode-browser__*`
+  (split on `[\s_.]+`) and 12 for a whole name, 6 and 4 for a word inside one, so `computer` already finds every `mcp__muxcode-computer__*`
   tool (`YP`) — and as a whole word (`\bword\b`): 4 in its hint, 2 in its description; a `+word` the query requires may be met by the
   hint [B]. The 2.1.285 rule (a tool's own `alwaysLoad: false` stays deferred under a server-wide `alwaysLoad`) and the 2.1.287
   one (`alwaysLoad: false` on a server defers all its tools) do not touch MuxCode, which sets neither and never sends `alwaysLoad: false`.
   **MuxCode's tools** (2026-10-08): `McpTool.alwaysLoad` and `searchHint` (`mcpServer.ts`) go out as `_meta` through `listedTool`, in
-  `tools/list` and the manifest alike. The browser's `navigate` and `snapshot` and computer control's `list_apps`, `request_access` and
-  `screenshot` load up front — the entry points the instructions name first —, and the other 23 carry a `searchHint` (ARCHITECTURE
-  §5.19, §5.21). **Probed on 2.1.292** [E] (2026-10-08, lab: MuxCode's two `McpServerSession`s with the real tool lists and their
+  `tools/list` and the manifest alike. Computer control's `list_apps`, `request_access` and `screenshot` load up front — the entry points
+  the instructions name first —, and its other 7 carry a `searchHint` (ARCHITECTURE §5.19, §5.21); until December 2026 the browser
+  server's `navigate` and `snapshot` did too, and its other 16 carried hints. **Probed on 2.1.292** [E] (2026-10-08, lab: MuxCode's two `McpServerSession`s with the real tool lists and their
   `manifest()`, `env -i`, a scratch HOME and `CLAUDE_CONFIG_DIR`, a fake `security` that exits 44, a dummy key, a 127.0.0.1 mock Messages
   API and `ENABLE_TOOL_SEARCH=true`): both manifests `parked` and replayed (no `mcp_message` before the first `tools/call`; `mcp_status`
   18 and 10 tools). The first request's `tools` held the 13 built-in entries and those five as `{name, description, input_schema}`
   exactly as listed (no `defer_loading`, nothing added to the schema): 2,240 characters, about 560 tokens, 1,852 of them description and
   schema, where all 28 tools' come to 11,942. The deferred-tools system-reminder named the other 23 `mcp__muxcode-*` tools (all 28
   without the `_meta`). A `ToolSearch {query: "dropdown attach pause"}` — words only three hints hold — returned `tool_reference`s to
-  `select_option`, `upload_file` and `wait` (debug: `keyword search for "dropdown attach pause", found 3 matches`), which then joined
+  the browser server's `select_option`, `upload_file` and `wait` (debug: `keyword search for "dropdown attach pause", found 3 matches`), which then joined
   `tools` with `defer_loading: true`; without the hints the same query answered "No matching deferred tools found". No request body held
   a hint or the words `_meta`, `alwaysLoad` or `searchHint`: without `CLAUDE_CODE_SIMPLE` the hint never leaves the CLI. The CLI ran a
   call the mock made of a still-deferred tool all the same, so only the API keeps a model from calling a tool it was never shown. A
@@ -3134,15 +3138,14 @@ both: the five `alwaysLoad` tools in full (2,246 characters), the other 23 by na
   sends a tool's searchHint as its whole description (`rro`: `if(!rMe())return e.prompt(n);if(e.searchHint)return e.searchHint`, where
   `rMe()` reads `CLAUDE_CODE_SIMPLE`) [B]. Probed [E] (2026-10-08, the same lab with `--bare`, and again with `{"env":
   {"CLAUDE_CODE_SIMPLE":"1"}}` in the scratch settings.json): the first request held 31 tools, `Bash`, `Edit` and `Read` and all 28
-  `mcp__muxcode-*`; the five `alwaysLoad` tools kept their own descriptions and every hinted one went with its hint alone (`upload_file`:
-  "attach a file to a web form"). MuxCode never passes `--bare`, and every hint is written to read as a correct one-line description of
+  `mcp__muxcode-*`; the five `alwaysLoad` tools kept their own descriptions and every hinted one went with its hint alone. MuxCode never passes `--bare`, and every hint is written to read as a correct one-line description of
   its tool (ARCHITECTURE §5.19).
   **A resume keeps the recorded tool set** [B][E] (2.1.292): on `--resume`, and on `--resume --fork-session`, the CLI rebuilds the
   conversation's declared tool set from the transcript's `prompt_snapshot` `tools` record (§3.4) — the tools its recorded request sent
   inline — and defers every tool outside it, whatever its `alwaysLoad` (`dsr`, under the gate `tengu_foamy_spring`, default on, telemetry
   `tengu_declared_tool_set_from_record`; then `Yee`, which with a declared set ends `return!t.has(e.name)` and never reaches
   `if(e.alwaysLoad===!0)return!1`). So `alwaysLoad` takes effect only for a tool the conversation's recorded request already sent
-  inline. Probed (2026-10-08, the same lab): a fresh session with only `muxcode-browser` sent `ToolSearch`, `navigate` and `snapshot`, and
+  inline. Probed (2026-10-08, the same lab): a fresh session with only the browser server sent `ToolSearch`, `navigate` and `snapshot`, and
   its `prompt_snapshot` recorded exactly those two MCP tools. Resumed with both servers (both manifests `parked`, `mcp_status` 28 tools),
   the request still held only `navigate` and `snapshot`; all 10 `mcp__muxcode-computer__*` tools came in a new deferred-tools
   system-reminder ("calling them directly will fail with InputValidationError"), and debug read "Dynamic tool loading: 0/45 deferred tools
@@ -3150,8 +3153,8 @@ both: the five `alwaysLoad` tools in full (2,246 characters), the other 23 by na
   session recorded with the pre-change tools (no `_meta`) and resumed with the flags sent no MCP tool inline (0/47); one recorded with the
   flags kept the five inline on resume, and the three a `ToolSearch` had loaded came back with `defer_loading: true` (3/42). With no
   `tools` record `dsr` returns nothing and `alwaysLoad` holds [B]; transcripts written by older CLIs, and whether a compaction resets the
-  record, were not probed. MuxCode switches Computer control or an agent-browser profile on mid-conversation by bringing the process
-  back with `--resume` (ARCHITECTURE §5.8), so there their tools stay behind `ToolSearch` for the rest of the conversation, a
+  record, were not probed. MuxCode switches Computer control on mid-conversation by bringing the process back with `--resume`
+  (ARCHITECTURE §5.8), so there its tools stay behind `ToolSearch` for the rest of the conversation, a
   `continueOn` fork included; the host has no way to change the record.
 - **Moving a call to the background** [B] (2.1.286+): a stream-json session may move a running MCP call into a background task when a
   priority `now` message or a send-now arrives. An sdk server registered with the @internal `disableAutoBackground: true` is never moved
@@ -3180,7 +3183,7 @@ both: the five `alwaysLoad` tools in full (2,246 characters), the other 23 by na
   `buildChildEnv` never passes a `CLAUDE*` variable, so MuxCode's servers get the default: `COMPUTER_INSTRUCTIONS` had grown to 2,639
   and the model read it only up to "…drop anything onto one", never the rules on untrusted content, passwords, asking first and Stop
   that followed [I: the cut's arithmetic; no model call made]. Now `MCP_TEXT_MAX` (`mcpServer.ts`) is 2048, every instruction and tool
-  description of both servers is held to it by `messages.test.ts`, and the computer server's safety rules come first (ARCHITECTURE
+  description of computer control's server is held to it by `messages.test.ts`, and the computer server's safety rules come first (ARCHITECTURE
   §5.21). A cut would show in the CLI's MCP debug log as "Server instructions truncated from N to 2048 chars" [B].
   **Seen on 2.1.280 and 2.1.284** [E] (2026-09-29, lab): an sdk server declared with a manifest (`protocolVersion` 2025-11-25) connected
   with no handshake (the CLI sent the host no control request), `mcp_status` and `system/init` report `source:"sdk"`, its tool is
@@ -3188,8 +3191,8 @@ both: the five `alwaysLoad` tools in full (2,246 characters), the other 23 by na
   `instructions` and a 2,520-character tool description were cut: the debug log read "Server instructions truncated from 3022 to 2048
   chars" and "Tool \"peek\" description truncated from 2520 to 2048 chars" on both. 2.1.284's constant is `OEo=2048`; the
   `claudecode/toolUseId` meta, `MAX_MCP_OUTPUT_TOKENS` and the "OUTPUT TRUNCATED" text are unchanged. **2.1.292** keeps the cap
-  (`CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH ?? m4o`, `m4o=2048`) [B]; MuxCode's instructions are 731 (browser) and 1,958 (computer) characters
-  and no truncation line appeared in any 2026-10-07 probe log [E].
+  (`CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH ?? m4o`, `m4o=2048`) [B]; MuxCode's instructions were 731 (the browser server's) and 1,958 (computer control's)
+  characters and no truncation line appeared in any 2026-10-07 probe log [E].
   **Corrected: 4,096 from 2.1.312 on** [B] (read 2026-11-10 in the 2.1.319 and 2.1.321 binaries, and in 2.1.312's to place the change; no
   text that long was run). The cap is `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH ?? (loaded ? 16384 : 4096)` on all three: a server's
   instructions and a tool's description are cut at **4,096** characters, and a deferred tool's description at **16,384** once the model
@@ -3197,273 +3200,6 @@ both: the five `alwaysLoad` tools in full (2,246 characters), the other 23 by na
   never cut. The debug line is unchanged ("… truncated from N to M chars"). So 2,048 was the cap of the pins up to 2.1.292, and it was
   4,096 by the next pin, 2.1.312. MuxCode's own limit, `MCP_TEXT_MAX` = 2,048, is now stricter than the CLI's, which is safe: nothing it
   sends is cut, and it stays as it is.
-
-**Launching Chrome for agents (Chrome 152, playwright-core 1.63).**
-- **Finding it.** Bundle id `com.google.Chrome` in /Applications, ~/Applications, then Spotlight; the executable is
-  `<app>/Contents/MacOS/<CFBundleExecutable>`; Chrome updates in place, so the version is read again at every launch [E].
-- **Chrome 136+** refuses remote debugging on the default user data folder ("DevTools remote debugging requires a non-default data
-  directory") [B]. A custom `--user-data-dir` with `--remote-debugging-pipe` works, writes no `DevToolsActivePort` and opens no TCP port [E].
-  `--remote-debugging-port` also works but answers any local process without authentication (even `Extensions.loadUnpacked`) [E].
-- **Playwright's defaults** include `--disable-extensions` (installed extensions don't load), `--use-mock-keychain`, `--no-sandbox` (a warning
-  bar), `--disable-popup-blocking`, `--disable-sync`, `--disable-component-update` and more; 1.63 no longer passes `--enable-automation` [E].
-  `launchPersistentContext(dir, {executablePath, ignoreDefaultArgs: true, args: [--user-data-dir=<dir>, --remote-debugging-pipe, …],
-  viewport: null})` lets the host own every flag (passing `--user-data-dir` without `ignoreDefaultArgs: true` throws) [E]. Without
-  `viewport: null` pages get 1280×720; downloads go to a Playwright temp folder deleted on close until
-  `Browser.setDownloadBehavior {behavior:'default'}` [E].
-- **Sign-ins and the keychain.** A profile opened once with `--use-mock-keychain` and once without loses its cookies (Chrome deletes the rows
-  it can't decrypt), either way round; headless vs headful doesn't matter; closing the pipe flushes cookies [E]. Cookies set in a launch
-  without debugging are there over the pipe [E]. So a profile is always launched with the same keychain mode (the real one).
-- **Detection.** Every debugging mode (pipe, port, headless) sets `navigator.webdriver = true`; the pipe alone shows no infobar [E]. A site
-  that refuses automated browsers can be signed in to in a launch without the pipe.
-- **Frames and blank pages.** `ariaSnapshot({mode:'ai'})` includes cross-origin iframes (refs like `f1e4`) and `aria-ref` clicks act inside
-  them; on an `about:blank` tab a script can add an iframe of any framable site, which loads with that site's `SameSite=None` cookies, and
-  `fetch(…, {credentials:'include'})` sends them too [E]. A blank page therefore needs the same care as a site.
-- **Dialogs.** Without a `dialog` listener on the page or context, Playwright answers every dialog itself (beforeunload accepted, others
-  dismissed), also in tabs the user opens [B][E]. A load-time `alert` blocks `goto`'s `domcontentloaded` and every later action on the page
-  until answered; the page's title can't be read meanwhile; a DevTools session attached after the dialog opened can't answer it ("No dialog is
-  showing") [E]. Chrome closes a dialog itself when the tab navigates, with no Playwright event [E].
-- **New tabs.** Chrome's `Page.windowOpen` (on a DevTools session with `Page.enable`) arrives before the click, key press, submit or select
-  that opened a tab returns (target=_blank, noopener, window.open, forms); Playwright's `popup` event waits for the new tab's first response
-  [E].
-- **evaluate.** `page.evaluate(string)` evaluates the text and never calls a function it evaluates to (`() => document.title` gives
-  `undefined`) [B][E].
-- **One profile, one Chrome.** While Chrome runs, the folder holds `SingletonLock` → `<hostname>-<pid>` (plus `SingletonSocket`,
-  `SingletonCookie`); a clean exit removes them, a SIGKILL leaves them and a relaunch over the stale lock works [E]. A second headful launch
-  of the same folder forwards its URL to the running Chrome ("Opening in existing browser session."), exits 0 in about 0.4 s, and the first
-  instance's CDP sees the new tab; with `--remote-debugging-pipe` it gets no CDP; a second headless launch exits 21 [E].
-- **Lifetime.** Chrome exits about 90 ms after the pipe closes and 250 ms after the controlling process is killed: a pipe-launched browser
-  cannot outlive the host [E].
-- **Caches.** For a folder under `~/Library/Application Support`, Chrome keeps page caches under the same path in `~/Library/Caches` [E].
-- **Deleting a folder Chrome has open.** `rm -rf` of a running Chrome's `--user-data-dir` succeeds, and Chrome recreates the folder as it
-  writes (Local State, Preferences, caches, IndexedDB of pages it loads, more on exit) [E]. Stop Chrome first.
-- **Sign-in window lifetime.** On macOS Chrome keeps running after its last window closes (the app stays in the Dock) and keeps the profile's
-  `SingletonLock`; SIGTERM makes it save and quit [I, standard Chrome-on-Mac behaviour; not run headful].
-- **Extensions.** Web Store installs work over the pipe; `--load-extension` is ignored; a fresh profile installs Google Docs Offline by
-  itself [E].
-- **HOME.** With a temporary HOME (the E2E world) Chrome can't reach the login Keychain: each launch takes about 9 s, sign-ins are not kept
-  across launches, and macOS can ask where to store the "Chrome Safe Storage" key ("A keychain cannot be found to store “Chrome”"; answer
-  Cancel — "Reset To Defaults" rewrites the user's keychain list). `--use-mock-keychain` avoids it, so every run whose home is not the real
-  account's passes it (tests, E2E worlds) and real profiles never do (ARCHITECTURE §5.19). With the real HOME launches take about 0.3 s, Chrome reuses its existing keychain item without
-  prompting, and cookies persist [E].
-- **MuxCode** (ARCHITECTURE §5.19): profiles in `<userData>/browser-profiles/<id>` (0700); flags `--user-data-dir`, `--remote-debugging-pipe`,
-  `--no-first-run`, `--no-default-browser-check` (`--headless=new` without a window, plus `--force-device-scale-factor=2` on a Retina Mac:
-  the in-app browser block below, and `--user-agent` = the windowed Chrome's: **HeadlessChrome and CloudFront** below), never `--use-mock-keychain`, `--password-store`,
-  `--disable-extensions`, `--no-sandbox` or `--enable-automation`; the `SingletonLock` check before a launch; "Sign in…" opens the profile
-  without the pipe and "Done signing in" quits it. Each session declares `muxcode-browser` with a manifest and a 120 s tool timeout in every
-  `initialize`, answers its `mcp_message`s in main, answers every browser `can_use_tool` itself (never the CLI's "Always allow"), asks once
-  per top-level site, checks the site again when the call runs (by `claudecode/toolUseId`), refuses page tools on non-web pages, asks for
-  every upload (files inside the project only), and marks only non-mutating tools read-only.
-- **HeadlessChrome and CloudFront** (measured 2026-10-02, Chrome 154.0.8037.92, throwaway headless profiles with MuxCode's flags, no
-  sign-in) [E]. A headless Chrome's User-Agent is `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko)
-  HeadlessChrome/154.0.0.0 Safari/537.36` in the request, in `navigator.userAgent` and in workers; its `sec-ch-ua` names "Chromium",
-  "Google Chrome" and a GREASE brand, never HeadlessChrome; `navigator.webdriver` is true. figma.com/design/… and /board/… answered
-  CloudFront's own "403 ERROR · The request could not be satisfied · Request blocked" (server CloudFront) to 4 launches of 4, and Figma's
-  app page to 4 of 4 launched with `--user-agent` set to the same string with `Chrome/` for `HeadlessChrome/` (/proto, /login and
-  /files answered alike either way; curl with either string got Figma's page, so the rule weighs more than the header). The flag reaches
-  the header, the page and workers; with it, `getHighEntropyValues(['fullVersionList'])` returns no `fullVersionList`. MuxCode passes it
-  to headless launches (ARCHITECTURE §5.19, §9.67).
-- **Open questions (live only).** Whether Google and other sign-ins accept a profile signed in without the pipe and then used over it; whether
-  links clicked in other apps go to MuxCode's Chrome when the user's Chrome isn't running; whether a hostname change fools the lock check.
-
-**The in-app browser: screencast, emulation and input over CDP (ARCHITECTURE §5.19a).** Google Chrome 153.0.8010.53, `--headless=new`,
-playwright-core 1.63.0, throwaway profile folders with `--use-mock-keychain`, pages from a local HTTP server, an Apple M4 Max at display
-scale 2 (what an override does when its session goes was measured again on Chrome 154.0.8037.58 on 2026-09-29, and the two differ:
-**Overrides and their sessions** below). First measured in scratch spikes outside the repo and while building it; the facts the design
-rests on (the scale flag, layout by emulation with scale 0, what an override does when its session goes, Playwright's screenshots,
-drag-select, `<select>`, editing commands, IME,
-the clipboard events and the focused frame, keys right after a click into a cross-site frame, a dialog holding up detach, the wheel,
-latency and fps; later a screenshot in flight or overlapping the agent's, the heal race, certificate errors and crashes) are pinned again
-by `apps/desktop/tests/integration/browser/interactive.test.ts`
-(headless, a stubbed display scale of 2). Headful runs only as `tests/live/browserHeadful.test.ts` with the owner present (it puts a visible
-Chrome on their screen, and a dialog brings it to the front), switched on by `MUXCODE_LIVE_HEADFUL=1` beside `MUXCODE_LIVE=1`, so
-`npm run test:live` alone skips it; its first run is the **A visible window** block below.
-- **Scale: the screencast ignores an emulated device scale factor.** With `Emulation.setDeviceMetricsOverride {width: 1000, height: 700,
-  deviceScaleFactor: 2}` the page reports `devicePixelRatio` 2 and `Page.captureScreenshot` returns 2000×1400, but every screencast frame
-  is 1000×700 — with or without `maxWidth` / `maxHeight`, and with `scale: 2`. Frames come at the compositor's real scale. With
-  `--force-device-scale-factor=2` the same page streams 2000×1400 at a 1000×700 override (2560×1626 at the 1280-wide window without one),
-  and pages see `devicePixelRatio` 2 with no emulation at all [E]. So MuxCode passes the flag (headless; a visible window renders at its
-  display's scale) and never emulates a scale; the flag is read once per launch [I].
-- **Screenshots.** Playwright's `page.screenshot` resets an emulated scale (DPR 2 → 1 after a plain screenshot), but leaves an override of
-  width / height with `deviceScaleFactor: 0` untouched: viewport screenshots at `scale` css and device, full-page and element screenshots
-  were all checked (4 of 4 each), and so was one in flight while another session sets a new size (3 of 3, and 10 of 10) [E]. With the flag, a
-  screenshot without `scale: 'css'` of a 1000×700 viewport is 2000×1400; with it 1000×700 (a full page 985×2500, an element 300×100)
-  [E] — so agent screenshots always pass `scale: 'css'`.
-- **A screenshot in flight puts its size back** (a throwaway probe, then `interactive.test.ts`). A `Page.captureScreenshot` sent by a
-  session that has a size set (828×694), with that session's set to 800×527 sent while it is in flight: the page is at 800 midway and back
-  at 828×694 once the screenshot answers — 3 of 3, and in the app's own path (a second watch's prime, the dock's size a few ms later) 3 of
-  3 [E]. The set sent after the screenshot answered sticks (10 of 10), and so does a set followed by a screenshot (the session runs them in
-  order) [E]. A screenshot sent while the session has no size set restores nothing [E].
-- **…and overlapping Playwright's is worse.** The session's screenshot overlapping one of Playwright's (the agent's, `scale: 'css'`, a
-  clip) leaves the page at the size both started with even when the new size was sent only after the session's screenshot answered (P3:
-  10 of 10; P2, Playwright's first: 9 of 10), and once in 4 at **half** the size (414×347 for 828×694: the CSS-pixel scale's temporary
-  emulation restored wrongly) with no size change at all; a cast frame during it can carry that half size (500×350 for 1000×700) [E].
-  After such a revert no cast frame followed for 1.5 s (2 of 2 failing runs), so the frames alone cannot always tell; re-sending the
-  same set re-applies it (6 of 6), as does a clear then a set [E]. Even with no overlap, a cast frame painted while Playwright's
-  `scale: 'css'` screenshot runs (the page relaid out to 800×533 during it) can show the page at half its size, 400×267 (2 of 4 runs of
-  `interactive.test.ts` before such frames were dropped) [E]. Hence: a size change waits for the session's own screenshot, the two never overlap, and cast frames
-  that show another size make the driver set it again (ARCHITECTURE §5.19a **Layout size**).
-- **The heal racing a size** (`interactive.test.ts`, the heal's `[innerWidth, innerHeight]` probe held 200 ms): with a size reported
-  while the probe waits, the old driver sent that size and then the heal's set-to-own-size and clear — `1000x700, 1280x813, clear` on the
-  wire — and the page stayed at Chrome's own 1280×813 while MuxCode believed 1000×700 applied [E]. One size channel per driver fixes it.
-- **Overrides and their sessions** (measured again on 2026-09-29 with Chrome 154.0.8037.58: a scratch script on a throwaway profile
-  with the app's launch flags, then `interactive.test.ts`). **Chrome 153 and Chrome 154 differ on a detach.** On Chrome 153 a CDP session
-  that set an override and detached without clearing it left the tab at that size [E]. On Chrome 154 the detach drops it: 1000×700, then
-  Chrome's own 1280×813 once the session is gone [E]. It drops the page's size too, whoever set that: with session A at 1000 and B at 900
-  after it (900 in force), B's detach and, in another run, A's detach each put the tab back at 1280×813 [E]. On 154, a detach changes
-  nothing when its session has no size set any more: one that set a size and cleared it, one that never set any (with or without
-  `Page.enable` or `Target.getTargetInfo`, five in a row), one that only took screenshots (plain, a clip at `scale` 0.5,
-  `captureBeyondViewport`), and one that only turned focus emulation on all left a 1000×700 of another session in place [E]. The
-  rest held on both. `Emulation.clearDeviceMetricsOverride` from a session that never set one does nothing; setting the page's current
-  size from the new session and then clearing resets it; with two live sessions the last set wins and either one's clear resets the page
-  [E]. Playwright's own page session sets no override with `viewport: null` (only `setViewportSize` makes it send one) [B]. The
-  installed Chrome updated from 153 to 154 at 02:36 that day, and the spec, which pinned the 153 fact, failed ("expected 1280 to be
-  1000", C3). Hence the rules below hold on either version, and the spec asserts what the app does, not which way Chrome went (it logs
-  that):
-  - clear before every detach. Chrome 153 needs it, and after the clear a 154 detach changes nothing.
-  - heal on attach by set-then-clear. A leftover can come from a session still attached (either version) or from one that detached (153).
-  - set a size again when the cast frames show another. On 154 another session's detach can drop the viewed tab's size
-    (ARCHITECTURE §5.19a **Layout size**).
-  MuxCode's other sessions on a tab set no size, so they can come and go while it is sized. They are: the target-id lookup, Show
-  window's, a crashed tab's reload, the `Page.windowOpen` counter, and Playwright's own session, detached and attached again on a revive.
-- **Cast frames around a drop** (Chrome 154.0.8037.58, 2026-09-29; raw CDP, one tab casting at a 1000×700 override, a still page).
-  Another session set 900×600 and detached. A cast frame at Chrome's own 1280×813 came within 250 ms in 12 of 12 trials. The casting
-  session then set 1000×700 again. `innerWidth` read 1000, but **no cast frame** of the page came within 1.5 s: 12 of 12 trials run back
-  to back, and 2 of 4 when mixed with other trials [E]. The cast was not dead: a paint of the page then brought a frame at 1000×700 (4 of
-  4), and so did a stop and start [E]. Three other ways of laying the page out again each brought a cast frame (4 of 4 each): the
-  casting session's own clear and then set; its set over another live session's size; and its set after another session's clear [E].
-  In one run of the spec with no paint after the drop, the page stayed at 1280×813 for the 3 s the spec waited, and the driver never set
-  its size again. Both browser integration files ran at once in that run, and which frames came was not logged [I]. Hence a frame is
-  primed after the driver sets its size again from the frames (ARCHITECTURE §5.19a **Layout size**), and the spec paints once after the
-  drop it makes.
-- **Screencast mechanics.** A still page's first frame arrived 44 ms after `Page.startScreencast`; an idle page sends 0 frames a second (a
-  screencast emits only when the compositor paints, so a still page needs a screenshot to show anything) [E]. The frame metadata's
-  `deviceWidth` / `deviceHeight` are CSS px: 1800×1100 for a 3600×2200 frame [E]. Right after a resize, one frame of the OLD layout can
-  arrive labelled with the new size (2000×1270 labelled 1000×700) [E]; and after a re-watch (the old sessions' clear, new sessions
-  attached, the surface's size set and answered, then the cast started) the first cast frame, 44 ms after the start, showed the page at
-  Chrome's own 1280×813, labelled 1280×813, with 828×694 set; the next frame, after the size was set again 150 ms later, was at 828×694
-  (journey 20 step 12c, 2 of 18 runs, 2026-09-25, Chrome 153) [E]. Calling `startScreencast` again with a new box does not reliably
-  replace a frame already encoded at the old box; stop then start does [E]. Chrome sends the next frame only after `Page.screencastFrameAck`
-  (the protocol's flow control) [I]. `captureScreenshot` takes 45–55 ms [E].
-- **A cast restarted just before a commit can go silent for good** (measured 2026-09-25, Chrome 153.0.8010.53 headless: raw CDP in a
-  scratch script, then `interactive.test.ts`). A tab that is not its window's front tab — every tab after the first, since all are made
-  with `Target.createTarget {background: true}` (§5.19) — whose screencast was stopped and started again, and whose main frame then
-  commits a cross-document navigation before that start's first frame, sends **no screencast frame after the commit**, however the page
-  paints, until the next `Page.startScreencast`; the next start brings frames at once (every stalled trial), and a fresh screencast from
-  another session on the same tab gets frames meanwhile (the app's own probe, journey 20) [E]. Raw CDP, 5 other tabs, a
-  `captureScreenshot`, a size set and a stop + start, then `Page.navigate` 1–6 ms after the start answered (`frameNavigated` 4.5–17 ms
-  after it; 4.5–11 ms in the trials that stalled): stalled 10 of 12, 3 of 12 and 9 of 24 in three runs; with the other 5 tabs on another
-  site (another renderer process) 10 of 12, so sharing a renderer is not it; 1 other tab 8 of 12; **no other tab 0 of 12, and the watched
-  tab made first (the front tab) 0 of 12 and 0 of 24**; no screenshot 1 of 12 and 6 of 24; no restart (the cast running through the
-  screenshot, the size and the navigation) 0 of 12; the navigation 10–400 ms after the start 0 of 12 [E]. The main frame's
-  `Page.frameNavigated` marks it: of 120 trials without a fix, no frame followed it in any of the 18 that stalled, and at least one did
-  in all 102 others (2–10 ms after it in the 9 logged in full) [E]. There is no lifecycle `commit` event (with
-  `Page.setLifecycleEventsEnabled` the new document's first one is `init`, 0.1–0.3 ms before `frameNavigated`), and a second
-  `screencastVisibilityChanged {visible: true}` about 1 ms after `frameNavigated` comes either way, so neither tells [E]. Restarting the
-  cast on that `frameNavigated`: 0 of 12 and 0 of 24 stalled (9 of 24 without, same run); on lifecycle `init`: 0 of 12 [E]. In the app
-  (journey 20 step 14, before the fix): the Browser tab mounted again after the dock, its watch primed a screenshot, the tab's size
-  restarted the cast, the owner's address went out 1 ms after `startScreencast` answered and committed 5 ms later; the first press showed
-  only through the 200 ms prime, and the next eight got no changed frame in 3 s each [E]. The in-app test (5 same-site tabs, the dock's
-  size then the Browser tab's, the owner's address 0–5 ms after the restart, 18 trials) had 4 to 9 silent trials in each of 6 runs
-  without the fix, none in 10 runs with it [E]. Hence the restart at the commit and the cast watchdog (ARCHITECTURE §5.19a **Frames**).
-- **Background tabs in headless are visible.** Tabs made with `Target.createTarget {background: true}` — the first and second tab of a
-  window, and a `newWindow` one — all report `document.visibilityState` 'visible' and `hasFocus()` true, get
-  `Page.screencastVisibilityChanged {visible: true}` and stream about 60 fps on an animated page [E]. A visible window's background tab
-  does not (**A visible window** below); its minimised window's front tab is unmeasured, and MuxCode falls back to screenshots when a cast
-  goes quiet there [I].
-- **A visible window** (measured 2026-09-25, Chrome 153, macOS, `tests/live/browserHeadful.test.ts` with `MUXCODE_LIVE=1`: a VISIBLE
-  Chrome on a throwaway profile, `lsappinfo front` before and after each owner action). Watching, the owner's click and typing, the
-  owner's new tab, navigating it and closing it never changed the frontmost app [E]. But:
-  (1) a never-activated **background tab** of a visible window (the owner's new tab, made with `Target.createTarget {background: true}`)
-  produced **0 screencast frames in 1.5 s** while viewed: Chrome does not paint the background tabs of a visible window, so the in-app
-  browser cannot show them [E] — it says so instead (ARCHITECTURE §5.19a **A visible window**). In that run the view still called it
-  "a background tab: false": the check then counted any frame, cast or captured, and the prime's screenshot, which Chrome answers for a
-  tab it does not paint, had come within the second [I]. So the tab is told by no CAST frame for 1 s, `document.visibilityState`
-  'hidden' and a window that is not minimised (`Browser.getWindowForTarget`) [I], not re-measured headful yet;
-  (2) an **`alert()`** raised on the page by the owner's click made the throwaway Chrome the **frontmost app**: Chrome raises its window
-  for a JS dialog in a visible window, although MuxCode shows and answers the dialog itself [E]. The run stopped at that assertion, so the
-  steps after it (a minimised window's front tab, an override larger than the window, a right click, injected ⌘ combos) were not
-  recorded. Hence the in-app browser is designed for headless: Show window stays as a fallback for sites that refuse a headless browser,
-  and the Browser tab says what it costs (DESIGN §6.14).
-- **Latency and frame rate.** `mousePressed` → the next frame 21–30 ms on a 1800×1100 page at scale 2 (10 runs, raw CDP) [E]; through
-  MuxCode's whole pipeline (IPC input → queue → Chrome → throttle → emitted frame, on a page whose `mousedown` repaints) p50 12.0–13.9 ms,
-  p95 14.2–28 ms over six runs of ten, and p50 17.1 ms, p95 19.2 ms in a later run after the review fixes; a CSS animation at
-  2000×1400 streams 60 fps, about 17 KB a frame and 1.05 MB/s [E]. About 50 KB a frame for a mostly blank 3600×2200 page [E].
-- **Mouse.** `clickCount` 1 then 2 selects a word, 1–2–3 the paragraph [E]. A drag of `mouseMoved` events with `button: 'none'` and
-  `buttons: 1` selects nothing; with `button: 'left'` it selects the text [E] — a move must carry the held button. A right click fires the
-  page's `contextmenu` and nothing hangs (a title round trip 2 ms after it) [E]. One 100 px `mouseWheel` scrolls 100 px, applied
-  asynchronously; twenty 12 px events 16 ms apart scroll exactly 240 px and nothing more after 400 ms; `--disable-smooth-scrolling`
-  changes nothing [E].
-- **`<select>`.** A clicked single `<select>` is focused but its popup never appears in the screencast, and neither ArrowDown + Enter nor
-  a click where "Two" would be changes its value [E]. MuxCode draws the menu itself and sets the value in the page.
-- **Keys on macOS.** Keys sent with `Input.dispatchKeyEvent` run no Mac editing action unless the event names its command: ⌘A without
-  `commands: ['selectAll']` selects nothing, with it selects all; the `undo` command reverts typing; Backspace deletes exactly one
-  character with `deleteBackward` (never two) [E]. Enter with `text: '\r'` gives keydown, keypress, `insertLineBreak` and keyup
-  [E]; Tab moves the focus [E]. `Input.imeSetComposition` 'に', 'にほ' then `Input.insertText` '日本' gives the value '日本' with
-  compositionstart / update / end and real `beforeinput` / `input` events [E].
-- **Clipboard.** `new ClipboardEvent('copy' | 'paste', {clipboardData: dt})` dispatched in the page hands the page's handler MuxCode's
-  `DataTransfer`, and what the handler `setData`s is kept [E]. Chrome dispatches copy and paste at a focused text field, else at the element
-  holding the selection's start — not `document.activeElement` [E]. A headless Chrome's clipboard is its own, not the Mac's [I], so the
-  in-app browser never uses Chrome's. A frame's scripts can redefine `document.hasFocus()`: a cross-site iframe that always answers true
-  was picked by an ask-every-frame search, answered the owner's ⌘C with its own text and received their ⌘V [E]. Found from the top down
-  instead (each document asked only whether its own `activeElement` is a frame, and which child that element is), the lying frame gets
-  neither [E].
-- **Keys right after a click into a cross-site iframe.** Keys dispatched while the `mousePressed` / `mouseReleased` that moves the focus
-  into an out-of-process iframe is still in flight go to the old focus: typing "Kestrel" right after the click arrived as "trel" / "strel"
-  [E]. Waiting for the presses before a key to be answered delivers every letter [E].
-- **Probes.** An isolated-world `elementFromPoint` + `getComputedStyle` probe takes p50 0.3 ms, at most 0.6 ms [E].
-- **Titles.** A page changing `document.title` fires no `Target.targetInfoChanged` (only navigations do), while `Target.getTargetInfo`
-  returns the live title [E] — so the in-app browser polls titles while watched.
-- **Popups from the owner.** An owner click on a `target=_blank` link opens the popup; opener and popup both stay visible (headless) [E].
-  In a visible Chrome a page-opened tab raises Chrome (the Focus facts in ARCHITECTURE §5.19) [E], and so does a page's JS dialog from the
-  owner's click (**A visible window** above) [E].
-- **Playwright's action pointer.** `page.screencast.showActions()` works without Playwright's own `screencast.start()` (its listener is on
-  the page from the start), draws inside the page, and HOLDS each input action for the `duration` it shows: an agent click took 22–35 ms
-  unwatched and about 330 ms with `duration: 300` [E]. It never reaches the agent's own screenshots (byte-identical with and without) [E].
-- **Certificate errors and the security state** (a throwaway self-signed https server made by openssl). `Page.navigate` answers
-  `errorText: net::ERR_CERT_AUTHORITY_INVALID`; the frame commits as `chrome-error://chromewebdata/` with `unreachableUrl` the https
-  address; `Target.getTargetInfo` gives the https URL and the title "Privacy error", Playwright's `page.url()` the `chrome-error` one [E].
-  `Security.visibleSecurityStateChanged` says `insecure-broken`; `Security.enable` sends the current state straight away;
-  `http://127.0.0.1` is `neutral` with `scheme-is-not-cryptographic` [E]. `secure` needs a trusted certificate and was checked in unit
-  tests only [I].
-- **Crashes** (`Page.crash` on a local page). `Page.crash` never answers; `Inspector.targetCrashed`, the browser session's
-  `Target.targetCrashed` (errorCode 5) and Playwright's `crash` all fire, and frames stop [E]. Playwright's page stays unusable ("Target
-  crashed") even after a reload [E]. `Page.reload` from another session brings the tab back (`Inspector.targetReloadedAfterCrash`,
-  `Page.frameNavigated`) [E]. The screencast does not resume by itself: no frame came for 10 s until a screenshot was taken [E].
-- **Getting Playwright's page back** (playwright-core 1.63, Chrome 153, 2026-09-25). The target is the same after the reload (same id;
-  `context.pages()` unchanged, no `page` event) and Playwright's page stays dead: `_didCrash` closes its scope and marks its session
-  `crashed` for good, and a `Page` is only ever made when Playwright's root session gets `Target.attachedToTarget` (its source) [I]. A
-  browser-level session of one's own cannot detach Playwright's (`Target.detachFromTarget {targetId}`: "No session for given target
-  id") [E]. Detaching Playwright's own page session on its root session makes it close the dead page; `Target.attachToTarget {targetId,
-  flatten: true}` on that root session then makes it report a new, live page for the same target in 3–45 ms: title, `evaluate`,
-  `ariaSnapshot`, `click` and `goto` work, the history is kept (2 entries, Back works), and `waitForLoadState` answers for a settled page
-  at once and for one still loading when it loads [E]. A revived popup is reported to its still-open opener as a `popup` again [E]. A
-  session attached after the crash can enable `Inspector` and hears `targetReloadedAfterCrash`; `Page.navigate` on a crashed tab brings
-  it back as a reload does, and for a URL that fails answers `errorText` (`net::ERR_NAME_NOT_RESOLVED`) and shows Chrome's error page
-  [E]. `page.close({runBeforeUnload: true})` on a crashed page resolves and closes nothing (it asks the dead page's session); without
-  it the tab closes [E]. Hence `BrowserSession.revive` / `recover` (ARCHITECTURE §5.19 Per-session tabs: Crashes).
-- **A size on a crashed tab kills Chrome.** `Emulation.setDeviceMetricsOverride` sent to a crashed tab — from a session attached before
-  or after the crash — takes the browser process down (SIGSEGV) within about 0.5 s, every tab of the profile with it [E].
-  `clearDeviceMetricsOverride`, `Security.enable`, `Inspector.enable`, `Input.setInterceptDrags`, `Page.getNavigationHistory` and
-  `Target.getTargetInfo` are safe [E]. In the app (journey 20 step 15c) a crashed tab watched again — the Browser tab returned to, the
-  dock opened on it — leaves the profile's Chrome running with every tab [E].
-- **A session attached while the tab is crashed:** `Page.enable`, `Page.getFrameTree`, `setFocusEmulationEnabled`, `startScreencast` and
-  `Runtime.evaluate` never answer; after the reload Page events do not flow and a size set has no effect until `Page.enable` is sent again
-  [E]. Hence the driver enables them again when the page is back.
-- **"Leave site?" and Playwright.** With the dialog dismissed, `goto` rejects with `net::ERR_ABORTED` about 0.5 s later; accepted, it
-  resolves. `locator.click` waits for the answer and then resolves either way. The dialog needs earlier user input on the page [E].
-- **Dialogs.** While a JS dialog is open, the page's renderer answers nothing, and `Input.*` would wait until the dialog closes [I]; the
-  in-app browser drops the owner's input meanwhile. Most DevTools commands on that tab's session wait for the dialog too, and so does
-  detaching the session: before bounding each step, an unwatch with an `alert()` up never returned, which also held up archiving the
-  session and a re-watch [E]. Hence the in-app browser caps a driver's attach at 1 s and each detach step at 500 ms (ARCHITECTURE §5.19a).
-- **Open (headful, `tests/live/browserHeadful.test.ts`, `MUXCODE_LIVE=1 MUXCODE_LIVE_HEADFUL=1` with the owner present).** Whether a minimised window's front
-  tab still casts or screenshots; whether a covered window's front tab reports 'hidden' and stops casting (it would then be called a
-  background tab); whether the background tab of (1) is now called one (no cast frame, 'hidden', window not minimised); whether an override larger than the window streams whole, clipped or scaled; whether injected ⌘S / ⌘P /
-  ⌘W / ⌘Q reach Chrome's own accelerators; whether a right click shows a native menu that raises Chrome; whether restoring a minimised
-  window (`Browser.setWindowBounds {windowState: 'normal'}`, the browser chip's Show window) activates Chrome — each checked with `lsappinfo
-  front` before and after. The test now records the dialog of (2) as known Chrome behaviour instead of failing on it, dismisses it, brings
-  the owner's app back (`lsappinfo setfront`, else AppleScript's `activate`), and goes on to these; it brings the owner's app back at the
-  end too, and never by bundle id when that app is a Google Chrome (the throwaway one shares the id). Front apps are compared by ASN, not by name: the owner's own Google Chrome may be in front, and the throwaway one has the same
-  name (on macOS 27, `lsappinfo info -only name` prints `"<name>" ASN:…` rather than `"LSDisplayName"="…"`).
 
 ### 5.15 What SDK 0.3.280 changed beyond the wire (type diff 0.3.273 → 0.3.280)
 
@@ -3672,7 +3408,7 @@ Electron fuses", BUILD-NOTES §12.
 | F3 | `MUXCODE_SIGN_IDENTITY=- electron-builder --mac dir --arm64` into a temp folder. | Read back after the flip and after the last signature: `010011011` (+ the 9th on); `codesign --verify --deep --strict` valid; Info.plist's `ElectronAsarIntegrity["Resources/app.asar"]` = SHA-256 of the archive's header; 583 packed and 24 unpacked entries all carry integrity, and every unpacked file (node-pty, the CLI binary) still hashes to it after signing — codesign seals them as resources and rewrites none [E]. Main's `readOwnFuses` on the packaged binary: `closed` [E]. The dev Electron: unchanged [E]. |
 | F4 | Behaviour, stock copy → closed copy (RunAsNode, NodeOptions, NodeCliInspect off; asar integrity and app.asar only on). | `ELECTRON_RUN_AS_NODE=1`: stock runs the script as **Node** (`process.type` undefined) → closed runs the **app** from app.asar, also with `-e '<code>'`, which never runs. `NODE_OPTIONS=--require=<file>`: stock loads it → closed does not. `--inspect=127.0.0.1:0`: stock "Debugger listening", `inspector.url()` set → closed: none. `--inspect-brk-node=127.0.0.1:0` (A11): closed runs straight through, no inspector. **SIGUSR1**: stock opens the inspector on 127.0.0.1:9229 → closed opens none and the **process ends**, exit 158 = 128 + SIGUSR1: nothing handles the signal any more, so its default action applies. An app folder on the command line: closed still runs app.asar [E]. |
 | F5 | The closed copy with Info.plist's integrity hash changed by one digit (re-signed: `codesign --verify` valid). | `FATAL:electron/shell/common/asar/asar_util.cc:187] Integrity check failed for asar archive entry '<header>'`, exit 133, before any app code ran [E]. So a build whose Info.plist and app.asar disagree never starts — what `assertAsarIntegrity` fails the build for. The unpacked file read from it (`app.asar.unpacked`) loaded normally in F4 [E]. |
-| F6 | EnableCookieEncryption. | Not probed: it would have made a keychain item. From Electron's documentation (https://www.electronjs.org/docs/latest/tutorial/fuses) [D] and Chromium's cookie store [I]: cookies are encrypted on write and a cookie stored before in plain text is still read (the transition is one-way: turning the fuse off again would lose them); the key is the one safeStorage uses, the "MuxCode Safe Storage" item. MuxCode's default session holds no cookie it reads back (the renderer is `file://`, `net.fetch` only of `file://`, the snapshot partition in memory, the agent browser Chrome's own profile) [S: MuxCode's source]. Electron 44's framework has one keychain-password implementation (`components/os_crypt/common/keychain_password_mac.mm`), used by the sync OSCrypt safeStorage calls and by the async key provider (`os_crypt/async/browser/keychain_key_provider.mm`) cookies use [E: `strings` on the framework]; Electron names the item from the app name once main's script has run, i.e. after `app.setName('MuxCode')` [I]. So no second item, and existing safeStorage blobs (the remote-control keys) keep their key; a certificate build's item ACL names identifier + team, which the flip does not change [I]. |
+| F6 | EnableCookieEncryption. | Not probed: it would have made a keychain item. From Electron's documentation (https://www.electronjs.org/docs/latest/tutorial/fuses) [D] and Chromium's cookie store [I]: cookies are encrypted on write and a cookie stored before in plain text is still read (the transition is one-way: turning the fuse off again would lose them); the key is the one safeStorage uses, the "MuxCode Safe Storage" item. MuxCode's default session holds no cookie it reads back (the renderer is `file://`, `net.fetch` only of `file://`, the snapshot partition in memory) [S: MuxCode's source]. Electron 44's framework has one keychain-password implementation (`components/os_crypt/common/keychain_password_mac.mm`), used by the sync OSCrypt safeStorage calls and by the async key provider (`os_crypt/async/browser/keychain_key_provider.mm`) cookies use [E: `strings` on the framework]; Electron names the item from the app name once main's script has run, i.e. after `app.setName('MuxCode')` [I]. So no second item, and existing safeStorage blobs (the remote-control keys) keep their key; a certificate build's item ACL names identifier + team, which the flip does not change [I]. |
 | F7 | What no fuse covers. | Chromium's `--remote-debugging-port` / `--remote-debugging-pipe` / `--remote-debugging-address` (DevTools for the renderers, and so `window.mux`), `--js-flags`, Chromium's child launchers (`--renderer-cmd-prefix`, `--utility-cmd-prefix`, `--gpu-launcher`, `--browser-subprocess-path`: a program of the caller's choosing run as MuxCode's child) [I: Chromium's switches], and `DYLD_*` (MuxCode has no hardened runtime). With every fuse closed (F8's copy): `--remote-debugging-port=0` and the one-dash `-remote-debugging-port=0` both start the DevTools server ("DevTools listening on ws://127.0.0.1:<port>/devtools/browser/…", `DevToolsActivePort` written); `--js-flags=--expose-gc` gives main a global `gc`; `DYLD_PRINT_LIBRARIES=1` makes dyld print 2712 lines before any JS runs [E]. The helper's exec screen refuses a peer launched with any of them but the launchers [E: PeerRulesTests]; a packaged main refuses them itself now (F8). The hardened runtime on MuxCode, which would stop dyld honouring `DYLD_*`, is still open. |
 
 **What no fuse covers, refused by main (review, 2026-09-27, same machine).** Nothing installed, no MuxCode launched: a throwaway copy of
@@ -4803,7 +4539,7 @@ All without real credentials, using the lab techniques from the research:
 1. **Keychain naming.** Put a fake `security` on PATH that logs argv and exits 44. Run `auth status` with `CLAUDE_CONFIG_DIR=<lab>/D`, with `<lab>/D/`, with SECURESTORAGE `""`, and with the variable unset under a fake HOME. Compare against sha8.
 2. **Login surface.** `auth login` with a capture `BROWSER`: stdout lines, OSC-8 behaviour, listener path, failure strings (wrong state, no code, bad paste).
 3. **Resume and fork.** Dummy `ANTHROPIC_API_KEY` plus a mock API on 127.0.0.1: resume by id and by path, fork plus `--session-id`, not-found output, slug for long, unicode and `/tmp` paths.
-4. **Protocol.** `initialize` response keys and `get_usage` shape against both real profiles (no model call); unknown-subtype error; `system/init` capabilities; MuxCode's own `initialize` with its two in-process servers, answered by its `McpServerSession` (§5.14: what `sdk_mcp_manifests_parked` says, and whether any `mcp_message` follows).
+4. **Protocol.** `initialize` response keys and `get_usage` shape against both real profiles (no model call); unknown-subtype error; `system/init` capabilities; MuxCode's own `initialize` with its in-process server, answered by its `McpServerSession` (§5.14: what `sdk_mcp_manifests_parked` says, and whether any `mcp_message` follows).
 5. **Schema diff.** Diff the new SDK `sdk.d.ts` against the previous one for `SDKMessage`, `SDKRateLimitInfo`, `SDKControlRequestInner` and the prefix constants.
 6. **Pin facts.** sha256 and byte size of the installed binary against the SDK's `manifest.json`, and `get_binary_version` against both.
 7. **What a model change keeps.** With a scratch `settings.json` of `{"ultracode": true}`, run §5.10's `set_model` rows (a Haiku start

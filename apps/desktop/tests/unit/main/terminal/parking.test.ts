@@ -8,7 +8,7 @@ import { createTerminalParking, isRemoteScope, PARKED_OWNER } from '../../../../
 import type { TerminalTombstone } from '../../../../src/main/terminal/TerminalManager';
 
 const scopeOf = (owner: string): HandlerScope => ({
-  owner, released: false, watches: new Map(), agentWatches: new Map(), browserWatches: new Set(), browserSurfaces: new Map(), terminals: new Set(),
+  owner, released: false, watches: new Map(), agentWatches: new Map(), terminals: new Set(),
   handlers: undefined,
 });
 

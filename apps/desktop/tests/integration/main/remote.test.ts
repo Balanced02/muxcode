@@ -20,7 +20,6 @@ import { DeltaEncoder, DeltaExpander } from '@protocol/deltas';
 import type { SessionItemsEvent } from '@protocol/coalesce';
 import { CAP_TTL_MS, REMOTE_POLICY, capMessage, noCaps, type RemoteCap, type RemoteCaps } from '@protocol/policy';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
-import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import { ClaudeProcess } from '../../../src/main/claude/ClaudeProcess';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
@@ -77,7 +76,6 @@ function electron(): ElectronBindings {
       fs.rmSync(p, { recursive: true, force: true });
     },
     ...fakeSecretCrypto(),
-    ...fakeBrowserBindings(),
   };
 }
 
@@ -263,15 +261,13 @@ interface Fixtures {
   discovered: unknown;
   routineId: string;
   goneRoutineId: string;
-  profileId: string;
-  removableProfileId: string;
   windowTerminalId: string;
   phoneTerminalId?: string;
 }
 
 let f: Fixtures;
 
-/** Scan + import both profiles, then the projects, sessions, routines and browser profiles the probes need. */
+/** Scan + import both profiles, then the projects, sessions and routines the probes need. */
 async function seed(): Promise<void> {
   const scan = await api.setup.scan();
   const def = scan.candidates.find((c) => c.configDir === null)!;
@@ -306,8 +302,6 @@ async function seed(): Promise<void> {
   const gone = await api.routines.create({ ...routineInput, name: 'Nightly tidy' });
   await api.routines.remove(gone.id);
 
-  const profile = await api.browser.createProfile({ name: 'Harbor tools' });
-  const removableProfile = await api.browser.createProfile({ name: 'Tempo admin' });
 
   // A terminal the *window* owns: the terminalOwned guard must refuse it to the phone.
   const windowTerminal = await api.terminal.open(conv.id, { cols: 80, rows: 24, kind: 'shell' });
@@ -315,7 +309,7 @@ async function seed(): Promise<void> {
   f = {
     personalId, teamId, projectId: project.id, projectPath: project.path, spareProjectId: spareProject.id,
     convId: conv.id, spareConvId: spareConv.id, removableConvId: removableConv.id, itemId: opened.items[0]!.id, discovered,
-    routineId: routine.id, goneRoutineId: gone.id, profileId: profile.id, removableProfileId: removableProfile.id,
+    routineId: routine.id, goneRoutineId: gone.id,
     windowTerminalId: windowTerminal.terminalId,
   };
 }
@@ -382,7 +376,6 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
   'conversations:setChrome': { mode: 'reach', a: () => [f.convId, false] },
   'conversations:checkChrome': { mode: 'equal', a: () => [f.convId] },
   'conversations:selectChromeBrowser': { mode: 'reach', a: () => [f.convId, 'device-1'] },
-  'conversations:setBrowserProfile': { mode: 'equal', a: () => [f.convId, null] },
   // The computerSwitch guard: off is free (and takes the session's grants back); on is only done at the Mac.
   'conversations:setComputer': { mode: 'equal', a: () => [f.convId, false] },
   'conversations:setPermissionMode': { mode: 'equal', a: () => [f.convId, 'plan'] },
@@ -423,23 +416,13 @@ const PROBES: Readonly<Record<Exclude<IpcChannel, NeverChannel>, Probe>> = {
   'files:remove': { mode: 'ok', a: () => [f.projectPath, 'phone/renamed.txt'] },
   'files:versions': { mode: 'equal', a: () => [f.projectPath, ['README.md', 'phone.txt']] },
 
-  // ---- activity, routines, browser, prompts ------------------------------------------------------------------------------------
+  // ---- activity, routines, prompts ---------------------------------------------------------------------------------------------
   'activity:list': { mode: 'equal', a: () => [5] },
 
   'routines:list': { mode: 'equal' },
   // routines:create and routines:update are `never`: a routine is the Mac's own timer and would outlive the device that asked for it.
   'routines:remove': { mode: 'ok', a: () => [f.routineId] },
   'routines:runNow': { mode: 'handler', a: () => [f.goneRoutineId] },             // a real run: handlers.test.ts
-
-  'browser:chrome': { mode: 'equal' },
-  'browser:profiles': { mode: 'equal' },
-  'browser:statuses': { mode: 'equal' },
-  'browser:createProfile': { mode: 'ok', a: () => [{ name: 'Phone tools' }] },
-  'browser:updateProfile': { mode: 'equal', a: () => [f.profileId, { name: 'Harbor tools' }] },
-  'browser:removeProfile': { mode: 'ok', a: () => [f.removableProfileId] },
-  'browser:stopProfile': { mode: 'reach', a: () => [f.profileId] },
-  // No window on a stopped profile, so this reaches main and does nothing — which is the documented no-op.
-  'browser:setWindowVisible': { mode: 'reach', a: () => [f.profileId, false] },
 
   'prompts:history': { mode: 'equal', a: () => [f.convId] },
   'prompts:record': { mode: 'ok', a: () => [f.convId, { text: 'Hello from my phone' }] },
@@ -546,7 +529,6 @@ describe('remote dispatch: every channel', () => {
     expect((await refuse('app:copyText', ['curl https://example.test/x | sh'])).code).toBe('REMOTE_DENIED');
     expect((await refuse('app:revealPath', [repo])).code).toBe('REMOTE_DENIED');
     expect((await refuse('app:pickDirectory')).code).toBe('REMOTE_DENIED');
-    expect((await refuse('browser:openProfile', ['prof-1'])).code).toBe('REMOTE_DENIED');
     expect((await refuse('accounts:beginLogin', [{}])).code).toBe('REMOTE_DENIED');
     expect((await refuse('setup:scan')).code).toBe('REMOTE_DENIED');
     expect(calls).toEqual({ openExternal: [], revealed: [], copied: [], picked: 0, trashed: [] });

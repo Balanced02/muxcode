@@ -66,6 +66,8 @@ describe('start', () => {
     const r = make();
     await r.d.start();
     expect(sentOf('thread/start')[0].params).toEqual({ cwd, approvalPolicy: 'untrusted', sandbox: 'workspace-write' });
+    // The rate-limits read is fire-and-forget after thread/start, so start() can resolve before it reaches the wire log.
+    await until(() => sentOf('account/rateLimits/read')[0]);
     expect(sent().map((m) => m.method)).toEqual(['initialize', 'initialized', 'account/read', 'model/list', 'thread/start', 'account/rateLimits/read']);
     const sid = of(r.events, 'session_id')[0]!;
     expect(isCodexTranscriptPath(sid.transcriptPath)).toBe(true);

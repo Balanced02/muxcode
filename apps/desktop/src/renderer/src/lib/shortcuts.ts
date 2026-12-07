@@ -9,12 +9,10 @@ import { useEffect, useRef } from 'react';
 import type { SessionTab } from './router';
 import { routeProjectId } from './router';
 import { DEFAULT_UI_SCALE } from '@shared/zoom';
-import { PROVIDER_CAPS } from '@shared/providers';
 import { useAppStore } from '../state/appStore';
 import { useProjectsStore } from '../state/projectsStore';
 import { BACK_ROUTES, selectAnyOverlayOpen, selectRightPanelVisible, useUiStore } from '../state/uiStore';
 import { goBack } from './back';
-import { sessionProviderNow } from './provider';
 import { mostRecentProjectId } from '../components/sidebar/sidebarModel';
 import { liveConversationId } from '../state/windowsStore';
 import { popOutSession } from './sessionCarry';
@@ -24,8 +22,7 @@ import { projectWindowId, sessionWindowId } from './windowMode';
 
 export type ShortcutId =
   | 'palette' | 'switcher' | 'newSession' | 'newWorkspace' | 'search' | 'terminal' | 'rightPanel' | 'mission' | 'settings' | 'back'
-  | 'tabChat' | 'tabFiles' | 'tabGit' | 'tabTasks' | 'tabAgents' | 'tabTerminal' | 'tabBrowser'
-  | 'browserDock'
+  | 'tabChat' | 'tabFiles' | 'tabGit' | 'tabTasks' | 'tabAgents' | 'tabTerminal'
   | 'sessionWindow'
   | 'zoomIn' | 'zoomOut' | 'zoomReset';
 
@@ -62,7 +59,6 @@ export const SHORTCUTS: Readonly<Record<ShortcutId, ShortcutSpec>> = {
   newWorkspace: spec('newWorkspace', 'n', 'KeyN', '⌘N', 'New project'),
   search: spec('search', 'f', 'KeyF', '⌘F', 'Search sessions'),
   terminal: spec('terminal', 'j', 'KeyJ', '⌘J', 'Toggle terminal'),
-  browserDock: spec('browserDock', 'j', 'KeyJ', '⌘⇧J', 'Toggle browser panel', true),
   rightPanel: spec('rightPanel', 'c', 'KeyC', '⌘⇧C', 'Toggle right panel', true),
   mission: spec('mission', 'o', 'KeyO', '⌘O', 'Mission Control'),
   settings: spec('settings', ',', 'Comma', '⌘,', 'Settings'),
@@ -74,7 +70,6 @@ export const SHORTCUTS: Readonly<Record<ShortcutId, ShortcutSpec>> = {
   // Terminal keeps ⌘5 (unchanged muscle memory); the Agents tab, added after Tasks, takes ⌘6.
   tabTerminal: spec('tabTerminal', '5', 'Digit5', '⌘5', 'Terminal'),
   tabAgents: spec('tabAgents', '6', 'Digit6', '⌘6', 'Agents'),
-  tabBrowser: spec('tabBrowser', '7', 'Digit7', '⌘7', 'Browser'),
   // Session windows (DESIGN §6.20): in the main window, Open in new window; in a session window, Move back to main window. The page owns
   // the key, not the native menu, so the Files editor keeps ⌘⇧O for Go to Symbol while it has the focus (EDITOR_OWNED_SHORTCUTS; the menu
   // item only shows the glyph).
@@ -89,7 +84,7 @@ export const SHORTCUTS: Readonly<Record<ShortcutId, ShortcutSpec>> = {
 };
 
 export const TAB_SHORTCUTS: Readonly<Record<SessionTab, ShortcutId>> = {
-  chat: 'tabChat', files: 'tabFiles', git: 'tabGit', tasks: 'tabTasks', agents: 'tabAgents', terminal: 'tabTerminal', browser: 'tabBrowser',
+  chat: 'tabChat', files: 'tabFiles', git: 'tabGit', tasks: 'tabTasks', agents: 'tabAgents', terminal: 'tabTerminal',
 };
 
 export function shortcutGlyph(id: ShortcutId): string {
@@ -202,15 +197,6 @@ export function runDefaultShortcut(id: ShortcutId): void {
         return ui.toggleRightPanel();
       }
       return ui.toggleTerminal();
-    case 'browserDock':
-      // A Grok session has no agent browser, so no dock (DESIGN §6.22): the key does nothing there, rather than flip the dock unseen.
-      if (ui.route.name === 'session' && !PROVIDER_CAPS[sessionProviderNow(ui.route.conversationId)].agentBrowser) return;
-      // Same reveal rule as ⌘J: on a session with the right panel hidden, open the dock AND the panel rather than toggling unseen.
-      if (ui.route.name === 'session' && ui.route.tab !== 'browser' && !selectRightPanelVisible(ui)) {
-        ui.setBrowserDockOpen(true);
-        return ui.toggleRightPanel();
-      }
-      return ui.toggleBrowserDock();
     case 'rightPanel': return ui.toggleRightPanel();
     case 'mission': return ui.route.name === 'mission' ? goBack() : ui.navigate({ name: 'mission' });   // R3: ⌘O toggles
     case 'back': return goBack();
@@ -221,7 +207,6 @@ export function runDefaultShortcut(id: ShortcutId): void {
     case 'tabTasks': return tab('tasks');
     case 'tabAgents': return tab('agents');
     case 'tabTerminal': return tab('terminal');
-    case 'tabBrowser': return tab('browser');
     case 'sessionWindow': return toggleSessionWindow();
     // The store clamps to ZOOM_STEPS, so holding ⌘− simply stops at 90 % instead of reaching a size nothing was designed for.
     case 'zoomIn': return void useAppStore.getState().stepUiScale(1);
@@ -232,26 +217,6 @@ export function runDefaultShortcut(id: ShortcutId): void {
 
 /** Shortcuts the Files tab's code editor keeps for itself while it has focus (Monaco's find, outdent and Go to Symbol). */
 export const EDITOR_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['search', 'back', 'sessionWindow']);
-
-/**
- * The in-app browser (§5.19a, DESIGN §6.14, §7). Its section carries BROWSER_SURFACE_ATTR; the hidden textarea that stands in for the
- * page (the page's keyboard focus) carries BROWSER_PAGE_ATTR. Anywhere in the section ⌘[ is the browser's Back, not MuxCode's; inside
- * the page ⌘F and ⌘K are the page's too (a web app's own find and palette). Everything else stays MuxCode's.
- */
-export const BROWSER_SURFACE_ATTR = 'data-browser-surface';
-export const BROWSER_PAGE_ATTR = 'data-browser-page';
-export const SURFACE_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['back']);
-export const PAGE_OWNED_SHORTCUTS: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['back', 'search', 'palette']);
-
-/** The target is inside an in-app browser (its chrome or its page). */
-export function inBrowserSurface(target: EventTarget | null | undefined): boolean {
-  return typeof Element !== 'undefined' && target instanceof Element && !!target.closest(`[${BROWSER_SURFACE_ATTR}]`);
-}
-
-/** The target is an in-app browser's page (its keyboard sink). */
-export function inBrowserPage(target: EventTarget | null | undefined): boolean {
-  return typeof Element !== 'undefined' && target instanceof Element && !!target.closest(`[${BROWSER_PAGE_ATTR}]`);
-}
 
 /**
  * Shortcuts whose accelerator the native application menu owns (MENU_ACCELERATORS in src/shared/ipc.ts; a test keeps them equal). With
@@ -319,11 +284,9 @@ export function handleShortcutEvent(e: KeyboardEvent, mac = isMacPlatform()): bo
   const id = matchShortcut(e, mac);
   if (!id) return false;
   // Combos that belong to what has the focus stand down BEFORE the repeat rule, or their key repeats would be swallowed here and
-  // never reach the owner (a held ⌘[ in the browser, ⌘F in a page's own find). Inside the code editor its own find (⌘F) and outdent
-  // (⌘[) win over Search sessions and Back; in the in-app browser, Back is the browser's, and inside its page ⌘F / ⌘K are the page's.
+  // never reach the owner (a held ⌘F in the editor's own find). Inside the code editor its own find (⌘F) and outdent (⌘[) win over
+  // Search sessions and Back.
   if (EDITOR_OWNED_SHORTCUTS.has(id) && e.target instanceof Element && e.target.closest('.monaco-editor')) return false;
-  if (SURFACE_OWNED_SHORTCUTS.has(id) && inBrowserSurface(e.target)) return false;
-  if (PAGE_OWNED_SHORTCUTS.has(id) && inBrowserPage(e.target)) return false;
   if (e.repeat && !REPEATABLE_SHORTCUTS.has(id)) {
     e.preventDefault();
     return true;

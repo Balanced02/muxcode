@@ -27,7 +27,6 @@ import TriangleAlert from 'lucide-react-native/icons/triangle-alert';
 import Wrench from 'lucide-react-native/icons/wrench';
 import type { LucideIcon } from 'lucide-react-native';
 
-import { isAgentBrowserTool } from '@shared/browser';
 import { isChromeTool } from '@shared/chrome';
 import { parseMcpName } from '@shared/transcript/tools';
 
@@ -38,7 +37,7 @@ const ICONS: Readonly<Record<string, LucideIcon>> = {
 };
 
 export function toolIcon(name: string): LucideIcon {
-  if (isChromeTool(name) || isAgentBrowserTool(name)) return AppWindowMac;
+  if (isChromeTool(name)) return AppWindowMac;
   return ICONS[name] ?? (parseMcpName(name) ? Plug : Wrench);
 }
 

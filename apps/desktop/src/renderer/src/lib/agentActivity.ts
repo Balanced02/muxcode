@@ -1,6 +1,6 @@
 // Live per-agent activity (ARCHITECTURE §5.8: conversations.watchAgents / unwatchAgents, the session.agentActivity event).
 //
-// Deliberately NOT a store, like browserFrames.ts: the event arrives up to 4 times a second for each watched session and carries a
+// Deliberately NOT a store: the event arrives up to 4 times a second for each watched session and carries a
 // preview per agent, and a mini-monitor repaints its own DOM or canvas from here. Through zustand, every tick would re-render the
 // whole Agents tab. Views subscribe per conversation; React state that has to follow it (a card's state badge) keeps only what it shows.
 //

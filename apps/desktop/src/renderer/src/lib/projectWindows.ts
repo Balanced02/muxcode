@@ -1,5 +1,5 @@
-// A whole project in a macOS window of its own (DESIGN §6.21, ARCHITECTURE §6.2 project windows): its sessions — their chats, files,
-// terminals and browsers — go with it, and it looks like MuxCode itself, scoped to that project. This is the owner's side of it: open a
+// A whole project in a macOS window of its own (DESIGN §6.21, ARCHITECTURE §6.2 project windows): its sessions — their chats, files and
+// terminals — go with it, and it looks like MuxCode itself, scoped to that project. This is the owner's side of it: open a
 // project in its own window, move it back, show its window, and, in the project's window, keep what each of its sessions carries stashed
 // in main so a native close (the red button, ⌘W, a crash) gives it all back to the main window.
 //
@@ -311,7 +311,7 @@ export function startProjectCarryStash(projectId: string, now: () => number = ()
       if (s.groups !== p.groups || s.sessions !== p.sessions) schedule();
     }),
     useUiStore.subscribe((s, p) => {
-      if (s.route !== p.route || s.terminalOpen !== p.terminalOpen || s.browserDockOpen !== p.browserDockOpen) schedule();
+      if (s.route !== p.route || s.terminalOpen !== p.terminalOpen) schedule();
     }),
     useEditorStore.subscribe((s, p) => {
       if (s.byCwd !== p.byCwd) schedule();

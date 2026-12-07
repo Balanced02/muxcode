@@ -1,8 +1,8 @@
 // Journey 12: Claude in Chrome (docs/technical-findings.md TF 5.13) on the fake CLI, which wires `claude-in-chrome` for --chrome and plays
 // a `chrome` scenario. Settings › Browser turns it on for new sessions; the new session starts with --chrome and its toolbar chip reads
 // connected once the process lists its browsers; a browsing turn asks per site ("Allow on example.com for this session" also covers the
-// screenshot that follows); the screenshot row opens the image, served through muxcode-image://; turning Chrome off from the toolbar Browser
-// chip restarts the session without the flag. The chip's aria-label ends with its Claude in Chrome part ("Agent browser: off. Claude in …").
+// screenshot that follows); the screenshot row opens the image, served through muxcode-image://; turning Chrome off from the toolbar Chrome
+// chip restarts the session without the flag.
 import { expect, test } from '@playwright/test';
 import {
   accountsByAlias, addProjectViaApi, createSessionViaApi, createWorld, disposeWorld, gotoHash, launch, sendMessage, setupAccountsViaApi, shoot,
@@ -40,7 +40,7 @@ test('Settings turns it on for new sessions; the session starts with --chrome, a
   const accounts = await accountsByAlias(page);
   w.fx.setScenario(w.defaultProfile, 'chrome');
   await createSessionViaApi(page, project.id, { accountId: accounts.claude!.id, title: 'Pricing check' });
-  const chip = page.getByTestId('browser-indicator');
+  const chip = page.getByTestId('chrome-indicator');
   await expect(chip).toHaveAttribute('aria-label', /Claude in Chrome: on, connects when the session starts$/);
 
   await sendMessage(page, 'Open the pricing page');
@@ -75,9 +75,9 @@ test('the screenshot row opens the image, served through muxcode-image://', asyn
 
 test('the chip lists the connected browser; turning Chrome off restarts the session without --chrome', async () => {
   const { page } = s;
-  const chip = page.getByTestId('browser-indicator');
+  const chip = page.getByTestId('chrome-indicator');
   await chip.click();
-  const popover = page.getByTestId('browser-popover').getByTestId('chrome-section');
+  const popover = page.getByTestId('chrome-popover').getByTestId('chrome-section');
   await expect(popover.getByRole('list', { name: 'Connected browsers' })).toContainText('Chrome · Harbor');
   await expect(popover).toContainText('In use');
   await shoot(page, w, '03-chrome-popover');

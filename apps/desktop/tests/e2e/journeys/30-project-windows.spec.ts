@@ -101,7 +101,7 @@ test('opened from its group\'s menu: MuxCode scoped to the project, its sessions
   // 1. Right-click Harbor's header › Open in New Window (the first item, with its line).
   const menuItem = page.getByRole('menuitem', { name: /^Open in New Window/ });
   await groupHeader(page, harbor).click({ button: 'right' });
-  await expect(menuItem).toContainText('Its sessions go with it: chats, files, terminals and browsers');
+  await expect(menuItem).toContainText('Its sessions go with it: chats, files and terminals');
   await shoot(page, w!, '01-group-menu', { ready: async () => {
     if (await menuItem.count() === 0) await groupHeader(page, harbor).click({ button: 'right' });
     await expect(menuItem).toBeVisible();
@@ -196,7 +196,7 @@ test('the tear-off: a group header dragged onto the drop zone opens the project 
   }, harbor);
   const zone = page.getByTestId('tearoff-drop-zone');
   await expect(zone).toBeVisible();
-  await expect(zone).toContainText('“harbor” moves with its sessions: their chats, files, terminals and browsers');
+  await expect(zone).toContainText('“harbor” moves with its sessions: their chats, files and terminals');
   await expect(page.getByTestId('tearoff-hint')).toBeVisible();
   const over = () => page.evaluate(() => {
     const g = globalThis as any;

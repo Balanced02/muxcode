@@ -7,7 +7,7 @@
 // main window, which comes forward. No project commands: projects are the main window's.
 
 import {
-  AppWindow, AppWindowMac, ArrowLeftRight, CalendarClock, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
+  AppWindow, ArrowLeftRight, CalendarClock, CircleStop, FileText, Folder, FolderPlus, FolderSearch, Gauge, GitBranch, GitCommitHorizontal, GitCompareArrows, LayoutGrid,
   MessageSquarePlus, Minimize2, Moon, PencilLine, Settings, Shield, SquareTerminal, Sun, UserRoundPlus, Users, ZoomIn, ZoomOut,
   type LucideProps,
 } from 'lucide-react';
@@ -403,22 +403,6 @@ export function buildCommands(c: PaletteContext): PaletteCommand[] {
         revealRightPanel();
       },
     });
-    // A Grok session has no agent browser (DESIGN §6.22): no dock to show.
-    if (PROVIDER_CAPS[provider].agentBrowser) {
-      out.push({
-        id: 'show-browser',
-        section: 'session',
-        label: 'Show the browser',
-        keywords: ['chrome', 'page', 'mirror', 'dock', 'watch'],
-        icon: AppWindowMac,
-        shortcut: shortcutGlyph('browserDock'),
-        run: () => {
-          if (c.route.name !== 'session') ui().navigate({ name: 'session', conversationId, tab: 'chat' });
-          ui().setBrowserDockOpen(true);
-          revealRightPanel();
-        },
-      });
-    }
     const files = summary.changes?.files ?? 0;
     out.push({
       id: 'show-git-changes',

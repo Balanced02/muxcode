@@ -62,8 +62,6 @@ const NEVER = {
   testNotification: 'A test notification rings on the Mac, so it is only ever fired from the Mac.',
   pickDirectory: 'Choosing a folder needs the file dialog on your Mac.',
   reveal: 'Revealing a path opens a Finder window on your Mac.',
-  browserWindow: 'Opening a profile window would show a Chrome signed in to your sites.',
-  browserControl: 'The in-app browser is used at your Mac: its pages are signed in to your sites.',
   // Every channel of the `remote` group is `never`, so a stolen phone can neither pair a second device nor grant itself a
   // capability — the one rule in REMOTE.md §1.4 that the whole design leans on.
   remoteGroup: 'Pairing and device permissions are only ever changed at your Mac.',
@@ -166,7 +164,6 @@ export const REMOTE_POLICY = {
   'conversations:setChrome': { mode: 'allow' },
   'conversations:checkChrome': { mode: 'allow' },
   'conversations:selectChromeBrowser': { mode: 'allow' },
-  'conversations:setBrowserProfile': { mode: 'allow' },
   'conversations:setComputer': { mode: 'allow', guard: 'computerSwitch' },
   'conversations:setPermissionMode': { mode: 'allow', guard: 'permissionMode' },
   'conversations:respondPermission': { mode: 'allow', guard: 'permissionAnswer' },
@@ -213,7 +210,7 @@ export const REMOTE_POLICY = {
   'files:remove': { mode: 'cap', cap: 'write' },
   'files:versions': { mode: 'allow' },
 
-  // ---- activity, routines, browser, prompts ------------------------------------------------------------------------------------
+  // ---- activity, routines, prompts ------------------------------------------------------------------------------------------
   'activity:list': { mode: 'allow' },
 
   'routines:list': { mode: 'allow' },
@@ -223,34 +220,6 @@ export const REMOTE_POLICY = {
   'routines:update': { mode: 'never', reason: 'Routines are changed on your Mac.' },
   'routines:remove': { mode: 'cap', cap: 'write' },
   'routines:runNow': { mode: 'cap', cap: 'write' },   // a run the owner asked for, with the phone in hand
-
-  'browser:chrome': { mode: 'allow' },
-  'browser:profiles': { mode: 'allow' },
-  'browser:statuses': { mode: 'allow' },
-  'browser:createProfile': { mode: 'allow' },                            // an app-owned profile dir, like creating a session
-  'browser:updateProfile': { mode: 'allow' },
-  'browser:removeProfile': { mode: 'cap', cap: 'write' },                // stops its Chrome and deletes its folder
-  'browser:openProfile': { mode: 'never', reason: NEVER.browserWindow },
-  'browser:stopProfile': { mode: 'allow' },
-  // Unlike openProfile this shows nothing new: the window is already there, already signed in, and already on the owner's own screen.
-  // Whoever can see it can see it either way; all this decides is whether it sits in the Dock or on the desktop.
-  'browser:setWindowVisible': { mode: 'allow' },
-  // The mirror is a desktop surface (§5.19a): its frames are the pixels of a Chrome signed in to the owner's sites, which is the same
-  // thing `browser:openProfile` is refused for. Its events are dropped in coalesce.ts too, so neither half can reach a device.
-  'browser:watch': { mode: 'never', reason: NEVER.browserWindow },
-  'browser:unwatch': { mode: 'never', reason: NEVER.browserWindow },
-  // The in-app browser (§5.19a): the owner types, clicks and pastes into pages signed in to their sites. Driving it from a phone would
-  // be remote control of those accounts, and reading its activity would leak which sites the agent is on: all of it stays at the Mac.
-  'browser:setViewport': { mode: 'never', reason: NEVER.browserControl },
-  'browser:input': { mode: 'never', reason: NEVER.browserControl },
-  'browser:clipboard': { mode: 'never', reason: NEVER.browserControl },
-  'browser:navigate': { mode: 'never', reason: NEVER.browserControl },
-  'browser:openTab': { mode: 'never', reason: NEVER.browserControl },
-  'browser:closeTab': { mode: 'never', reason: NEVER.browserControl },
-  'browser:selectTab': { mode: 'never', reason: NEVER.browserControl },
-  'browser:setFollow': { mode: 'never', reason: NEVER.browserControl },
-  'browser:answer': { mode: 'never', reason: NEVER.browserControl },
-  'browser:activities': { mode: 'never', reason: NEVER.browserControl },
 
   'prompts:history': { mode: 'allow' },
   'prompts:record': { mode: 'allow' },

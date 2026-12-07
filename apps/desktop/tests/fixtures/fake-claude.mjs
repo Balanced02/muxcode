@@ -2006,7 +2006,6 @@ class Engine {
       else if (scenario === 'plan') await this.planTurn(turn, started, promptText);
       else if (scenario === 'question') await this.questionTurn(turn, started, promptText);
       else if (scenario === 'chrome') await this.chromeTurn(turn, started, promptText);
-      else if (scenario === 'browser') await this.browserTurn(turn, started, promptText);
       else if (scenario === 'computer') await this.computerTurn(turn, started, promptText);
       else if (scenario === 'bash') await this.bashTurn(turn, started, promptText);
       else if (scenario === 'background') await this.backgroundTurn(turn, started, promptText);
@@ -2502,50 +2501,10 @@ class Engine {
   }
 
   /**
-   * `browser` scenario: the agent browser (muxcode-browser) opens https://example.com/berths and takes a screenshot. FAKE_CLAUDE_BROWSER_CALLS
-   * (a JSON array of {tool, args?}) replaces them with those calls, one after another whatever each one answers. It may also be an object
-   * of such arrays keyed by a phrase of the prompt (the first key the prompt contains wins; '*' for any other prompt), so one launch can
-   * script several turns.
-   */
-  async browserTurn(turn, started, promptText) {
-    const S = this.S;
-    const usage = this.usageFor(30, promptText.length);
-    const server = 'muxcode-browser';
-    const known = this.sdkServers?.get(server);
-    if (!known || known.failed) {
-      const reply = "The agent browser isn't connected in this session.";
-      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage });
-      S.okTurns++;
-      this.emit(this.resultFrame({ text: reply, usage, started, numTurns: 1 }));
-      return;
-    }
-    await this.assistantMessage(turn, [{ type: 'text', text: "I'll open the berths page in the browser." }], { stopReason: 'tool_use', usage });
-    const scripted = (env.FAKE_CLAUDE_BROWSER_CALLS || '').trim();
-    if (scripted) {
-      const parsed = JSON.parse(scripted);
-      const calls = Array.isArray(parsed)
-        ? parsed
-        : (Object.entries(parsed).find(([phrase]) => phrase !== '*' && promptText.includes(phrase))?.[1] ?? parsed['*'] ?? []);
-      for (const c of calls) await this.sdkToolCall(turn, server, String(c.tool), c.args && typeof c.args === 'object' ? c.args : {});
-      const reply = 'Done in the browser.';
-      await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: this.usageFor(8, 0) });
-      S.okTurns++;
-      this.emit(this.resultFrame({ text: reply, usage, started, numTurns: 3 }));
-      return;
-    }
-    // FAKE_CLAUDE_BROWSER_URL: the page to open (E2E points it at a local server); default https://example.com/berths.
-    const opened = await this.sdkToolCall(turn, server, 'navigate', { url: (env.FAKE_CLAUDE_BROWSER_URL || '').trim() || 'https://example.com/berths' });
-    if (opened) await this.sdkToolCall(turn, server, 'screenshot', {});
-    const reply = opened ? 'The berths page is open.' : "I couldn't open the page.";
-    await this.assistantMessage(turn, [{ type: 'text', text: reply }], { usage: this.usageFor(8, 0) });
-    S.okTurns++;
-    this.emit(this.resultFrame({ text: reply, usage, started, numTurns: 3 }));
-  }
-
-  /**
    * `computer` scenario: MuxCode's computer control (muxcode-computer, ARCHITECTURE §5.21): list_apps, then request_access for Preview at
    * `see`, then a screenshot of it. FAKE_CLAUDE_COMPUTER_CALLS (a JSON array of {tool, args?}, or an object of such arrays keyed by a
-   * phrase of the prompt, '*' for any other) replaces them, exactly like FAKE_CLAUDE_BROWSER_CALLS.
+   * phrase of the prompt, '*' for any other) replaces them, one after another whatever each one answers; with an object, the first key
+   * the prompt contains wins, so one launch can script several turns.
    */
   async computerTurn(turn, started, promptText) {
     const S = this.S;

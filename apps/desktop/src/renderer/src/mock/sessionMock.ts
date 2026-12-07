@@ -33,7 +33,7 @@ import type { MockContext } from './context';
 import { createBackgroundMock } from './backgroundMock';
 import { mockWorktreePreview } from './gitMock';
 import {
-  HOUR, MIN, MOCK_ACCOUNT_IDS, MOCK_BROWSER_CONVERSATION_ID, MOCK_CHROME_BROWSERS, MOCK_CHROME_CONVERSATION_ID, MOCK_GROK_SLASH_COMMANDS,
+  HOUR, MIN, MOCK_ACCOUNT_IDS, MOCK_CHROME_BROWSERS, MOCK_CHROME_CONVERSATION_ID, MOCK_GROK_SLASH_COMMANDS,
   MOCK_MAIN_CONVERSATION_ID,
 } from './data';
 
@@ -718,19 +718,6 @@ export function createSessionMock(ctx: MockContext, o: { closeFor?(conversationI
       ctx.setLive(next);
       return ctx.reply(next.chrome);
     },
-    setBrowserProfile: (id, profileId) => {
-      const c = ctx.findConversation(id);
-      const grokOff = grokRefusal(c, 'agentBrowser');
-      if (grokOff) return ctx.fail(grokOff);
-      if (profileId !== null && !ctx.data.browserProfiles.some((p) => p.id === profileId)) return ctx.fail('Unknown browser profile');
-      if (profileId) c.browserProfileId = profileId;
-      else delete c.browserProfileId;
-      ctx.touch(c);
-      const s = ctx.liveState(c);
-      const running = s.pid !== undefined && s.phase !== 'closed';
-      ctx.setLive({ ...s, browser: profileId ? { profileId, connected: running, sites: [] } : undefined });
-      return ctx.reply(undefined);
-    },
     setPermissionMode: (id, mode: PermissionMode) => {
       const c = ctx.findConversation(id);
       const unsupported = isGrok(c) ? permissionModeUnavailableReason(mode, 'grok') : undefined;
@@ -1000,8 +987,6 @@ function seedTranscripts(ctx: MockContext, harborPath: string): void {
   }
   const chromeConv = data.conversations.find((x) => x.id === MOCK_CHROME_CONVERSATION_ID);
   if (chromeConv && data.items.has(chromeConv.id)) data.items.set(chromeConv.id, chromeShowcase(chromeConv.updatedAt));
-  const browserConv = data.conversations.find((x) => x.id === MOCK_BROWSER_CONVERSATION_ID);
-  if (browserConv && data.items.has(browserConv.id)) data.items.set(browserConv.id, agentBrowserShowcase(browserConv.updatedAt));
   const availability = data.live.get('conv-availability');
   if (availability && data.items.has('conv-availability')) {
     const c = data.conversations.find((x) => x.id === 'conv-availability')!;
@@ -1063,35 +1048,6 @@ function chromeShowcase(t: number): ChatItem[] {
       text: 'Step 1 still says **berths** while step 2 says **moorings**. The product copy uses moorings, so step 1 should change to “Set up your moorings in three steps.”',
     },
     { kind: 'turn_result', id: 'result-chrome', durationMs: 32_400, costUsd: 0.06, isError: false, ts: t - 58_000, segmentIndex: 0 },
-  ];
-}
-
-/** conv-calendar-import: an agent browser turn (§5.19) on the "Harbor tools" profile, with a screenshot. */
-function agentBrowserShowcase(t: number): ChatItem[] {
-  const url = 'https://calendar.example.com/team/harbor';
-  const tool = (n: number, name: string, input: Record<string, unknown>, text: string, secondsAgo: number, images?: { src: string; mediaType: string }[]): ChatItem => ({
-    kind: 'tool_use', id: `msg_browser:${n}`, toolUseId: `toolu_browser_${n}`, name: `mcp__muxcode-browser__${name}`, input, status: 'done',
-    ts: t - secondsAgo * 1000, segmentIndex: 0, result: { text, isError: false, ...(images ? { images } : {}) },
-  });
-  return [
-    { kind: 'user', id: 'u-browser-1', text: 'Import the harbour team calendar: open it in the browser and list the next three events.', ts: t - 70_000, segmentIndex: 0 },
-    { kind: 'assistant_text', id: 'msg_browser:0', messageId: 'msg_browser', text: "I'll open the team calendar in the Harbor tools browser.", ts: t - 68_000, segmentIndex: 0 },
-    tool(1, 'navigate', { url }, `Page: Harbor team — Calendar — ${url}`, 66),
-    tool(2, 'snapshot', {}, `Page: Harbor team — Calendar — ${url}
-
-- heading "Harbor team" [level=1] [ref=e3]
-- list "Upcoming" [ref=e8]:
-  - listitem: Mon 9:00 Pontoon inspection [ref=e9]
-  - listitem: Tue 14:00 Fuel delivery [ref=e10]
-  - listitem: Thu 8:30 Crane booking [ref=e11]`, 62),
-    tool(3, 'click', { ref: 'e9', element: 'Pontoon inspection' }, `Clicked Pontoon inspection (e9).
-Page: Pontoon inspection — ${url}/events/pontoon`, 58),
-    tool(4, 'screenshot', {}, `Page: Pontoon inspection — ${url}/events/pontoon`, 55, [{ src: mockPageShot('Pontoon inspection', ['Monday 9:00 - 10:30', 'Berths 12-18, North pontoon'], '#6a9bcc'), mediaType: 'image/svg+xml' }]),
-    {
-      kind: 'assistant_text', id: 'msg_browser:5', messageId: 'msg_browser', ts: t - 50_000, segmentIndex: 0,
-      text: 'The next three events are the pontoon inspection (Mon 9:00), the fuel delivery (Tue 14:00) and the crane booking (Thu 8:30).',
-    },
-    { kind: 'turn_result', id: 'result-browser', durationMs: 21_800, costUsd: 0.05, isError: false, ts: t - 50_000, segmentIndex: 0 },
   ];
 }
 

@@ -53,7 +53,7 @@ beforeAll(async () => {
 beforeEach(() => {
   setWindowModeForTests({ kind: 'main' });
   window.history.replaceState(null, '', `/#/s/${ID}/git`);
-  useUiStore.setState({ ...initialUi, route: { name: 'session', conversationId: ID, tab: 'git' }, query: {}, terminalOpen: true, browserDockOpen: false }, true);
+  useUiStore.setState({ ...initialUi, route: { name: 'session', conversationId: ID, tab: 'git' }, query: {}, terminalOpen: true }, true);
   resetSessionStore();
   resetGitStoreForTests();
   resetTerminalStoreForTests();
@@ -92,7 +92,7 @@ describe('the carry', () => {
       v: 1, hash: `#/s/${ID}/git`, draft: 'If it still fails, look at the token refresh',
       attachments: [{ path: '/Users/alex/Downloads/ci-run-1842.log', kind: 'file' }],
       commitMessage: 'Wait for the form before signing in',
-      terminal: { tabs: [], dockOpen: true }, browserDockOpen: false,
+      terminal: { tabs: [], dockOpen: true },
       editor: { openPaths: ['src/auth/session.ts'], active: 'src/auth/session.ts' },   // the dirty file stays behind the Save-first gate
     });
     expect(carry.handoff).toMatchObject({ toAccountId: 'acc-claude', sections: { objective: 'Fix the carer home layout' }, sectionsEdited: true });
@@ -125,11 +125,10 @@ describe('the carry', () => {
     const open = vi.spyOn(useEditorStore.getState(), 'open').mockResolvedValue(undefined);
     useUiStore.setState({ route: { name: 'session', conversationId: ID, tab: 'chat' } });
     applyCarry(ID, {
-      v: 1, draft: '', attachments: [], hash: `#/s/${ID}/files`, terminal: { tabs: [], dockOpen: false }, browserDockOpen: true,
+      v: 1, draft: '', attachments: [], hash: `#/s/${ID}/files`, terminal: { tabs: [], dockOpen: false },
       editor: { openPaths: ['src/a.ts', 'src/b.ts'], active: 'src/b.ts' }, handoff: handoff(),
     });
     expect(useUiStore.getState().terminalOpen).toBe(false);
-    expect(useUiStore.getState().browserDockOpen).toBe(true);
     expect(open.mock.calls.map((c) => c[1])).toEqual(['src/a.ts', 'src/b.ts']);
     expect(window.location.hash).toBe(`#/s/${ID}/files`);
     await useHandoffStore.getState().open(ID, 'acc-claude');

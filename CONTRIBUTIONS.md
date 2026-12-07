@@ -83,11 +83,11 @@ rely on a maintainer's decision before code is written; those say so.
   `apps/desktop/package.json`.
 - **Windows and Linux (L).** The CLI is not the blocker: the SDK ships binaries for both. POSIX-only parts (fine on Linux, needing
   work on Windows): killing a process group. macOS-only parts: the Keychain check through `/usr/bin/security`, the inset title bar,
-  macOS sound names, finding Chrome through `/Applications` and `mdfind`, and an account scan that calls `launchctl` and reads only
+  macOS sound names, and an account scan that calls `launchctl` and reads only
   zsh, bash and fish rc files. How the CLI stores credentials off macOS is unverified, so account status cannot be trusted there.
   There is no record in the repository of a run on either platform. A sensible first step is to run typecheck and the unit suite on
   Linux to learn what fails. *Start here:* `apps/desktop/src/main/claude/keychain.ts`, `apps/desktop/src/main/processGroup.ts`,
-  `apps/desktop/src/main/index.ts`, `apps/desktop/src/main/browser/chrome.ts`, `apps/desktop/src/main/accounts/scanner.ts`,
+  `apps/desktop/src/main/index.ts`, `apps/desktop/src/main/accounts/scanner.ts`,
   `apps/desktop/src/main/sessions/notifier.ts`.
 
 Notes on a release. MuxCode is source-only for now: everyone builds it (README, Install), and each build embeds the pinned CLI that
@@ -96,7 +96,7 @@ require the user's own install, as the existing release pipeline does (Settings 
 `custom` sources), or have MuxCode fetch the pinned platform package from the npm registry on first launch, verifying its size and
 checksum (TF §9.3 sketches such a manager, written for an earlier native design). Whether fetching the CLI counts as redistribution is
 a legal and maintainer decision, not a code question, so open an issue before writing code. A fetch is also new network traffic, and the README's privacy section says network
-traffic comes from `claude`, git, Chrome and the LAN listener only. The phone has no public route either: there is no TestFlight
+traffic comes from the CLIs, git and the LAN listener only. The phone has no public route either: there is no TestFlight
 build, and the APK is signed with a debug keystore.
 
 ### The phone
@@ -238,13 +238,11 @@ you write anything. They are ordered roughly by effort and value.
 | 3 | Let the phone's bundle identifier be overridden | config, test |
 | 4 | Declare the supported Node and npm versions | config |
 | 5 | Run the fake CLI's self-test from a script | tooling |
-| 6 | Document `MUXCODE_SKIP_CHROME` | docs |
-| 7 | Refresh the CLI version shown in the mock | mock data |
-| 8 | Replace an invented command in the mock terminal | mock data |
-| 9 | Make a timing test deterministic | test |
-| 10 | Add a code of conduct (ask first) | project files |
-| 11 | Add issue and pull request templates | project files |
-| 12 | Use one label for the same action (ask first) | UI copy |
+| 6 | Refresh the CLI version shown in the mock | mock data |
+| 7 | Replace an invented command in the mock terminal | mock data |
+| 8 | Make a timing test deterministic | test |
+| 9 | Add a code of conduct (ask first) | project files |
+| 10 | Use one label for the same action (ask first) | UI copy |
 
 1. **Test `killProcessGroup` directly.**
    - *Where:* `apps/desktop/src/main/processGroup.ts` refuses an undefined pid, a non-integer, a pid of 1 or below (`kill(-1)` would
@@ -273,32 +271,26 @@ you write anything. They are ordered roughly by effort and value.
    - *Done when* the root `package.json` declares `engines.node` and `engines.npm >=11`, a `.nvmrc` pins a supported major, and README
      and CONTRIBUTING point to them.
 5. **Run the fake CLI's self-test from a script.**
-   - *Where:* `apps/desktop/tests/fixtures/fake-claude.smoke.mjs` (19 checks, which passed when tried; BUILD-NOTES recorded 17) is
+   - *Where:* `apps/desktop/tests/fixtures/fake-claude.smoke.mjs` (35 checks, which passed when tried; BUILD-NOTES recorded 17) is
      excluded from vitest and no npm script runs it. ARCHITECTURE §1 and §8 and BUILD-NOTES record the manual `node` command.
      CONTRIBUTING does not mention it, although it tells contributors to extend the fake CLI, so an edit can break it silently.
    - *Done when* an npm script (for example `test:fake-cli` in `apps/desktop`, delegated from the root) runs it and exits non-zero on
      failure, and CONTRIBUTING lists it beside `npm test`.
-6. **Document `MUXCODE_SKIP_CHROME`.**
-   - *Where:* `apps/desktop/tests/integration/browser/agentBrowser.test.ts` skips its suite when `MUXCODE_SKIP_CHROME=1`, and no
-     document mentions it. It also skips itself when Chrome is missing or older than 136, and E2E journey 13 skips without Chrome in
-     `/Applications`.
-   - *Done when* CONTRIBUTING lists the variable, says which tests need Chrome and which skip themselves, and points to BUILD-NOTES §9
-     for the other test switches.
-7. **Refresh the CLI version shown in the mock.**
+6. **Refresh the CLI version shown in the mock.**
    - *Where:* `apps/desktop/src/renderer/src/mock/data.ts` reports `2.1.273` as `binary.version` and `binary.systemVersion`, and
      `apps/desktop/src/renderer/src/components/ui/gallery/GalleryView.tsx` hard-codes `v2.1.273`. The pinned CLI is 2.1.280
      (BUILD-NOTES §1). Leave the model descriptions and the fake CLI's own `2.1.273` strings alone: BUILD-NOTES §9 records that they
      are deliberately left as they were and that refreshing them is cosmetic, and the fake CLI's version string is asserted in dozens
      of test literals (67 lines in 29 files under `apps/desktop/tests` at this commit).
    - *Done when* the mock and the gallery read 2.1.280, ideally from one shared constant, and `npm test` passes.
-8. **Replace an invented command in the mock terminal.**
+7. **Replace an invented command in the mock terminal.**
    - *Where:* `apps/desktop/src/renderer/src/mock/terminalMock.ts` prints `claude fix-snapshot --workspace harbor`. The pinned CLI
-     has no `fix-snapshot` subcommand and no `--workspace` flag. The line is visible in the terminal dock of the README's session
-     screenshots (`docs/images/desktop-session-limit-dark.png` and `-light.png`).
+     has no `fix-snapshot` subcommand and no `--workspace` flag. The line is visible in the terminal dock of four screenshots
+     (`docs/images/desktop-session-limit-dark.png` and `-light.png`, `desktop-command-palette.png`, `desktop-account-switcher.png`).
    - *Done when* the mock prints a command the real CLI accepts (the `claude-work` alias with `-p` and a prompt, or plain `claude`)
-     and the output line after it matches. Re-shooting the README images is optional and needs the maintainer, because the recipe
-     that produced them is not documented (`apps/desktop/tests/ui/shoot.mjs` and BUILD-NOTES §8 describe the tool).
-9. **Make a timing test deterministic.**
+     and the output line after it matches. Re-shooting those images is optional; BUILD-NOTES §9 ("README images") records how they
+     were taken.
+8. **Make a timing test deterministic.**
    - *Where:* `apps/desktop/tests/unit/renderer/session/adversarial.render.test.tsx` asserts a 25 ms wall-clock budget per streamed
      delta, which can fail on a heavily loaded machine (one run timed out at 20 s under CPU saturation when this page was checked).
      The test already asserts memoisation directly, so the timer adds nothing to it. Similar wall-clock assertions sit in
@@ -306,12 +298,12 @@ you write anything. They are ordered roughly by effort and value.
      `apps/desktop/tests/unit`, for a follow-up.
    - *Done when* the file no longer calls `performance.now()` and the per-delta check becomes a count (for example, the total
      Markdown renders across the 400 deltas stays within a small constant per delta) that passes under load.
-10. **Add a code of conduct (ask first).**
-    - *Where:* there is no `CODE_OF_CONDUCT.md`. The enforcement contact is the maintainer's choice, so ask in an issue first.
-      [SECURITY.md](SECURITY.md) refuses email reports, so the contact should be a GitHub channel or a project address.
-    - *Done when* one exists at the root (the Contributor Covenant 2.1 is a common choice), is linked from CONTRIBUTING.md, and names
-      an enforcement contact that is not a personal email address. `npm run check:privacy` scans Markdown, so use placeholders only.
-11. **Use one label for the same action (ask first).**
+9. **Add a code of conduct (ask first).**
+   - *Where:* there is no `CODE_OF_CONDUCT.md`. The enforcement contact is the maintainer's choice, so ask in an issue first.
+     [SECURITY.md](SECURITY.md) refuses email reports, so the contact should be a GitHub channel or a project address.
+   - *Done when* one exists at the root (the Contributor Covenant 2.1 is a common choice), is linked from CONTRIBUTING.md, and names
+     an enforcement contact that is not a personal email address. `npm run check:privacy` scans Markdown, so use placeholders only.
+10. **Use one label for the same action (ask first).**
     - *Where:* `apps/desktop/src/renderer/src/components/terminal/TerminalView.tsx` calls it "Open in Claude TUI" on the empty-state
       button, "Open session in Claude TUI" in the New terminal menu, and "Couldn't open the Claude TUI" in the error title. README uses
       the menu wording. "TUI" is jargon, and DESIGN.md does not specify the label. The wording is the maintainer's choice, so propose

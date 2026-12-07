@@ -88,7 +88,7 @@ async function openRowMenu(id: string): Promise<HTMLElement> {
 }
 
 describe('the row’s menu opens with the session’s window, each item with a line of explanation', () => {
-  it('a session here: Open in New Window ⌘⇧O, "Chat, files, terminals and browser go with it", then a separator; it pops the session out', async () => {
+  it('a session here: Open in New Window ⌘⇧O, "Chat, files and terminals go with it", then a separator; it pops the session out', async () => {
     const popOut = vi.spyOn(api.windows, 'popOut').mockResolvedValue({ opened: true });
     render(<Sidebar />);
     const menu = await openRowMenu(HERE);
@@ -96,7 +96,7 @@ describe('the row’s menu opens with the session’s window, each item with a l
     const first = items[0]!;
     expect(first.textContent).toContain('Open in New Window');
     expect(first.textContent).toContain('⌘⇧O');
-    expect(first.querySelector('[data-menu-description]')!.textContent).toBe('Chat, files, terminals and browser go with it');
+    expect(first.querySelector('[data-menu-description]')!.textContent).toBe('Chat, files and terminals go with it');
     expect(first.getAttribute('aria-describedby')).toBe(first.querySelector('[data-menu-description]')!.id);
     // The separator comes right after it, then the R1 items as before.
     expect(first.nextElementSibling?.getAttribute('role')).toBe('separator');

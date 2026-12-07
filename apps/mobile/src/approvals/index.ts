@@ -41,7 +41,6 @@ export {
   latestPlanText,
   requestCommand,
   requestDetail,
-  requestPaths,
   requestTarget,
   requestTitle,
   requestVerb,

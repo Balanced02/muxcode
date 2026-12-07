@@ -14,7 +14,7 @@ import type {
 } from './models';
 
 /** A session's tabs, in toolbar order (DESIGN §5). The renderer's router takes them from here, so main and the router agree on them. */
-export const SESSION_TABS = ['chat', 'files', 'git', 'tasks', 'agents', 'terminal', 'browser'] as const;
+export const SESSION_TABS = ['chat', 'files', 'git', 'tasks', 'agents', 'terminal'] as const;
 export type SessionTab = (typeof SESSION_TABS)[number];
 
 /** Longest route hash main accepts from a window (a session id and an account id are short; this is generous). */
@@ -135,8 +135,6 @@ export interface SessionCarry {
     /** The right panel's terminal dock. */
     dockOpen?: boolean;
   };
-  /** The right panel's browser dock. */
-  browserDockOpen?: boolean;
   /** Files the Files tab had open without unsaved edits (paths relative to the session's folder), and the one shown. */
   editor?: { openPaths: string[]; active?: string };
 }
@@ -351,10 +349,6 @@ export function parseSessionCarry(v: unknown): SessionCarry | null {
       ...(t.split !== undefined ? { split: t.split as number } : {}),
       ...(t.dockOpen !== undefined ? { dockOpen: t.dockOpen as boolean } : {}),
     };
-  }
-  if (v.browserDockOpen !== undefined) {
-    if (!isBool(v.browserDockOpen)) return null;
-    out.browserDockOpen = v.browserDockOpen;
   }
   if (v.editor !== undefined) {
     const e = v.editor;

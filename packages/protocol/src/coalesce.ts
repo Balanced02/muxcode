@@ -97,21 +97,7 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
       return (sub.cwds?.includes(e.cwd) ?? false) ? e : undefined;
 
     case 'activity.added':
-    case 'browser.status':
       return low ? undefined : e;
-
-    // The browser mirror stays on the Mac (§5.19a). `browser:openProfile` is already `never` because showing a profile window would show
-    // a Chrome signed in to the owner's sites; these frames ARE that window, as pixels, and a phone asked for none of it. Sending them
-    // would also put a megabyte a minute of JPEG on a link sized for transcripts. If the phone ever wants a browser view it is its own
-    // decision, in REMOTE.md, with its own capability — not a side effect of the desktop panel.
-    // The in-app browser's cursor, favicons and B9 activity are desktop only too: the activity names the site the agent is on and the
-    // phone asked for none of it (its channels are `never` in policy.ts).
-    case 'browser.view':
-    case 'browser.frame':
-    case 'browser.cursor':
-    case 'browser.favicon':
-    case 'browser.activity':
-      return undefined;
 
     // Always sent: small, and they drive every badge, the Approvals inbox and the session lists.
     case 'session.state':
@@ -122,7 +108,6 @@ export function filterEvent(e: MuxEvent, sub: Subscription): MuxEvent | undefine
     case 'usage.changed':
     case 'accounts.changed':
     case 'routines.changed':
-    case 'browser.profiles':
       return e;
 
     default: {
@@ -155,8 +140,6 @@ export function coalesceKey(e: MuxEvent, seq: number): string {
       return `${e.type}:${e.terminalId}`;
     case 'git.changed':
       return `git.changed:${e.cwd}`;
-    case 'browser.status':
-      return `browser.status:${e.status.profileId}`;
     case 'notice':
     case 'activity.added':
       return `${e.type}#${seq}`;

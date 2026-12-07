@@ -8,7 +8,7 @@
 // untrusted input like any other.
 
 import type { ComputerLevel, ComputerToolName } from '@shared/computer';
-import type { McpTool } from '../browser/mcpServer';
+import type { McpTool } from '../mcp/mcpServer';
 
 /**
  * Shown to the model with the server (MCP `instructions`). The pinned CLI cuts a server's instructions, and each tool's description, to
@@ -35,7 +35,6 @@ export const COMPUTER_INSTRUCTIONS = [
   'Never open an app, a script, an installer or another program from Finder or another file manager — by double-clicking it, by dropping',
   'a file onto an app, or with File › Open or Open With —, and never open a file in an app you may not use: ask the user (double_click',
   'and drag say more).',
-  'For web pages prefer the agent browser (muxcode-browser) when this session has one.',
 ].join(' ');
 
 /**

@@ -21,7 +21,7 @@ import { DiffView } from '../ui/DiffView';
 import { ButtonKey, ariaKeyShortcuts } from '../ui/Kbd';
 import { Markdown } from '../ui/Markdown';
 import { TOOL_TARGET_TONE, TOOL_VERB_TONE, toolIcon } from './chat/ToolCard';
-import { EDIT_TOOLS, editHunks, hunksToPatch, inputOf, relativePath, toolTarget } from './chat/toolInfo';
+import { EDIT_TOOLS, editHunks, hunksToPatch, inputOf, toolTarget } from './chat/toolInfo';
 import {
   APPROVE_ASK, APPROVE_AUTO_ACCEPT, allowDecision, alwaysAllowDecision, alwaysAllowHint, alwaysAllowLabel, computerAllowDecision, denyDecision,
   requestDetail, requestTitle,
@@ -274,16 +274,6 @@ function ToolPermissionCard({ request, waiting, busy, cwd, variant: surface, key
           </div>
         )}
         {detail && <p className={cn('text-[12px] leading-snug text-text-2', !inboxCommand && '-mt-1')}>{detail}</p>}
-
-        {/* Files a call names (an agent browser upload): every path in full, one per line — the target row would truncate all but the first. */}
-        {request.paths && request.paths.length > 0 && (
-          <ul
-            aria-label="Files"
-            className="selectable flex max-h-[96px] flex-col gap-0.5 overflow-auto rounded-[7px] border border-border-soft bg-terminal px-2.5 py-1.5 font-mono text-[11px] leading-[16px] break-all text-text-2"
-          >
-            {request.paths.map((p, i) => <li key={`${p}-${i}`}>{relativePath(p, cwd)}</li>)}
-          </ul>
-        )}
 
         {isEdit && <DiffView path={toolTarget(tool, cwd)} patch={hunksToPatch(editHunks(tool))} collapseAfter={8} maxHeight={diffMaxHeight} />}
         {!inboxCommand && (command.includes('\n') || command.length > 80) ? (

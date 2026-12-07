@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen,
+  app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, protocol, safeStorage, screen,
   session, shell, systemPreferences, Tray, webContents, type IpcMainInvokeEvent, type OpenDialogOptions, type OpenDialogReturnValue,
 } from 'electron';
 import { OVERLAY_REQUEST_CHANNEL } from '@shared/computer';
@@ -462,28 +462,6 @@ async function startServices(): Promise<Services> {
       revealPath: (p) => shell.showItemInFolder(p),
       copyText: (text) => clipboard.writeText(text),
       trashItem: (p) => shell.trashItem(p),
-      // The in-app browser (§5.19a): the page's clipboard is the Mac's, its file chooser MuxCode's own panel, and the headless Chrome
-      // renders at the display's scale so frames are 1:1 on a Retina panel (TF 5.14).
-      // Electron 44's clipboard is the W3C-shaped async API (readText / read / write of ClipboardItems): no readHTML, no sync write.
-      async readClipboard() {
-        const text = await clipboard.readText().catch(() => '');
-        let html = '';
-        try {
-          const item = (await clipboard.read()).find((i) => i.types.includes('text/html'));
-          const blob = item ? await item.getType('text/html') : undefined;
-          if (blob instanceof Blob) html = await blob.text();
-        } catch {
-          // no HTML on the clipboard: text only
-        }
-        return { text, html };
-      },
-      writeClipboard: (c) => clipboard.write([new ClipboardItem(c.html ? { 'text/plain': c.text, 'text/html': c.html } : { 'text/plain': c.text })]),
-      async pickFiles(o) {
-        const options: OpenDialogOptions = { properties: o.multiple ? ['openFile', 'multiSelections'] : ['openFile'] };
-        const r = await showOpenPanel(appWindowOf(windowRegistry.hostOwner(o.conversationId)), options);
-        return r.canceled || r.filePaths.length === 0 ? null : r.filePaths;
-      },
-      displayScale: () => Math.min(2, Math.max(1, Math.round(Math.max(1, ...screen.getAllDisplays().map((d) => d.scaleFactor))))),
       // Remote control's only secrets on disk: the Mac's static private key and the device registry (docs/REMOTE.md §4.4). This is
       // safeStorage, backed by the login keychain, protecting MuxCode's *own* blob — it never reads a Claude keychain item, and
       // CLAUDE.md's attribute-only rule is untouched. Losing the blob forces every device to re-pair, which the UI says out loud.

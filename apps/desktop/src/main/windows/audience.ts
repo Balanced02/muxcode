@@ -2,10 +2,10 @@
 // window registry and the services' scopes, and the event sender asks here per event.
 //
 // Today every window gets every event. With session windows that would clone every session's streaming transcript, every terminal's
-// bytes and every 60 fps browser frame into every window, and toast every notice everywhere. So:
+// bytes and every agent's activity into every window, and toast every notice everywhere. So:
 //   terminal.*                        the window that holds the terminal; nobody while it is parked; every window for an id nobody knows
 //   session.items, session.background the main window, the session's own window and its project's window (never another one)
-//   browser.frame, agentActivity      the windows watching that session; every window when none is
+//   agentActivity                     the windows watching that session; every window when none is
 //   notice about a session            the window that holds it, else the focused window; any other notice the focused window, else main
 //   session.open                      the window that holds the session; routines.open the main window; menu the focused window, else main
 // A session's holder is its own window, else its project's window while that project is out, else the main window (hostOwnerIn).
@@ -28,8 +28,6 @@ export interface AudienceContext {
   projectWindowOf(conversationId: string): string | undefined;
   /** Who holds a terminal: its owner; null when no window does (parked, waiting to be taken over); undefined for an id nobody knows. */
   terminalOwner(terminalId: string): string | null | undefined;
-  /** The owners watching the session's in-app browser (browser.watch). */
-  browserWatchers(conversationId: string): readonly string[];
   /** The owners watching the session's agents (conversations.watchAgents). */
   agentWatchers(conversationId: string): readonly string[];
 }
@@ -59,8 +57,6 @@ export function eventAudience(e: MuxEvent, ctx: AudienceContext): Audience {
       // Main keeps every session's transcript (Mission Control and the Inbox show many at once); a session window only its own, and a
       // project window its project's.
       return only(ctx.main, ctx.sessionWindowOf(e.conversationId), ctx.projectWindowOf(e.conversationId));
-    case 'browser.frame':
-      return watchersOr(ctx.browserWatchers(e.frame.conversationId));
     case 'session.agentActivity':
       return watchersOr(ctx.agentWatchers(e.conversationId));
     case 'notice': {
@@ -83,12 +79,6 @@ export function eventAudience(e: MuxEvent, ctx: AudienceContext): Audience {
     case 'login.changed':
     case 'activity.added':
     case 'routines.changed':
-    case 'browser.profiles':
-    case 'browser.status':
-    case 'browser.view':
-    case 'browser.cursor':
-    case 'browser.favicon':
-    case 'browser.activity':
     case 'git.changed':
     case 'summaries.changed':
     case 'projects.changed':

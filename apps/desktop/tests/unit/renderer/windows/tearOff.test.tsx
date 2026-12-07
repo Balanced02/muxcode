@@ -144,7 +144,7 @@ describe('dragging a row out', () => {
     await act(tick);
     const zone = screen.getByTestId('tearoff-drop-zone');
     expect(zone.textContent).toContain('Drop here to open in a new window');
-    expect(zone.textContent).toContain('“Routine editor work” moves with its chat, files, terminals and browser');
+    expect(zone.textContent).toContain('“Routine editor work” moves with its chat, files and terminals');
     expect(zone.textContent).toContain('esc');
     expect(zone.className).toContain('motion-safe:animate-fade-in');   // no fade under reduced motion
     // Over the content area, right of the sidebar: inside the shell's fill pane, never over the sidebar.

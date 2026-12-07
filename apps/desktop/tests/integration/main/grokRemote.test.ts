@@ -13,7 +13,6 @@ import { GROK_NO_TERMINAL, grokSlashRefusal, handoffModeUnavailableReason } from
 import { isRemoteError, type RemoteError } from '@protocol/frames';
 import { CAP_TTL_MS, capMessage, noCaps } from '@protocol/policy';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
-import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import { createRemoteDispatch, type RemoteDispatchDevice } from '../../../src/main/remote/dispatch';
@@ -52,7 +51,6 @@ function electron(): ElectronBindings {
     openExternal: async () => {}, pickDirectory: async () => repo, revealPath: () => {}, copyText: () => {},
     trashItem: async (p) => fs.rmSync(p, { recursive: true, force: true }),
     ...fakeSecretCrypto(),
-    ...fakeBrowserBindings(),
   };
 }
 

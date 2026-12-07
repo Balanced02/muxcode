@@ -8,16 +8,12 @@
 
 import { useEffect, useRef } from 'react';
 import { selectAnyOverlayOpen, useUiStore } from '../state/uiStore';
-import { BROWSER_SURFACE_ATTR, OPEN_LAYER_SELECTOR } from './shortcuts';
+import { OPEN_LAYER_SELECTOR } from './shortcuts';
 
-/**
- * Text entry of any kind: the key already goes where it belongs (the terminal's xterm textarea and Monaco included). The in-app
- * browser counts as a whole (§5.19a): a key typed into its page, its address bar or at one of its buttons is the browser's, and the
- * browser dock sits on the Chat tab right next to the composer.
- */
+/** Text entry of any kind: the key already goes where it belongs (the terminal's xterm textarea and Monaco included). */
 export const TYPE_TO_FOCUS_EDITABLE = [
   'input', 'textarea', 'select', '[contenteditable]:not([contenteditable="false"])', '[role="textbox"]', '[role="searchbox"]',
-  '.xterm', '.monaco-editor', `[${BROWSER_SURFACE_ATTR}]`,
+  '.xterm', '.monaco-editor',
 ].join(', ');
 /** Widgets that use printable keys themselves (typeahead, a radio group's letter keys). */
 export const TYPE_TO_FOCUS_TYPEAHEAD = [
@@ -56,12 +52,11 @@ export const CHAT_SURFACE_ATTR = 'data-chat-surface';
 /**
  * A layer role that is really part of the chat column: the permission / question card above the composer is an alertdialog, but an
  * inline, non-modal one (`aria-modal="false"`) sitting in the column. It must not switch type-to-focus off for exactly the turns where
- * the owner most wants to type (feedback on a plan, "no, do X instead"). The same goes for a page's dialog card inside an in-app
- * browser (§5.19a; the dock sits beside the chat): it belongs to that browser, not to the window. A non-modal dialog outside both (the
- * Changes panel's diff drawer, portalled over the chat) is still a layer.
+ * the owner most wants to type (feedback on a plan, "no, do X instead"). A non-modal dialog outside the column (the Changes panel's
+ * diff drawer, portalled over the chat) is still a layer.
  */
 function inlineInChat(el: Element): boolean {
-  return el.getAttribute('aria-modal') === 'false' && !!el.closest(`[${CHAT_SURFACE_ATTR}], [${BROWSER_SURFACE_ATTR}]`);
+  return el.getAttribute('aria-modal') === 'false' && !!el.closest(`[${CHAT_SURFACE_ATTR}]`);
 }
 
 /** A dialog, alert, menu, open list or popover is open, or one of the app's overlays (palette, switcher, sign-in, new session / project). */

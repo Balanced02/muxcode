@@ -12,10 +12,6 @@ import type {
 } from './models';
 import type { ChatItem } from './chat';
 import type { RoutineInput, RoutineRun, RoutineView } from './routines';
-import type {
-  BrowserActivity, BrowserClipboardAction, BrowserCursor, BrowserFrame, BrowserInputEvent, BrowserNavAction, BrowserProfile, BrowserProfilePatch,
-  BrowserProfileStatus, BrowserPromptAnswer, BrowserSurfaceSize, BrowserTab, BrowserView, ChromeInstall,
-} from './browser';
 import type { AgentActivity } from './transcript/agentActivity';
 import type { AttachmentUpload } from './attachments';
 import type { BackgroundTask } from './transcript/background';
@@ -156,7 +152,7 @@ export interface MuxApi {
     loadEarlier(id: string, beforeItemId: string, limit?: number): Promise<{ items: ChatItem[]; earlier?: EarlierHistory }>;   // the window before an item
     rename(id: string, title: string): Promise<Conversation>;
     archive(id: string): Promise<void>;
-    unarchive(id: string): Promise<void>;                               // the inverse of archive: clears `archived`/`archivedAt` and nothing else. No process, terminal or agent browser is started, no scheduled resume re-armed, and the messages dropped at archive time do not come back (§5.8)
+    unarchive(id: string): Promise<void>;                               // the inverse of archive: clears `archived`/`archivedAt` and nothing else. No process or terminal is started, no scheduled resume re-armed, and the messages dropped at archive time do not come back (§5.8)
     clearContext(id: string, opts?: { message?: string }): Promise<void>;   // /clear: a fresh Claude context in the SAME session on the SAME account (§5.8d). Stops the process, spawns a new session id with no --resume, appends a `cleared` segment and sends NO first message — the session lands idle with an empty context — unless `opts.message` is given (what the owner typed after `/clear`), which is sent as the first message of the fresh one. Nothing is deleted: the previous segment and its transcript stay
     previewRemove(id: string): Promise<RemoveConversationPreview>;       // what a full removal would destroy (transcripts, the app-created worktree) and what it would leave behind
     remove(id: string, opts?: RemoveConversationOptions): Promise<RemoveConversationResult>;  // no opts: app record only (transcripts/worktrees stay). opts: also the worktree, then the session's files, then the record. The result says what was really deleted and what was left behind
@@ -172,7 +168,6 @@ export interface MuxApi {
     setChrome(id: string, on: boolean): Promise<void>;                  // stores Conversation.chrome; a running process restarts with/without --chrome once idle (TF 5.13)
     checkChrome(id: string): Promise<ChromeSessionState | undefined>;   // asks the running process which browsers are connected (mcp_call list_connected_browsers); undefined without Chrome
     selectChromeBrowser(id: string, deviceId: string): Promise<ChromeSessionState | undefined>;   // mcp_call select_browser (saved for the account), then checks again
-    setBrowserProfile(id: string, profileId: string | null): Promise<void>;   // stores Conversation.browserProfileId (§5.19); connecting or disconnecting restarts a running process once idle
     setComputer(id: string, on: boolean): Promise<void>;                // stores Conversation.computer (§5.21); a running process restarts with/without muxcode-computer once idle; off also revokes the session's grants
     setPermissionMode(id: string, mode: PermissionMode): Promise<void>;
     respondPermission(id: string, requestId: string, decision:   // allow.answers: AskUserQuestion answers keyed by question text (TF 5.5)
@@ -223,29 +218,6 @@ export interface MuxApi {
     update(id: string, patch: Partial<RoutineInput>): Promise<RoutineView>;   // a new schedule or resuming starts from now (no catch-up)
     remove(id: string): Promise<void>;                                 // past runs' sessions stay
     runNow(id: string): Promise<RoutineRun>;                           // paused or not; resolves the run as recorded (started / skipped / failed)
-  };
-  browser: {                                                           // §5.19 / §5.19a (browser 21): the agent browser's Chrome profiles, and the in-app browser
-    chrome(): Promise<ChromeInstall>;                                  // the installed Google Chrome (checked again each call)
-    profiles(): Promise<BrowserProfile[]>;
-    statuses(): Promise<BrowserProfileStatus[]>;
-    createProfile(input: { name: string; color?: string; showWindow?: boolean }): Promise<BrowserProfile>;
-    updateProfile(id: string, patch: BrowserProfilePatch): Promise<BrowserProfile>;
-    removeProfile(id: string): Promise<void>;                          // stops its Chrome, deletes its folder, clears it from sessions and settings
-    openProfile(id: string, url?: string): Promise<void>;              // a normal Chrome window of the profile, to sign in to sites (its agent Chrome closes)
-    stopProfile(id: string): Promise<void>;                            // closes the profile's agent Chrome
-    setWindowVisible(id: string, visible: boolean): Promise<void>;     // minimises or restores the running Chrome's window; no window (stopped or headless) is a no-op
-    watch(conversationId: string): Promise<BrowserView>;               // §5.19a: start showing the session's browser (screencast of the viewed tab); repeating it re-primes a frame
-    unwatch(conversationId: string): Promise<void>;                    // stop; the screencast really stops and the tabs go back to their own size, so a hidden panel costs nothing
-    setViewport(conversationId: string, surfaceId: string, size: BrowserSurfaceSize | null): Promise<void>;   // a surface's size (null: that surface is gone); kept whether or not the session is watched; the largest decides
-    input(conversationId: string, tabId: string, event: BrowserInputEvent): Promise<void>;                   // resolves once queued, never waits for Chrome; dropped for a closed tab or one showing a dialog
-    clipboard(conversationId: string, tabId: string, action: BrowserClipboardAction): Promise<void>;          // ⌘C / ⌘X write the page's selection to the system clipboard; ⌘V pastes it
-    navigate(conversationId: string, tabId: string, action: BrowserNavAction): Promise<void>;                 // resolves once sent; loading shows in the view
-    openTab(conversationId: string, input?: string): Promise<BrowserTab>;                                      // the owner's tab: starts the profile's Chrome when needed, in the background, viewed, follow off
-    closeTab(conversationId: string, tabId: string): Promise<void>;                                            // runs beforeunload (a "Leave site?" prompt may follow); a closed tab resolves
-    selectTab(conversationId: string, tabId: string): Promise<BrowserView>;                                   // the VIEWER's tab (never the agent's); follow off
-    setFollow(conversationId: string, follow: boolean): Promise<BrowserView>;                                 // on: the view jumps to the agent's tab now and from then on
-    answer(conversationId: string, tabId: string, promptId: string, answer: BrowserPromptAnswer): Promise<void>;   // a dialog, file chooser or <select> the page opened; a stale id is a no-op
-    activities(): Promise<BrowserActivity[]>;                                                                  // B9: every session with tabs, a running tool or a waiting prompt (idle sessions are absent)
   };
   prompts: {                                                           // §5.18: the composer's ↑ / ↓ history
     history(conversationId: string): Promise<PromptHistoryEntry[]>;    // the session's project: this session's messages first, then the project's other sessions', newest first, at most 100
@@ -342,13 +314,6 @@ export type MuxEvent =
   | { type: 'notice'; level: 'info' | 'warn' | 'error'; message: string; conversationId?: string }   // conversationId: a notice about one session goes to the window that holds it
   | { type: 'activity.added'; entry: ActivityEntry }
   | { type: 'routines.changed'; routines: RoutineView[] }
-  | { type: 'browser.profiles'; profiles: BrowserProfile[] }             // §5.19: the profile list changed
-  | { type: 'browser.status'; status: BrowserProfileStatus }             // a profile's Chrome started, stopped, or its tabs changed
-  | { type: 'browser.view'; view: BrowserView }                          // §5.19a: a watched session's browser changed (tabs, the viewed tab, follow, loading, a prompt)
-  | { type: 'browser.frame'; frame: BrowserFrame }                       // one frame of the viewed tab, up to 60 a second; never sent to a paired device
-  | { type: 'browser.cursor'; conversationId: string; tabId: string; cursor: BrowserCursor }   // the page's cursor under the owner's pointer changed; desktop only
-  | { type: 'browser.favicon'; conversationId: string; tabId: string; favicon?: string }       // a tab's icon changed: a data:image/… URL ≤ 32 KB; absent: none (the globe)
-  | { type: 'browser.activity'; activity: BrowserActivity }                                     // B9: a session's use of its browser changed, watched or not; desktop only
   | { type: 'git.changed'; cwd: string }                                // debounced fs watch of watched cwds
   | { type: 'summaries.changed'; summaries: SessionSummary[] }
   | { type: 'projects.changed'; projects: Project[] }
@@ -508,7 +473,6 @@ export const IPC_CHANNELS = [
   'conversations:setChrome',
   'conversations:checkChrome',
   'conversations:selectChromeBrowser',
-  'conversations:setBrowserProfile',
   'conversations:setComputer',
   'conversations:setPermissionMode',
   'conversations:respondPermission',
@@ -553,27 +517,6 @@ export const IPC_CHANNELS = [
   'routines:update',
   'routines:remove',
   'routines:runNow',
-  'browser:chrome',
-  'browser:profiles',
-  'browser:statuses',
-  'browser:createProfile',
-  'browser:updateProfile',
-  'browser:removeProfile',
-  'browser:openProfile',
-  'browser:stopProfile',
-  'browser:setWindowVisible',
-  'browser:watch',
-  'browser:unwatch',
-  'browser:setViewport',
-  'browser:input',
-  'browser:clipboard',
-  'browser:navigate',
-  'browser:openTab',
-  'browser:closeTab',
-  'browser:selectTab',
-  'browser:setFollow',
-  'browser:answer',
-  'browser:activities',
   'prompts:history',
   'prompts:record',
 

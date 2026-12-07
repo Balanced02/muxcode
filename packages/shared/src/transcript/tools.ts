@@ -11,7 +11,6 @@
 // Structured results follow the CLI's tool output shapes (sdk-tools.d.ts: FileReadOutput, GrepOutput, GlobOutput, FileEditOutput,
 // FileWriteOutput, BashOutput, WebFetchOutput); every field is read leniently and text fallbacks cover transcripts without them.
 
-import { BROWSER_MCP_SERVER, isAgentBrowserTool } from '../browser';
 import { COMPUTER_MCP_SERVER, computerMeta, computerNotice, computerTarget, computerToolName, isComputerTool } from '../computer';
 import type { ChatItem } from '../chat';
 import { CHROME_MCP_SERVER, isChromeTool } from '../chrome';
@@ -62,7 +61,6 @@ export function toolVerb(item: ToolItem): string {
   if (item.name === 'ExitPlanMode') return 'Plan';
   if (item.name === 'AskUserQuestion') return 'Question';
   if (isChromeTool(item.name)) return 'Chrome';
-  if (isAgentBrowserTool(item.name)) return 'Browser';
   if (isComputerTool(item.name) && computerToolName(item.name)) return 'Computer';
   const mcp = parseMcpName(item.name);
   return mcp ? mcp.server : item.name;
@@ -113,7 +111,6 @@ export function toolTarget(item: ToolItem, cwd?: string): string {
     default: {
       const mcp = parseMcpName(item.name);
       if (mcp?.server === CHROME_MCP_SERVER) return chromeTarget(mcp.tool, i);
-      if (mcp?.server === BROWSER_MCP_SERVER) return agentBrowserTarget(mcp.tool, i);
       if (mcp?.server === COMPUTER_MCP_SERVER && computerToolName(item.name)) return computerTarget(item.name, i, item.result?.text);
       const firstArg = Object.values(i).find((v) => typeof v === 'string' || typeof v === 'number');
       const arg = firstArg === undefined ? '' : oneLine(String(firstArg));
@@ -206,10 +203,10 @@ export function toolMeta(item: ToolItem, o: ToolMetaOptions = {}): ToolMeta {
       // MuxCode's click tools (Phase C): where they acted, the scroll's lines, or "not done" (the screen changed under Claude).
       const acted = computerToolName(item.name) ? computerMeta(item.name, item.input, item.result?.text) : undefined;
       if (acted) return { text: acted };
-      // Images an MCP tool returned: Claude in Chrome's (TF 5.13) and the agent browser's (TF 5.14) are screenshots.
+      // Images an MCP tool returned: Claude in Chrome's (TF 5.13) and computer control's are screenshots.
       const images = item.result?.images?.length ?? 0;
       if (images === 0) return {};
-      const screenshots = isChromeTool(item.name) || isAgentBrowserTool(item.name) || isComputerTool(item.name);
+      const screenshots = isChromeTool(item.name) || isComputerTool(item.name);
       return { text: screenshots ? (images === 1 ? 'screenshot' : `${images} screenshots`) : plural(images, 'image') };
     }
   }
@@ -266,59 +263,6 @@ export function chromeTarget(tool: string, i: Obj): string {
     case 'list_connected_browsers': return 'connected browsers';
     case 'select_browser': return 'select a browser';
     case 'update_plan': return 'plan';
-    default: return tool.replace(/_/g, ' ');
-  }
-}
-
-/**
- * What an agent browser call does (ARCHITECTURE §5.19 tool list, TF 5.14), for the row target: "calendar.example.com/team/harbor",
- * "read the page", "Save button", "type “Berths” into Search field". Follows the tools' own precedence (navigate's action over its URL,
- * scroll's ref over its direction, wait_for's text over its seconds).
- */
-export function agentBrowserTarget(tool: string, i: Obj): string {
-  const line = (v: unknown) => oneLine(str(v));
-  const withoutScheme = (v: unknown) => line(v).replace(/^https?:\/\//, '');
-  const index = num(i.index);
-  const element = line(i.element) || line(i.ref);
-  switch (tool) {
-    case 'navigate': {
-      const action = str(i.action);
-      if (action === 'back' || action === 'forward') return `go ${action}`;
-      if (action === 'reload') return 'reload';
-      return withoutScheme(i.url);
-    }
-    case 'open_tab': return withoutScheme(i.url) || 'new tab';
-    case 'select_tab': return index !== undefined ? `tab ${index}` : 'select tab';
-    case 'close_tab': return index !== undefined ? `close tab ${index}` : 'close tab';
-    case 'tabs': return 'tabs';
-    case 'snapshot': return 'read the page';
-    case 'click': return i.double === true ? `double-click${element ? ` ${element}` : ''}` : element || 'click';
-    case 'type': return `type “${line(i.text)}”${line(i.element) ? ` into ${line(i.element)}` : ''}`;
-    case 'press_key': return `press ${line(i.key)}`.trim();
-    case 'select_option': {
-      const values = Array.isArray(i.values) ? i.values.map((v) => oneLine(String(v))).filter(Boolean) : [];
-      return `choose ${values.join(', ')}`.trim();
-    }
-    case 'hover': return `hover${element ? ` ${element}` : ''}`;
-    case 'scroll': {
-      if (line(i.ref)) return `scroll to ${line(i.ref)}`;
-      const amount = num(i.amount);
-      return `scroll ${str(i.direction) === 'up' ? 'up' : 'down'}${amount !== undefined ? ` ${amount} px` : ''}`;
-    }
-    case 'screenshot': return i.fullPage === true ? 'full-page screenshot' : 'screenshot';
-    case 'wait_for': {
-      if (line(i.text)) return `wait for “${line(i.text)}”`;
-      if (line(i.textGone)) return `wait until “${line(i.textGone)}” is gone`;
-      const seconds = num(i.seconds);
-      return seconds !== undefined ? `wait ${seconds} s` : 'wait';
-    }
-    case 'evaluate': return firstLine(str(i.expression)) || 'run JavaScript';
-    case 'console': return i.onlyErrors === true ? 'console errors' : 'console';
-    case 'upload_file': {
-      const names = Array.isArray(i.paths) ? i.paths.map((p) => String(p).replace(/\/+$/, '').split('/').pop() ?? '').filter(Boolean) : [];
-      return names.length ? oneLine(names.join(', ')) : 'upload files';
-    }
-    case 'handle_dialog': return i.accept === true ? 'accept dialog' : 'dismiss dialog';
     default: return tool.replace(/_/g, ' ');
   }
 }

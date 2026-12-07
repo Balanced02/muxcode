@@ -52,8 +52,6 @@ In scope: anything in this repository that lets someone do more than the design 
 - **File, terminal and git services:** reading or writing outside the project folder, following symlinks out of it, command or
   argument injection (in clone URLs, branch names or paths, for example), and terminal output reaching a device without the
   terminal capability.
-- **The agent browser:** getting past the per-site approval, `upload_file` reading files outside the session's folder, one session
-  acting on another session's tabs, and leaks of the data in the Chrome profiles MuxCode creates.
 - **The Electron boundary:** getting script to run in the renderer, for example through transcript content, links or images, or
   bypassing the IPC sender checks, the sandbox or the content security policy.
 - **Profile safety:** MuxCode logging out of, deleting or writing into a profile it did not create.

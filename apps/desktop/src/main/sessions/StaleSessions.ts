@@ -254,7 +254,7 @@ export class StaleSessions {
 
   /**
    * storage.remove: **refuse, delete, report** — one step shorter than a session removal, because no record names these sessions, so
-   * there is no live entry, no terminal and no agent browser to stop first. The reason is stated rather than assumed.
+   * there is no live entry and no terminal to stop first. The reason is stated rather than assumed.
    *
    * Every refusal aborts the WHOLE call and deletes nothing. Partial obedience to a request whose premise has changed is the one outcome
    * a reviewed deletion must not have.

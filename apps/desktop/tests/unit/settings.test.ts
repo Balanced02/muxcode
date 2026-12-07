@@ -196,22 +196,11 @@ describe('settings defaults (§5.1c)', () => {
     expect(migrateSettings({ claudeInChrome: undefined }, d).claudeInChrome).toBe(false);
   });
 
-  it('defaultBrowserProfileId (§5.19): a profile id (8–64 letters, digits, dashes) or nothing; anything else is dropped, undefined clears it', () => {
+  it('drops the default browser profile an older build stored (the agent browser was removed)', () => {
     const d = defaultSettings(HOME, () => false);
-    const id = '11111111-2222-4333-8444-555555555555';
-    expect(migrateSettings({ defaultBrowserProfileId: id }, d).defaultBrowserProfileId).toBe(id);
-    expect(migrateSettings({ defaultBrowserProfileId: 'bprof-harbor-tools' }, d).defaultBrowserProfileId).toBe('bprof-harbor-tools');
-    expect(migrateSettings({ defaultBrowserProfileId: 'abcd1234' }, d).defaultBrowserProfileId).toBe('abcd1234');
-    expect(migrateSettings({ defaultBrowserProfileId: 'a'.repeat(64) }, d).defaultBrowserProfileId).toBe('a'.repeat(64));
-    for (const bad of ['', 'short', 'abc1234', 'a'.repeat(65), '../profiles', 'bprof harbor', 'bprof_harbor_tools', 'bprof-harbor/tools', `${id}\n`, 12345678, true, null, {}, ['bprof-harbor-tools']]) {
-      const m = migrateSettings({ defaultBrowserProfileId: bad }, d);
-      expect(m.defaultBrowserProfileId).toBeUndefined();
-      expect('defaultBrowserProfileId' in m).toBe(false);
-    }
-    const set = migrateSettings({ defaultBrowserProfileId: id }, d);
-    const cleared = migrateSettings({ ...set, defaultBrowserProfileId: undefined }, d);
-    expect('defaultBrowserProfileId' in cleared).toBe(false);
-    expect(cleared).toEqual(d);
+    const m = migrateSettings({ defaultBrowserProfileId: '11111111-2222-4333-8444-555555555555' }, d);
+    expect('defaultBrowserProfileId' in m).toBe(false);
+    expect(m).toEqual(d);
   });
 
   it('allowBypassPermissions and bypassConfirmed: booleans only, default false, clearable', () => {

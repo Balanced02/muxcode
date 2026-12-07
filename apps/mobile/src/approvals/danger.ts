@@ -12,7 +12,6 @@
 //
 // Pure TypeScript: no React and no React Native.
 
-import { isAgentBrowserTool } from '@shared/browser';
 import { isChromeTool } from '@shared/chrome';
 import type { PermissionRequest } from '@shared/models';
 import { oneKeyApprove } from '@shared/permissionRequest';
@@ -52,13 +51,12 @@ function commandOf(request: PermissionRequest): string {
 /**
  * How dangerous a request is, or undefined for one that only reads.
  *
- * Deliberately **not** here: Claude in Chrome and the agent browser's tools, which are MCP tools and would otherwise be judged by
- * their names. Clicking and typing on a site the owner is signed in to is a real risk, but it is not a write, a delete or a
+ * Deliberately **not** here: Claude in Chrome's tools, which are MCP tools and would otherwise be judged by their names. Clicking and typing on a site the owner is signed in to is a real risk, but it is not a write, a delete or a
  * command **on the Mac**, which is what every sentence below says — and the card for it already names the site it acts on.
  */
 export function dangerOf(request: PermissionRequest): DangerKind | undefined {
   const name = request.toolName;
-  if (isChromeTool(name) || isAgentBrowserTool(name)) return undefined;
+  if (isChromeTool(name)) return undefined;
   if (COMMAND_TOOLS.has(name) || commandOf(request).trim() !== '') return 'command';
   const mcp = parseMcpName(name);
   if (mcp) {

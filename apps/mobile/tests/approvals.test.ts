@@ -8,7 +8,6 @@
 import { describe, expect, it } from 'vitest';
 
 import { ASK_USER_QUESTION, MAX_ANSWER_CHARS } from '@shared/askUserQuestion';
-import { BROWSER_TOOL_PREFIX } from '@shared/browser';
 import { CHROME_TOOL_PREFIX } from '@shared/chrome';
 import type { PermissionRequest } from '@shared/models';
 import { matchingExitPlanModeSuggestions, matchingPermissionSuggestions } from '@shared/permissions';
@@ -86,8 +85,8 @@ describe('the ordinary card', () => {
   });
 
   it('names a session-only suggestion as one, using the shared label', () => {
-    const site = { type: 'muxcodeBrowserSite', site: 'example.com', destination: 'session' };
-    expect(alwaysAllow(request({ toolName: `${BROWSER_TOOL_PREFIX}click`, suggestions: [site] }), { enabled: true })).toEqual({
+    const site = { type: 'addRules', rules: [{ toolName: 'ClaudeInChromeDomain', ruleContent: 'example.com' }], behavior: 'allow', destination: 'session' };
+    expect(alwaysAllow(request({ toolName: `${CHROME_TOOL_PREFIX}click`, suggestions: [site] }), { enabled: true })).toEqual({
       state: 'offer',
       label: 'Allow on example.com for this session',
       updates: [site],
@@ -181,9 +180,8 @@ describe('dangerOf', () => {
     expect(dangerOf(request({ toolName: 'mcp__tracker__get_issue' }))).toBeUndefined();
   });
 
-  it('leaves the browser tools alone: they act on a site, not on the Mac', () => {
+  it('leaves the Chrome tools alone: they act on a site, not on the Mac', () => {
     expect(dangerOf(request({ toolName: `${CHROME_TOOL_PREFIX}click` }))).toBeUndefined();
-    expect(dangerOf(request({ toolName: `${BROWSER_TOOL_PREFIX}type` }))).toBeUndefined();
   });
 
   it('holds Allow on a default_to_no request without calling it dangerous; the danger wins when there is one (TF 5.5)', () => {
@@ -205,7 +203,6 @@ describe('the card’s wording', () => {
   it('names the tool the way the transcript row will', () => {
     expect(requestVerb(request({ toolName: 'Bash' }))).toBe('Bash');
     expect(requestVerb(request({ toolName: `${CHROME_TOOL_PREFIX}navigate` }))).toBe('Chrome');
-    expect(requestVerb(request({ toolName: `${BROWSER_TOOL_PREFIX}click` }))).toBe('Browser');
     expect(requestVerb(request({ toolName: 'mcp__tracker__get_issue', displayName: 'Tracker' }))).toBe('Tracker');
   });
 
@@ -217,10 +214,9 @@ describe('the card’s wording', () => {
     expect(requestTitle(request({ toolName: `${CHROME_TOOL_PREFIX}navigate` }))).toBe('Chrome');
   });
 
-  it('shows the path relative to the session, the blocked path, or a count of files', () => {
+  it('shows the path relative to the session, or the blocked path', () => {
     expect(requestTarget(request({ toolName: 'Read', input: { file_path: `${HARBOR.path}/src/app.tsx` } }), HARBOR.path)).toBe('src/app.tsx');
     expect(requestTarget(request({ toolName: 'Read', blockedPath: `${HARBOR.path}/.env` }), HARBOR.path)).toBe('.env');
-    expect(requestTarget(request({ toolName: 'Read', paths: ['a', 'b', 'c'] }), HARBOR.path)).toBe('3 files');
   });
 
   it('reads the plan out of the newest assistant message, because the tool input carries none', () => {

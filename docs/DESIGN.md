@@ -43,7 +43,7 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
   - Renamable: double-click the title (sidebar row or session header), or choose Rename in the row's context menu. Enter saves; Esc cancels.
   - A user rename becomes a custom title that auto-titles never overwrite. It's persisted in MuxCode, and also written to the session through the CLI's `rename_session` control request when the session is live.
   - Context menu on a session row: first the session's window (§6.20), each item with a line of explanation in 12 px text-3 under its
-    label — **Open in New Window** ⌘⇧O "Chat, files, terminals and browser go with it" (greyed, the line saying why, while it cannot
+    label — **Open in New Window** ⌘⇧O "Chat, files and terminals go with it" (greyed, the line saying why, while it cannot
     move), or for a session in its own window **Show Window** "Switches to the desktop it's on" and **Move Back to Main Window** "Closes
     its window. Nothing is lost." — then a separator, then Rename, Switch account… (⌘⇧A; for a session in its own window the account
     you pick opens its handoff there, that window brought forward), Open in terminal (for a session in its own window: its Terminal tab
@@ -79,7 +79,7 @@ in mocks, tests and docs (see ARCHITECTURE §0 rule 9).
 **R2: every pane is resizable.**
 - **Sidebar:** width 200–420 px, default 248. Drag its right edge; double-click the edge to reset; dragging below 160 collapses it.
 - **Right panel:** width 280–640 px, default 360. Drag its left edge; dragging below 220 hides it.
-- **Right panel split** between Changes and two docks — the in-app browser above (§6.14; 180 px up to 75% of the panel, default 300, ⌘⇧J; 180 because its header, toolbar and a usable page need it) and the terminal below it (120 px up to 75%, default 336, ⌘J). Terminal keeps the bottom so its muscle memory is untouched. Drag either divider; double-click to reset. Each dock collapses to its own 32 px header row (icon, name, the page Claude is on or the folder, chevron), and each steps aside on its own session tab — "In the Browser tab" / "In the Terminal tab" — rather than showing the same thing twice.
+- **Right panel split** between Changes and the terminal dock below it (120 px up to 75% of the panel, default 336, ⌘J). Drag the divider; double-click to reset. The dock collapses to its own 32 px header row (icon, name, the folder, chevron), and steps aside on the session's Terminal tab — "In the Terminal tab" — rather than showing the same thing twice.
 - **Git tab and Files tab** (list | preview): list width 220–520, default 300.
 - **Sizes persist per window kind** (localStorage, wrapped in try/catch): the main window keeps its own, and session windows (§6.20)
   share a set of their own, so resizing a pane in one never moves the main window's. A session window's right panel open or closed is
@@ -216,9 +216,8 @@ no pip: Claude is the unmarked default. The badge's accessible name gains "(Grok
 - **Elevation:** a light scrim (16%) with two-layer shadows: a 1 px contact shadow plus a soft warm drop.
   - Modal: `0 1px 3px /.08, 0 24px 64px -12px /.28`.
   - Popover: `0 1px 2px /.06, 0 12px 32px -10px /.2`.
-  - Float (`--mux-shadow-float`, Tailwind `shadow-float`): `0 1px 2px /.06, 0 3px 10px -3px /.1` — a small control floating on content
-    that is not ours (the in-app browser's agent pill, on a web page, most often a white one), where the popover's deep drop reads as a
-    dark smudge. Dark: `0 1px 2px rgb(0 0 0 / .16), 0 3px 10px -2px rgb(0 0 0 / .14)`; `.mux-stage` inherits the dark value.
+  - Float (`--mux-shadow-float`, Tailwind `shadow-float`): `0 1px 2px /.06, 0 3px 10px -3px /.1` — a card floating over the window's own
+    content (the pop-out placeholders, the tear-off ghost and drop zone), where the popover's deep drop reads as a dark smudge. Dark: `0 1px 2px rgb(0 0 0 / .16), 0 3px 10px -2px rgb(0 0 0 / .14)`; `.mux-stage` inherits the dark value.
 - **Focus ring:** `primary-text` at 90%, which is at least 3.80:1 on every light surface, `chrome-selected` included (4.69:1 on white).
   `primary` cannot carry the ring here: at 85% it measured 2.57:1 on `chrome-selected`, and even at 100% it only reaches 3.05:1 there.
 - **Warning outlines:** the disconnected-account row and ring use `warning` at 45% mixed into `border`, over `warning-soft`, instead of a
@@ -376,7 +375,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     - **Paste:** a copied image — a clipboard with an image and no text, such as a screenshot — pasted into the composer attaches the same
       way. A paste with text is ordinary text, even with a file alongside.
     - **Ignored:** a text selection dragged around (it still drops into a text field as text), a drag that started inside the app (a
-      transcript image), the right panel (Changes, the terminal and browser docks), the sidebar, and every tab but Chat. A composer that
+      transcript image), the right panel (Changes and the terminal dock), the sidebar, and every tab but Chat. A composer that
       cannot send (the account limited or disconnected, a switch under way) shows no overlay and takes nothing.
     - **It never sticks:** the overlay goes on a drop anywhere, Esc, the drag leaving the window or moving onto the right panel, the window
       losing focus, the composer becoming unable to send, and 1.5 s after the drag stops reporting (a cancelled drag that said nothing).
@@ -496,7 +495,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 ┌ TitleBar 40 ─────────────────────────────────────────────────────────────────────────────────────┐
 ├ Sidebar 248 ─────┬ Main (flex) ───────────────────────────────────────┬ Right panel 360 (toggle) ─┤
 │ Search ⌘F   38   │ Header 52: title / meta · model · Session account   │ Changes header 40         │
-│ Workspace groups │ Toolbar 36: Chat Files Git Tasks Agents Term Browser│ File list (scroll)        │
+│ Workspace groups │ Toolbar 36: Chat Files Git Tasks Agents Term        │ File list (scroll)        │
 │  sessions…       │ Conversation (scroll; padding 20×28; gap 22)        │ Commit box                │
 │ + New session    │  max text width ~760                                │ Terminal dock (resizable) │
 │ Footer: Accounts │ Composer ~96                                        │                           │
@@ -505,9 +504,10 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 ```
 
 - **Resizing:** follow R2. **Collapsing:** the sidebar collapses with the title-bar toggle. The right panel can be hidden (⌘⇧C) and hides automatically below 1180 px width. That 1180 px is **CSS px**, so it moves with the text size (§3): at 120% a 1360 px window measures 1133 CSS px and the right panel auto-hides. That is intended — it is exactly the layout the window would get if it were dragged that narrow at 100%.
-- **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3", "Agents 2"). The **Agents** tab (bot/workflow icon) sits between Tasks and Terminal; Terminal keeps ⌘5 and Agents is ⌘6. Its count is the running background-task count. The **Browser** tab (app-window icon, the browser chip's) is last, ⌘7, and carries no count — a tab count would read as unread work when it is only how many pages the agent has open. It does carry a **6 px dot** at its icon's top-right corner (2 px `bg` ring) while something is happening now: `primary` with the live pulse while Claude is using the browser (it lingers 600 ms after a tool ends, so back-to-back tools read as one stretch), `warning` and still while a page waits for the owner (that wins). Hidden while the Browser tab is the selected one. The tab's accessible name gains ", Claude is using the browser" / ", a page is waiting for you". A dot says "happening now", not "how many", so the no-count rule stands. **Below 860 px of toolbar** every tab but the selected one drops to its icon — the label goes `sr-only`, not away, so the tab keeps its accessible name and its tooltip: seven labelled tabs plus the browser chip and the MCP indicator do not fit a main column near its 520 px floor, and a row that still names where you are beats one that names nothing.
+- **Toolbar tabs:** 16 px icon + 13 px label; active tab gets a `surface-2` fill with text colour; counts sit in text-3 ("Git 9", "Tasks 3", "Agents 2"). The **Agents** tab (bot/workflow icon) sits between Tasks and Terminal; Terminal keeps ⌘5 and Agents is ⌘6. Its count is the running background-task count. **Below 860 px of toolbar** every tab but the selected one drops to its icon — the label goes `sr-only`, not away, so the tab keeps its accessible name and its tooltip: six labelled tabs plus the Chrome chip and the MCP indicator do not fit a main column near its 520 px floor, and a row that still names where you are beats one that names nothing.
 - **MCP indicator** (right of the toolbar): a plug icon, "3 MCP servers", "from claude-work" in text-3, and a chevron that opens a popover listing servers with status.
-- **Browser chip** (MuxCode addition, left of the MCP indicator; §6.13, §6.14): an app-window icon, the label 11 (max 140, truncated), a 7 px status dot and a chevron, in the MCP indicator's 26 px outlined style. With an agent browser profile: the profile's 7 px colour dot and its name, the dot for its Chrome; otherwise "Chrome" while Claude in Chrome is on (the dot for its connection) or "Browser", dashed and muted, when both are off. **It makes it obvious the agent is using the browser** (whenever the session is on screen, not only while the browser is watched), and only while the profile's Chrome runs: a **tab badge** after the name whenever the session has a tab open — a panels icon 11 and the count in mono 10 tabular, `h-4 rounded-[4px] px-1 bg-surface-3 text-text-2` — counting the SESSION's own tabs (Claude's and the owner's), never other sessions' on the same profile; while Claude is using it, a `primary` border at 55% (light: `primary-text` at 50%) and the app-window icon in `primary` (light `primary-text`) with the live pulse — reduced motion keeps the colour and stops the pulse; while a page waits for the owner (a dialog or file chooser their own action opened), a 6 px `warning` dot at the badge's top-right. The `aria-label` says it: "Agent browser: Harbor tools, 2 tabs open, Claude is using it." (and ", a page is waiting for you").
+- **Chrome chip** (MuxCode addition, left of the MCP indicator; §6.13): an app-window icon, the label "Chrome" 11, a 7 px status dot
+  and a chevron, in the MCP indicator's 26 px outlined style; dashed and muted while Claude in Chrome is off for the session.
 - **Agents pill** (MuxCode addition, left of the MCP indicator): shown whenever any non-ambient background task is running — a small `primary` spinner and mono "3 agents · 1 workflow" (TUI wording), even while the session's main phase is idle. Clicking it opens the Agents tab. Hidden when nothing runs. See §6.1.
 - **Header right:** a model select pill showing the resolved display name from the session account's CLI model list ("Opus ⌄"; the .pen file's "Opus 4.5" is a placeholder, never hardcoded), then the Session account chip.
 - **A session window** (§6.20) is this frame without the sidebar: TitleBar 40 (traffic lights; the session's name, project and account
@@ -722,7 +722,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
     "Thinking", "Starting", "Wrapping up"); "No activity" and "Paused" in `warning`; "Queued" dashed; "Done" `success`; "Cached"
     `surface-3` with `success-text`; "Failed" `error`; "Stopped", "Ended (process exited)" and "Didn't finish" muted. **Running is
     `primary` in every Agents view**, List included.
-  - **Identity colours:** six — the browser-profile swatches without `primary` (#6A9BCC, #7FB069, #C58AF9, #E3B341, #4FB3BF, #E07A9E), since
+  - **Identity colours:** six, never `primary` (#6A9BCC, #7FB069, #C58AF9, #E3B341, #4FB3BF, #E07A9E), since
     an agent coloured `primary` would read as the running or selected one. A workflow agent takes its slot's (slot mod 6, so a retry keeps
     its colour, card, lane and desk), a standalone agent its rank by start time. Agent monograms are **circles** in the outline style, so an
     agent never reads as an account (square).
@@ -1157,7 +1157,7 @@ separately: page zoom already scales the canvas xterm.js draws into, and scaling
 - **Search input.** A context chip on the right shows the session title and account.
 - **Sections:**
   - **ACCOUNTS:** Switch account for this session ⌘⇧A (meta `claude-work → claude`); Continue session with another account (meta "carries local context"); Add Claude account ("OAuth"); with a grok found, Add Grok account ("device code"; MuxCode addition, §6.22); Rename account alias.
-  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show the browser ⌘⇧J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt (meta "stops this turn"; listed disabled, "Claude is not working", when no turn runs — it never stops the process or the background agents); **Open in new window** ⌘⇧O (meta "everything goes with it", or why it cannot go: "Wait for the handoff to finish"; §6.20).
+  - **SESSION:** New session in <workspace> ⌘⇧N; Summarise this session for handoff (`14 messages`); Open terminal ⌘J; Show git changes (`6 files`); Commit changes; Permission mode: <label> (one per available mode, meta the current mode); Cycle permission mode ⇧⇥; Stop / Interrupt (meta "stops this turn"; listed disabled, "Claude is not working", when no turn runs — it never stops the process or the background agents); **Open in new window** ⌘⇧O (meta "everything goes with it", or why it cannot go: "Wait for the handoff to finish"; §6.20).
   - **WORKSPACES:** Open workspace — <name> (mono path); New workspace ⌘N; Mission Control ⌘O.
   - **APP:** Accounts, Settings ⌘,, Toggle theme; Increase text size ⌘+, Decrease text size ⌘−, Actual size ⌘0 (meta: the current
     percentage, reading "90% — smallest" / "150% — largest" at the ends of the ladder, where running the command is a no-op).
@@ -1428,9 +1428,9 @@ The Files tab is the session folder's tree beside a code editor (Monaco, VS Code
 ### 6.13 Claude in Chrome (MuxCode addition; ARCHITECTURE §5.8 · §6, TF 5.13)
 Claude can use Chrome through Anthropic's Claude in Chrome extension: open pages, click, type, fill forms and take screenshots, asking before
 each site.
-- **Browser chip (toolbar):** see §5 (the popover's second section; the agent browser's is first, §6.14). Claude in Chrome's dot: none while off (dashed border), `text-4` waiting for the session to start, a 10 px spinner while
+- **Chrome chip (toolbar):** see §5. Claude in Chrome's dot: none while off (dashed border), `text-4` waiting for the session to start, a 10 px spinner while
   checking, `success` connected, `warning` no browser connected or a change waiting for the running task, `error` unavailable.
-- **Popover (340 wide, below the agent browser section):** a "Claude in Chrome" switch with the description "Claude can open pages, click, fill forms and take screenshots in
+- **Popover (340 wide):** a "Claude in Chrome" switch with the description "Claude can open pages, click, fill forms and take screenshots in
   Chrome. It asks before acting on a site." Under it the status, 12 text-2:
   - connected: a "Connected browsers" list (rows ≥ 32: green 7 px dot, name 12 text, "macOS · this Mac" 10.5 text-4, "In use" 11 text-3 or a
     ghost **Use** button); with several and none picked: "Claude asks which browser to use. Pick one to skip the question."; **Check again**;
@@ -1450,210 +1450,8 @@ each site.
   this session" instead of "Always allow"). Not on a request Claude Code asks about every time: then only **Allow** and **Deny**.
 - **Settings › Browser:** a switch "Claude in Chrome for new sessions" with its description and a **Get the extension** text link.
 
-### 6.14 Agent browser (MuxCode addition; ARCHITECTURE §5.19 · §6, TF 5.14)
-Chrome profiles only agents use. The user signs in to their tools once in a profile ("Harbor tools", "Client portal"); a session given the
-profile opens pages already signed in, in its own tabs, and asks once per site. No cookies are imported.
-- **Browser chip (toolbar):** see §5. With a profile, the dot is the profile's Chrome: `text-4` waiting for the session to start or restart
-  (or not open), a 10 px spinner while opening, `success` open, `warning` open for signing in, `error` couldn't start. While the Chrome
-  runs, the session's tab badge, the "Claude is using it" accent and the waiting dot (§5).
-- **Popover, first section (340 wide, `border-b`):** "Agent browser" 13/500 and "A Chrome profile only agents use, signed in to your tools."
-  12 text-2. A Select (full width) "None" + each profile with its 7 px colour dot. For a profile, 12 text-2:
-  - the status row with the dot: "Connects when the session starts." / "Connects when the session restarts." / "Chrome is open · 2 tabs
-    in this session" (the session's own tabs, Claude's and the owner's; other sessions on the profile are not counted) / "Chrome is open" /
-    "Opening Chrome…" / "Open for signing in. Click Done signing in when you've finished." / the error in `error-text` (selectable) /
-    "Chrome opens when Claude needs a page.";
-  - while Claude is using the browser, a row with a pulsing 7 px `primary` dot: "Claude is using it: <open pages | read pages | click |
-    …>" and the page's host in mono 11.5 text-3 (truncating); while a page waits for the owner, a 7 px `warning` dot and "A page is
-    waiting for you.";
-  - "Allowed this session: `calendar.example.com, staging.harbor.example.com`" 11.5 text-3 (sites mono) when any;
-  - **Show browser** (secondary sm, app-window icon, the ⌘7 hint; first in the row, whenever the session has a profile, whatever its
-    Chrome is doing — the Browser tab's own empty state says the rest): opens the session's Browser tab and closes the popover;
-    **Sign in to sites…** (secondary sm, log-in icon; while signing in it brings the window back); **Hide window** / **Show window**
-    (secondary sm, eye-off / eye icon) whenever the profile's Chrome is open **and** has a window — a headless profile ("Show window" off in
-    Settings) has none, and the button is absent rather than disabled; and, while open, **Close Chrome** (ghost sm), or while signing in
-    **Done signing in** (primary sm: quits that Chrome, which keeps running on macOS after its window closes).
-  Hiding minimises the window to the Dock; the agent goes on working, unaffected. Showing restores it **without** bringing Chrome to the
-  front: the owner asked to see the window, not to be taken out of what they were doing. Neither is stored — a Chrome that starts again
-  starts showing. Hiding is not a promise of quiet: a page that opens a tab raises a visible Chrome even from the Dock, and so does a page's
-  dialog (ARCHITECTURE §5.19 **Focus**, TF 5.14), which is why new profiles are headless and Settings and the Browser tab say so.
-- **Popover, Claude in Chrome section, with an agent profile selected:** the switch shows off and disabled, and the status reads "Paused
-  while this session has an agent browser. Claude in Chrome acts in your own Chrome, which comes to the front; the agent browser works out
-  of sight." — plus " Choose None above and it comes back on." when the session's own choice is on. Shown rather than hidden, so the choice
-  doesn't seem to have been lost.
-- **Settings › Browser**, under the section's lead, the description of every row's **Show window** switch (each switch's
-  `aria-describedby`), one sentence: "With **Show window** on, Chrome runs in a real window whose dialogs and new tabs can bring it to the
-  front, and only its front tab shows in MuxCode; with it off (the default), Chrome runs out of sight, never takes the focus, and the
-  session's Browser tab (⌘7) or panel (⌘⇧J) shows everything." 11.5 text-3, with "Show window" in text-2. New profiles stay headless
-  (Show window off); the switch is kept as a fallback for sites that refuse a headless browser.
-- **The in-app browser — the Browser tab (⌘7) and the dock (⌘⇧J); ARCHITECTURE §5.19a:** the session's agent Chrome, inside MuxCode and
-  usable like a normal browser: tabs, Back / Forward / Reload, an address bar, and a page that takes clicks, keys, scrolling and the
-  clipboard. It is the real Chrome profile (its sign-ins are the point), painted from CDP frames — not an embedded web view, which would be
-  signed in to nothing. **The owner and Claude share it, as in Claude in Chrome:** Claude keeps working through its tools, the owner can
-  use any tab at any time, and the owner's own input is never asked about and never approves a site for Claude. Both act on one page, so
-  their actions can interleave, and on a site Claude was approved for it can read what the owner typed there. Both variants are one
-  component, the dock the compact one. All the chrome's styling lives in one file (`BrowserChrome.tsx`), so the strip's direction — pill
-  tabs (built) or Chrome-style attached tabs (samples, owner's pick) — is a one-file change. Tokens only, dark and light.
-  - **Tab strip (Browser tab; shown once the session has a tab):** 36 tall, `chrome` background, a `border` bottom line, `pl-2 pr-1.5`, gap
-    4; it scrolls sideways with no scrollbar, fading at an edge that has more, and keeps the viewed tab in sight. A tab is a 28-tall chip,
-    radius 6, 200 wide by default (96–240): selected `surface` with `text` and an inset `border-soft` ring; others `text-2`,
-    `chrome-hover` on hover. Inside, gap 6: the icon 14 (a 12 px spinner while loading; the site's favicon, radius 3; else a `text-3`
-    globe), the title 12/500 truncating (else the host, else "New tab"), **Claude's marker** on the tab Claude works in (an asterisk 11,
-    `primary`, light `primary-text`, pulsing while a browser tool runs; its label "Claude's tab" or "Claude: <click | type | read pages …>"),
-    a 6 px `warning` dot when the tab has a dialog, file chooser or select waiting, and a 16 px close × (X 11 `text-3`, `surface-3` +
-    `text` on hover) shown on hover, on the selected tab and on keyboard focus. Tooltip: the title, the URL in mono 11 `text-3`, and
-    "Opened by Claude" / "Opened by you" (plus the marker's words). Middle-click closes. ← / → and Home / End move between chips. After
-    the chips a 24 px **+** (plus 14, `text-3`; "New tab ⌘T").
-  - **Toolbar (Browser tab):** 40 tall, `surface`, a `border` bottom line, `px-2`, gap 4: **Back** (⌘[), **Forward** (⌘]) and **Reload**
-    (⌘R) — a **Stop** × while the page loads — as 28 px icon buttons, disabled with nothing to go to; the address bar filling the rest;
-    **Follow Claude**. While the profile is open for signing in the toolbar is disabled.
-  - **Address bar:** 28 tall, radius 8, `px-2.5`, gap 6; dark `surface-2` with a transparent hairline, light `surface` with `input-border`
-    darkening to `text-3` on hover; a `primary` border while focused. The lead is **Chrome's own verdict** on the page (`BrowserTab.security`,
-    never guessed from the URL: a certificate error keeps its https address): a lock 12 `text-3` for an https page; for a page Chrome calls
-    `broken` (a certificate error, its interstitial included), or `insecure` on https, a **"Not secure" chip** instead — TriangleAlert 12 in
-    `warning`, "Not secure" 11.5/500 `warning-text`, then a 1 × 14 `border` divider, gap 6 (the dock shows the icon alone; the words stay
-    for a screen reader and as its tooltip). Plain http keeps its `http://` scheme and the globe (the scheme says it; Chrome would say
-    "Not secure" there, an open question for the owner). While Chrome has not said yet, an https page shows the lock. While typed text
-    will search, a magnifier; else a globe. Mono 12. Unfocused it shows the URL without `https://` (an `http://` scheme stays, in `text-3`),
-    the host in `text` and the rest in `text-3`; focused, the whole URL, all selected (a click that focuses it selects all, as in any
-    browser). Placeholder "Search Google or type a URL" (sans, `text-4`). ↵ opens it — a URL, or a Google search for anything that is not
-    one — in the viewed tab, or in a new tab when there is none, then gives the keyboard back to the page (a 12 px spinner while it is sent).
-    **What was submitted stays in the bar while it loads** (plain mono; the magnifier for a search, else the globe), as a browser keeps the
-    pending URL, until the tab's URL changes or another tab is viewed, its load ends or fails after it started, or 5 s pass without the load
-    starting (`ADDRESS_PENDING_START_MS`: a "Leave site?" answered Stay, a download); from the empty state it goes over to the tab it opens.
-    Esc puts the tab's URL back (a pending address too) and returns to the page. What was typed stays until the viewed tab or its URL
-    changes. Only web pages open:
-    `javascript:`, `file:`, `chrome:` and the like are refused, and the refusal shows as a **one-line error** under the toolbar (28 tall,
-    `px-3`, 11.5 `error-text`, `surface`, a `border-soft` line, selectable) until the address is edited.
-  - **Follow Claude** (Browser tab; 28 tall, `rounded-control`, 12/600): following — `primary-soft` with `primary-text`, an asterisk 12,
-    "Following Claude", pressed; not following — `text-2` (hover `surface-2`), "Follow Claude", plus a 6 px pulsing `primary` dot while
-    Claude works in a tab the owner isn't looking at; disabled (50 %) with the tooltip "Claude hasn't opened a tab yet" before Claude has
-    a tab. Tooltip: "The view jumps to the tab Claude works in. Using the page stops following." Following is **on by default**. Any use of
-    the page — a click, a key, scrolling, a paste, the address bar, Back / Forward / Reload, opening, closing or picking a tab — turns it
-    off; merely moving the pointer does not, but a jump waits until 1.5 s after the pointer last moved over the page, so it never moves
-    under an aimed click. It comes back **only** through Follow Claude (the button, the dock's asterisk, the pill): there is deliberately no
-    idle auto-resume — reading a page produces no input, and a timer would pull the page away mid-read. The owner's own new tab, and a
-    page's popup from their click, are shown at once.
-  - **Show window notice** (the Browser tab and the dock, whenever the session's profile has **Show window** on, Chrome open or not;
-    ARCHITECTURE §5.19a **A visible window**): the in-app browser is designed for a headless Chrome, and a visible one breaks two of its
-    promises (TF 5.14, measured on Chrome 153). A slim row under the toolbar (and the address error), above the page: `warning-soft` with a
-    `warning-border` bottom line, `py-1 pl-3 pr-1`, gap 8; an app-window icon 13 in `warning`; 11.5/17 `text-2` "This profile runs Chrome in
-    a visible window: its dialogs can bring Chrome to the front, and only the tab in front shows here."; at the right **Run hidden** — a
-    22-tall text button, radius 5, 11.5/600 `warning-text`, a 14 % `warning` tint on hover — and a 20 px × ("Dismiss for this session",
-    the same tint on hover). In the dock the action runs on inline at the end of the sentence (19 tall, `px-1`) and × sits at the top
-    right, so the sentence keeps the row's whole width (three lines in a 480-wide dock, not four). Run hidden's tooltip
-    says what will happen: "Show window goes off. Chrome restarts without a window, and its open tabs close." (Chrome open), "Show window
-    goes off. A browser tool is running, so Chrome keeps its window until it next starts." (a tool running on the profile), "Show window
-    goes off. This Chrome already runs without a window, so it stays open." (Show window went on while a tool ran, so the Chrome open now
-    is still headless: nothing closes), or "Show window goes off: Chrome starts without a window from now on." (Chrome not open). It spins until main has answered, then:
-    - no browser tool was running: that Chrome closed, the notice goes, and the stage says "No page open"; the next page opens headless;
-    - a browser tool was running on the profile (any session's): that Chrome keeps its window until it next starts, and the notice says
-      "Hidden from the next start: a browser tool is running, so this Chrome keeps its window until it next starts." — no button: closing
-      Chrome would cut the tool off; once no tool runs, "Hidden from the next start: this Chrome keeps its window until it restarts." with
-      **Restart Chrome now** (tooltip "Closes this Chrome and its tabs now. It starts again without a window when a page is next opened.").
-    × hides it for that session, the tab and the dock alike, until MuxCode quits. Tokens only, dark and light; nothing in it ever brings a
-    window forward.
-  - **Agent pill** (Browser tab only; not following while Claude works in another tab): at the stage's bottom centre, 16 up, clear of a
-    site's own header and account menu and of a page dialog (top centre); 28 tall, at most `min(420, stage − 48)` wide, fully rounded,
-    `surface` with a `border-strong` line and the **float shadow** (`shadow-float`: it sits on the page itself, most often a white one), 11.5
-    `text-2`: a pulsing asterisk 12, "Claude is working in “Tides”" (truncating) and a **Follow** text button (600, `primary-text`,
-    `primary-soft` on hover).
-  - **The page:** fills the stage edge to edge under the toolbar, as in any browser — no padding, no inset card, no radius or shadow (an
-    inset card read as a screenshot). The page sits in a 1 px border, transparent at rest, at the page's own aspect, contained, never
-    stretched and centred; the stage's own colour (`surface-2` on the Browser tab, `surface` in the dock) shows only around a page drawn
-    at another size (a narrow stage scaled down, or a resize not yet applied). The page lays out at the stage's own size at 100 %
-    (MuxCode's text size does not enlarge it: ⌘+ / ⌘− / ⌘0 stay MuxCode's), at least 800 wide — a narrower stage shows the page scaled
-    down — so on a Retina display it is pixel for pixel, never an upscaled picture. The pointer takes the page's cursor (a hand over links,
-    a text beam over text). While the page has the keyboard, that 1 px border takes the focus colour (`--mux-focus`) — on any focus, not
-    only keyboard focus: it says keys go to the page. The first frame shows a shimmer skeleton; switching tabs keeps the old page, dimmed
-    to 60 % with a 12 px spinner in its corner, until the new tab's first frame, so following Claude never flashes. When the **owner**
-    moved the view (a tab picked, + / ⌘T, a tab closed, their own popup; not following), the dimmed page is only a picture of the tab
-    they left: clicks, scrolling and hover on it do nothing until the picked tab draws, and keys, paste and copy go to the picked tab
-    (ARCHITECTURE §5.19a). While following, the page on screen is the one that takes input. Coming back to the Browser tab, opening the
-    dock, or moving between them draws the page at the new stage's own size at once — the first frame after a return is already at it,
-    never a picture of the page at Chrome's own size scaled down with bands; a handover shows the page at the other surface's size only
-    for the moment it takes to lay it out again (under 150 ms measured). E2E journey 20 asserts both, within 500 ms, while Claude works
-    in the page. While MuxCode's window is hidden or
-    minimised for 2 s the page stops streaming; its return shows it again where it was, following or not.
-  - **A crashed page** (Chrome's "Aw, Snap!"; `BrowserTab.crashed`): its last frame must not pass for the page, so the stage (`surface`)
-    shows an empty state instead — `md` in the Browser tab, `sm` in the dock: a frown tile, "This page crashed", "Something went wrong
-    while showing <host in mono>. Reload to try again." and **Reload** (primary sm, rotate-cw icon), which reloads the tab (⌘R works too).
-    Reload takes the keyboard only if the page had it when it crashed. The tab keeps its chip; a reload or any page loading there brings
-    the page back.
-  - **A background tab of a visible window** (`BrowserTab.background`; Show window on): Chrome draws nothing of a tab that is not in front
-    in its window (TF 5.14: 0 frames in 1.5 s), so neither the previous tab's dimmed page nor an empty canvas may pass for it. Over the
-    page, the stage (`surface`) shows an empty state — `md` in the Browser tab, `sm` in the dock: an eye-off tile, "Chrome doesn't draw
-    background tabs of a visible window." and "Bring this tab to the front in Chrome's window to see it here. With Show window off, every tab
-    shows." The state is opaque: a screenshot of the tab (Chrome answers one even for a tab it does not paint) is a frozen picture and
-    must not pass for it either. The tab keeps its chip, and its first cast frame (the owner brought it to the front in Chrome's own
-    window) replaces the state at once. MuxCode never brings the tab or the window forward itself; a headless profile never shows this,
-    and neither does a minimised window (a screenshot of it is the page as it is).
-  - **What the page asks, drawn by MuxCode** (a screencast cannot show them):
-    - **Dialog card** (alert, confirm, prompt, "Leave site?"): non-modal, 24 from the stage's top, centred, `min(360, stage − 24)` wide,
-      `surface`, a `border-strong` line, radius 12, 16 padding, the popover shadow; the page behind it scrimmed at 50 %, and nothing reaches
-      the page while it shows. "<host> says" 12/500 `text-2`, then the message 13 `text` (line breaks kept, selectable, scrolling past
-      40 % of the window's height); a prompt adds an input (33 tall, default selected). Buttons at the right: OK (primary sm); Cancel
-      (secondary sm) + OK; "Leave site?" 13/600 with "Changes you made may not be saved." 12.5 `text-2` and **Stay** + **Leave**. ↵ is OK,
-      Esc Cancel (for an alert, OK). One Claude's action opened adds "Claude's action opened this; Claude can answer it too." 11
-      `text-3` (the owner can answer any dialog; Claude cannot answer one the owner's action opened). The card takes the keyboard only when
-      the owner was already in the page — one that Claude's action opens never pulls the keys out of the composer.
-    - **File chooser** (the owner's; Claude uploads with its own tool): the same card, a 28 px `surface-2` tile with a file-up icon 14,
-      "<host> wants a file" (or "files") 13/600, "Choose a file from your Mac to give this page." 12 `text-2`, **Cancel** (secondary sm) and
-      **Choose file…** (primary sm, spinning while the panel is open): macOS's open panel, as a sheet on the window showing the session. Any file on the
-      Mac may be chosen (the project-folder rule is Claude's, not the owner's).
-    - **Select menu:** a click on a page's single `<select>` (or Space, ↵, ↑ / ↓, ⌥↓ on a focused one) opens MuxCode's own menu under it,
-      at least as wide as it (min 120), up to 360 tall then scrolling: 28-tall rows 12.5, group headers 11 `text-3` with their options
-      indented, disabled options dimmed, the current one checked, type-to-find. Choosing sets it on the page; Esc or a click outside leaves
-      it; the keyboard goes back to the page.
-    - A prompt on a tab the owner isn't viewing shows only as that tab's warning dot (and the chip's and toolbar tab's, §5).
-  - **The dock (right panel, compact):** row 1, 32 tall, the terminal header's background, a `border-soft` line, `pl-2.5 pr-1.5`, gap 6:
-    the app-window icon 13; the **tabs menu** filling the row (22 tall, radius 5, `surface-3` on hover or open) showing the viewed tab's
-    icon 12, its title 11.5/600, Claude's marker 10 when it is Claude's tab, the tab count in mono 10.5 `text-4` when there is more than
-    one, and a chevron 11 — its menu (280 wide) lists every tab (icon, title, marker, prompt dot, a close × on hover), the viewed one checked,
-    then **New tab ⌘T**; then **Follow** as a panel icon button (the asterisk, lit while following, with the same 6 px pulsing dot), **+**
-    (New tab ⌘T) and chevron-down (Hide browser ⌘⇧J). Row 2, the toolbar, 30 tall, `surface`, a `border-soft` line, `px-1.5`, gap 2: Back,
-    Forward and Reload / Stop as panel icon buttons and the address bar at 22 tall, radius 5, mono 11; below 300 px of width Forward is
-    dropped. No agent pill: the Follow icon's dot does that job. Collapsed, the dock's header row names the page Claude is on.
-  - **Empty states** (the Browser tab's at panel size, the dock's small):
-    - no profile: no toolbar or tabs at all (the dock keeps its header with "Browser" and Hide) — app-window-off, "No agent browser", "Give
-      this session a browser profile from the browser chip in the toolbar, and its pages show up here.";
-    - a profile but no page: app-window, "No page open", "Type an address above to open a page in “Harbor tools”. Claude's pages show up
-      here too; you share this browser." The toolbar is live: typing an address (or ⌘T) starts the profile's Chrome — out of sight unless
-      **Show window** is on — and opens the page as the session's tab;
-    - starting: a 16 px spinner and "Opening Chrome…" 12.5 `text-2`;
-    - Chrome couldn't start: the error tone, "Chrome couldn't start", the reason in mono 11.5 `text-3` (selectable), and "Type an address
-      above to try again.";
-    - open for signing in: app-window, "“Harbor tools” is open for signing in", "Finish signing in, then click Done signing in." and
-      **Done signing in** (primary sm).
-  - Keys: §7 **Browser keys**.
-  No profiles: "No profiles yet." with **Create one in Settings** (secondary sm).
-- **Transcript:** connecting or disconnecting restarts the session with a system note ("Restarting session to connect the agent browser";
-  during a task "The agent browser changes when the current task finishes."). Steps are tool rows with the app-window icon, verb "Browser"
-  and a mono target ("calendar.example.com/team/harbor", "read the page", "Save button", "type “Berths” into Search field", "press Enter",
-  "screenshot"); screenshots as in §6.13.
-- **Permission card:** "Allow Claude to use the browser?", the target row, "Allow Claude to <open pages | read pages | click | type | take
-  screenshots | run JavaScript | …> on calendar.example.com?" as detail, and **Allow on calendar.example.com for this session** (the site is
-  then allowed for every browser action in the session) beside **Allow** and **Deny**. A call Claude Code asks about every time has no site
-  button, and asks even on a site the session already allowed. Listing, switching and closing the session's tabs never ask. An upload
-  always asks and names the files: "Allow Claude to upload invoice-0412.pdf on billing.example.com?", "2 files" on the target row and each
-  full path on its own line under the detail (mono 11, `terminal` background, at most 96 tall then scrolls), with only **Allow** and
-  **Deny**.
-- **Settings › Browser › Agent browser** (rows of the Browser card, under Claude in Chrome):
-  - Header: "Agent browser" 13/500, "Chrome profiles only agents use. Sign in to your tools once in a profile, and sessions that use it open
-    pages already signed in. Claude asks before acting on each site." 12 text-2, "Google Chrome 152.0.7977.83" 11.5 text-3.
-  - Chrome missing: a `warning` Banner "Google Chrome isn't installed" / "The agent browser runs in Google Chrome. Install it, then check
-    again." with **Get Chrome** (external link) and **Check again**; too old: "Google Chrome <version> is too old for the agent browser" /
-    "Update Chrome to version 136 or later, then check again."
-  - Profiles list (`rounded-control` border, `border-soft` dividers, rows ≥ 46): 8 px colour dot; name 13/500 over the state 11.5 text-3
-    ("Not open" / "Opening…" / "Open · 1 tab" / "Open for signing in" / the error in `error`; "Open · 2 tabs · hidden from the next start"
-    or "… · shows a window from the next start" while the running Chrome was started the other way — Show window changed while a browser
-    tool ran); right: "Show window" 11.5 text-3 with a
-    switch, **Sign in…** (secondary sm, log-in icon; while signing in it brings the window back), **Close** while open, **Done** (secondary
-    sm) while signing in, Rename (pencil) and Delete (trash) icon buttons. Rename edits the
-    name in place (22 tall, `primary` border). Delete confirms: "Delete “Harbor tools”?" / "Its Chrome folder and every sign-in in it are
-    deleted. Sessions that use it lose the agent browser." / **Delete profile** (danger).
-  - Add row: a 260 input "Profile name" and **Add profile** (secondary, plus icon; disabled while the name is empty).
-  - Row "Agent browser for new sessions" / "New sessions start with this profile. None starts them without the agent browser." with a 240
-    Select (None + profiles), disabled without profiles.
+### 6.14 Agent browser (removed)
+Removed in December 2026: MuxCode no longer runs its own Chrome, and has no Browser tab or browser dock.
 
 ### 6.15 Settings › Remote control (MuxCode addition; docs/REMOTE.md §4 · §6, ARCHITECTURE §5.20)
 A section in Settings, in the design language (no .pen artboard), between Notifications and Appearance: the LAN listener, pairing a phone, and what each
@@ -1978,7 +1776,7 @@ to hold **Accessibility**, which setup never asks for: wherever a click is being
 Accessibility to the helper** asks macOS for it — for "MuxCode Computer Helper", never MuxCode (`AccessibilityAction.tsx`; main's
 `ComputerState.click`). One rule binds every string: **nothing says "controlling" while Claude can only see** — viewing has its own words everywhere. The words and small decisions (level names, titles, the chip's
 phase, the never and warning sentences) live in `lib/computer.ts`, so the surfaces cannot drift (`dev:web`: `?computer=<state>`, `overlay.html`).
-- **Toolbar chip** (`computer-chip`, `data-phase`; before the Browser chip; absent in a build without the helper): 26 tall, radius 7, 11 px.
+- **Toolbar chip** (`computer-chip`, `data-phase`; before the Chrome chip; absent in a build without the helper): 26 tall, radius 7, 11 px.
   **off** — dashed `border`, `text-3`, a monitor, "Computer"; **idle** — solid, "Computer" and up to three 13 px tiles of the granted apps;
   **waiting** (a computer card is pending) — a 40 % `warning` border and a 7 px `warning` dot; **viewing** — an eye, "Viewing" 600 `primary-text`
   in a 55 % `primary` border; **controlling** — a pulsing `primary` dot, "Controlling", `primary-soft`; **paused** — a pause icon, "Paused" in the
@@ -2195,7 +1993,7 @@ every export): the row says "In its own window" with its status, the main window
 carries a line of explanation. Everything below is built (ARCHITECTURE §9.58, which also lists what the owner checks at the Mac).
 
 - **Opening a session in its own window**, from the main window, all the same act: the row's menu **Open in New Window ⌘⇧O**
-  ("Chat, files, terminals and browser go with it"); **⌘-click** on the row; **⌘⇧O** or Session › Open in New Window for the session
+  ("Chat, files and terminals go with it"); **⌘-click** on the row; **⌘⇧O** or Session › Open in New Window for the session
   on screen; the palette's **Open in new window** (§6.6); and the title bar's **pop-out button** (R1). Each asks first about unsaved
   edits (Save first, below), and while the session cannot move says why instead of trying: "Wait for the handoff to finish" (its handoff
   is submitting or regenerating, §6.3), "Not available in the preview" (the Electron preview on mock data). A session already in its own
@@ -2210,7 +2008,7 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.58, w
   alone) says "Drop outside the window to open it on its own", and the content area — everything right of the sidebar — shows the
   **drop zone**: a dashed primary outline inset 8 px (solid tint while the drag is over it) around a centred card (surface, radius 14,
   600 px wide) with the window glyph on a 40 px primary-soft tile, **Drop here to open in a new window**, "“Fix flaky login test” moves
-  with its chat, files, terminals and browser" and "esc cancels". **Let go on the zone, or outside the window** (the desktop, another
+  with its chat, files and terminals" and "esc cancels". **Let go on the zone, or outside the window** (the desktop, another
   app, another display): the window opens with its title bar centred under the pointer, on that display. The zone is how it works when
   the main window fills the screen (maximised or full screen, where there is no outside to reach). **Let go over the sidebar, a text
   field or another MuxCode window, or press Esc:** nothing happens (Esc with the pointer already outside the window opens it: macOS
@@ -2243,8 +2041,8 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.58, w
   (the owner's decision: a click shows this card, it does not raise the other window), a Mission Control card, the palette, a link,
   Back — shows a card centred in the content area (610 px wide, surface, radius 14, the floating shadow; the sidebar stays usable; the
   title bar's centre stays empty, sample b-4):
-  a 40 px primary-soft tile with the window glyph, **“Fix flaky login test” is in its own window**, "Its chat, files, terminals and
-  browser are there. Closing that window brings it back here."; then a box with its **live status** (the Inbox's reading of it): an
+  a 40 px primary-soft tile with the window glyph, **“Fix flaky login test” is in its own window**, "Its chat, files and terminals
+  are there. Closing that window brings it back here."; then a box with its **live status** (the Inbox's reading of it): an
   uppercase label with its dot — "Awaiting you · permission" (amber, with how long it has waited, "2m"), "· plan", "· question", "Hit a
   usage limit", "Stopped with an error" (red), "Working" (green), "Ready to review" (purple), "Idle" — then, with the Claude mark, what it
   waits for ("Allow Claude to use Bash?" and the command in mono), and a meta line: project · branch · the account's monogram and alias
@@ -2269,7 +2067,7 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.58, w
   had dismissed it; the tab order, the split and the active tab stay. Closing an exited tab lets it go for good (it does not return on
   the next move).
 - **What goes with it, both ways.** The composer's draft and its attachment chips, the Git tab's commit message, a handoff in progress
-  (§6.3), the terminal tabs (above), whether the terminal and browser docks are open, the Files tab's open files without unsaved edits,
+  (§6.3), the terminal tabs (above), whether the terminal dock is open, the Files tab's open files without unsaved edits,
   and the tab or route it was on. Nothing is overwritten where it lands: a draft already there (typed in the Inbox, say) is joined to
   the one that came with it by a blank line, chips are merged, a commit message already written is kept and the carried one added after
   it. The commit message is the folder's: when another session in the main window works in the same folder, the main window keeps its
@@ -2370,19 +2168,19 @@ carries a line of explanation. Everything below is built (ARCHITECTURE §9.58, w
   **Right-click the Dock icon** for every window by its title, then **Main Window**.
 
 ### 6.21 Project windows (MuxCode addition; ARCHITECTURE §4 `windows` · §5.10 · §6.2)
-A whole project can leave the main window for a macOS window of its own, its sessions with it — their chats, files, terminals and
-browsers — and come back, so each piece of work can have its project on a desktop of its own and the app looks like several MuxCodes,
+A whole project can leave the main window for a macOS window of its own, its sessions with it — their chats, files and terminals —
+and come back, so each piece of work can have its project on a desktop of its own and the app looks like several MuxCodes,
 one per project. It is §6.20's direction B for a project: everything there holds unless said here. The owner's decisions (2026-10-12):
 the main window keeps the project as a collapsible group with its sessions; a project window is MuxCode scoped to the project, its app
 pages opening in the main window; nothing reopens at launch.
 
 - **Opening a project in its own window**, from the main window: its group's menu (right-click or `…` on the header), first item
-  **Open in New Window** with the line "Its sessions go with it: chats, files, terminals and browsers" (greyed, the line saying why,
+  **Open in New Window** with the line "Its sessions go with it: chats, files and terminals" (greyed, the line saying why,
   while one of its sessions cannot move — "Wait for the handoff to finish"; "Not available in the preview"); the palette's **Open Harbor
   in new window**; or **dragging the group's header out** of the window, exactly as a session row (§6.20): a ghost card of the same size
   with the project's name in its mini title bar and a mini sidebar of its first sessions with their marks; its group dims; the
-  sidebar's hint; the drop zone with **Drop here to open in a new window** and "“Harbor” moves with its sessions: their chats, files,
-  terminals and browsers"; let go on the zone or outside the window, the window opens under the pointer. Save first asks about unsaved
+  sidebar's hint; the drop zone with **Drop here to open in a new window** and "“Harbor” moves with its sessions: their chats, files
+  and terminals"; let go on the zone or outside the window, the window opens under the pointer. Save first asks about unsaved
   Files edits in any folder the project's sessions use: **Save 2 files before moving Harbor to its own window?** · "The Files editor has
   unsaved changes in this project. They’re saved first, then the project opens in its own window." A session already in a window of its
   own stays there.
@@ -2403,7 +2201,7 @@ pages opening in the main window; nothing reopens at launch.
   sessions. Closing that window brings them back here.", the session's live status box, **[Show window]** (raises the project window at
   that session) and **[Move back here]** (closes it the guarded way; when it asks there about unsaved edits, this window says so in an info
   toast, "“Harbor” has unsaved edits in its window" · "Save or discard them there, and it comes back here." · Show window). The project's
-  page shows the same card for the project: **Harbor is in its own window**, "Its sessions — their chats, files, terminals and browsers —
+  page shows the same card for the project: **Harbor is in its own window**, "Its sessions — their chats, files and terminals —
   are there. Closing that window brings them back here.", "3 sessions · 1 needs you" with up to three of them (a click raises the window
   at that session), [Show window] and [Move back here]. Its rows are not dragged or ⌘-clicked out from here; their menu offers **Show in
   Project Window** ("Its project is in a window of its own") in place of Open in New Window, and Open in terminal raises it there. Its
@@ -2442,10 +2240,10 @@ Grok over ACP does not have is left out, or drawn disabled with its reason; noth
 | "/" menu | Grok's own commands less those MuxCode refuses there: `/always-approve`, `/yolo`, `/auto` and `/auto-review` (the TUI's Auto-review; not in 1.0.62's ACP list), `/login`, `/logout`, `/import-claude`, `/settings` with its aliases `/config`, `/preferences` and `/prefs`, and any whose name says approve, auth, login, logout or permission. Typed anyway, a `warn` toast "MuxCode doesn't run /always-approve on Grok sessions: it would approve every tool while MuxCode shows Ask." and the draft stays. `/effort ultracode` is refused the same way ("Ultracode is Claude Code's workflow orchestration; Grok doesn't have it"): the draft stays and nothing is added to the prompt history. A command queued while a turn runs goes alone when the turn ends, never merged into one prompt with other queued messages. |
 | Permission mode chip | The menu lists the six; only **Ask** and **Bypass** can be picked (Bypass still behind Settings › Permissions), their descriptions ending "Switching restarts Grok." The other four are disabled with "Grok over ACP has no Accept edits mode", "Grok's plan mode is not supported yet", "Grok's auto mode is not supported yet" and "Grok over ACP has no Don't ask mode". ⇧Tab cycles Ask ↔ Bypass (nothing without the opt-in). A mode Grok lacks, stored from a Claude segment, shows as Ask. The bypass confirmation reads "Grok will run tools and edit files without asking." |
 | Model & effort | The pill names the Grok model ("Grok 4.7 · High"); the list is the session's own (Grok's models, the running one checked); with nothing chosen the home's default model is the one checked. No "Use a specific model…" row. The effort control has no Ultracode switch: its scale ends at Max, dimmed when the model does not advertise it, and the right-hand end label reads "Max". |
-| Toolbar | No Computer chip, no browser or Chrome indicator, no Browser tab, and no browser dock in the right panel, open or collapsed (⌘⇧J does nothing there). The **Agents** tab stays in its place, dimmed (60%, `text-4`), not openable and skipped by the arrow keys, its tooltip "MuxCode can't show Grok's background work yet"; ⌘6 lands on an empty state saying the same ("No Agents view on Grok sessions"). |
+| Toolbar | No Computer chip and no Chrome chip. The **Agents** tab stays in its place, dimmed (60%, `text-4`), not openable and skipped by the arrow keys, its tooltip "MuxCode can't show Grok's background work yet"; ⌘6 lands on an empty state saying the same ("No Agents view on Grok sessions"). |
 | Header | No "Saved locally" (what Grok uploads is not known, TF 10.11 q11) and no running-agents pill; the inherited-mode chip (below). |
 | Terminal and menus | No "Open in Claude TUI"; "Copy resume command" (the sidebar row menu, the Inbox's "…") greyed with "A Grok session doesn't run in a terminal: a second Grok process on it could not be detected". |
-| Palette | No "Turn ultracode on" / "Turn ultracode off" and no "Show the browser"; the four modes Grok lacks listed disabled with their reason; Stop / Interrupt, with no turn running, is listed disabled with "Grok is not working". "Continue session with another account" may suggest an account on the other provider only when none of the session's own can take it, its meta then "<alias> · summary only". |
+| Palette | No "Turn ultracode on" / "Turn ultracode off"; the four modes Grok lacks listed disabled with their reason; Stop / Interrupt, with no turn running, is listed disabled with "Grok is not working". "Continue session with another account" may suggest an account on the other provider only when none of the session's own can take it, its meta then "<alias> · summary only". |
 | Handoff and `/clear` | Continuing on another account — a Claude one, or another Grok one — takes a summary or a clean start, never the whole history (§6.2 Summary only, §6.3 A Grok side); so does a Claude session continuing on a Grok account. `/clear` works as on Claude: the seam "Context cleared" and a fresh Grok session on the same account; the old one's history stays above the seam. |
 | New session popover (§6.4) | A Grok account is offered while the Mac runs Grok sessions. With it picked, the model list is the account's Grok models (its default checked), the effort control has no Ultracode switch, and the Permission mode select disables Accept edits, Plan, Auto and Don't ask with the reasons above; a default mode Grok lacks shows, and starts, as Ask. |
 | Transcript notes | Switching to Bypass restarts the session with "Restarting session to enable bypass permissions", and back with "Restarting session to turn off bypass permissions" (while a turn runs, "Bypass permissions will start / turns off when the current task finishes."; entering also waits for background work, "… when the background work finishes.", but leaving never does: a `warn` note "Grok's background work ends with this restart: leaving bypass permissions doesn't wait for it." comes first). A turn that failed with no limit leaves an `error` note "Grok's turn failed: <what Grok said>" — a turn Grok answered normally whose completion named a failure too ("Grok's turn failed: the model sent an empty reply (empty_response)"); an overload a `warn` note with what Grok said, "(this account's weekly credits: 40% used)" and "Send it again in a moment, or continue this session on another account." |
@@ -2542,7 +2340,6 @@ A session on a Copilot account is drawn by the same screens. The mark is a neutr
   | ⌘N | New workspace |
   | ⌘F | Search sessions |
   | ⌘J | Toggle terminal |
-  | ⌘⇧J | Toggle the browser panel (§6.14) |
   | ⌘⇧C | Toggle right panel |
   | ⌘O | Mission Control |
   | ⌘, | Settings |
@@ -2550,11 +2347,11 @@ A session on a Copilot account is drawn by the same screens. The mark is a neutr
   | ⌘0 | Actual size (100%) |
   | ⌘⇧O | Open in new window: the session on screen (§6.20); in a session window, Move back to main window; on the main window's card for a session in its own window, nothing; in the Files editor, Go to Symbol |
   | ⌘-click | On a session row: open it in a new window (§6.20); on the row of a session already in its own window, its card, like a click |
-  | ⌘1…7 | Chat / Files / Git / Tasks / Terminal / Agents / Browser (nothing on the main window's card for a session in its own window, §6.20) |
+  | ⌘1…6 | Chat / Files / Git / Tasks / Terminal / Agents (nothing on the main window's card for a session in its own window, §6.20) |
   | ↵ | Send (⇧↵ adds a newline); while a turn runs it queues the message |
   | ⌘↵ / ⌃↵ | While a turn runs: send the message now (into the running turn; background agents keep running; a slash command queues) |
   | ⌘S | Files tab editor: save the file |
-  | ⌘W | Close the Files tab's open file (the window when no file is open); in a focused browser, its viewed tab (below); ⌘⇧W closes the window |
+  | ⌘W | Close the Files tab's open file (the window when no file is open); ⌘⇧W closes the window |
   | ↑ | In an empty composer: take queued messages back for editing; otherwise, on the first row: the previous message sent (⌃P too) |
   | ↓ | While browsing sent messages, on the last row: the next one, then the draft again (⌃N too) |
   | esc | Stop this turn when focused in a running session (queued messages return to the composer; background agents keep running) |
@@ -2576,30 +2373,6 @@ something else already handled.
 | 0 | Fit (and auto-Fit is back on) |
 | esc | With the monitor panel open: close it, and focus returns to the card that opened it |
 
-**Browser keys (§6.14; the Browser tab and the dock).** Scoped to a browser that has the keyboard — its page, its address bar or one of its
-buttons — and nowhere else; outside it every key keeps its app meaning.
-
-| Shortcut | In a focused browser |
-|---|---|
-| ⌘L, F6 / ⇧F6 | The address bar (F6 in the address bar goes back to the page) |
-| ⌘R / ⌘⇧R | Reload / reload without the cache (Stop is the button while a page loads) |
-| ⌘T | New tab, with the address bar focused |
-| ⌘W | Close the viewed tab — never the window; nothing with no tab |
-| ⌘[ / ⌘] | Back / Forward in the page's history (not MuxCode's Back) |
-| ⌘C / ⌘X / ⌘V | The page's selection to the Mac's clipboard / the Mac's clipboard into the page (⌥⇧⌘V too) |
-
-- **The page keeps** every other key while it has the keyboard: letters, ↵, Tab, Esc, the arrows, F-keys, ⌘A, ⌘Z / ⇧⌘Z, ⌘B, and also ⌘K
-  and ⌘F (a web app's own palette and find, as the code editor keeps ⌘F). Held keys repeat in the page; a held ⌘W, ⌘T or ⌘L acts once.
-  IME, the emoji picker and dictation type into the page.
-- **MuxCode keeps** ⌘1–⌘7, ⌘J, ⌘⇧J, ⌘⇧C, ⌘O, ⌘,, ⌘⇧A, ⌘N, ⌘⇧N, ⌘⇧O (§6.20), ⌘+ / ⌘− / ⌘0 (they zoom MuxCode, never the page), and the system's ⌘Q,
-  ⌘H, ⌥⌘H, ⌘M, ⇧⌘W, ⌃⌘F, ⌘` and ⌃⌘Space.
-- **The way out:** Tab and Esc belong to the page, so the keyboard leaves it with ⌘L or F6 (the page's hidden hint says so to a screen
-  reader: "Keys go to the page. ⌘L goes to the address bar, F6 leaves the page."). Esc anywhere in the browser — the page, the address bar
-  (where it puts the URL back), a tab or a button — stays in it: it never interrupts a turn, goes Back, or answers a waiting permission
-  card. A dialog card owns ↵ and Esc while it has the focus.
-- The Edit menu (Copy, Cut, Paste, Undo, Redo) acts on the page when it has the keyboard, and the File menu's Close Tab closes the viewed
-  browser tab; a key and its menu item never both act.
-
 **Type to focus (§4 Composer; a session's Chat tab only).** A key typed while the composer does not have the focus goes into the
 composer: the key focuses it, and the character itself lands there — after the draft, with nothing selected or replaced — so IME input,
 undo, and the "/" command menu and "@" file list work exactly as if the box had been clicked first. It happens only when **all** of these
@@ -2610,14 +2383,12 @@ hold:
 - it is not part of an **IME composition**, not a **key held down** (an auto-repeat: a key still held from a shortcut or from a layer
   that just closed never starts typing), and nothing earlier has already handled the key (a view's own key, a shortcut);
 - neither the key's target nor the focused element is a **text field** — an input, a textarea, a select, anything contenteditable or
-  with the textbox / searchbox role, the terminal, the code editor, or anywhere in an **in-app browser** (its page, address bar or
-  buttons: the browser dock sits on the Chat tab, beside the composer) — or **inside a widget that uses letters itself**: a listbox, tree,
+  with the textbox / searchbox role, the terminal or the code editor — or **inside a widget that uses letters itself**: a listbox, tree,
   menu, menubar, grid, combobox or radio group (a question card's options);
 - **no layer is open**: a dialog or alert dialog, a menu, an open list or select, a popover (a tooltip does not count; an inline list
   such as Mission Control's queue does not either), the command palette, the account switcher, sign-in, or New session / New project.
   The permission or question card waiting above the composer is part of the chat column, not a layer: typing still goes to the
-  composer while it waits (feedback on a plan, "no, do X instead"), and its letters answer nothing. A page's dialog card inside the
-  browser dock is not a layer either;
+  composer while it waits (feedback on a plan, "no, do X instead"), and its letters answer nothing;
 - the composer can send: not while the account is limited or disconnected or a switch is under way.
 Nowhere else: not on the session's other tabs, not in Mission Control (its inbox keys are single letters, and its reply box is not a
 chat column), not on Home. No existing binding on the Chat tab uses an unmodified character (ARCHITECTURE §6 lists them), so none is

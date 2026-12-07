@@ -42,7 +42,7 @@ describe('the copy', () => {
 
   it('names the tool on a card, says so for a question and a plan, and never shows an empty clause', () => {
     expect(approvalBody({ toolName: 'Bash' })).toBe('Needs your approval — Bash');
-    expect(approvalBody({ toolName: 'mcp__muxcode-browser__click', displayName: 'Browser' })).toBe('Needs your approval — Browser');
+    expect(approvalBody({ toolName: 'mcp__claude-in-chrome__navigate', displayName: 'Chrome' })).toBe('Needs your approval — Chrome');
     expect(approvalBody({ toolName: 'AskUserQuestion' })).toBe('Claude has a question');
     expect(approvalBody({ toolName: 'ExitPlanMode' })).toBe('Needs your approval — the plan');
     expect(approvalBody({ toolName: '', displayName: '  ' })).toBe('Needs your approval — a tool');

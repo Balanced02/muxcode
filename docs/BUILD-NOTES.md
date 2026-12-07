@@ -298,8 +298,6 @@ npm run test:live                  # opt-in real-account check (tests/live/realS
                                    # MUXCODE_LIVE_SONNET=1 adds two Sonnet 5.5 turns (a session, then a full-history fork onto the other
                                    # profile) for TF 3.4's org-locked thinking; without it that case is skipped. Each turn's level and
                                    # ultracode go to diagnostics.json (a settings file's ultracode runs it at xhigh with orchestration)
-                                   # tests/live/browserHeadful.test.ts (a visible Chrome, no account) is skipped unless
-                                   # MUXCODE_LIVE_HEADFUL=1 too: run it alone, the owner at the Mac, since a dialog brings Chrome forward
                                    # tests/live/grokLive.test.ts (the live Grok suite, TF 10.13) and grokCapture.test.ts (the Grok
                                    # Phase 0 capture, TF 10.12) are skipped unless MUXCODE_LIVE_GROK=1 too: run each alone. They use
                                    # the default ~/.grok (GROK_HOME unset) and the cheapest listed model, in scratch cwds, and delete
@@ -393,6 +391,15 @@ review (the concurrency rules reserve them for the gate). Build-relevant changes
 - **Renderer screenshots:** `npx playwright install chromium` timed out twice during renderer-foundation. `tests/ui/shoot.mjs` uses
   `SHOOT_CHROMIUM_PATH` first, then Playwright's bundled Chromium, then the newest cached `~/Library/Caches/ms-playwright/chromium-*`
   (revision 1237 on this machine). Screenshots go under `test-results/` (gitignored).
+- **README images (2026-12-07):** six of the desktop shots in `docs/images` were re-shot from the mock (`npm run dev:web`,
+  `?mock=default`) when the agent browser went, all at 2000×1250 with the installed Chrome headless (`--use-angle=metal --enable-gpu
+  --ignore-gpu-blocklist`, since Office needs WebGL 2) in Playwright's own temporary profile, and the clock pinned to 16:37 local with
+  `clock.install`. `tests/ui/shoot.mjs` has no scale option; a context's `deviceScaleFactor` gives it. The session views
+  (`#/s/conv-carer-home`): a 1440×900 viewport at scale 1.3889, the background time-limit notice above the composer dismissed, then
+  shot as is (`desktop-session-limit-dark/light`), with ⌘K (`desktop-command-palette`) or with ⌘⇧A (`desktop-account-switcher`). The Agents views
+  (`#/s/conv-carer-home/agents`): 1600×1000 at scale 1.25, Hide right panel and the limit banner dismissed; the Graph is taken once two
+  agents show Writing (`desktop-agents`), Office about 2.5 s after it opens, while four agents still queue in beams
+  (`desktop-agents-office`). How the other four (home, accounts, Mission Control, the handoff) were taken is not recorded.
 - `vite.renderer.config.ts` takes `VITE_CACHE_DIR` (default `node_modules/.vite-web`) so several dev servers can run at once.
 - Playwright's own Chromium (revision 1243) is not downloaded. `_electron` tests don't need it. For browser-only renderer screenshots, run
   `npx playwright install chromium`, or pass `executablePath` pointing at an already-cached Chromium.

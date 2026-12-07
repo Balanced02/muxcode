@@ -536,7 +536,6 @@ describe('sign-in and the fail-closed checks', () => {
     await H.sm.setUltracode(id, false);   // nothing to turn off
     await expect(H.sm.setChrome(id, true)).rejects.toThrow(featureUnavailableReason('chrome', 'grok')!);
     await expect(H.sm.setComputer(id, true)).rejects.toThrow(featureUnavailableReason('computer', 'grok')!);
-    await expect(H.sm.setBrowserProfile(id, 'profile-1')).rejects.toThrow(featureUnavailableReason('agentBrowser', 'grok')!);
     await expect(H.sm.stopBackgroundTask(id, 'b00000001')).rejects.toThrow(featureUnavailableReason('backgroundAgents', 'grok')!);
     for (const mode of ['acceptEdits', 'plan', 'auto', 'dontAsk'] as const) {
       await expect(H.sm.setPermissionMode(id, mode)).rejects.toThrow(permissionModeUnavailableReason(mode, 'grok')!);
@@ -546,7 +545,7 @@ describe('sign-in and the fail-closed checks', () => {
     await expect(H.sm.releaseForTerminal(id)).rejects.toThrow(GROK_NO_TERMINAL);
     expect(await H.sm.checkChrome(id)).toBeUndefined();
     const c = H.store.getConversation(id)!;
-    for (const key of ['ultracode', 'chrome', 'computer', 'browserProfileId'] as const) expect(c[key]).toBeUndefined();
+    for (const key of ['ultracode', 'chrome', 'computer'] as const) expect(c[key]).toBeUndefined();
     expect(c.permissionMode).toBe('default');
     expect(alive(pid)).toBe(true);
     await sendAndSettle(id, 'still there?', 2);

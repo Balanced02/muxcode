@@ -83,7 +83,6 @@ export function buildCarry(conversationId: string): SessionCarry {
     ...(handoff ? { handoff } : {}),
     terminal: { tabs: layout?.tabs ?? [], ...(layout?.active !== undefined ? { active: layout.active } : {}),
       ...(layout?.split !== undefined ? { split: layout.split } : {}), dockOpen: ui.terminalOpen },
-    browserDockOpen: ui.browserDockOpen,
     ...(editor ? { editor } : {}),
   };
 }
@@ -163,7 +162,6 @@ export function applyCarry(conversationId: string, carry: SessionCarry): void {
   const showing = routeConversationId(ui.route) === conversationId;
   if (showing || isSessionWindow()) {
     if (carry.terminal?.dockOpen !== undefined) ui.setTerminalOpen(carry.terminal.dockOpen);
-    if (carry.browserDockOpen !== undefined) ui.setBrowserDockOpen(carry.browserDockOpen);
   }
   // The main window showing the session's card goes on at the tab (or handoff) the session window was on. A session window opened on
   // its carried route already.
@@ -320,7 +318,7 @@ export function startCarryStash(conversationId: string, now: () => number = () =
       if (s.groups[conversationId] !== p.groups[conversationId] || s.sessions !== p.sessions) schedule();
     }),
     useUiStore.subscribe((s, p) => {
-      if (s.route !== p.route || s.terminalOpen !== p.terminalOpen || s.browserDockOpen !== p.browserDockOpen) schedule();
+      if (s.route !== p.route || s.terminalOpen !== p.terminalOpen) schedule();
     }),
     useEditorStore.subscribe((s, p) => {
       if (s.byCwd !== p.byCwd) schedule();

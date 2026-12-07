@@ -195,7 +195,7 @@ export const NEVER_PREFIX: readonly (readonly [string, NeverReason])[] = [
 /** The LSApplicationCategoryType of finance and trading apps: a warning, never a refusal (owner decision 2). */
 export const FINANCE_CATEGORY = 'public.app-category.finance';
 
-/** Browsers: a card offers `see` by default (web pages go through the agent browser). */
+/** Browsers: a card offers `see` by default (web pages go through Claude in Chrome). */
 export const BROWSERS: readonly string[] = [
   'com.apple.safari', 'com.google.chrome', 'org.mozilla.firefox', 'company.thebrowser.browser', 'com.brave.browser',
   'com.microsoft.edgemac', 'com.operasoftware.opera', 'com.vivaldi.vivaldi', 'com.kagi.kagimacos', 'org.chromium.chromium',

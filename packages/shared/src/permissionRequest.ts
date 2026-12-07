@@ -1,5 +1,5 @@
 // What a pending permission request is, in the transcript's own words (DESIGN §6.1 permission card, §6.8 Inbox; TF 5.5
-// AskUserQuestion, TF 5.13 Chrome, TF 5.14 the agent browser).
+// AskUserQuestion, TF 5.13 Chrome).
 //
 // Both clients classify and name a request the same way: which card answers it (a question, a plan or the generic tool card), the
 // tool as the card names it, and the mono target beside it. The desktop's `session/permissionDecisions.ts` and the phone's
@@ -9,9 +9,7 @@
 // Pure TS: no node, no electron, no React.
 
 import { ASK_USER_QUESTION, askQuestions, type AskQuestion } from './askUserQuestion';
-import { isAgentBrowserTool } from './browser';
 import { isChromeTool } from './chrome';
-import { plural } from './format';
 import type { PermissionRequest } from './models';
 import { grokSlashRefusal } from './providers';
 import { relativePath, toolTarget, toolVerb, type ToolItem } from './transcript/tools';
@@ -55,19 +53,15 @@ export function questionsOf(r: PermissionRequest): AskQuestion[] | undefined {
   return r.toolName === ASK_USER_QUESTION ? askQuestions(r.input) : undefined;
 }
 
-/**
- * The tool the card names. Claude in Chrome sends bare tool names ("navigate", TF 5.13): the card names Chrome. The agent browser's
- * tools (TF 5.14) read "Browser", as their rows do.
- */
+/** The tool the card names. Claude in Chrome sends bare tool names ("navigate", TF 5.13): the card names Chrome. */
 export function requestVerb(r: PermissionRequest): string {
   if (r.computer) return 'Computer';
-  return isChromeTool(r.toolName) ? 'Chrome' : isAgentBrowserTool(r.toolName) ? 'Browser' : (r.displayName ?? toolVerb(asToolItem(r)));
+  return isChromeTool(r.toolName) ? 'Chrome' : (r.displayName ?? toolVerb(asToolItem(r)));
 }
 
 /** The mono target: "2 files" for a call naming files, a blocked path relative to the session, else the tool's target. */
 export function requestTarget(r: PermissionRequest, cwd?: string): string {
   if (r.computer) return `${r.computer.app.name} · ${r.computer.asked}`;
-  if (r.paths?.length) return plural(r.paths.length, 'file');
   if (r.blockedPath) return relativePath(r.blockedPath, cwd);
   return toolTarget(asToolItem(r), cwd);
 }

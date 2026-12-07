@@ -62,7 +62,6 @@ describe('permissionDecisions', () => {
     expect(requestDetail(req({ decisionReason: 'not allowlisted', input: { description: 'ignored' } }))).toBe('not allowlisted');
     expect(requestTarget(req())).toBe('npm test');
     expect(requestTarget(req({ toolName: 'Write', blockedPath: '/Users/alex/Projects/harbor/out.txt', input: {} }), '/Users/alex/Projects/harbor')).toBe('out.txt');
-    expect(requestTarget(req({ paths: ['/a', '/b'] }))).toBe('2 files');
   });
 
   it('latestAssistantText: the newest non-empty text; topLevelOnly skips a subagent\'s words', () => {

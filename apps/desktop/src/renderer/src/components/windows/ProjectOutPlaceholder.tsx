@@ -46,7 +46,7 @@ export function ProjectOutPlaceholder({ projectId, conversationId }: { projectId
     ? 'It was removed while it was out. Its window stays open for its unsaved edits, and nothing of it comes back here.'
     : conversationId
       ? `${name ?? 'Its project'} is in a window of its own, with its sessions. Closing that window brings them back here.`
-      : 'Its sessions — their chats, files, terminals and browsers — are there. Closing that window brings them back here.';
+      : 'Its sessions — their chats, files and terminals — are there. Closing that window brings them back here.';
   // A session's card raises the project window at it; once the project is gone (its sessions with it) only its window is left to raise.
   const show = () => {
     if (conversationId && !gone) void showSessionWindow(conversationId);

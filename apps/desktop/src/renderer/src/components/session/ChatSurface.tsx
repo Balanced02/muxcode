@@ -1,6 +1,6 @@
 // The session's Chat tab as one surface (DESIGN §4 Composer "Drag-to-upload" and "Type to focus"): the whole main column — header,
 // banners, transcript, permission card, queued messages, composer — is the drop zone for files, and a printable key pressed anywhere
-// on it while the composer is not focused goes to the composer. The right panel (Changes, the terminal and browser docks), the sidebar
+// on it while the composer is not focused goes to the composer. The right panel (Changes, the terminal dock), the sidebar
 // and the other tabs are not part of it.
 //
 // The Composer inside registers itself (ComposerTarget) through ChatSurfaceContext and so keeps no drop zone of its own; a Composer with

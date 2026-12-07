@@ -269,7 +269,7 @@ test('opened from the row\'s menu: its own window, the card in the main window; 
     await expect(menuItem).toBeVisible();
   };
   await openMenu();
-  await expect(menuItem).toContainText('Chat, files, terminals and browser go with it');
+  await expect(menuItem).toContainText('Chat, files and terminals go with it');
   await shoot(page, w!, '01-row-menu', { ready: openMenu });
   await openMenu();
   await menuItem.click();
@@ -279,7 +279,7 @@ test('opened from the row\'s menu: its own window, the card in the main window; 
   expect(out.url()).toContain(`popout=${berths.id}`);
   await expect(out).toHaveTitle('Fix flaky login test · harbor');
   await expect(out.getByTestId('sidebar')).toHaveCount(0);
-  await expect(out.getByRole('tablist', { name: 'Session views' }).getByRole('tab')).toHaveText(['Chat', 'Files', 'Git', 'Tasks', 'Agents', 'Terminal', 'Browser'].map((t) => new RegExp(`^${t}`)));
+  await expect(out.getByRole('tablist', { name: 'Session views' }).getByRole('tab')).toHaveText(['Chat', 'Files', 'Git', 'Tasks', 'Agents', 'Terminal'].map((t) => new RegExp(`^${t}`)));
   await expect.poll(() => windowsOpen(app), { timeout: 15_000 }).toEqual([shown('main'), shown(berths.id)]);
   expect(await mux(page, 'windows.list')).toEqual({ popped: [berths.id], handover: [], projects: [] });
   // Everything came with it: the draft, the chip, the commit message, and the same shell with its screen.
@@ -360,7 +360,7 @@ test('opened from the row\'s menu: its own window, the card in the main window; 
   const zone = page.getByTestId('tearoff-drop-zone');
   await expect(zone).toBeVisible();
   await expect(zone).toContainText('Drop here to open in a new window');
-  await expect(zone).toContainText('“Fix flaky login test” moves with its chat, files, terminals and browser');
+  await expect(zone).toContainText('“Fix flaky login test” moves with its chat, files and terminals');
   const over = () => page.evaluate(() => {
     const g = globalThis as any;
     const target = g.document.querySelector('[data-testid="tearoff-drop-zone"]');
