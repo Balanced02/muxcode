@@ -353,20 +353,25 @@ function BinarySection({ settings, home }: { settings: AppSettings; home?: strin
     if (await updateSettings({ customBinaryPath: p, claudeBinary: 'custom' })) await refreshInfo();
   };
 
-  const warnings = [
-    binary?.warning,
-    settings.claudeBinary === 'system' && binary && !binary.systemPath ? 'No claude found on your PATH or in ~/.local/bin. MuxCode keeps using the bundled binary.' : undefined,
-  ].filter((w): w is string => !!w);
+  // A release build carries no claude (BinaryInfo.bundled false, docs/RELEASING.md): no Bundled to offer, and the stored default
+  // 'bundled' runs the system install, so it reads as System. The resolver's warning already says what is missing and what runs.
+  const hasBundled = binary?.bundled !== false;
+  const shownSource = !hasBundled && settings.claudeBinary === 'bundled' ? 'system' : settings.claudeBinary;
+  const notInstalled = !!binary && !binary.path && binary.source !== 'env';
 
   return (
     <Section title="Claude Code">
-      <Row label="Binary" description="Which claude executable runs sessions, sign-in and usage checks.">
+      <Row
+        label="Binary"
+        description={hasBundled ? 'Which claude executable runs sessions, sign-in and usage checks.'
+          : "Which claude executable runs sessions, sign-in and usage checks. This build of MuxCode doesn't include one."}
+      >
         <SegmentedControl<AppSettings['claudeBinary']>
           aria-label="Claude Code binary"
-          value={settings.claudeBinary}
+          value={shownSource}
           onValueChange={(v) => void setSource(v)}
           options={[
-            { value: 'bundled', label: 'Bundled' },
+            ...(hasBundled ? [{ value: 'bundled' as const, label: 'Bundled' }] : []),
             { value: 'system', label: 'System' },
             { value: 'custom', label: 'Custom' },
           ]}
@@ -401,10 +406,14 @@ function BinarySection({ settings, home }: { settings: AppSettings; home?: strin
           </div>
         </Row>
       )}
-      <div className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 px-4 py-3.5 text-[12px]">
+      <div data-testid="claude-binary-info" className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 px-4 py-3.5 text-[12px]">
         <span className="text-text-3">In use</span>
         <span className="flex min-w-0 items-center gap-2">
-          <span className="selectable truncate font-mono text-[11.5px] text-text" title={binary?.path}>{binary ? tildify(binary.path, home) : '—'}</span>
+          {binary && !binary.path ? (
+            <span className="text-text-3">None</span>
+          ) : (
+            <span className="selectable truncate font-mono text-[11.5px] text-text" title={binary?.path}>{binary ? tildify(binary.path, home) : '—'}</span>
+          )}
           {binary?.version && <span className="shrink-0 font-mono text-[11.5px] text-text-2">{binary.version}</span>}
           {binary?.source === 'env' && <span className="shrink-0 text-[11px] text-warning">MUXCODE_CLAUDE_BIN override</span>}
         </span>
@@ -420,10 +429,10 @@ function BinarySection({ settings, home }: { settings: AppSettings; home?: strin
           )}
         </span>
       </div>
-      {warnings.length > 0 && (
+      {binary?.warning && (
         <div className="px-3 py-3">
-          <Banner tone="warning" icon={TriangleAlert} title="Check the Claude Code binary">
-            {warnings.join(' ')}
+          <Banner tone="warning" icon={TriangleAlert} title={notInstalled ? 'Install Claude Code' : 'Check the Claude Code binary'}>
+            {binary.warning}
           </Banner>
         </div>
       )}

@@ -714,7 +714,7 @@ export async function createServices(o: CreateServicesOptions): Promise<Services
       }
       const r = providerOf(a) === 'grok'
         ? await probeGrokAccount({ binary: grokBinaryInfo?.path ?? '', configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, home, cwd: probeCwd, accountId: a.id, tracker: probes })
-        : await probeAccount({ binary: binaryInfo.path, binarySource: binaryInfo.source, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true, tracker: probes });
+        : await probeAccount({ binary: binaryInfo.path, binarySource: binaryInfo.source, binaryBundled: binaryInfo.bundled, configDir: a.configDir, baseEnv: { ...baseEnv, HOME: home }, cwd: probeCwd, usage: true, tracker: probes });
       try {
         accounts.applyProbeResult(a.id, r);
       } catch {

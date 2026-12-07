@@ -1065,9 +1065,10 @@ export class TerminalManager extends EventEmitter {
   }
 
   private binaryPath(): string {
-    const p = this.o.binary()?.path;
-    if (!p) throw new Error('No Claude Code binary found; check Settings');
-    return p;
+    const binary = this.o.binary();
+    // With no claude at all the resolver's warning is the whole story (binary.ts CLAUDE_NOT_INSTALLED): what to install, or where to set it.
+    if (!binary?.path) throw new Error(binary?.warning ?? 'No Claude Code binary found; check Settings');
+    return binary.path;
   }
 
   private lockOwner(terminalId: string): string {

@@ -30,8 +30,8 @@ published, and you are credited unless you ask not to be.
 
 ## Supported versions
 
-There are no releases yet. Only the latest `main` is supported, and fixes land there. If you build MuxCode yourself, rebuild from
-`main` to pick them up.
+Fixes land on `main` and go out in the next release. Only the latest release and the latest `main` are supported. If you build
+MuxCode yourself, rebuild from `main` to pick them up.
 
 ## Scope
 
@@ -71,7 +71,8 @@ Out of scope:
   unlocked machine.
 - **Model behaviour, such as prompt injection, within permissions you granted,** including Bypass mode. It is in scope when MuxCode
   shows a request differently from what then runs.
-- **Notarization and modified builds.** The DMG is deliberately not notarized, and a build you have changed yourself is outside
-  this policy.
+- **Builds from source and modified builds.** Release DMGs are signed with Developer ID and notarized
+  ([docs/RELEASING.md](docs/RELEASING.md)). A DMG from `npm run dist` is not notarized by design, and a build you have changed
+  yourself is outside this policy.
 
 If you are unsure whether something is in scope, report it anyway.

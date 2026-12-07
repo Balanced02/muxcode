@@ -476,6 +476,8 @@ export interface AuthStatus {
 export interface BinaryInfo {
   path: string; version: string | null; source: 'bundled' | 'system' | 'custom' | 'env';
   systemPath?: string; systemVersion?: string | null; warning?: string;
+  /** Claude only: whether this build carries the pinned claude. A release build doesn't (docs/RELEASING.md); absent = it does. */
+  bundled?: boolean;
 }
 
 export interface ScanCandidate extends ProviderTagged {
@@ -2259,6 +2261,10 @@ export async function resolveClaudeBinary(settings: AppSettings): Promise<Binary
 // order: MUXCODE_CLAUDE_BIN (source 'env') > settings (custom|system|bundled). bundled = require.resolve of
 // '@anthropic-ai/claude-agent-sdk-darwin-arm64/claude' (in packaged app: app.asar.unpacked path). Version via `<bin> --version`.
 // Always also report systemPath/systemVersion (~/.local/bin/claude etc.) and warn when system is newer than the one in use.
+// `bundled`: whether this build carries the pinned binary. A release build doesn't (docs/RELEASING.md): 'bundled' then runs the system
+// install with no warning, 'custom' with no path and 'system' fall back to it too, and with no install at all `path` is '' (source
+// 'system') and the warning is CLAUDE_NOT_INSTALLED, which a session start and a terminal throw as their error.
+export const CLAUDE_NOT_INSTALLED: string;   // "Claude Code isn't installed: MuxCode looked in … Install it (<setup URL>), or choose Custom …"
 
 export function credentialsServiceName(configDir: string | null): string;       // TF 1.3 (NFC + sha256 first 8 hex)
 export interface KeychainProbe { itemExists(service: string, account: string): Promise<boolean>; listServices(): Promise<{ service: string; account: string }[]>; }
@@ -2283,7 +2289,7 @@ export function oneShotArgs(o: { model: string }): string[];   // handoff summar
 // claude/startupFailure.ts (TF 5.15; the words: §5.8 start failures)
 export const STARTUP_FAILURE_RESULTS_ENV = 'CLAUDE_CODE_STARTUP_FAILURE_RESULTS';   // the same constant as env/childEnv.ts's
 export interface StartupFailure { reason: string; errors: string[] }       // errors raw: redact before showing
-export type StartupBinary = Pick<BinaryInfo, 'source' | 'path'>;           // the claude that ran (the kill switch's fix depends on it)
+export type StartupBinary = Pick<BinaryInfo, 'source' | 'path' | 'bundled'>;   // the claude that ran (the kill switch's fix depends on it)
 export function startupFailureOf(frame: unknown): StartupFailure | undefined;   // a `result` with a non-empty startup_failure_reason
 export function startupFailureMessage(f: StartupFailure, env?: Record<string, string | undefined>, binary?: StartupBinary): string;
 ```
@@ -2825,7 +2831,7 @@ export interface ProbeResult {
   usage?: GetUsageResponse;
   snapshot?: UsageSnapshot;       // provider-neutral usage (§2e): a Grok probe's weekly credits from _x.ai/billing. Preferred over `usage` when set; a Claude probe never sets it
 }
-export async function probeAccount(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+export async function probeAccount(o: { binary: string; binarySource?: BinaryInfo['source']; binaryBundled?: boolean; configDir: string | null;
   baseEnv: Record<string, string | undefined>; cwd: string; usage: boolean; timeoutMs?: number; tracker?: ProbeTracker }): Promise<ProbeResult>;
 // spawn(probeArgs) -> initialize -> (get_usage {skip_behaviors:true}) -> closeInput -> wait exit (kill after 3 s)
 export interface ProbeProcess {          // what a ProbeTracker ends at the quit: `claude` (ClaudeProcess) or `grok` (AcpProcess, §5.5b)
@@ -2871,7 +2877,7 @@ a live session's `initialize` (`onInitialize`) lists that project's commands too
 started IN the project also runs its hooks, plugins and MCP servers. So the "/" menu of a session without a running process uses:
 ```ts
 export interface CommandsProbeResult { ok: boolean; durationMs: number; error?: string; commands?: SlashCommandInfo[] }
-export async function probeCommands(o: { binary: string; binarySource?: BinaryInfo['source']; configDir: string | null;
+export async function probeCommands(o: { binary: string; binarySource?: BinaryInfo['source']; binaryBundled?: boolean; configDir: string | null;
   baseEnv: Record<string, string | undefined>; cwd: string; addDirs: string[]; timeoutMs?: number; tracker?: ProbeTracker }): Promise<CommandsProbeResult>;
 // spawn(commandsProbeArgs({ addDirs })) in the neutral probe folder -> initialize -> closeInput -> wait exit (kill after 3 s)
 ```
@@ -4623,7 +4629,8 @@ the plan cannot miss a segment, and a failure part-way never leaves a record poi
   takes the `BinaryInfo` that ran, and a `system` or `custom` claude is "The Claude Code at ~/.local/bin/claude (X) is too old: … Update
   it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.", `MUXCODE_CLAUDE_BIN` "The Claude
   Code in MUXCODE_CLAUDE_BIN (<path>) (X) is too old: … Update it, or unset MUXCODE_CLAUDE_BIN to use MuxCode's built-in one." (updating
-  MuxCode leaves those refused), `proxy_invalid` naming the variable and never its value, `temp_dir_unusable` ("Claude Code can't start:
+  MuxCode leaves those refused; in a build with no bundled claude, `StartupBinary.bundled` false, the first ends at "native install)." and
+  the second at "to use the one Settings › Claude Code › Binary chooses."; probes and handoff get it as `binaryBundled`), `proxy_invalid` naming the variable and never its value, `temp_dir_unusable` ("Claude Code can't start:
   it can't write to its temporary folder in /tmp. Check that /tmp is writable, then try again." plus "Claude Code said: <the CLI's first
   line, redacted>": the folder is the CLI's `/tmp/claude-<uid>` whatever `TMPDIR` says, and only `CLAUDE_CODE_TMPDIR`, a `CLAUDE*` name
   `buildChildEnv` drops, moves it; TF 5.15), `cwd_unavailable`,
@@ -5131,6 +5138,14 @@ certificate's requirement names the identifier and the certificate, which surviv
 `MUXCODE_SIGN_IDENTITY` when it is set (`-` forces ad-hoc), else this Mac's first valid "Developer ID Application" identity, else its
 first "Apple Development" one (both found with `security find-identity -v -p codesigning`, used by hash, so no name is written into the
 repo), else ad-hoc. Local builds only: no hardened runtime and no secure timestamp.
+
+**Release builds** (`npm run dist:release`: `MUXCODE_RELEASE=1` and `electron-builder.release.cjs`; `build/release.cjs`,
+docs/RELEASING.md) are the distributable variant of the same hook. They refuse any identity but Developer ID (unless
+`MUXCODE_RELEASE_DRY_RUN=1`, which also skips notarization), sign with a secure timestamp and give MuxCode and its Electron helpers
+the hardened runtime with `build/entitlements.mac.plist` (`allow-jit` only), sign the loose Mach-O files under `Contents/Resources`
+that `--deep` does not reach (node-pty), leave the SDK's `claude` binary out of the app and fail if it is there (the app then runs
+the owner's install, §5.3), and notarize and staple the app before the DMG is made. `build/release-artifacts.cjs`
+(afterAllArtifactBuild) then signs, notarizes and staples the DMG and writes `SHA256SUMS.txt`. A local `npm run dist` is unchanged.
 
 Note what `show()` can and cannot report. It returns `false` only when `Notification.isSupported()` is false, which is a platform with
 no notifications at all; it cannot see a Mac that has them and is discarding ours. So the "Test" button's error is real but narrow, and
@@ -6654,7 +6669,7 @@ export function buildHandoffPackage(conversation: Conversation, items: ChatItem[
 export function renderHandoffSummary(pkg: HandoffPackage, message?: string): string;
 export function transcriptExcerpt(items: ChatItem[], maxChars?: number /* 24_000 */): string;
 export function parseSectionsJson(text: string): HandoffSections | null;
-export interface RegenerateOptions { binary: string; binarySource?: BinaryInfo['source']; account: { configDir: string | null } /* TARGET */; baseEnv: Record<string, string | undefined>;
+export interface RegenerateOptions { binary: string; binarySource?: BinaryInfo['source']; binaryBundled?: boolean; account: { configDir: string | null } /* TARGET */; baseEnv: Record<string, string | undefined>;
   cwd: string; package: HandoffPackage; excerpt: string; model?: string /* 'sonnet' */; timeoutMs?: number /* 90_000 */;
   spawn?: typeof ClaudeProcess.spawn; now?: () => number }
 export async function regenerateWithClaude(o: RegenerateOptions): Promise<HandoffPackage>;
@@ -9681,6 +9696,12 @@ avif, bmp, tif, tiff), which the Grok driver reads and sends as an ACP image blo
   - **Settings › Permissions** (`settings/SettingsView`): the default mode for new sessions (default|acceptEdits|plan|auto only), an "Allow
     bypass permissions mode" toggle with a danger warning, and a one-line explanation of each mode.
   - **Mock:** `mockMux.ts` carries the modes and a plan-approval scenario so the chip menu, ⇧Tab cycle and plan card develop against the browser mock.
+- **Settings › Claude Code (renderer-home; `settings/SettingsView` `BinarySection`; §5.3 · DESIGN §6.25).** **Binary** Bundled | System |
+  Custom (`settings.claudeBinary`), Custom's path saved on blur (absolute only), then what main resolved (`AppInfo.binary`): **In use** (path
+  and version, "None" when `path` is ''; "MUXCODE_CLAUDE_BIN override" for source `env`) and **System**, and `binary.warning` in a `warning`
+  banner ("Install Claude Code" when there is none to run, else "Check the Claude Code binary"). With `binary.bundled` false (a release
+  build) there is no Bundled, the stored default `bundled` shows as System, and the row says "This build of MuxCode doesn't include one."
+  Mock: `?mock=release`.
 - **Settings › Grok Build (renderer-home; `settings/SettingsView` `GrokBinarySection`; §5.3b · DESIGN §6.22).** Right after Claude Code:
   `settings.grokBinary` as System | Custom (no Bundled: no grok ships with MuxCode), `customGrokBinaryPath` saved on blur (absolute only,
   else "Enter an absolute path, e.g. /opt/homebrew/bin/grok"; the save sets `grokBinary: 'custom'`), then `app.getInfo` again so the

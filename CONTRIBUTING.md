@@ -13,7 +13,7 @@ You need:
 
 - **macOS on Apple Silicon (arm64).** The app, its packaging and the bundled CLI are arm64-only.
 - **Node.js 22.22.2+, 24.15+ or 26+** (developed on 26.x). The floor comes from jsdom and vitest.
-- **npm 11.** `apps/desktop/package.json` uses npm 11's `allowScripts`.
+- **npm 11.** The root `package.json` uses npm 11's `allowScripts` (npm ignores the field in a workspace's own `package.json`).
 - **Xcode Command Line Tools** (`xcode-select --install`). `postinstall` rebuilds the native `node-pty` module for Electron, and
   the git features need a real git.
 - **Only for phone work:** Xcode for iOS (plus an Apple account to install on a physical iPhone), or an Android SDK and JDK for
@@ -41,7 +41,8 @@ npm run typecheck                # every workspace
 npm test                         # vitest: desktop unit + integration, mobile, protocol
 npm run test:e2e                 # builds, then Playwright journeys against the real app (fake CLI, temporary HOME)
 npm run build                    # electron-vite build
-npm run dist                     # a local DMG in apps/desktop/dist (not notarized)
+npm run dist                     # a local DMG in apps/desktop/dist (not notarized; embeds Claude Code, so keep it to yourself)
+npm run dist:release             # a release DMG: Developer ID, notarized, no Claude Code binary (docs/RELEASING.md)
 npm run check:native             # node-pty under Electron
 npm run check:terminal           # the terminal resume and fork path through a real pty, against the fake CLI
 npm run check:privacy            # personal-data scan of the tree and the full history (see below)
@@ -92,6 +93,9 @@ patterns. Findings are printed masked.
   exists.
 - The identity pass checks every commit author and committer in the history. A `users.noreply.github.com` address on a commit is
   fine, which is why a fork or a fresh clone passes on the maintainer's commits. Any other address on a commit is a finding.
+- Names on commits are checked against your denylist too. If you publish under your real name (as on your GitHub profile), run
+  `git config muxcode.publicCommitNames true` in your clone: the check then accepts the names on commits and in `user.name`, and
+  nothing else. The same name in an email address, a commit message or a file is still a finding.
 
 To keep your own email address out of the history, commit with your GitHub noreply address (GitHub › Settings › Emails).
 

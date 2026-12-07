@@ -1,0 +1,57 @@
+# Checks every pull request and every push to main: the privacy scan (tree and full history), typecheck and the unit suite.
+# macOS only, like the app. The E2E journeys and live tests are not run here (CONTRIBUTING.md).
+#
+# While the repository is private the job is skipped: GitHub bills macOS minutes at ten times the Linux rate against a private
+# repo's quota. Once the repository is public, Actions minutes are free and the job runs.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the privacy check scans the full history
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install
+        run: npm ci --no-audit --no-fund
+
+      - name: Fetch the Electron binary
+        # Electron 44 downloads its binary on first use; the fuses tests read it directly.
+        run: node node_modules/electron/install.js
+
+      - name: Privacy check (generic rules; the personal denylist is local-only)
+        run: npm run check:privacy -- --allow-missing-denylist
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        env:
+          # Some tests commit in scratch repositories; give them a placeholder identity.
+          GIT_AUTHOR_NAME: CI
+          GIT_AUTHOR_EMAIL: ci@example.com
+          GIT_COMMITTER_NAME: CI
+          GIT_COMMITTER_EMAIL: ci@example.com
+        run: npm test

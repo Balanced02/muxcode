@@ -345,6 +345,11 @@ describe('regenerateWithClaude', () => {
       binary: '/opt/claude', binarySource: 'system', account: { configDir: null }, baseEnv: base('tooold'), cwd: dir, package: pkg(), excerpt: 'x', spawn,
     }).then(() => '', (e: Error) => e.message);
     expect(tooOld).toBe('The Claude Code at /opt/claude (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.');
+    // In a build with no bundled claude (a release build) there is no Bundled to point at.
+    const tooOldRelease = await regenerateWithClaude({
+      binary: '/opt/claude', binarySource: 'system', binaryBundled: false, account: { configDir: null }, baseEnv: base('tooold'), cwd: dir, package: pkg(), excerpt: 'x', spawn,
+    }).then(() => '', (e: Error) => e.message);
+    expect(tooOldRelease).toBe('The Claude Code at /opt/claude (2.1.284) is too old: Anthropic now requires version 2.1.290 or newer. Update it (`claude update` for a native install).');
     await Promise.all(procs.map((p) => p.waitForExit(3000)));
   });
 

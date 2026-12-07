@@ -2482,7 +2482,7 @@ with the Mac's sentence, and the card and the note stay), and a subagent's card 
 inherited mode is a `warning` banner under the header (the warning as its title, "MuxCode can't turn it off over ACP: …" under it), and
 the mode sheet repeats the whole sentence; there is no Agents button.
 
-**Settings › Grok Build.** A section right after **Claude Code**, drawn the same way. **Binary**: "Which grok runs Grok sessions, sign-in
+**Settings › Grok Build.** A section right after **Claude Code** (§6.25), drawn the same way. **Binary**: "Which grok runs Grok sessions, sign-in
 and credit checks. MuxCode doesn't include one." with a segmented control **System | Custom** (no Bundled). With Custom, a **Custom path**
 row ("Absolute path to a grok executable, outside any Grok home."): the same 300 px mono input as Claude's, placeholder
 `/opt/homebrew/bin/grok`, saved on blur (↵ blurs), a relative path refused under it in `error` ("Enter an absolute path, e.g.
@@ -2668,3 +2668,12 @@ A session on a Codex account is drawn by the same screens as a Copilot one (§6.
 | Handoff | Summary or a clean start. The tick names OpenAI. A Codex account ranks on its limit windows. |
 | Busy | A resume another Codex client holds shows `CODEX_THREAD_BUSY`. |
 | Phone | The same gates, through `codexSessions`. |
+
+### 6.25 Settings › Claude Code (MuxCode addition; ARCHITECTURE §5.3 · §6)
+
+**Binary**: "Which claude executable runs sessions, sign-in and usage checks." with a segmented control
+**Bundled | System | Custom**; with Custom, a **Custom path** field (mono, saved on blur, absolute only). Under it a two-column block:
+**In use** (the path in mono with its version; "None" in text-3 when nothing runs) and **System** (the install MuxCode found, or "Not
+found"). A warning, if any, is a `warning` banner: "Check the Claude Code binary", or "Install Claude Code" when there is none to run, its
+text saying where MuxCode looked, the setup page, and Custom as the other way. A build that carries no claude (a release build) drops
+**Bundled** (the default then shows as **System**) and adds "This build of MuxCode doesn't include one." to the description.

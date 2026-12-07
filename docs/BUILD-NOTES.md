@@ -60,7 +60,7 @@ and electron-builder packages. Everything else, including renderer libraries (bu
   and `@modelcontextprotocol/sdk ^1.29`. npm auto-installs them (zod 4.6.5, @anthropic-ai/sdk 0.126.0, @modelcontextprotocol/sdk 1.30.0).
   They are needed only so that `sdk.d.ts` resolves its type imports. Nothing imports them at runtime, and they are not packaged (verified).
 - **npm 11 `allowScripts`.** npm 11.17 warns about install scripts that have not been reviewed, and says a future release will block them.
-  `npm approve-scripts node-pty esbuild electron-winstaller` wrote pinned `allowScripts` entries into package.json, so node-pty's
+  `npm approve-scripts node-pty esbuild electron-winstaller` wrote pinned `allowScripts` entries into the root package.json (npm 11.19 ignores them in a workspace's), so node-pty's
   install script (`prebuild.js || node-gyp rebuild`) keeps running after an npm upgrade.
 - **Electron 44 downloads its binary lazily.** The `electron` package no longer has a postinstall step. The first `electron` CLI run or
   `require('electron')` from Node downloads it (or run `node node_modules/electron/install.js`). It was downloaded once during setup.
@@ -291,6 +291,7 @@ node tests/ui/shoot.mjs --url 'http://localhost:<port>/#/…' --out test-results
 npm run check:terminal      # fake claude TUI through real node-pty under Electron's ABI (new session, resume, fork into a second profile)
 npm run build:web           # renderer only -> out/renderer-web (not packaged)
 npm run dist                # builds (predist), then an arm64 dmg in dist/, signed ad hoc or with a local identity by build/sign.cjs and not notarized
+npm run dist:release        # the same with MUXCODE_RELEASE=1 and electron-builder.release.cjs: Developer ID, hardened runtime, notarized, no CLI binary (docs/RELEASING.md)
 npm run test:live                  # opt-in real-account check (tests/live/realSetup.test.ts): scan, probes, 3 haiku turns (new session,
                                    # full-history fork, summary handoff) in a scratch git repo, then deletes the scratch slug dirs.
                                    # MUXCODE_LIVE_CWD=<empty scratch dir>, MUXCODE_LIVE_LOG_DIR=<dir outside the repo> (diagnostics hold real data)

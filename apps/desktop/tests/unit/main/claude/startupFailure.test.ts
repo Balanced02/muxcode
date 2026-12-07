@@ -50,6 +50,19 @@ describe('startupFailureMessage', () => {
       .toBe('The Claude Code at /usr/local/bin/claude is too old: Anthropic now requires a newer version. Update it (`claude update` for a native install), or choose Bundled under Settings › Claude Code › Binary.');
   });
 
+  it('the kill switch in a build with no bundled claude (a release build) never points at a Bundled that is not there', () => {
+    const f = { reason: 'cli_version_too_old', errors: [KILL_SWITCH] };
+    const env = { HOME: '/Users/alex' };
+    expect(startupFailureMessage(f, env, { source: 'system', path: '/Users/alex/.local/bin/claude', bundled: false }))
+      .toBe('The Claude Code at ~/.local/bin/claude (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update it (`claude update` for a native install).');
+    expect(startupFailureMessage(f, env, { source: 'custom', path: '/opt/tools/claude', bundled: false })).not.toMatch(/Bundled/);
+    expect(startupFailureMessage(f, env, { source: 'env', path: '/Users/alex/bin/claude-canary', bundled: false }))
+      .toBe('The Claude Code in MUXCODE_CLAUDE_BIN (~/bin/claude-canary) (2.1.292) is too old: Anthropic now requires version 2.1.300 or newer. Update it, or unset MUXCODE_CLAUDE_BIN to use the one Settings › Claude Code › Binary chooses.');
+    // `bundled: true` (or absent, as before the field) keeps the built-in one as a way out.
+    expect(startupFailureMessage(f, env, { source: 'system', path: '/Users/alex/.local/bin/claude', bundled: true }))
+      .toMatch(/or choose Bundled under Settings › Claude Code › Binary\.$/);
+  });
+
   it("a bad proxy is named by its variable, never by its value, which can hold a password", () => {
     const text = startupFailureMessage({ reason: 'proxy_invalid', errors: [PROXY] });
     expect(text).toBe("Claude Code can't start: the proxy in HTTPS_PROXY isn't a valid URL. Fix or unset HTTPS_PROXY in your shell profile, then quit and reopen MuxCode.");

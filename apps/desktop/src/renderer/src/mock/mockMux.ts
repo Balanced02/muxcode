@@ -10,7 +10,8 @@
 //   windowsMock.ts  windows.* (session windows: the bookkeeping, and a tab of its own in a plain browser)
 //   mockMux.ts      app.*, accounts list/update/refresh/forget/default/mcp, usage.getAll/refresh, projects.*, activity.*, events
 // Scenarios (`?mock=` in the URL, see lib/api.ts): default | limited | near-limit | disconnected | empty | onboarding | running | plan | inbox
-// (Mission Control's inbox story, inboxScenario.ts) | grok (a Grok account and a resolved grok, AppInfo.grokBinary).
+// (Mission Control's inbox story, inboxScenario.ts) | grok (a Grok account and a resolved grok, AppInfo.grokBinary) | release (no
+// bundled claude: the system install runs, AppInfo.binary.bundled false).
 // Browser-only code: no node/electron imports. It never calls unimplemented shared stubs.
 
 import type { Project } from '@shared/models';

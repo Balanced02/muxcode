@@ -22,6 +22,7 @@
     "test:e2e": "playwright test",
     "test:live": "MUXCODE_LIVE=1 vitest run tests/live",
     "dist": "electron-builder --mac dmg --arm64",
+    "dist:release": "MUXCODE_RELEASE=1 electron-builder --mac dmg --arm64 --config electron-builder.release.cjs",
     "build:helper": "node scripts/build-computer-helper.mjs",
     "helper:dev": "node scripts/build-computer-helper.mjs --dev",
     "test:helper": "xcrun swift test --package-path native/computer-helper --scratch-path native/computer-helper/.build/test",
@@ -30,6 +31,7 @@
     "build:web": "vite build --config vite.renderer.config.ts",
     "pretest:e2e": "electron-vite build",
     "predist": "electron-vite build && npm run build:helper",
+    "predist:release": "npm run predist",
     "check:native": "ELECTRON_RUN_AS_NODE=1 electron ../../scripts/check-native.cjs",
     "check:terminal": "ELECTRON_RUN_AS_NODE=1 electron ../../scripts/check-terminal.cjs",
     "postinstall": "node scripts/postinstall.mjs",
@@ -79,6 +81,7 @@
     "electron": "44.4.1",
     "electron-builder": "^26.15.3",
     "electron-vite": "^5.0.0",
+    "js-yaml": "^4.3.3",
     "jsdom": "^30.0.1",
     "lucide-react": "^1.46.0",
     "monaco-editor": "^0.56.0",
@@ -95,11 +98,5 @@
     "vite": "^7.3.6",
     "vitest": "^5.0.1",
     "zustand": "^5.0.15"
-  },
-  "allowScripts": {
-    "node-pty@1.1.0": true,
-    "esbuild@0.25.12": true,
-    "esbuild@0.28.2": true,
-    "electron-winstaller@5.4.0": true
   }
 }

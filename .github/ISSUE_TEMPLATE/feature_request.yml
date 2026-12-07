@@ -1,0 +1,27 @@
+name: Feature request
+description: Suggest something MuxCode should do.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [CONTRIBUTIONS.md](https://github.com/Balanced02/muxcode/blob/main/CONTRIBUTIONS.md) lists the work that is already wanted; if
+        your idea is there, say so and link it.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you're trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you'd like
+      description: How it could work. A rough sketch is fine.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contributing
+      options:
+        - label: I'd like to work on this myself.

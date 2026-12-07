@@ -370,6 +370,7 @@ export function parseSectionsJson(text: string): HandoffSections | null {
 export interface RegenerateOptions {
   binary: string;
   binarySource?: BinaryInfo['source'];                  // where `binary` came from (the kill switch's advice; default: the built-in one)
+  binaryBundled?: boolean;                               // BinaryInfo.bundled: that advice offers the built-in one only when this build has it
   account: { configDir: string | null };                 // the TARGET account
   baseEnv: Record<string, string | undefined>;
   cwd: string;
@@ -449,7 +450,7 @@ export async function regenerateWithClaude(o: RegenerateOptions): Promise<Handof
       } else if (frame.type === 'result') {
         const failure = startupFailureOf(frame);   // TF 5.15: the CLI could not start, and said why before exiting
         if (failure) {
-          settle(new Error(startupFailureMessage(failure, env, { source: o.binarySource ?? 'bundled', path: o.binary })));
+          settle(new Error(startupFailureMessage(failure, env, { source: o.binarySource ?? 'bundled', path: o.binary, bundled: o.binaryBundled })));
           return;
         }
         if (frame.is_error === true) {

@@ -1,0 +1,8 @@
+# Keeps the commit-pinned GitHub Actions in .github/workflows current. npm dependencies are updated by hand, because the pinned
+# Claude Code SDK and Electron versions are verified together (docs/BUILD-NOTES.md §1).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

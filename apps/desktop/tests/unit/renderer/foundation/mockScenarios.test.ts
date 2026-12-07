@@ -15,11 +15,19 @@ const availability = async (mux: ReturnType<typeof createMockMux>) => {
 
 describe('mock scenarios', () => {
   it('lists the scenario names', () => {
-    expect(MOCK_SCENARIOS).toEqual(['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox', 'grok']);
+    expect(MOCK_SCENARIOS).toEqual(['default', 'limited', 'near-limit', 'disconnected', 'empty', 'onboarding', 'running', 'plan', 'inbox', 'grok', 'release']);
     expect(isMockScenario('grok')).toBe(true);
     expect(isMockScenario('limited')).toBe(true);
     expect(isMockScenario('plan')).toBe(true);
     expect(isMockScenario('nope')).toBe(false);
+  });
+
+  it('release: no bundled claude, so the system install runs with no warning (docs/RELEASING.md); default bundles one', async () => {
+    const release = await createMockMux({ scenario: 'release' }).app.getInfo();
+    expect(release.binary).toMatchObject({ source: 'system', bundled: false, path: release.binary.systemPath });
+    expect(release.binary.warning).toBeUndefined();
+    expect(release.settings.claudeBinary).toBe('bundled');   // the stored default, which runs the system install here
+    expect((await createMockMux().app.getInfo()).binary).toMatchObject({ source: 'bundled', bundled: true });
   });
 
   it('grok: a Grok account after the Claude ones, weekly credits as seven_day, and a resolved grok (ARCHITECTURE §2e)', async () => {

@@ -62,14 +62,15 @@ rely on a maintainer's decision before code is written; those say so.
 
 ### Distribution and platforms
 
-- **A release people can download (L).** There are no releases. A build embeds Anthropic's `claude` binary (all rights reserved),
-  which the README says not to redistribute. The app is signed ad hoc or with a local identity and is not notarized (`hardenedRuntime`
-  and `notarize` are off, and there is no entitlements file). No third-party notices file exists, and Geist's licence text must
-  travel with copies. See the notes below. *Start here:* `apps/desktop/electron-builder.yml`, `apps/desktop/build/sign.cjs`,
-  `apps/desktop/src/main/claude/binary.ts`, README (Licence).
+- **Release follow-ups (S–M).** Signed, notarized releases are built (`npm run dist:release`, the Release workflow,
+  [docs/RELEASING.md](docs/RELEASING.md)); they leave out Anthropic's `claude` binary and use the user's own install. Still wanted: a
+  generated third-party notices file for the npm packages bundled into the app (the release ships only MuxCode's licence and Geist's
+  OFL), and a first-run screen that says plainly when no Claude Code install was found (today only Settings › Claude Code and a session's
+  start error say so, `CLAUDE_NOT_INSTALLED`). *Start here:*
+  `apps/desktop/electron-builder.release.cjs`, `apps/desktop/build/release.cjs`, `apps/desktop/src/main/claude/binary.ts`.
 - **Warn when a session runs on an untested CLI (S for a first slice).** TF §8.1 names a version gate on
   `system/init.claude_code_version` as the answer to drift in undocumented internals. The field is typed and nothing reads it, so a
-  custom, system or `MUXCODE_CLAUDE_BIN` binary gets no warning, and that becomes the normal case if a release stops bundling the CLI.
+  custom, system or `MUXCODE_CLAUDE_BIN` binary gets no warning, and that is the normal case in a release build, which does not bundle the CLI.
   Partly built: `binary.ts` warns when a system `claude` is newer than the bundled one. A first slice is a pure version-compare
   function in `packages/shared` and a warning through the existing `notice` event (S). A surface in the UI also needs DESIGN.md and
   ARCHITECTURE.md updates and a mock scenario (M). *Start here:* `packages/shared/src/protocol.ts`,
@@ -182,12 +183,10 @@ build, and the APK is signed with a debug keystore.
 
 ### Quality, tooling and reach
 
-- **Continuous integration and lint (M).** There is no `.github` directory, no workflow, no linter and no formatter; typecheck is the
-  only static check. A first workflow would run typecheck, `npm test` and `npm run check:privacy` on a macOS arm64 runner, with E2E
-  nightly. `npm ci` installs the Expo toolchain (about 2.6 GB), so cache it. `check:privacy` needs full history and its identity pass
-  accepts only GitHub noreply addresses, so a pull request job may need `--worktree-only`. Which tests pass on a clean runner is
-  unknown until it is tried. Not a good first issue. *Start here:* `package.json`, `apps/desktop/playwright.config.ts`,
-  `scripts/check-privacy.mjs`, `docs/BUILD-NOTES.md`.
+- **Lint, E2E in CI, and a green first run (M).** `.github/workflows/ci.yml` runs the privacy check, typecheck and `npm test` on a
+  macOS runner for every pull request (skipped while the repository is private). Still wanted: a linter and a formatter (typecheck is
+  the only static check), the E2E journeys on a schedule, and fixing whatever the first runs on a clean runner turn up. *Start here:*
+  `.github/workflows/ci.yml`, `apps/desktop/playwright.config.ts`.
 - **Automated CLI re-verification (M).** Bumping the pinned SDK means re-running the TF §8.4 suite by hand, and items 1 and 2 were not
   repeated on 2.1.280. The credential-free items (a fake `security` on `PATH`, the initialize keys, the SDK type diff, checksum and
   size against `manifest.json`) could be a script. Items that need real accounts stay with someone who has them. *Start here:*
@@ -266,7 +265,7 @@ you write anything. They are ordered roughly by effort and value.
 4. **Declare the supported Node and npm versions.**
    - *Where:* no `package.json` has an `engines` field and there is no `.nvmrc`, although the dependencies need Node
      `^22.22.2 || ^24.15.0 || >=26.0.0` (the floor is set by jsdom; CONTRIBUTING says "jsdom and vitest", and vitest's own floor is
-     lower) and `apps/desktop/package.json` uses npm 11's `allowScripts`. `.gitignore` excludes `.npmrc`, so `engine-strict` cannot be
+     lower) and the root `package.json` uses npm 11's `allowScripts`. `.gitignore` excludes `.npmrc`, so `engine-strict` cannot be
      committed and `engines` will only warn; a small `preinstall` check is the alternative.
    - *Done when* the root `package.json` declares `engines.node` and `engines.npm >=11`, a `.nvmrc` pins a supported major, and README
      and CONTRIBUTING point to them.
@@ -309,13 +308,7 @@ you write anything. They are ordered roughly by effort and value.
       [SECURITY.md](SECURITY.md) refuses email reports, so the contact should be a GitHub channel or a project address.
     - *Done when* one exists at the root (the Contributor Covenant 2.1 is a common choice), is linked from CONTRIBUTING.md, and names
       an enforcement contact that is not a personal email address. `npm run check:privacy` scans Markdown, so use placeholders only.
-11. **Add issue and pull request templates.**
-    - *Where:* there is no `.github` directory. A CI workflow is a separate, larger task, not a good first issue.
-    - *Done when* `.github/ISSUE_TEMPLATE/bug_report.yml` (asking for the commit, the macOS version and, for remote issues, the phone
-      model, and warning against pasting tokens, pairing links, transcripts or real names), `feature_request.yml` and a `config.yml`
-      that links the private advisory URL from SECURITY.md exist, together with `.github/PULL_REQUEST_TEMPLATE.md` carrying the
-      checklist from CONTRIBUTING's "Submitting a pull request". `npm run check:privacy` still passes.
-12. **Use one label for the same action (ask first).**
+11. **Use one label for the same action (ask first).**
     - *Where:* `apps/desktop/src/renderer/src/components/terminal/TerminalView.tsx` calls it "Open in Claude TUI" on the empty-state
       button, "Open session in Claude TUI" in the New terminal menu, and "Couldn't open the Claude TUI" in the error title. README uses
       the menu wording. "TUI" is jargon, and DESIGN.md does not specify the label. The wording is the maintainer's choice, so propose
