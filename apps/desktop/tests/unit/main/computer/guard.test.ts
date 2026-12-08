@@ -255,8 +255,7 @@ describe('request_access', () => {
   });
   it('the ceiling wording names the rule that lifts it (owner decision 1)', () => {
     expect(ceilingReached('Safari', { level: 'see', category: 'browser' })).toBe(
-      'Safari is a browser, so a request can let Claude at most see it. The user can allow more with a rule in Settings › Computer control. '
-      + 'For web pages use the agent browser if this session has one.');
+      'Safari is a browser, so a request can let Claude at most see it. The user can allow more with a rule in Settings › Computer control.');
   });
 });
 

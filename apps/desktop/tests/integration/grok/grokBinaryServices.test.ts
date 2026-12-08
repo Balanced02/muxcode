@@ -11,7 +11,6 @@ import type { AppSettings, BinaryInfo } from '@shared/models';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
-import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import type { ShellEnvCaptureResult } from '../../../src/main/env/shellEnv';
 import { GROK_PATH_NOT_SEARCHED, resolveGrokBinary } from '../../../src/main/grok/binary';
 import { FAKE_CLAUDE_BIN, FAKE_GROK_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, readGrokLog, type TempHome } from '../../fixtures/home.mjs';
@@ -36,7 +35,6 @@ function electron(): ElectronBindings {
     openExternal: async () => {}, pickDirectory: async () => h.home, revealPath: () => {}, copyText: () => {},
     trashItem: async (p) => fs.rmSync(p, { recursive: true, force: true }),
     ...fakeSecretCrypto(),
-    ...fakeBrowserBindings(),
   };
 }
 

@@ -24,13 +24,6 @@ const SAMPLES: { [K in MuxEvent['type']]: EventOf<K> } = {
   notice: { type: 'notice', level: 'info', message: 'x' },
   'activity.added': { type: 'activity.added', entry: any },
   'routines.changed': { type: 'routines.changed', routines: [] },
-  'browser.profiles': { type: 'browser.profiles', profiles: [] },
-  'browser.status': { type: 'browser.status', status: any },
-  'browser.view': { type: 'browser.view', view: any },
-  'browser.frame': { type: 'browser.frame', frame: { conversationId: 'conv-out' } as never },
-  'browser.cursor': { type: 'browser.cursor', conversationId: 'conv-out', tabId: 't', cursor: 'pointer' },
-  'browser.favicon': { type: 'browser.favicon', conversationId: 'conv-out', tabId: 't' },
-  'browser.activity': { type: 'browser.activity', activity: any },
   'git.changed': { type: 'git.changed', cwd: '/Users/alex/Projects/harbor' },
   'summaries.changed': { type: 'summaries.changed', summaries: [] },
   'projects.changed': { type: 'projects.changed', projects: [] },
@@ -52,7 +45,6 @@ const ctx = (over: Partial<AudienceContext> = {}): AudienceContext => ({
   sessionWindowOf: (id) => ({ 'conv-out': '7', 'conv-other': '8' } as Record<string, string>)[id],
   projectWindowOf: () => undefined,
   terminalOwner: (id) => ({ 'term-7': '7', 'term-main': '1' } as Record<string, string | null>)[id] ?? (id === 'term-parked' ? null : undefined),
-  browserWatchers: (id) => (id === 'conv-out' ? ['7'] : []),
   agentWatchers: (id) => (id === 'conv-out' ? ['7', '1'] : []),
   ...over,
 });
@@ -85,9 +77,7 @@ describe('event audience', () => {
     }
   });
 
-  it("sends browser frames and agent activity to the windows watching, and everywhere when none is", () => {
-    expect(set(eventAudience(SAMPLES['browser.frame'], ctx()))).toEqual(['7']);
-    expect(eventAudience({ type: 'browser.frame', frame: { conversationId: 'conv-in' } as never }, ctx())).toBe('all');
+  it("sends agent activity to the windows watching, and everywhere when none is", () => {
     expect(set(eventAudience(SAMPLES['session.agentActivity'], ctx()))).toEqual(['1', '7']);
     expect(eventAudience({ ...SAMPLES['session.agentActivity'], conversationId: 'conv-in' }, ctx())).toBe('all');
   });
@@ -111,7 +101,7 @@ describe('event audience', () => {
     expect(set(eventAudience(SAMPLES.menu, ctx({ focused: null })))).toEqual(['1']);
     expect(set(eventAudience(SAMPLES['window.navigate'], ctx()))).toEqual([]);   // only ever sent to one window, by name
     expect(set(eventAudience(SAMPLES['window.quitRefused'], ctx()))).toEqual([]);   // the same: the manager sends it to main
-    const targeted = new Set(['terminal.data', 'terminal.exit', 'terminal.limit', 'terminal.typedIn', 'session.items', 'session.background', 'browser.frame',
+    const targeted = new Set(['terminal.data', 'terminal.exit', 'terminal.limit', 'terminal.typedIn', 'session.items', 'session.background',
       'session.agentActivity', 'notice', 'session.open', 'routines.open', 'menu', 'window.navigate', 'window.quitRefused']);
     for (const e of Object.values(SAMPLES)) {
       if (!targeted.has(e.type)) expect(eventAudience(e, ctx()), e.type).toBe('all');

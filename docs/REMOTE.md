@@ -137,9 +137,6 @@ failing a call:
 | `accounts:previewShellAlias`, `installShellAlias` | Writes the owner's shell rc file — a persistence foothold. |
 | `app:openExternal`, `app:copyText` | Attack primitives: navigating an unattended signed-in browser, or poisoning the clipboard so the owner pastes `curl … \| sh` themselves. |
 | `app:pickDirectory`, `app:revealPath` | Native dialogs and Finder windows on a Mac nobody is sitting at. |
-| `browser:openProfile` | Opens a Chrome window signed into the owner's sites. |
-| `browser:watch`, `browser:unwatch` | The in-app browser (ARCHITECTURE §5.19a) is that same window, as pixels: a live picture of a Chrome signed in to the owner's sites, at up to 60 frames a second. It stays on the Mac. |
-| `browser:setViewport`, `input`, `clipboard`, `navigate`, `openTab`, `closeTab`, `selectTab`, `setFollow`, `answer`, `activities` | The in-app browser's controls: typing, clicking, pasting, navigating and answering dialogs in pages signed in to the owner's sites, and the per-session activity feed. Reason shipped: "The in-app browser is used at your Mac: its pages are signed in to your sites." (`NEVER.browserControl`). The events that go with them — `browser.view`, `browser.frame`, `browser.cursor`, `browser.favicon` and `browser.activity` — are dropped in the coalescer as well, so no half of the feature can reach a device. That includes B9's activity: a session's tab count, the tool running and the page the agent is on stay on the Mac. A browser on the phone would be its own decision here, with its own capability — not a side effect of a desktop panel. |
 | `conversations:saveAttachment` | It writes bytes the caller chose onto the Mac's disk, under a name derived from what the caller sent (ARCHITECTURE §5.12b): a phone that could reach it could plant files on the Mac. The phone's composer attaches project files by `@`-mention only, so it never needs it. The reason shipped to the phone: "Attaching a file writes it onto your Mac, so files are only attached at the Mac." |
 | `conversations:taskOutput` | The raw tail of a background command's output (ARCHITECTURE §5.8): a dev server's log, which can print a secret. The phone draws no shells yet, so it has no use for it; when it does, it is classified then, as `files:read` and `agentTranscript` were. The reason shipped: "A background command's output is read at your Mac: the phone doesn't show it yet." (`NEVER.taskOutput`). |
 | `routines:create`, `routines:update` | A routine is the Mac's own timer (§0). One created from a phone would keep firing after that device was revoked, with whatever permission mode it was given. |
@@ -307,9 +304,7 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
 `services.onEvent` and the socket:
 
 1. **Filter.** Drop `menu` (meaningless remotely), `session.open` and `routines.open` (a notification clicked on the Mac is the Mac's own
-   navigation), `login.changed` (it carries a sign-in URL the phone may never act on), the in-app browser's `browser.view`,
-   `browser.frame`, `browser.cursor`, `browser.favicon` and `browser.activity` (§1.4: pixels and state of pages signed in to the owner's
-   sites, and the site the agent is on), and the session windows' `windows.changed`, `window.navigate`, `window.quitRefused` and
+   navigation), `login.changed` (it carries a sign-in URL the phone may never act on), and the session windows' `windows.changed`, `window.navigate`, `window.quitRefused` and
    `settings.changed` (§1.4: the Mac's own window arrangement). Scope
    `terminal.*` to ids this device opened, `session.items` / `session.background` to the focused conversation plus one previous,
    `git.changed` to the cwds this device watches, and `session.agentActivity` (ARCHITECTURE §5.8e) to the conversations the device names in
@@ -379,7 +374,7 @@ length. Length leakage on `bulk` and `blob` is accepted and stated.
    megabytes, and because the ref is a content hash the phone caches it forever with no revalidation — **except `muxcode-computer`
    screenshots, which are removed before projection: the phone never receives a picture of the Mac's screen, at any capability**
    (ARCHITECTURE §5.21). `projectItem` drops the images of every computer tool result (a nested agent's too) before any ref is made, so
-   no `muxblob://` for one is ever registered or served; a browser screenshot beside it still travels. `conversations:agentTranscript`
+   no `muxblob://` for one is ever registered or served; a Claude in Chrome screenshot beside it still travels. `conversations:agentTranscript`
    replies go through the same projection. `computer.state` (the helper, permissions, the lock) is dropped by the filter; a session's own
    `LiveSessionState.computer` (grants, the action line, no pixels) travels in `session.state`, which is what a phone's Stop needs.
 
@@ -397,7 +392,7 @@ binding constraint now, not bandwidth (§9), and Phase 2 measures which.
 lock-screen blip, and it costs correctness, because append-deltas are per-connection state and replaying them into a fresh connection
 corrupts the transcript. Instead: handshake → `hello` → `welcome` → the phone renders its encrypted cache (not built yet) immediately under "Last
 synced 14:31" → one pipelined cold sync of calls that all already exist (`app.getInfo`, `accounts.list`, `usage.getAll`,
-`projects.list`, `projects.summaries`, `activity.list`, `routines.list`, `browser.profiles`), then `conversations.open(id, { limit:
+`projects.list`, `projects.summaries`, `activity.list`, `routines.list`), then `conversations.open(id, { limit:
 60 })` for the focused session and `conversations.backgroundTasks`. Git status, file contents, models and slash commands are fetched
 lazily when a view opens. A permission answered on the Mac while the phone was away is simply absent from the snapshot — the correct
 end state, and the phone says "already answered on your Mac".
@@ -449,7 +444,7 @@ All default **off**. A device is paired into read-plus-prompt and nothing more.
 
 | Cap | Unlocks | Why it is its own bit |
 |---|---|---|
-| `write` | `files:write`, `files:create`, `files:rename`, `files:remove`, `git:commit`, `git:removeWorktree`, `conversations:remove` (record only, through the `removeOptions` guard), `projects:add`, `projects:remove`, `projects:clone`, `browser:removeProfile` | Changing files and history from a phone is a normal want; it should not drag a shell along with it. |
+| `write` | `files:write`, `files:create`, `files:rename`, `files:remove`, `git:commit`, `git:removeWorktree`, `conversations:remove` (record only, through the `removeOptions` guard), `projects:add`, `projects:remove`, `projects:clone` | Changing files and history from a phone is a normal want; it should not drag a shell along with it. |
 | `shell` | `terminal:open`, and `write`/`resize`/`close` through the `terminalOwned` guard | A remote shell is the single most dangerous thing here, and the one most people will never need. |
 | `bypass` | reached only through the `permissionMode` guard | Bypass skips the question that makes every other control meaningful. |
 | `rules` | reached only through the `permissionAnswer` and `settingsPatch` guards | "Always allow" writes a lasting rule into an account's profile. A privilege, not a UI affordance. It unlocks nothing on a request Claude Code asks about every time (§3.3). |
@@ -496,7 +491,7 @@ discriminate by argument:
   bypass mode granted a session there is taken back the moment the session leaves it (ARCHITECTURE §5.21), so switching back to a normal
   mode brings MuxCode's cards back.
 - **`settingsPatch`** (`app:updateSettings`) — a field allowlist. Free: `theme`, `uiScale`, `warnThresholdPct`, `idlePollMinutes`,
-  `defaultPermissionMode`, `defaultEffort`, `claudeInChrome`, `defaultBrowserProfileId`, `rightPanelOpen`, `offerShellAliases`,
+  `defaultPermissionMode`, `defaultEffort`, `claudeInChrome`, `rightPanelOpen`, `offerShellAliases`,
   `defaultAccountId`, `agentsView`, `graphMouseWheel` — every one of them cosmetic or a preference, and instantly reversible at the Mac. Needs `rules`:
   `allowBypassPermissions`, `bypassConfirmed`, `confirmCrossOrgSwitch`. **Never, at any capability** (nineteen fields): `claudeBinary`,
   `customBinaryPath`, `newAccountDirPrefix`, `worktreesRoot`, `reposRoots`, `onboardingComplete`, Grok's `grokBinary`,
@@ -1220,7 +1215,7 @@ What they cannot do, and say where it matters:
   drops `session.agentActivity` whenever one is set.
 - **Trimmed data.** Tool results arrive trimmed to 8 KB (§2.4 step 4), an agent's transcript is read at most 300 items at a time (the
   `pageLimit` guard), and a read's monitor shows a path and a range, never the file; a web fetch's, the address and the text Claude got
-  back, never a picture (`projectAgentActivity` strips both, §2.4). No Office view and no browser pages: those stay on the Mac (§1.4).
+  back, never a picture (`projectAgentActivity` strips both, §2.4). No Office view: it stays on the Mac (§1.4).
 
 ---
 
@@ -1236,7 +1231,7 @@ Each phase is shippable on its own and each ends with something the owner can tr
 | **3** | **Pairing, and Settings › Remote.** The `remote` IPC group (all `never` remotely), the `remote.state` event, two new `ActivityKind`s, the master switch, the port setting, the address shown as the phone will use it, the QR with a live address, the two-step pairing dialog with the typed SAS, the devices list with per-capability switches and countdowns, manual-address help, `powerMonitor` suspend/resume, `before-quit`, and re-rendering the QR when an interface changes. `ARCHITECTURE.md` §4/§4c/§5.10/§5.20 and `DESIGN.md` §6.15 land in this same change. |
 | **4** | **The phone, read-only.** `apps/mobile`: camera pairing, manual `host:port` entry, the Local Network permission and the ATS declaration verified on a device, and on Android the cleartext declaration without which a release build cannot connect at all (§5.3), secure storage behind biometrics, the generic `MuxApi` proxy, cold sync with the load buffer, the encrypted cache (not built yet), Sessions and the Session transcript. Done on a real phone on the owner's own network, with time-to-first-token, bytes per minute and battery measured, and with "not on this network", "Mac asleep", a connect that failed and "permission denied" each shown correctly rather than as a spinner. Note the phone never claims "the Mac is not listening": React Native hands it one opaque error, so a failed connect names its possibilities instead of asserting a cause (§9). |
 | **5** | **The write path and the Approvals inbox:** composer, send/queue/send now/Stop — the phone's send now is `conversations.send` with `interrupt: true`, the desktop's ⌘↵, which takes the message into the running turn (or, on an older CLI, interrupts it first) and never stops background agents, and its Stop stops the turn alone (ARCHITECTURE §5.8, TF 5.8), permission cards (ordinary, ExitPlanMode, AskUserQuestion), hold-to-allow, "Always allow" behind `rules`, the model/effort/mode sheets, the account switcher, the full continue-on flow, and the local notifications of §6 (not built yet). Adversarial tests over the wire. |
-| **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Browser, Activity, search, and the "show full result" path for trimmed output. Built so far: the Inbox deck, which replaced the Approvals list, and the Agents wall with its Stops — per agent, per workflow and Stop all (§7.1). |
+| **6** | **The remaining views:** Diff, Files, Tasks, Agents, Routines, Activity, search, and the "show full result" path for trimmed output. Built so far: the Inbox deck, which replaced the Approvals list, and the Agents wall with its Stops — per agent, per workflow and Stop all (§7.1). |
 | **7** | **Terminal behind `shell`:** the headless-xterm bridge, the network-less xterm WebView, the accessory key bar, snapshot-on-reattach. |
 | **8** | **Hardening and TestFlight:** control-lane padding, the elevated-action counter and audit entries, the `powerSaveBlocker` with its honest closed-lid copy, a **hostile-LAN simulator** (an on-path proxy, an ARP-spoofed address, a wrong static key, a replayed handshake, a peer that holds the socket open and drops frames), the lost-phone drill, the privacy decision about the Expo prebuild artefacts, TestFlight, and **this document revised against what actually shipped**. |
 

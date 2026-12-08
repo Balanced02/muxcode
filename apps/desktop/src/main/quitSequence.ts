@@ -24,7 +24,7 @@
 // closes after it was called off is the manager's to handle too.
 //
 // So the veto lands after before-quit and before will-quit, and before-quit is the wrong place to stop anything: stopped there, a refused
-// quit left the app open with its sessions, terminals, agent browser and remote listener gone. The services stop on the first will-quit,
+// quit left the app open with its sessions, terminals and remote listener gone. The services stop on the first will-quit,
 // which is prevented while they go (Electron then drops its quit), and app.quit() is called again for the final pass: before-quit and
 // will-quit with no window left to ask, then quit. Only that last will-quit arms the exit watchdog (exitWatchdog.ts).
 //

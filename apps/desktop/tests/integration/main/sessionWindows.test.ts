@@ -16,7 +16,6 @@ import type { Rect } from '../../../src/main/windowState';
 import type { AppWindowHooks } from '../../../src/main/windows/appWindow';
 import { createWindowManager, type ManagedWindow, type WindowManager, type WindowSpec } from '../../../src/main/windows/manager';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
-import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import { FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, writeDefaultProfile, type TempHome } from '../../fixtures/home.mjs';
 import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
 import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/childPty';
@@ -100,7 +99,6 @@ async function start(): Promise<void> {
     openExternal: async () => {}, pickDirectory: async () => repo, revealPath: () => {}, copyText: () => {},
     trashItem: async (p) => fs.rmSync(p, { recursive: true, force: true }),
     ...fakeSecretCrypto(),
-    ...fakeBrowserBindings(),
     windows: m.binding,
   };
   s = await createServices({

@@ -46,7 +46,7 @@ describe('SessionView', () => {
     const tabs = screen.getAllByRole('tab');
     // Agents: the mock's running background work (mock/backgroundMock.ts): the verify workflow, two chat sub-agents, a disk-live
     // sub-agent, the researcher (web / read / search monitors), a dev-server shell and a deploy monitor.
-    expect(tabs.map((t) => t.textContent)).toEqual(['Chat', 'Files', 'Git9', 'Tasks2', 'Agents7', 'Terminal', 'Browser']);
+    expect(tabs.map((t) => t.textContent)).toEqual(['Chat', 'Files', 'Git9', 'Tasks2', 'Agents7', 'Terminal']);
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('mcp-indicator').textContent).toContain('3 MCP servers');
     expect(screen.getByTestId('mcp-indicator').textContent).toContain('from claude-work');
@@ -157,9 +157,9 @@ describe('SessionView', () => {
     await renderSession();
     fireEvent.click(screen.getByRole('tab', { name: /Files/ }));
     await waitFor(() => expect(window.location.hash).toBe('#/s/conv-carer-home/files'));
-    // ArrowLeft off the first tab wraps to the last, which is Browser (⌘7).
+    // ArrowLeft off the first tab wraps to the last, which is Terminal.
     fireEvent.keyDown(screen.getByRole('tab', { name: /Chat/ }), { key: 'ArrowLeft' });
-    await waitFor(() => expect(window.location.hash).toBe('#/s/conv-carer-home/browser'));
+    await waitFor(() => expect(window.location.hash).toBe('#/s/conv-carer-home/terminal'));
   });
 
   it('renders the Tasks tab from the transcript', async () => {

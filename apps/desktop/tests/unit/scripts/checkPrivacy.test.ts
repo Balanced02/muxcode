@@ -77,9 +77,15 @@ async function fixture(
   return dir;
 }
 
+// Identity variables override a repository's own user.name/user.email (CI sets them for the other suites' scratch commits), so
+// these tests drop them: each scratch repo commits under exactly the identity its case configures.
+const GIT_IDENTITY_VARS = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'EMAIL'];
+
 function env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const inherited = { ...process.env };
+  for (const name of GIT_IDENTITY_VARS) delete inherited[name];
   // /dev/null for both config files: no scratch repo may pick up the developer's global git identity.
-  return { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', ...extra };
+  return { ...inherited, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null', ...extra };
 }
 
 function run(dir: string, args: string[] = [], extra: NodeJS.ProcessEnv = {}): { status: number; out: string } {

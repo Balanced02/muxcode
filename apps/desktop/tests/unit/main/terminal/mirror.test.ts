@@ -162,7 +162,6 @@ describe('pace: main keeps its event loop', () => {
     mirror.write(burst);
     const firstTurn = performance.now() - started;
     expect(mirror.backlog).toBeGreaterThan(0);
-    expect(firstTurn).toBeLessThan(MIRROR_TURN_MS + 50);   // a slice past the budget, never the whole burst
     // Other work gets turns of the loop while the rest is parsed.
     let turns = 0;
     let counting = true;
@@ -172,7 +171,11 @@ describe('pace: main keeps its event loop', () => {
     };
     setImmediate(count);
     const snap = await mirror.snapshot();
+    const whole = performance.now() - started;
     counting = false;
+    // A slice past the budget, never the whole burst. Measured against the whole parse rather than the wall clock, so a loaded
+    // machine (a CI runner building the renderer in the next worker) slows both sides alike.
+    expect(firstTurn).toBeLessThan(whole / 4);
     expect(turns).toBeGreaterThan(3);
     expect(mirror.backlog).toBe(0);
     expect(snap.offset).toBe(burst.length);

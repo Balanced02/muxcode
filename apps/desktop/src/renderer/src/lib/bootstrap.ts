@@ -4,7 +4,6 @@
 import type { MuxEvent } from '@shared/ipc';
 import { useAccountsStore } from '../state/accountsStore';
 import { useAppStore } from '../state/appStore';
-import { useBrowserStore } from '../state/browserStore';
 import { useComputerStore } from '../state/computerStore';
 import { useEditorStore } from '../state/editorStore';
 import { useProjectsStore } from '../state/projectsStore';
@@ -15,7 +14,6 @@ import { initialRightPanelOpen, useUiStore } from '../state/uiStore';
 import { useUsageStore } from '../state/usageStore';
 import { liveConversationId, useWindowsStore } from '../state/windowsStore';
 import { pushAgentActivity } from './agentActivity';
-import { pushBrowserCursor, pushBrowserFrame } from './browserFrames';
 import { onMuxEvent } from './events';
 import { api, hasBridge } from './api';
 import { installDropGuard } from './dropGuard';
@@ -43,23 +41,6 @@ export function applyEventToStores(e: MuxEvent): void {
       return useProjectsStore.getState().addActivity(e.entry);
     case 'routines.changed':
       return useRoutinesStore.getState().applyRoutines(e.routines);
-    case 'browser.profiles':
-      return useBrowserStore.getState().applyProfiles(e.profiles);
-    case 'browser.status':
-      return useBrowserStore.getState().applyStatus(e.status);
-    case 'browser.view':
-      return useBrowserStore.getState().applyView(e.view);
-    case 'browser.frame':
-      // Straight past the stores (§5.19a): up to 60 a second through zustand would re-render the session on every frame.
-      return pushBrowserFrame(e.frame);
-    case 'browser.cursor':
-      // Past the stores too: it changes as the owner's pointer moves, and the surface sets it straight on its canvas.
-      return pushBrowserCursor({ conversationId: e.conversationId, tabId: e.tabId, cursor: e.cursor });
-    case 'browser.favicon':
-      return useBrowserStore.getState().applyFavicon(e.conversationId, e.tabId, e.favicon);
-    case 'browser.activity':
-      // B9: sent whether or not anything watches, so the toolbar chip knows the session's tabs and when Claude is using them.
-      return useBrowserStore.getState().applyActivity(e.activity);
     case 'session.agentActivity':
       // Past the stores too (§5.8): up to 4 a second per watched session, each with a preview per agent, for monitors that paint themselves.
       return pushAgentActivity(e.conversationId, e.agents);
@@ -212,7 +193,6 @@ export async function loadInitialData(): Promise<void> {
     useUsageStore.getState().load(),
     useProjectsStore.getState().load(),
     useRoutinesStore.getState().load(),
-    useBrowserStore.getState().load(),
     useRemoteStore.getState().load(),
     useComputerStore.getState().load(),
     useWindowsStore.getState().load(),

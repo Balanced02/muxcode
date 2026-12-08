@@ -13,9 +13,8 @@
 
 import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { isLoopbackHost } from '@shared/browser';
+import { isLocalNetworkHost, isLoopbackHost } from '@shared/sites';
 import type { PageSnapshotReason, PageSnapshotRef } from '@shared/transcript/agentActivity';
-import { isLocalNetworkHost } from '../browser/favicons';
 import { TOOL_IMAGE_SCHEME } from '../sessions/toolImages';
 
 /** A capture engine (offscreenCapturer.ts in the app; a fake in tests). */
@@ -91,7 +90,7 @@ function v6(ip: string): number[] | undefined {
 
 /**
  * An IP address (as a URL host, a DNS answer or the address a request connected to) that is on this Mac or its network, or otherwise not
- * a public web server: favicons.ts isLocalNetworkHost's ranges, plus benchmark, multicast and reserved IPv4, and IPv6 forms that carry
+ * a public web server: @shared/sites isLocalNetworkHost's ranges, plus benchmark, multicast and reserved IPv4, and IPv6 forms that carry
  * an IPv4 address (mapped, compatible, NAT64, 6to4) judged by that address. Undefined when `ip` is not an address at all.
  */
 export function ipIsLocal(ip: string): boolean | undefined {

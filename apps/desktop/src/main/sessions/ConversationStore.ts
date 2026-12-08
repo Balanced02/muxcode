@@ -25,7 +25,7 @@ export type { ProjectPatch };
 export interface ProjectsFile { version: 1; projects: Project[] }
 export interface ConversationsFile { version: 1; conversations: Conversation[] }
 
-export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'browserProfileId' | 'computer' | 'agentSettings'>>;
+export type ConversationPatch = Partial<Pick<Conversation, 'title' | 'model' | 'permissionMode' | 'archived' | 'archivedAt' | 'initialAccountId' | 'worktree' | 'effort' | 'ultracode' | 'chrome' | 'computer' | 'agentSettings'>>;
 
 export interface NewConversationInput {
   projectId: string;
@@ -39,7 +39,6 @@ export interface NewConversationInput {
   effort?: EffortLevel | null;       // null/undefined: not stored (the model's default)
   ultracode?: boolean;               // true: session ultracode (workflow orchestration at the session's effort level); false/undefined: not stored (off)
   chrome?: boolean;                  // true: Claude in Chrome (--chrome on every spawn, TF 5.13); false/undefined: not stored (off)
-  browserProfileId?: string;         // the agent browser profile (§5.19); undefined: none
   computer?: boolean;                // true: computer control for the session (§5.21); false/undefined: not stored (off)
   routineId?: string;                // the routine whose run creates it (§5.17; SessionManager.create's `internal`); stored only when non-empty
   agentSettings?: Conversation['agentSettings'];   // other providers' model/effort (§2e); stored only when something valid is set
@@ -95,9 +94,6 @@ function sanitizeProjectPatch(patch: unknown): Record<string, unknown> {
   }
   return out;
 }
-
-/** An agent browser profile id (BrowserProfiles ids: uuids). */
-const isProfileId = (v: unknown): v is string => typeof v === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(v);
 
 type AgentSettings = NonNullable<Conversation['agentSettings']>;
 
@@ -200,7 +196,6 @@ function sanitizeConversationPatch(patch: unknown): Record<string, unknown> {
     out.ultracode = src.ultracode === true ? true : undefined;
   }
   if ('chrome' in src) out.chrome = src.chrome === true ? true : undefined;   // like ultracode: only `true` is stored
-  if ('browserProfileId' in src) out.browserProfileId = isProfileId(src.browserProfileId) ? src.browserProfileId : undefined;
   if ('computer' in src) out.computer = src.computer === true ? true : undefined;   // like chrome: only `true` is stored
   if ('agentSettings' in src) {
     // null (or undefined, or nothing valid left) clears it; a value that is not an object is ignored.
@@ -287,7 +282,8 @@ export function migrateConversationsFile(raw: unknown): ConversationsFile {
     if (!c.archived) continue;
     if (typeof c.archivedAt !== 'number' || !Number.isFinite(c.archivedAt) || c.archivedAt <= 0) c.archivedAt = c.updatedAt;
   }
-  for (const c of conversations) if ('browserProfileId' in c && !isProfileId(c.browserProfileId)) delete c.browserProfileId;
+  // The agent browser was removed (December 2026): a profile id a session stored for it is dropped.
+  for (const c of conversations) delete (c as { browserProfileId?: unknown }).browserProfileId;
   for (const c of conversations) if ('routineId' in c && !nonEmptyString(c.routineId)) delete c.routineId;   // a routine id, or absent
   for (const c of conversations) {
     if (!('agentSettings' in c)) continue;
@@ -505,7 +501,6 @@ export class ConversationStore extends EventEmitter {
     if (isEffortLevel(input.effort)) c.effort = input.effort;
     if (input.ultracode === true) c.ultracode = true;
     if (input.chrome === true) c.chrome = true;
-    if (isProfileId(input.browserProfileId)) c.browserProfileId = input.browserProfileId;
     if (input.computer === true) c.computer = true;
     if (nonEmptyString(input.routineId)) c.routineId = input.routineId;
     const agentSettings = cleanAgentSettings(input.agentSettings, { onlyKnown: true });

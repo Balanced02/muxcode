@@ -6,7 +6,6 @@
 // is not ours.
 
 import { useEffect, useRef } from 'react';
-import { inBrowserSurface } from '../../../lib/shortcuts';
 
 /**
  * Layers that take Esc before the monitor does. This listener runs on the window in the capture phase, BEFORE Radix's own Esc
@@ -23,8 +22,6 @@ export function useEscapeToClose(active: boolean, onClose: () => void): void {
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.repeat) return;
-      // Esc typed into an in-app browser (§5.19a) is the page's, or its address bar's.
-      if (inBrowserSurface(e.target)) return;
       if (document.querySelector(OWNS_ESCAPE)) return;
       e.preventDefault();
       e.stopPropagation();

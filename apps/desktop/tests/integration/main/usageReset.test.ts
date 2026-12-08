@@ -10,7 +10,6 @@ import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createServices, type ElectronBindings, type Services } from '../../../src/main/services';
 import { USAGE_SNAPSHOT_MAX_AGE_MS } from '../../../src/main/usage/UsageMonitor';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
-import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import {
   FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, profileDirOf, setScenario, setUsage, writeDefaultProfile,
   type TempHome,
@@ -35,7 +34,6 @@ async function start(extraEnv: Record<string, string> = {}): Promise<void> {
     openExternal: async () => {}, pickDirectory: async () => repo, revealPath: () => {}, copyText: () => {},
     trashItem: async (p) => fs.rmSync(p, { recursive: true, force: true }),
     ...fakeSecretCrypto(),
-    ...fakeBrowserBindings(),
   };
   s = await createServices({
     home: h.home, userData, user: 'alex', electron, keychain,

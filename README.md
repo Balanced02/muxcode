@@ -22,7 +22,7 @@ and GitHub Copilot CLI sessions run in the same workspace.
   its full history, an editable summary, or a clean start. You decide; nothing fails over on its own.
 - **Usage at a glance.** 5-hour, weekly and per-model usage for every account, without spending a model request.
 - **Mission Control.** One keyboard-driven inbox for every approval, question, limit and error across your projects.
-- **A full workspace.** Chat, files, git, tasks, a terminal, a live view of sub-agents and workflows, and a browser for agents.
+- **A full workspace.** Chat, files, git, tasks, a terminal, and a live view of sub-agents and workflows.
 - **Phone companion.** Watch sessions, answer approvals and send prompts from your phone over your own Wi-Fi, or over your own
   Tailscale network if you switch that on. No relay, no cloud.
 - **Other CLIs alongside.** Grok Build, OpenAI Codex and GitHub Copilot CLI accounts, each in its own home directory.
@@ -81,7 +81,7 @@ More in the [user guide](docs/GUIDE.md#how-it-works) and [ARCHITECTURE.md](docs/
 
 - Sign-in always runs the provider's own CLI. Keychain access is attribute-only: MuxCode checks that an item exists and never asks
   for its secret.
-- No telemetry and no update check. Network traffic comes from the CLIs, git, Chrome and, if you turn it on, the LAN listener.
+- No telemetry and no update check. Network traffic comes from the CLIs, git and, if you turn it on, the LAN listener.
 - Remote control is off by default, reachable only from your local network (and your tailnet, if you turn on **Reach over
   Tailscale**), paired with a code typed at the Mac, and encrypted with Noise. Risky capabilities
   (terminals, files, Bypass mode) are granted per device and expire after eight hours. See [REMOTE.md](docs/REMOTE.md).

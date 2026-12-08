@@ -93,9 +93,9 @@ describe('images', () => {
       kind: 'tool_use', id: 'tu-shot', toolUseId: 'tu-2', name: 'mcp__muxcode-computer__screenshot', input: { app: 'com.apple.Preview' }, status: 'done', ts: 11,
       segmentIndex: 0, result: { text: 'Screenshot 1 of Preview on display 1', isError: false, images: [{ src: `muxcode-image://tool/${SHA}.png`, mediaType: 'image/png' }] },
     };
-    const browserShot = tool({ text: 'page', isError: false, images: [{ src: `muxcode-image://tool/${OTHER_SHA}.png`, mediaType: 'image/png' }] }, 'tu-page');
+    const pageShot = tool({ text: 'page', isError: false, images: [{ src: `muxcode-image://tool/${OTHER_SHA}.png`, mediaType: 'image/png' }] }, 'tu-page');
     const asked: string[] = [];
-    const out = projectItems([shot, { ...browserShot, name: 'mcp__muxcode-browser__screenshot' } as ChatItem], {
+    const out = projectItems([shot, { ...pageShot, name: 'mcp__playwright__browser_take_screenshot' } as ChatItem], {
       imageRef: (src) => {
         asked.push(src);
         return `muxblob://${src.slice(-68, -4)}`;
@@ -103,7 +103,7 @@ describe('images', () => {
     });
     const [computer, page] = out;
     expect(computer!.kind === 'tool_use' && computer!.result).toEqual({ text: 'Screenshot 1 of Preview on display 1', isError: false });
-    // The browser's picture beside it is a picture of a web page, not of the Mac: it still goes as a blob ref.
+    // Another server's picture beside it is a picture of a web page, not of the Mac: it still goes as a blob ref.
     expect(page!.kind === 'tool_use' && page!.result?.images).toEqual([{ src: `muxblob://${OTHER_SHA}`, mediaType: 'image/png' }]);
     expect(asked).toEqual([`muxcode-image://tool/${OTHER_SHA}.png`]);
     // The desktop's own item is untouched.

@@ -4,8 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { computerNotice } from '@shared/computer';
 import { scrollDelta } from '../../../../src/main/computer/ComputerService';
 import { COMPUTER_INSTRUCTIONS, computerToolList, parseArgs } from '../../../../src/main/computer/computerTools';
-import { BROWSER_INSTRUCTIONS, browserToolList } from '../../../../src/main/browser/browserTools';
-import { MCP_TEXT_MAX } from '../../../../src/main/browser/mcpServer';
+import { MCP_TEXT_MAX } from '../../../../src/main/mcp/mcpServer';
 import {
   ACCESSIBILITY_PENDING_NOTE, ACTION_CUT_SHORT, AFTER_ACTION, CHANGED_MIDWAY, DISPLAY_CORNER, DISPLAY_EDGE, DRAG_PATH_CORNER, DRAG_PATH_EDGE, DRAG_FROM_CONTROL, DRAG_TAKEN_BACK, dragLetGoCovered, dragLetGoOverItem, dragStartUnreadable, itemUnreadable, FUSES_OPEN, HELPER_BAD_REQUEST, HELPER_CANT_CLICK, HELPER_REFUSED_INPUT, opensItem, NOTHING_THERE,
   NO_ACCESSIBILITY, NO_SCREENSHOT, OFF_DISPLAY, OVER_STOP_BAR, OWNER_ACTIVE, OWNER_PRESSING, OWNER_STILL_ACTIVE, RATE, STALE_ORDER, STALE_SHOT, SYSTEM_ON_TOP, clicked, staleNote, staleShot,
@@ -145,8 +144,7 @@ describe('the input tools and their arguments', () => {
   it('every text the model reads fits within the CLI\'s cut, the rules that keep the user safe first', () => {
     expect(MCP_TEXT_MAX).toBe(2048);
     expect(COMPUTER_INSTRUCTIONS.length).toBeLessThanOrEqual(MCP_TEXT_MAX);
-    expect(BROWSER_INSTRUCTIONS.length).toBeLessThanOrEqual(MCP_TEXT_MAX);
-    for (const tool of [...computerToolList(), ...browserToolList()]) expect(tool.description.length, tool.name).toBeLessThanOrEqual(MCP_TEXT_MAX);
+    for (const tool of computerToolList()) expect(tool.description.length, tool.name).toBeLessThanOrEqual(MCP_TEXT_MAX);
     for (const rule of ['untrusted content', 'never enter passwords or payment details', 'ask the user before sending, buying, deleting or accepting anything',
       'when a result says you were stopped, stop using the computer']) {
       expect(COMPUTER_INSTRUCTIONS.indexOf(rule), rule).toBeGreaterThan(0);

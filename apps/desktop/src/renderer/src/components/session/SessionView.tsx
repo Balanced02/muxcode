@@ -1,9 +1,9 @@
 // Active session (DESIGN §5, §6.1; A SrMh4, B smqda): header 52 (title/meta, model, Session account), toolbar 36 (Chat Files
 // Git Tasks Terminal · MCP), the availability banner, then the tab: transcript + permission card + composer for Chat, or the
-// Files / Git / Tasks / Terminal views. A Grok session (ARCHITECTURE §2e, DESIGN §6.22) keeps what is the agent's own out: no Computer,
-// browser or Chrome indicators, no Browser tab, and an Agents tab that says why it does not open (PROVIDER_CAPS).
+// Files / Git / Tasks / Terminal views. A Grok session (ARCHITECTURE §2e, DESIGN §6.22) keeps what is the agent's own out: no Computer
+// or Chrome indicators, and an Agents tab that says why it does not open (PROVIDER_CAPS).
 
-import { AppWindowMac, Bot, CircleAlert, RotateCw } from 'lucide-react';
+import { Bot, CircleAlert, RotateCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { ChatItem } from '@shared/chat';
 import type { Segment } from '@shared/models';
@@ -12,14 +12,12 @@ import type { SessionTab } from '../../lib/router';
 import { useAccount } from '../../state/accountsStore';
 import { useAppStore } from '../../state/appStore';
 import { useBackgroundRunningCount, useBackgroundStore } from '../../state/backgroundStore';
-import { useBrowserPresence } from '../../state/browserStore';
 import { useGitChangeCount, useGitWatch } from '../../state/gitStore';
 import { useProject, useSummary } from '../../state/projectsStore';
 import { sessionTasks, useSessionEntry, useSessionStore } from '../../state/sessionStore';
 import { useUiStore } from '../../state/uiStore';
 import { useUsage } from '../../state/usageStore';
 import { AgentsTab } from './agents/AgentsTab';
-import { BrowserView } from './browser/BrowserView';
 import { TerminalView } from '../terminal/TerminalView';
 import { Button } from '../ui/Button';
 import { EmptyState, Skeleton } from '../ui/Surfaces';
@@ -31,7 +29,7 @@ import { Transcript } from './chat/Transcript';
 import { Composer } from './Composer';
 import { FilesTab } from './files/FilesTab';
 import { GitTab } from './git/GitTab';
-import { BrowserIndicator } from './BrowserIndicator';
+import { ChromeIndicator } from './ChromeIndicator';
 import { ComputerBanner, ComputerIndicator } from './ComputerIndicator';
 import { McpIndicator } from './McpIndicator';
 import { PermissionPrompt } from './PermissionPrompt';
@@ -74,8 +72,6 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
   const tasks = useMemo(() => sessionTasks(items, earlier), [items, earlier]);
   const onLoadEarlier = useCallback(() => loadEarlier(conversationId), [loadEarlier, conversationId]);
   const agentCount = useBackgroundRunningCount(conversationId);
-  // B9: the Browser tab's dot — Claude is using the session's agent browser, or a page waits for the owner (that wins).
-  const browserPresence = useBrowserPresence(conversationId);
   const now = useNow(30_000);
   // The toolbar's Git count follows the folder while the session is on screen, with the Changes panel hidden too.
   useGitWatch(conversation?.cwd);
@@ -142,7 +138,6 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
   const disabledReason = composerDisabledReason(phase, availability, account?.alias);
   const caps = PROVIDER_CAPS[currentProvider];
   const agentsOff = featureUnavailableReason('backgroundAgents', currentProvider);
-  const browserOff = featureUnavailableReason('agentBrowser', currentProvider);
 
   return (
     <SessionChatProvider value={chatContext}>
@@ -158,8 +153,6 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
           gitCount={gitCount}
           taskCount={openTasks}
           agentCount={agentCount}
-          browserState={conversation?.browserProfileId && caps.agentBrowser ? (browserPresence.waiting ? 'waiting' : browserPresence.live ? 'live' : undefined) : undefined}
-          {...(browserOff ? { hidden: ['browser'] as const } : {})}
           {...(agentsOff ? { unavailable: { agents: agentsOff } } : {})}
           right={(
             <>
@@ -172,13 +165,11 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
                 running={!!live && live.phase !== 'closed' && live.pid !== undefined}
               />
               )}
-              {(caps.chrome || caps.agentBrowser) && (
-              <BrowserIndicator
+              {caps.chrome && (
+              <ChromeIndicator
                 conversationId={conversationId}
                 chromeEnabled={conversation?.chrome === true}
                 chrome={live?.chrome}
-                browserProfileId={conversation?.browserProfileId}
-                browser={live?.browser}
                 running={!!live && live.phase !== 'closed' && live.pid !== undefined}
                 account={account}
               />
@@ -258,13 +249,6 @@ export function SessionView({ conversationId, tab }: SessionViewProps) {
             <AgentsTab conversationId={conversationId} account={account} chosenModel={conversation?.model} runningModel={live?.model} sendBlock={disabledReason} />
           ))}
           {tab === 'terminal' && <TerminalView conversationId={conversationId} kind="shell" variant="tab" />}
-          {tab === 'browser' && (browserOff ? (
-            <div className="flex min-h-0 flex-1 flex-col" data-testid="browser-unavailable">
-              <EmptyState className="flex-1" icon={AppWindowMac} title="No agent browser on Grok sessions">{browserOff}</EmptyState>
-            </div>
-          ) : (
-            <BrowserView conversationId={conversationId} variant="tab" />
-          ))}
         </div>
       </ChatSurface>
     </SessionChatProvider>

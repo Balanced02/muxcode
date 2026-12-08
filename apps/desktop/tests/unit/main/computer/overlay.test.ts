@@ -2,7 +2,7 @@
 // content-protected, on every Space and never focused; the model pushed to each with its own display; click-through except over the Stop
 // pill; rebuilt when displays change; the pill small, in the bottom-right corner of the target display's WORK AREA (16 pt in: never over
 // the Dock or the menu bar), narrower without double Esc; the menu-bar item while it shows. And the source scan that keeps every
-// focus-taking call out of src/main/computer (noFocusTheft, like the agent browser's).
+// focus-taking call out of src/main/computer.
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';

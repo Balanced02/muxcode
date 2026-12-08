@@ -38,7 +38,7 @@ describe('sessionProvider / latestSegmentOf', () => {
 });
 
 describe('featureUnavailableReason', () => {
-  const features: ProviderFeature[] = ['images', 'ultracode', 'chrome', 'agentBrowser', 'computer', 'backgroundAgents'];
+  const features: ProviderFeature[] = ['images', 'ultracode', 'chrome', 'computer', 'backgroundAgents'];
 
   it('Claude has every control; a Grok session has images and lacks the rest, each with its own reason', () => {
     for (const f of features) expect(featureUnavailableReason(f, 'claude'), f).toBeUndefined();

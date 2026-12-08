@@ -165,22 +165,6 @@ describe('PermissionPrompt keyboard shortcuts', () => {
     expect(screen.getByTestId('permission-prompt').textContent).toContain('click (412, 318)');
   });
 
-  it('lists every file of an agent browser upload in full, each relative to the session folder', () => {
-    // The target row would truncate all but the first path, hiding where the other files come from (§5.19).
-    setup([{
-      requestId: 'perm-4', toolName: 'mcp__muxcode-browser__upload_file', displayName: 'Browser', toolUseId: 'toolu_4',
-      title: 'Allow Claude to use the browser?', description: 'Allow Claude to upload berths-overview.png, master.key on example.com?',
-      input: { ref: 'e3', paths: [`${HARBOR}/public/images/marketing/berths-overview.png`, `${HARBOR}/config/credentials/master.key`] },
-      paths: [`${HARBOR}/public/images/marketing/berths-overview.png`, `${HARBOR}/config/credentials/master.key`],
-      blockedPath: `${HARBOR}/public/images/marketing/berths-overview.png, ${HARBOR}/config/credentials/master.key`,
-    }], HARBOR);
-    const files = screen.getByRole('list', { name: 'Files' });
-    expect([...files.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
-      'public/images/marketing/berths-overview.png', 'config/credentials/master.key',
-    ]);
-    expect(screen.getByTestId('permission-prompt').textContent).toContain('2 files');
-  });
-
   it('previews an edit as a diff', () => {
     setup([edit]);
     const diff = screen.getByTestId('diff-view');

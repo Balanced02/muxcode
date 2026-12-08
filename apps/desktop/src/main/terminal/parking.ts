@@ -65,7 +65,7 @@ export function createTerminalParking(o: TerminalParkingOptions): TerminalParkin
   const idleMs = o.idleMs ?? IDLE_TERMINAL_CLOSE_MS;
   const now = o.now ?? (() => Date.now());
   const scope: HandlerScope = {
-    owner: PARKED_OWNER, released: false, watches: new Map(), agentWatches: new Map(), browserWatches: new Set(), browserSurfaces: new Map(),
+    owner: PARKED_OWNER, released: false, watches: new Map(), agentWatches: new Map(),
     terminals: new Set(), handlers: undefined,
   };
   const known = (terminalId: string) => o.terminals.info(terminalId) !== undefined || o.terminals.tombstone(terminalId) !== undefined;

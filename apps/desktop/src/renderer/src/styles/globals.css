@@ -103,8 +103,8 @@
 
   --mux-shadow-modal: 0 28px 70px -10px rgb(0 0 0 / 0.69);
   --mux-shadow-popover: 0 20px 54px -8px rgb(0 0 0 / 0.66);
-  /* A small control floating on content that is not ours (the in-app browser's agent pill, on a web page — most often a white one):
-     a close contact shadow and a short soft drop. The popover's deep drop reads as a dark smudge on a white page. */
+  /* A card floating over the window's own content (the pop-out placeholders, the tear-off ghost and drop zone): a close contact
+     shadow and a short soft drop. The popover's deep drop reads as a dark smudge there. */
   --mux-shadow-float: 0 1px 2px rgb(0 0 0 / 0.16), 0 3px 10px -2px rgb(0 0 0 / 0.14);
   /* 60 % primary measured 2.66-2.91:1 across the dark surfaces — below WCAG 1.4.11. 78 % is 3.12:1 on surface-hover (the worst
      case, and the surface keyboard focus actually lands on) and 3.93:1 on bg. */

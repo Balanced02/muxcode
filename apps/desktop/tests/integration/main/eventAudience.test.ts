@@ -1,5 +1,5 @@
 // Who hears which event, through the real service graph (ARCHITECTURE §5.10 Who hears what): Services.eventAudience adds what the scopes
-// know (who holds a terminal, who watches a session's browser or agents) to what index.ts knows about its windows (who is main, focused,
+// know (who holds a terminal, who watches a session's agents) to what index.ts knows about its windows (who is main, focused,
 // which window a session is out in). The shell runs on a child-process pty (never node-pty), with the fake CLI and a temp HOME.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +9,6 @@ import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createServices, type ElectronBindings, type Services, type WindowsAudience, type WindowsBinding } from '../../../src/main/services';
 import type { Audience } from '../../../src/main/windows/audience';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
-import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import { FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, writeDefaultProfile, type TempHome } from '../../fixtures/home.mjs';
 import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
 import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/childPty';
@@ -56,7 +55,6 @@ async function start(): Promise<void> {
     openExternal: async () => {}, pickDirectory: async () => repo, revealPath: () => {}, copyText: () => {},
     trashItem: async (p) => fs.rmSync(p, { recursive: true, force: true }),
     ...fakeSecretCrypto(),
-    ...fakeBrowserBindings(),
     windows: binding,
   };
   s = await createServices({
@@ -163,7 +161,7 @@ describe('who hears a terminal (§5.10 Who hears what)', () => {
 });
 
 describe('who hears a session (§5.10 Who hears what)', () => {
-  it('its transcript goes to main and its own window; browser frames and agent activity to their watchers; a notice to its window', async () => {
+  it('its transcript goes to main and its own window; agent activity to its watchers; a notice to its window', async () => {
     await start();
     const main = s.handlersFor(MAIN);
     const [id, other, { projectId, accountId }] = await sessions(main);
@@ -172,17 +170,6 @@ describe('who hears a session (§5.10 Who hears what)', () => {
 
     expect(who(s.eventAudience({ type: 'session.items', conversationId: id, items: [] }, windows))).toEqual([OUT, MAIN].sort());
     expect(who(s.eventAudience({ type: 'session.background', conversationId: other, tasks: [] }, windows))).toEqual([MAIN]);
-
-    // The in-app browser's frames: the windows watching the session, every window when none does.
-    const frame = (conversationId: string): MuxEvent => ({ type: 'browser.frame', frame: { conversationId } as never });
-    expect(s.eventAudience(frame(id), windows)).toBe('all');
-    await out.browser.watch(id);
-    expect(who(s.eventAudience(frame(id), windows))).toEqual([OUT]);
-    await main.browser.watch(id);
-    expect(who(s.eventAudience(frame(id), windows))).toEqual([OUT, MAIN].sort());
-    await out.browser.unwatch(id);
-    await main.browser.unwatch(id);
-    expect(s.eventAudience(frame(id), windows)).toBe('all');
 
     // Agent activity: its watchers, a phone's included (a phone hears it through its own session, never as a window).
     const agents: MuxEvent = { type: 'session.agentActivity', conversationId: id, agents: [] };

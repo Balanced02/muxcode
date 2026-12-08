@@ -13,10 +13,6 @@ import { ModeChip } from '../../../../src/renderer/src/components/session/ModeCh
 import { ModelEffortPicker } from '../../../../src/renderer/src/components/session/ModelEffortPicker';
 import { PermissionCard } from '../../../../src/renderer/src/components/session/PermissionCard';
 import { PermissionPrompt } from '../../../../src/renderer/src/components/session/PermissionPrompt';
-import { RightPanel } from '../../../../src/renderer/src/components/panels/RightPanel';
-import { buildCommands } from '../../../../src/renderer/src/components/palette/commands';
-import { TooltipProvider } from '../../../../src/renderer/src/components/ui/Tooltip';
-import { runDefaultShortcut } from '../../../../src/renderer/src/lib/shortcuts';
 import { InheritedModeChip, SessionHeader } from '../../../../src/renderer/src/components/session/SessionHeader';
 import { SessionToolbar } from '../../../../src/renderer/src/components/session/SessionToolbar';
 import { SessionView } from '../../../../src/renderer/src/components/session/SessionView';
@@ -295,10 +291,10 @@ describe('the composer on a Grok session', () => {
 });
 
 describe('the toolbar of a Grok session', () => {
-  it('hides a tab and turns another off with its reason: a click does not open it', () => {
+  it('turns a tab off with its reason: a click does not open it', () => {
     const onTabChange = vi.fn();
     const reason = featureUnavailableReason('backgroundAgents', 'grok')!;
-    render(<SessionToolbar tab="chat" onTabChange={onTabChange} agentCount={2} hidden={['browser']} unavailable={{ agents: reason }} />);
+    render(<SessionToolbar tab="chat" onTabChange={onTabChange} agentCount={2} unavailable={{ agents: reason }} />);
     const tabs = screen.getAllByRole('tab');
     expect(tabs.map((t) => t.textContent)).toEqual(['Chat', 'Files', 'Git', 'Tasks', 'Agents', 'Terminal']);
     const agents = screen.getByRole('tab', { name: 'Agents' });
@@ -306,16 +302,16 @@ describe('the toolbar of a Grok session', () => {
     expect(agents.getAttribute('aria-description')).toBe(reason);
     fireEvent.click(agents);
     expect(onTabChange).not.toHaveBeenCalled();
-    // The arrow keys skip it (and the hidden one): left of Chat wraps to Terminal.
+    // The arrow keys skip it: left of Chat wraps to Terminal.
     fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowLeft' });
     expect(onTabChange).toHaveBeenLastCalledWith('terminal');
     cleanup();
-    render(<SessionToolbar tab="tasks" onTabChange={onTabChange} hidden={['browser']} unavailable={{ agents: reason }} />);
+    render(<SessionToolbar tab="tasks" onTabChange={onTabChange} unavailable={{ agents: reason }} />);
     fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowRight' });
     expect(onTabChange).toHaveBeenLastCalledWith('terminal');
     // The tab a route opened anyway reads as selected, not as off.
     cleanup();
-    render(<SessionToolbar tab="agents" onTabChange={onTabChange} hidden={['browser']} unavailable={{ agents: reason }} />);
+    render(<SessionToolbar tab="agents" onTabChange={onTabChange} unavailable={{ agents: reason }} />);
     expect(screen.getByRole('tab', { name: 'Agents' }).getAttribute('aria-disabled')).toBeNull();
   });
 });
@@ -332,15 +328,13 @@ describe('SessionView on a Grok session (the grok mock scenario)', () => {
     useProjectsStore.setState({ projects: await grokMux.projects.list(), summaries: await grokMux.projects.summaries() });
   });
 
-  it('no Computer or browser indicators, no Browser tab, Agents off; the header has no "Saved locally" and shows the inherited mode', async () => {
+  it('no Computer or Chrome indicators, Agents off; the header has no "Saved locally" and shows the inherited mode', async () => {
     render(<SessionView conversationId={MOCK_GROK_CONVERSATION_ID} tab="chat" />);
     await waitFor(() => expect(useSessionStore.getState().sessions[MOCK_GROK_CONVERSATION_ID]?.status).toBe('ready'));
     const tabs = screen.getAllByRole('tab');
-    expect(tabs.map((t) => t.getAttribute('id'))).not.toContain('session-tab-browser');
     expect(screen.getByRole('tab', { name: 'Agents' }).getAttribute('aria-disabled')).toBe('true');
     expect(screen.queryByTestId('computer-chip-group')).toBeNull();
-    expect(screen.queryByTestId('browser-indicator')).toBeNull();
-    expect(screen.queryByTestId('browser-indicator-tabs')).toBeNull();
+    expect(screen.queryByTestId('chrome-indicator')).toBeNull();
     const header = screen.getByTestId('session-header');
     expect(header.textContent).not.toContain('Saved locally');
     expect(within(header).getByTestId('inherited-mode-chip').getAttribute('aria-label')).toBe(USER_ACCEPT_EDITS);
@@ -512,35 +506,5 @@ describe('the permission card for a Grok request', () => {
       fireEvent.keyDown(window, { key: 'Escape' });
     });
     expect(respond).toHaveBeenCalledWith(CONV, 'acp-1-0', { behavior: 'deny', message: 'The user denied this tool use.' });
-  });
-});
-
-describe('no agent browser on a Grok session (DESIGN §6.22)', () => {
-  it('the right panel has no browser dock, open or collapsed; a Claude session keeps it', async () => {
-    seedGrok();
-    useUiStore.setState({ terminalOpen: false, browserDockOpen: true });
-    const { unmount } = render(<TooltipProvider><RightPanel conversationId={CONV} /></TooltipProvider>);
-    expect(screen.queryByTestId('browser-dock')).toBeNull();
-    expect(screen.queryByTestId('browser-dock-collapsed')).toBeNull();
-    unmount();
-    useSessionStore.setState({
-      sessions: { [CONV]: { status: 'ready', items: [], index: {}, conversation: conversation({ segments: [], initialAccountId: ACCOUNTS.claude.id }), live: grokLive({ provider: undefined, accountId: ACCOUNTS.claude.id }) } },
-    });
-    useUiStore.setState({ browserDockOpen: false });
-    render(<TooltipProvider><RightPanel conversationId={CONV} /></TooltipProvider>);
-    expect(screen.getByTestId('browser-dock-collapsed')).toBeTruthy();
-  });
-
-  it('⌘⇧J does nothing on a Grok session, and the palette has no "Show the browser"', () => {
-    seedGrok();
-    useUiStore.setState({ route: { name: 'session', conversationId: CONV, tab: 'chat' }, browserDockOpen: false });
-    runDefaultShortcut('browserDock');
-    expect(useUiStore.getState().browserDockOpen).toBe(false);
-    const summary = { conversation: conversation(), live: grokLive(), status: 'idle' } as unknown as SessionSummary;
-    const ids = (s: SessionSummary) => buildCommands({
-      route: { name: 'session', conversationId: CONV, tab: 'chat' }, summary: s, projects: [], accounts: [ACCOUNTS.claude, GROK], usage: {}, theme: 'dark',
-    }).map((c) => c.id);
-    expect(ids(summary)).not.toContain('show-browser');
-    expect(ids({ ...summary, live: grokLive({ provider: undefined, accountId: ACCOUNTS.claude.id }), conversation: conversation({ segments: [], initialAccountId: ACCOUNTS.claude.id }) })).toContain('show-browser');
   });
 });

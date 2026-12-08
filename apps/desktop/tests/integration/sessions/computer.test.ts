@@ -1,23 +1,23 @@
 // Computer control in SessionManager against the fake CLI (ARCHITECTURE §5.21, plan §5.1), first with a scripted host (SessionManager's own
 // rules), then with the real ComputerService over the fake helper (the whole view-only path).
 //
-// SessionManager: a session with computer control on declares muxcode-computer in the SAME initialize as muxcode-browser; its mcp_message
-// traffic reaches the server; every can_use_tool for its own tools is allowed at once (no CLI card, no "Always allow"), a name under the
+// SessionManager: a session with computer control on declares muxcode-computer in its initialize; its mcp_message traffic reaches the
+// server; every can_use_tool for its own tools is allowed at once (no CLI card, no "Always allow"), a name under the
 // prefix it doesn't know is denied, and so is a call from a process that no longer has the server; the synthetic card is MuxCode's own
 // (never answered to the CLI), takes exactly one of its offered grants, holds a phone to `see`, and is withdrawn by an interrupt, a Stop and
 // the process's exit; turning it on or off restarts an idle process with the right note.
 // End to end: the default `computer` scenario (list_apps → request_access → screenshot) with the card, the image, the live state and the
 // audit; a never-listed app refused with no card; bypass mode granting without one; two sessions on different accounts looking at once
 // (viewing holds no lock); Stop taking the grants back.
-// The manifests (TF 5.14): the CLI replays both from the one initialize, with no handshake, the real tool list's flags as each tool's
-// `_meta` (list_apps, request_access and screenshot up front, a searchHint on the rest); a CLI whose client asks another protocol
-// version reports them mismatched, and both servers connect through the live handshake all the same, with the log saying so.
+// The manifest (TF 5.14): the CLI replays it from initialize, with no handshake, the real tool list's flags as each tool's `_meta`
+// (list_apps, request_access and screenshot up front, a searchHint on the rest); a CLI whose client asks another protocol version
+// reports it mismatched, and the server connects through the live handshake all the same, with the log saying so.
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ChatItem } from '@shared/chat';
 import { computerPolicyDocument, type ComputerAccessRequest, type ComputerLevel } from '@shared/computer';
-import { listedTool, type McpListedTool, type McpToolResult } from '../../../src/main/browser/mcpServer';
+import { listedTool, type McpListedTool, type McpToolResult } from '../../../src/main/mcp/mcpServer';
 import { ComputerAudit } from '../../../src/main/computer/audit';
 import { ComputerService } from '../../../src/main/computer/ComputerService';
 import { computerToolList } from '../../../src/main/computer/computerTools';
@@ -46,11 +46,6 @@ const answersIn = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file,
   .map((l) => JSON.parse(l) as { toolName: string; decision: Record<string, unknown> }) : []);
 const turnDone = (id: string, n = 1) => H.waitFor(() => (H.state(id)?.phase === 'idle' && ofKind(H.items(id), 'turn_result').length >= n ? true : undefined), 'the turn');
 const PREVIEW = { bundleId: 'com.apple.Preview', teamId: null, name: 'Preview', platform: true, signed: true };
-const HARBOR_BROWSER = {
-  hasProfile: (id: string) => id === 'profile-harbor-0001', tools: () => [{ name: 'tabs', description: 'tabs', inputSchema: { type: 'object' } }],
-  instructions: 'browser (test)', version: '9.9.9', call: async () => ({ content: [{ type: 'text' as const, text: 'ok' }] }), siteFor: () => undefined,
-  release: async () => undefined,
-};
 /** SessionManager's manifest diagnostics (TF 5.14) among the console.warn calls a spy saw. */
 const manifestWarnings = (warn: { mock: { calls: unknown[][] } }) =>
   warn.mock.calls.filter(([m]) => typeof m === 'string' && m.startsWith('[SessionManager] sdk MCP manifest'));
@@ -88,17 +83,15 @@ const scripted = (calls: { tool: string; args?: Record<string, unknown> }[]) => 
 const ASK = { tool: 'request_access', args: { app: 'com.apple.Preview', level: 'see', reason: 'To read the chart.' } };
 
 describe('computer control in SessionManager (scripted host)', () => {
-  it('declares muxcode-computer beside muxcode-browser in one initialize, allows its calls at once and never shows the CLI card', async () => {
+  it('declares muxcode-computer in initialize, allows its calls at once and never shows the CLI card', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     onTestFinished(() => warn.mockRestore());
     const computer = scriptedComputer();
     H.computer = computer.host;
-    H.browser = HARBOR_BROWSER;
     const permissionsLog = path.join(H.userData, 'permissions.log');
     H.extraEnv.FAKE_CLAUDE_PERMISSIONS_LOG = permissionsLog;
     H.settings.computerControl = true;
     H.settings.computerNewSessions = true;
-    H.settings.defaultBrowserProfileId = 'profile-harbor-0001';
     const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
     expect(conv.computer).toBe(true);
     scripted([{ tool: 'list_apps' }, { tool: 'screenshot', args: { app: 'com.apple.Preview' } }]);
@@ -106,7 +99,6 @@ describe('computer control in SessionManager (scripted host)', () => {
     await H.sendAndWait(conv.id, 'Look at the report');
     const servers = H.state(conv.id)!.mcpServers ?? [];
     expect(servers.find((s) => s.name === 'muxcode-computer')).toMatchObject({ status: 'connected' });
-    expect(servers.find((s) => s.name === 'muxcode-browser')).toMatchObject({ status: 'connected' });
     expect(computer.calls.map((c) => c.tool)).toEqual(['list_apps', 'screenshot']);
     expect(computer.calls[0]!.ctx).toMatchObject({ conversationId: conv.id, accountId: H.personal.id, accountAlias: 'claude', permissionMode: 'default' });
     expect(computer.calls[0]!.ctx.toolUseId).toMatch(/^toolu_/);
@@ -119,20 +111,18 @@ describe('computer control in SessionManager (scripted host)', () => {
     expect(H.state(conv.id)!.computer).toMatchObject({ connected: true, grants: [], phase: 'idle', holdsLock: false });
     // The turn's end is the host's to know (the lock goes then).
     expect(computer.turns).toContain(conv.id);
-    // Both manifests were parked and replayed: no handshake over mcp_message, so nothing to warn about.
+    // The manifest was parked and replayed: no handshake over mcp_message, so nothing to warn about.
     expect(manifestWarnings(warn)).toEqual([]);
   });
 
-  it('a CLI whose client asks another protocol version reports both manifests mismatched; the live handshake connects both anyway', async () => {
+  it('a CLI whose client asks another protocol version reports the manifest mismatched; the live handshake connects it anyway', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       const computer = scriptedComputer();
       H.computer = computer.host;
-      H.browser = HARBOR_BROWSER;
-      H.settings.computerControl = true;
+        H.settings.computerControl = true;
       H.settings.computerNewSessions = true;
-      H.settings.defaultBrowserProfileId = 'profile-harbor-0001';
-      H.extraEnv.FAKE_CLAUDE_MCP_CLIENT_PROTOCOL = '2025-06-18';
+        H.extraEnv.FAKE_CLAUDE_MCP_CLIENT_PROTOCOL = '2025-06-18';
       scripted([{ tool: 'list_apps' }]);
       const conv = await H.sm.create(H.project.id, { accountId: H.personal.id });
       // The first turn needs no tool: a live handshake may still be under way when it starts (the CLI's first turn can lack the tools).
@@ -142,14 +132,11 @@ describe('computer control in SessionManager (scripted host)', () => {
       expect(H.log()).toHaveLength(1);
       const servers = H.state(conv.id)!.mcpServers ?? [];
       expect(servers.find((s) => s.name === 'muxcode-computer')).toMatchObject({ status: 'connected' });
-      expect(servers.find((s) => s.name === 'muxcode-browser')).toMatchObject({ status: 'connected' });
-      expect(computer.calls.map((c) => c.tool)).toEqual(['list_apps']);
+        expect(computer.calls.map((c) => c.tool)).toEqual(['list_apps']);
       const warned = manifestWarnings(warn);
-      expect(warned).toHaveLength(4);
+      expect(warned).toHaveLength(2);
       expect(warned).toEqual(expect.arrayContaining([
-        ['[SessionManager] sdk MCP manifest not used', 'muxcode-browser', 'protocol_version_mismatch'],
         ['[SessionManager] sdk MCP manifest not used', 'muxcode-computer', 'protocol_version_mismatch'],
-        ['[SessionManager] sdk MCP manifest not replayed; live handshake', 'muxcode-browser'],
         ['[SessionManager] sdk MCP manifest not replayed; live handshake', 'muxcode-computer'],
       ]));
     } finally {

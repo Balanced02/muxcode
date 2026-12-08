@@ -153,8 +153,8 @@ export function PoppedPlaceholder({ conversationId }: { conversationId: string }
               {gone
                 ? 'It was archived or deleted while it was out. Its window stays open for its unsaved edits, and nothing of it comes back here. Archived sessions are in Settings › Storage.'
                 : homeElsewhere
-                  ? `Its chat, files, terminals and browser are there. Closing that window brings it back to ${project?.name.trim() ? `${project.name.trim()}’s` : 'its project’s'} window.`
-                  : 'Its chat, files, terminals and browser are there. Closing that window brings it back here.'}
+                  ? `Its chat, files and terminals are there. Closing that window brings it back to ${project?.name.trim() ? `${project.name.trim()}’s` : 'its project’s'} window.`
+                  : 'Its chat, files and terminals are there. Closing that window brings it back here.'}
             </p>
           </div>
         </div>

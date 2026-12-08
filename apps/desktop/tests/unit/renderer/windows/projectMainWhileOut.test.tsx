@@ -258,7 +258,7 @@ describe('a popped session whose project is out', () => {
     expect(card.getAttribute('data-conversation-id')).toBe(AVAILABILITY);
     expect(screen.queryByTestId('project-out-placeholder')).toBeNull();
     expect(screen.getByTestId('popped-lede').textContent).toBe(
-      'Its chat, files, terminals and browser are there. Closing that window brings it back to Harbor’s window.');
+      'Its chat, files and terminals are there. Closing that window brings it back to Harbor’s window.');
     expect(screen.queryByText(/brings it back here/)).toBeNull();
     expect(screen.queryByTestId('popped-move-back')).toBeNull();
     fireEvent.click(screen.getByTestId('popped-show-window'));

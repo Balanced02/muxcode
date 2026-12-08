@@ -223,7 +223,7 @@ export interface ProviderCaps {
   permissionModes: Readonly<Record<PermissionMode, ModeSupport>>;
   sendNow: boolean;            // grok false: ⌘↵ queues at the front and cancels the turn (SessionManager's send-now fallback)
   images: boolean;             // grok true: image blocks are sent whatever initialize advertises for promptCapabilities.image (false on 1.0.62, true on 1.0.77; TF 10.5, 10.14)
-  ultracode: boolean; chrome: boolean; agentBrowser: boolean; computer: boolean;
+  ultracode: boolean; chrome: boolean; computer: boolean;
   backgroundAgents: boolean;   // the Agents tab, time limits, Stop chips
   planCard: boolean; questionCard: boolean;
   denyEndsTurn: boolean;       // grok true: ACP's reject_once ends the whole turn (TF 10.5)
@@ -239,7 +239,7 @@ export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
     name: 'Claude',
     // Bypass is the one mode a Claude process cannot enter live: it needs a respawn with the opt-in flag (§5.8 setPermissionMode).
     permissionModes: { default: 'live', acceptEdits: 'live', plan: 'live', auto: 'live', bypassPermissions: 'restart', dontAsk: 'live' },
-    sendNow: true, images: true, ultracode: true, chrome: true, agentBrowser: true, computer: true, backgroundAgents: true,
+    sendNow: true, images: true, ultracode: true, chrome: true, computer: true, backgroundAgents: true,
     planCard: true, questionCard: true, denyEndsTurn: false, claudeTui: true, terminalCommand: true, regenerateOnTarget: true,
     renameInCli: true, autoCompactPct: true,
   },
@@ -251,7 +251,7 @@ export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
       default: 'restart', bypassPermissions: GROK_BYPASS_VERIFIED ? 'restart' : 'unsupported',
       acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', dontAsk: 'unsupported',
     },
-    sendNow: false, images: true, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false,
+    sendNow: false, images: true, ultracode: false, chrome: false, computer: false, backgroundAgents: false,
     planCard: false, questionCard: false, denyEndsTurn: true, claudeTui: false, terminalCommand: false, regenerateOnTarget: false,
     renameInCli: false, autoCompactPct: false,
   },
@@ -264,7 +264,7 @@ export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
       default: 'restart', bypassPermissions: 'restart',
       acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', dontAsk: 'unsupported',
     },
-    sendNow: false, images: true, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false,
+    sendNow: false, images: true, ultracode: false, chrome: false, computer: false, backgroundAgents: false,
     planCard: false, questionCard: false, denyEndsTurn: false, claudeTui: false, terminalCommand: false, regenerateOnTarget: false,
     renameInCli: false, autoCompactPct: false,
   },
@@ -277,7 +277,7 @@ export const PROVIDER_CAPS: Readonly<Record<AgentProvider, ProviderCaps>> = {
       default: 'restart', bypassPermissions: 'restart',
       acceptEdits: 'unsupported', plan: 'unsupported', auto: 'unsupported', dontAsk: 'unsupported',
     },
-    sendNow: false, images: true, ultracode: false, chrome: false, agentBrowser: false, computer: false, backgroundAgents: false,
+    sendNow: false, images: true, ultracode: false, chrome: false, computer: false, backgroundAgents: false,
     planCard: false, questionCard: false, denyEndsTurn: false, claudeTui: false, terminalCommand: false, regenerateOnTarget: false,
     renameInCli: false, autoCompactPct: false,
   },
@@ -303,14 +303,13 @@ export function latestSegmentOf<S extends { index: number }>(segments: readonly 
 }
 
 /** The controls a provider without them leaves out or disables: each is a `PROVIDER_CAPS` flag. */
-export type ProviderFeature = 'images' | 'ultracode' | 'chrome' | 'agentBrowser' | 'computer' | 'backgroundAgents';
+export type ProviderFeature = 'images' | 'ultracode' | 'chrome' | 'computer' | 'backgroundAgents';
 
 /** Why each Claude-only control is off on a Grok session, worded for its disabled control and for main's refusal. */
 const GROK_FEATURE_REASONS: Readonly<Record<ProviderFeature, string>> = {
   images: "Image attachments are turned off for this Grok session",               // unused while PROVIDER_CAPS.grok.images is true
   ultracode: "Ultracode is Claude Code's workflow orchestration; Grok doesn't have it",
   chrome: "Claude in Chrome isn't available on Grok sessions",
-  agentBrowser: "The agent browser isn't available on Grok sessions yet",          // its MCP server is Claude's (§5.19)
   computer: "Computer control isn't available on Grok sessions yet",               // its MCP server is Claude's (§5.21)
   backgroundAgents: "MuxCode can't show Grok's background work yet",               // its shape is unknown (TF 10.9)
 };

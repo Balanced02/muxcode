@@ -28,7 +28,7 @@ import { HoldToConfirm } from './HoldToConfirm';
 import { DANGER_NOTE, HOLD_LABEL, dangerOf, holdReason } from './danger';
 import { allowDecision, alwaysAllow, denyDecision } from './decisions';
 import type { CardBodyProps } from './cardBody';
-import { asToolItem, requestCommand, requestPaths, requestTarget } from './present';
+import { asToolItem, requestCommand, requestTarget } from './present';
 
 export function ToolApproval({ request, cwd, busy, rules, answer, feedback }: CardBodyProps) {
   const theme = useTheme();
@@ -39,7 +39,6 @@ export function ToolApproval({ request, cwd, busy, rules, answer, feedback }: Ca
   // expensive thing on this card.
   const tool = useMemo(() => asToolItem(request), [request]);
   const target = requestTarget(request, cwd);
-  const paths = requestPaths(request, cwd);
   const command = requestCommand(request);
   const always = alwaysAllow(request, rules);
   // Grok's deny ends the turn: it takes the composer's text as its note (the session screen hands it over as `feedback`).
@@ -53,18 +52,6 @@ export function ToolApproval({ request, cwd, busy, rules, answer, feedback }: Ca
 
   return (
     <View style={styles.body}>
-      {paths.length > 0 ? (
-        <View style={[styles.payload, inset]}>
-          <ScrollView style={styles.pathList} contentContainerStyle={styles.paths} nestedScrollEnabled>
-            {paths.map((path, i) => (
-              <Text key={`${path}:${i}`} variant="monoStrong" tone={payload}>
-                {path}
-              </Text>
-            ))}
-          </ScrollView>
-        </View>
-      ) : null}
-
       {EDIT_TOOLS.has(request.toolName) ? <DiffCard tool={tool} /> : null}
 
       {/* Scrolls rather than clips: §3.4 asks for the whole command, and a command long enough to need the scroll is also long
@@ -79,9 +66,9 @@ export function ToolApproval({ request, cwd, busy, rules, answer, feedback }: Ca
         </View>
       ) : null}
 
-      {/* Neither a command nor a list of files: the call's own target is the payload — "src/cache/store.ts" for an Edit, the URL
+      {/* No command: the call's own target is the payload — "src/cache/store.ts" for an Edit, the URL
           for a fetch. Never both, so the box always holds exactly what is being allowed. */}
-      {!command && paths.length === 0 && target ? (
+      {!command && target ? (
         <View style={[styles.payload, inset]}>
           <Text variant="monoStrong" tone={payload} numberOfLines={2} ellipsizeMode="middle">
             {target}
@@ -147,8 +134,6 @@ const NOTHING = () => {};
 const styles = StyleSheet.create({
   body: { gap: 10 },
   payload: { paddingVertical: 10, paddingHorizontal: 12 },
-  pathList: { maxHeight: 96 },
-  paths: { gap: 2 },
   commandBox: { maxHeight: 160 },
   commandText: { lineHeight: 18 },
   actions: { flexDirection: 'row', gap: 10 },

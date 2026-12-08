@@ -8,7 +8,6 @@ import type { SessionCarry } from '@shared/sessionWindows';
 import type { KeychainProbe } from '../../../src/main/claude/keychain';
 import { createServices, type CreateServicesOptions, type ElectronBindings, type Services, type WindowsBinding } from '../../../src/main/services';
 import { fakeSecretCrypto } from '../../setup/fakeSecrets';
-import { fakeBrowserBindings } from '../../setup/fakeBrowserBindings';
 import { FAKE_CLAUDE_BIN, fakeClaudeEnv, makeTempDir, makeTempHome, makeUsage, writeDefaultProfile, type TempHome } from '../../fixtures/home.mjs';
 import { makeGitFixture, type GitFixture } from '../../unit/main/git/gitFixture';
 import { childPtyFactory, type ChildPtyFactory } from '../../unit/main/terminal/childPty';
@@ -72,7 +71,6 @@ async function start(): Promise<void> {
     openExternal: async () => {}, pickDirectory: async () => repo, revealPath: () => {}, copyText: () => {},
     trashItem: async (p) => fs.rmSync(p, { recursive: true, force: true }),
     ...fakeSecretCrypto(),
-    ...fakeBrowserBindings(),
     windows: w.binding,
   };
   s = await createServices({
@@ -284,14 +282,6 @@ describe('parking (§5.10): a terminal outlives its window and goes to the windo
     const shell = (await popped.terminal.open(id, { cols: 90, rows: 30 })).terminalId;
     await popped.terminal.write(shell, 'echo made-in-its-own-window\n');
     await waitFor(() => output(shell).includes('made-in-its-own-window'), 'output');
-    // The window also watched the session's browser; letting go of it takes half a second.
-    await popped.browser.watch(id);
-    const slowUnwatch = new Promise<void>((resolve) => setTimeout(resolve, 500));
-    const unwatch = s.agentBrowser.unwatch.bind(s.agentBrowser);
-    s.agentBrowser.unwatch = async (conversationId: string) => {
-      await slowUnwatch;
-      return unwatch(conversationId);
-    };
 
     const releasing = s.releaseOwner(POPPED, { parkTerminals: true });
     w.hosts.delete(id);   // index.ts drops the window from its registry right after

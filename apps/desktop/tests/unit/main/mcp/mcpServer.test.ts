@@ -1,16 +1,15 @@
-// McpServerSession (ARCHITECTURE §5.19, TF 5.14): the JSON-RPC side of an in-process MCP server. The manifest initialize carries (the very
+// McpServerSession: the JSON-RPC side of an in-process MCP server. The manifest initialize carries (the very
 // answers the handshake and tools/list give, at the version the CLI asks), the handshake (a known protocol version echoed, anything else
 // answered with the fallback; every initialize starts over), ping, tools/list, tools/call (a thrown error is an isError result the model
 // reads, an unknown tool is -32602; the CLI's tool_use id from _meta reaches the call), unknown methods (-32601, the 2026-07-28 revision's
 // server/discover too), and messages that need no answer (notifications, responses, anything that is not a request object) answered with {}.
-// The tools' flags (alwaysLoad, searchHint) go out as `_meta` in tools/list and the manifest alike, and MuxCode's own two servers send only
-// their entry points up front: the browser's navigate and snapshot, computer control's list_apps, request_access and screenshot.
+// The tools' flags (alwaysLoad, searchHint) go out as `_meta` in tools/list and the manifest alike, and MuxCode's own server (computer
+// control) sends only its entry points up front: list_apps, request_access and screenshot.
 import { describe, expect, it } from 'vitest';
-import { browserToolList } from '../../../../src/main/browser/browserTools';
 import {
   MCP_MANIFEST_PROTOCOL_VERSION, MCP_PROTOCOL_VERSIONS, MCP_TOOL_META, McpServerSession, listedTool, type McpCallMeta, type McpListedTool, type McpTool,
   type McpToolResult,
-} from '../../../../src/main/browser/mcpServer';
+} from '../../../../src/main/mcp/mcpServer';
 import { computerToolList } from '../../../../src/main/computer/computerTools';
 
 const TOOLS: McpTool[] = [
@@ -22,9 +21,9 @@ function server(o: { instructions?: string; tools?: () => McpTool[]; call?: (nam
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   const metas: McpCallMeta[] = [];
   const session = new McpServerSession({
-    name: 'muxcode-browser',
+    name: 'harbor-tools',
     version: '1.4.0',
-    ...('instructions' in o ? { instructions: o.instructions } : { instructions: 'Use these tools to drive the Harbor tools Chrome profile.' }),
+    ...('instructions' in o ? { instructions: o.instructions } : { instructions: 'Use these tools to read the Harbor pages.' }),
     tools: o.tools ?? (() => TOOLS),
     call: async (name, args, meta) => {
       calls.push({ name, args });
@@ -46,8 +45,8 @@ describe('McpServerSession: initialize', () => {
         result: {
           protocolVersion: '2025-11-25',
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: 'muxcode-browser', version: '1.4.0' },
-          instructions: 'Use these tools to drive the Harbor tools Chrome profile.',
+          serverInfo: { name: 'harbor-tools', version: '1.4.0' },
+          instructions: 'Use these tools to read the Harbor pages.',
         },
       });
     for (const v of MCP_PROTOCOL_VERSIONS) {
@@ -112,7 +111,7 @@ describe('McpServerSession: the manifest (TF 5.14)', () => {
   });
 
   it('carries the very answers the handshake and tools/list give, and marks the session as having sent it', async () => {
-    for (const instructions of ['Use these tools to drive the Harbor tools Chrome profile.', undefined]) {
+    for (const instructions of ['Use these tools to read the Harbor pages.', undefined]) {
       const { session } = server({ instructions });
       expect(session.manifestSent).toBe(false);
       const manifest = session.manifest();
@@ -169,9 +168,8 @@ describe("McpServerSession: the tools' flags as _meta (TF 5.14)", () => {
   });
 });
 
-describe("MuxCode's own servers: which tools the model gets up front (TF 5.14)", () => {
+describe("MuxCode's own server: which tools the model gets up front", () => {
   const SERVERS = [
-    { name: 'muxcode-browser', tools: browserToolList, upFront: ['navigate', 'snapshot'] },
     { name: 'muxcode-computer', tools: computerToolList, upFront: ['list_apps', 'request_access', 'screenshot'] },
   ];
   const listOf = async (tools: () => McpTool[]) => {
@@ -203,7 +201,7 @@ describe("MuxCode's own servers: which tools the model gets up front (TF 5.14)",
         expect(hint, `${name} ${t.name}`).toMatch(/^[^\s].{8,78}[^\s.]$/);
         expect(hint).not.toMatch(/\n/);
         // It adds a word to search on, matched as 2.1.292's ToolSearch matches (TF 5.14): a word inside the server's or the tool's name
-        // (any substring of "muxcode-browser" or "open_tab" for mcp__muxcode-browser__open_tab) or a whole word of the description
+        // (any substring of "muxcode-computer" or "list_apps" for mcp__muxcode-computer__list_apps) or a whole word of the description
         // already finds the tool, so the hint must hold another.
         const names = [name, t.name].map((n) => n.toLowerCase());
         const description = t.description.toLowerCase();
@@ -215,14 +213,11 @@ describe("MuxCode's own servers: which tools the model gets up front (TF 5.14)",
     }
   });
 
-  /**
-   * Each tool sent up front costs every turn of every session that declares its server. The five come to 1,852 characters of description
-   * and schema (about 460 tokens; 2,240 characters as the CLI sends them, names included), out of about 12,000 for all 28 tools.
-   */
+  /** Each tool sent up front costs every turn of every session that declares its server. */
   it('keeps what goes up front small', () => {
     const cost = (t: McpTool) => t.description.length + JSON.stringify(t.inputSchema).length;
-    const upFront = [...browserToolList(), ...computerToolList()].filter((t) => t.alwaysLoad);
-    expect(upFront.map((t) => t.name)).toEqual(['navigate', 'snapshot', 'list_apps', 'request_access', 'screenshot']);
+    const upFront = computerToolList().filter((t) => t.alwaysLoad);
+    expect(upFront.map((t) => t.name)).toEqual(['list_apps', 'request_access', 'screenshot']);
     expect(upFront.reduce((sum, t) => sum + cost(t), 0)).toBeLessThanOrEqual(2_400);
   });
 });

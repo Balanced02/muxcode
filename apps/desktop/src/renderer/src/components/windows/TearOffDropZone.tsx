@@ -1,10 +1,10 @@
 // The tear-off's drop zone (DESIGN §6.20, direction B, samples png/b-2 and b-2b): while a session is dragged out of this window it covers
 // the content area — everything right of the sidebar — with a dashed primary outline and a centred card: "Drop here to open in a new
-// window", "“Fix flaky login test” moves with its chat, files, terminals and browser", "esc cancels". A drop on it opens the session in
+// window", "“Fix flaky login test” moves with its chat, files and terminals", "esc cancels". A drop on it opens the session in
 // a window of its own, under the pointer. This is how a tear-off works with no "outside" to reach (the main window maximised or full
 // screen), like Chrome detaching a tab inside its own window. Only the window the drag started in shows it (uiStore.sessionDrag is its
 // own). Reduced motion: it appears without a fade. A project's group dragged out of the main window (DESIGN §6.21) shows the same zone:
-// "“Harbor” moves with its sessions: their chats, files, terminals and browsers".
+// "“Harbor” moves with its sessions: their chats, files and terminals".
 
 import { useState, type DragEvent } from 'react';
 import { cn } from '../../lib/cn';
@@ -24,8 +24,8 @@ export function TearOffDropZone() {
   const [over, setOver] = useState(false);
   if (!drag && !projectDrag) return null;
   const line = projectDrag
-    ? `“${project?.name.trim() || 'This project'}” moves with its sessions: their chats, files, terminals and browsers`
-    : `“${summary?.conversation.title.trim() || 'This session'}” moves with its chat, files, terminals and browser`;
+    ? `“${project?.name.trim() || 'This project'}” moves with its sessions: their chats, files and terminals`
+    : `“${summary?.conversation.title.trim() || 'This session'}” moves with its chat, files and terminals`;
 
   const accept = (e: DragEvent<HTMLDivElement>) => {
     if (!isWindowDrag(e.dataTransfer)) return;

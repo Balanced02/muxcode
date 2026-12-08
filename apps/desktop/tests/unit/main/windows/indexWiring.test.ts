@@ -19,12 +19,10 @@ function block(header: string): string {
 }
 
 describe('index.ts wires the session windows (§5.10)', () => {
-  it('opens the folder picker on the window that asked, and a page’s file chooser on the window holding its session', () => {
+  it('opens the folder picker on the window that asked', () => {
     const directory = block('async pickDirectory(owner) {');
     expect(directory).toMatch(/showOpenPanel\(appWindowOf\(owner\), /);
-    const files = block('async pickFiles(o) {');
-    expect(files).toMatch(/showOpenPanel\(appWindowOf\(windowRegistry\.hostOwner\(o\.conversationId\)\), /);
-    for (const picker of [directory, files]) expect(picker).not.toMatch(/focusedAppWindow|mainWindow|dialog\./);
+    expect(directory).not.toMatch(/focusedAppWindow|mainWindow|dialog\./);
     // The panel itself: a sheet on that window, standing on its own only when there is none; nothing else opens one.
     const panel = block('function showOpenPanel(');
     expect(panel).toMatch(/win \? dialog\.showOpenDialog\(win, options\) : dialog\.showOpenDialog\(options\)/);

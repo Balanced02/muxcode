@@ -25,7 +25,6 @@ import { createSetupMock } from './setupMock';
 import { createTerminalMock } from './terminalMock';
 import { createPromptsMock } from './promptsMock';
 import { createRoutinesMock } from './routinesMock';
-import { createBrowserMock } from './browserMock';
 import { createRemoteMock } from './remoteMock';
 import { createStorageMock } from './storageMock';
 import { createComputerMock } from './computerMock';
@@ -204,7 +203,6 @@ export function createMockMux(o: MockMuxOptions = {}): MuxApi {
     },
     routines: createRoutinesMock(ctx, sessionMock.conversations),
     prompts: createPromptsMock(ctx),
-    browser: createBrowserMock(ctx),
     terminal: createTerminalMock(ctx),
     storage: createStorageMock(ctx),
     remote: createRemoteMock(ctx),

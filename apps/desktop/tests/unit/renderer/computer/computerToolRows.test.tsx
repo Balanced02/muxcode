@@ -20,7 +20,7 @@ describe('computer tool rows', () => {
     expect(toolIcon('mcp__muxcode-computer__screenshot')).toBe(Monitor);
     expect(toolIcon('mcp__muxcode-computer__request_access')).toBe(Monitor);
     expect(toolIcon('mcp__muxcode-computer__not_a_tool')).not.toBe(Monitor);
-    expect(toolIcon('mcp__muxcode-browser__click')).not.toBe(Monitor);
+    expect(toolIcon('mcp__claude-in-chrome__computer')).not.toBe(Monitor);
   });
 
   it('read "Computer" with the app and what was done', () => {

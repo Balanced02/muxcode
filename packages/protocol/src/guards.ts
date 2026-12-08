@@ -36,7 +36,7 @@ export const REMOTE_PAGE_LIMIT = 300;
  */
 export const SETTINGS_FREE = [
   'theme', 'warnThresholdPct', 'idlePollMinutes', 'defaultPermissionMode', 'defaultEffort',
-  'claudeInChrome', 'defaultBrowserProfileId', 'rightPanelOpen', 'offerShellAliases', 'defaultAccountId',
+  'claudeInChrome', 'rightPanelOpen', 'offerShellAliases', 'defaultAccountId',
   'uiScale', 'agentsView', 'graphMouseWheel',
 ] as const satisfies readonly (keyof AppSettings)[];
 

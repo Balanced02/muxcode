@@ -3,7 +3,6 @@ import {
   MessageCircleQuestionMark, Monitor, NotebookPen, Plug, Search, SquareTerminal, Wrench, type LucideIcon,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { isAgentBrowserTool } from '@shared/browser';
 import type { ChatItem, ToolResultImage } from '@shared/chat';
 import { isChromeTool } from '@shared/chrome';
 import { computerToolName } from '@shared/computer';
@@ -35,7 +34,7 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 export function toolIcon(name: string): LucideIcon {
-  if (isChromeTool(name) || isAgentBrowserTool(name)) return AppWindowMac;
+  if (isChromeTool(name)) return AppWindowMac;
   // MuxCode's computer control (plan §6.2): "Computer · Preview · screenshot" rows and the card's tool line.
   if (computerToolName(name)) return Monitor;
   return ICONS[name] ?? (parseMcpName(name) ? Plug : Wrench);

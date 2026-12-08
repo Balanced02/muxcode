@@ -4,7 +4,7 @@
 //
 // Errors are `isError: true`, except the "Not done:" family (HELD_CHANGED, STALE_SHOT, STALE_ORDER, COVERED, OVER_STOP_BAR, OWNER_STILL_ACTIVE,
 // NOT_FRONT, FOCUS_OTHER, and Phase C's OFF_DISPLAY, DISPLAY_CORNER, DRAG_PATH_CORNER, DISPLAY_EDGE, DRAG_PATH_EDGE, DRAG_FROM_CONTROL, NOTHING_THERE, OWNER_PRESSING, OWNER_ACTIVE, DRAG_ACROSS, ACTION_CUT_SHORT, MENU_BAR, and the
-// menu tool's missing, disabled and submenu answers), which are normal results, as with the agent browser: the model was right to try,
+// menu tool's missing, disabled and submenu answers), which are normal results: the model was right to try,
 // and the screen changed under it. The Apple menu and Services are errors: they are never available, whatever changes.
 //
 // The owner's decisions of 2026-09-26 are in the wording: a ceiling is a default a standing rule or bypass mode lifts, and finance
@@ -300,8 +300,7 @@ export const levelTooLow = (app: string, have: ComputerLevel, tool: string, need
 /** A default ceiling, when no standing rule or bypass mode lifts it (owner decision 1). */
 export const ceilingReached = (app: string, c: AppCeiling): string =>
   `${app} is ${c.category === 'browser' ? 'a browser' : 'a terminal or IDE'}, so a request can let Claude at most ${LEVEL_VERB[c.level]} it. ` +
-  'The user can allow more with a rule in Settings › Computer control.' +
-  (c.category === 'browser' ? ' For web pages use the agent browser if this session has one.' : '');
+  'The user can allow more with a rule in Settings › Computer control.';
 export const granted = (app: string, level: ComputerLevel, by: 'owner' | 'phone' | 'rule' | 'bypass', finance = false): string =>
   `Allowed: ${app} — ${LEVEL_VERB[level]} for this session` +
   (by === 'rule' ? ", by the user's rule" : by === 'bypass' ? ', because the session is in bypass mode'

@@ -8,7 +8,7 @@ import type { LimitBlock, LiveSessionState, McpServerInfo, PermissionMode, Permi
 import type { BackgroundState } from '@shared/transcript/background';
 import type { TranscriptState } from '@shared/transcript/reducer';
 import type { AgentDriver } from '../agent/types';
-import type { McpServerSession } from '../browser/mcpServer';
+import type { McpServerSession } from '../mcp/mcpServer';
 import type { ClaudeProcess } from '../claude/ClaudeProcess';
 import type { StartupFailure } from '../claude/startupFailure';
 import type { ComputerAccessAnswer } from './SessionManager';
@@ -120,13 +120,6 @@ export interface Live {
   spawnedWithBypassFlag?: boolean;
   /** The process whose Claude in Chrome connection was checked after its init (the automatic check runs once per process). */
   chromeCheckedProc?: ClaudeProcess;
-  /** The agent browser's MCP server for the running process (declared in its initialize), and the sites approved in this session. */
-  browserMcp?: McpServerSession;
-  browserSites?: Set<string>;
-  /** The site each agent browser call MuxCode allowed was checked against, by tool_use id, until the call runs (checked again then). */
-  browserCallSites?: Map<string, string | undefined>;
-  /** The site of each agent browser card still waiting, by request id (recorded for its call when allowed). */
-  browserAsks?: Map<string, string | undefined>;
   /** Computer control's MCP server for the running process (declared in its initialize), and its cards waiting for the owner. */
   computerMcp?: McpServerSession;
   computerAsks?: Map<string, { request: PermissionRequest; resolve: (a: ComputerAccessAnswer) => void }>;
@@ -136,7 +129,7 @@ export interface Live {
    *  has since queued for the next respawn). */
   launchedPermissionMode?: PermissionMode;
   /**
-   * A respawn deferred to the next idle boundary (bypass gate on/off, Chrome, the agent browser, computer control): run by
+   * A respawn deferred to the next idle boundary (bypass gate on/off, Chrome, computer control): run by
    * maybeRunPendingRespawn, never mid-turn and never while background work runs (a restart would end it, TF 5.8).
    */
   pendingRespawn?: { note: string };

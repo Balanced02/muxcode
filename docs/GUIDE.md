@@ -17,7 +17,6 @@ not touch on your Mac, and how to build and pair the phone app.
   - [Switch from the keyboard](#switch-from-the-keyboard)
   - [The session workspace](#the-session-workspace)
   - [Home, projects and routines](#home-projects-and-routines)
-  - [The agent browser](#the-agent-browser)
 - [How it works](#how-it-works)
 - [Privacy and security](#privacy-and-security)
 - [A note on Anthropic's terms](#a-note-on-anthropics-terms)
@@ -87,7 +86,7 @@ version still runs, with a warning there.
 - **Images.** A Grok session takes the same image attachments as a Claude one (png, jpeg, gif, webp, heic, heif, avif, bmp, tiff): drop,
   pick, paste or @-mention. MuxCode sends each image to grok as an ACP image block. grok still advertises that its prompts take no
   images; the blocks are accepted anyway.
-- **Not in this version:** the Accept edits, Plan, Auto and Don't ask modes, ultracode, Claude in Chrome, the agent browser,
+- **Not in this version:** the Accept edits, Plan, Auto and Don't ask modes, ultracode, Claude in Chrome,
   computer control, the Agents view of background work, routines, a Grok account as the default account, and the Grok TUI (no Grok
   TUI, no Claude TUI and no copyable resume command for a Grok session; its Terminal tab's shells export its account's `GROK_HOME`, so a
   `grok` you run there is on that account, and MuxCode can't see it as a second writer on the session).
@@ -109,7 +108,7 @@ MuxCode also runs GitHub's Copilot CLI, the terminal coding agent (`copilot`), n
 - **Accounts.** Each Copilot account is one Copilot home (`COPILOT_HOME`). The scan can offer `~/.copilot` when a `copilot` binary was resolved. It checks that the directory exists and does not open `config.json`. **Add account › Copilot account** runs `copilot login --device-code` in a new home MuxCode creates. You confirm the device code at `https://github.com/login/device`. There is no code to paste into MuxCode.
 - **Chat.** A session is `copilot --acp --stdio`. It streams, queues, stops and resumes like a Claude one. Ask and Bypass are the permission modes, and Bypass still needs the Settings opt-in. Switching Ask and Bypass, or picking a model or an effort, restarts the process, because those are launch flags (`--allow-all`, `--model`, `--effort`). Images attach the same way as on Claude. Deny does not end the turn.
 - **Across providers.** A move that involves Copilot continues with a summary or a clean start, and asks you to confirm that the conversation goes to GitHub. Full history moves only between Claude accounts. Copilot cannot rewrite the handoff summary.
-- **Not in this version:** a usage meter (MuxCode does not invent credit windows for Copilot), Accept edits, Plan, Auto, Don't ask, ultracode, Claude in Chrome, the agent browser, computer control, the Agents view, routines, a Copilot account as the default account, and a terminal handover. The Terminal tab's shells can still export that account's `COPILOT_HOME`. The Copilot process MuxCode starts does not inherit `GH_TOKEN` or `GITHUB_TOKEN`. The sign-in process does, so `copilot login` can use them.
+- **Not in this version:** a usage meter (MuxCode does not invent credit windows for Copilot), Accept edits, Plan, Auto, Don't ask, ultracode, Claude in Chrome, computer control, the Agents view, routines, a Copilot account as the default account, and a terminal handover. The Terminal tab's shells can still export that account's `COPILOT_HOME`. The Copilot process MuxCode starts does not inherit `GH_TOKEN` or `GITHUB_TOKEN`. The sign-in process does, so `copilot login` can use them.
 
 ### Mission Control
 
@@ -203,7 +202,7 @@ have one.
 
 The screenshot at the top of this page shows a session: Claude Code's conversation, with a workspace around it.
 
-- **Transcript:** markdown, grouped tool rows, diffs for edits, Bash output, task checklists and screenshots from browser tools.
+- **Transcript:** markdown, grouped tool rows, diffs for edits, Bash output, task checklists and screenshots that tools return.
 - **Composer:** `@` file mentions, attachments, the `/` menu with your project's own commands and skills, prompt history on ↑, and a
   queue while Claude works (⌘↵ interrupts and sends). The whole chat column takes a drop, including images dragged from a web page
   and pasted screenshots, and a key typed anywhere on the Chat tab lands in the composer.
@@ -212,10 +211,12 @@ The screenshot at the top of this page shows a session: Claude Code's conversati
 - **Permissions:** all six modes (Ask, Accept edits, Plan, Auto, Don't ask and Bypass). ⇧Tab cycles them as in the CLI; Don't ask
   is in the menu only. There are cards for tool approvals, plans and multiple-choice questions. Bypass is off until you enable it in
   Settings.
-- **Tabs:** Files (a tree and a Monaco editor), Git (diffs and commits), Tasks, Terminal, Agents and Browser. The right panel holds
-  the Changes list with a commit box, and docks for the terminal and the browser.
+- **Tabs:** Files (a tree and a Monaco editor), Git (diffs and commits), Tasks, Terminal and Agents. The right panel holds
+  the Changes list with a commit box, and a dock for the terminal.
 - **Terminal:** login shells that run with the session's account, and **Open session in Claude TUI** (it runs the interactive
   `claude` on the same session). Only one process writes a session at a time, whether it is the chat or the terminal.
+- **Claude in Chrome:** a per-session switch turns on Claude in Chrome (`--chrome`), so Claude can use your own Chrome through
+  Anthropic's extension.
 - **Notifications:** macOS notifications, sounds and a Dock badge when a session needs you, finishes a turn or hits a limit.
 
 ### Home, projects and routines
@@ -230,23 +231,6 @@ Each run starts a new session.
 <p align="center">
   <img src="images/desktop-home.png" alt="Home: a greeting, an availability notice, Continue where you left off project cards, recent projects, an accounts column and recent activity." width="100%">
 </p>
-
-### The agent browser
-
-MuxCode can give a session a Chrome of its own: a Chrome profile that MuxCode creates and only agents use. Sign in to your tools in
-it once, and every session that uses the profile opens pages already signed in. Anything you sign in to in that profile, an agent
-using it can act on, on the sites you approve. The browser tools (navigate, snapshot, click, type, screenshot and more) come from an
-MCP server that runs inside MuxCode, and you approve each site once per session.
-
-That Chrome runs without a window by default, and you use it inside MuxCode. The Browser tab (⌘7) and the dock (⌘⇧J) show the
-session's pages at the panel's own size and sharpness, and take the mouse, the keyboard, the clipboard and page dialogs, with tabs,
-back, forward, reload and an address bar. You and Claude share the pages: the view follows Claude from tab to tab until you use it,
-the agent can't close a tab you opened, and on a site Claude may use it can read what you type there. For a site that refuses a
-browser without a window, turn on **Show window** for that profile in Settings › Browser.
-
-Separately, a per-session switch turns on Claude in Chrome (`--chrome`), so Claude can use your own Chrome through Anthropic's
-extension; a chat session with an agent browser leaves it off, so Claude has one browser to use. The agent browser needs Google
-Chrome 136 or later, and works in chat sessions but not in the Claude TUI.
 
 ## How it works
 
@@ -267,7 +251,7 @@ MuxCode is a GUI around the unmodified `claude` binary, not a reimplementation o
 - **Copilot the same way.** A Copilot session is the unmodified `copilot --acp --stdio`, driven over ACP (`CopilotDriver`): never a system prompt of MuxCode's. Model, effort and allow-all are launch flags.
 - **One writer per session.** A Claude session is never written by two processes at once, across the chat and the terminal.
 - **A narrow bridge.** The Electron main process owns everything that touches the system: CLI processes, accounts, Keychain checks,
-  git, files, terminals, the agent browser and remote control. The sandboxed renderer reaches it only through a typed `window.mux`
+  git, files, terminals and remote control. The sandboxed renderer reaches it only through a typed `window.mux`
   bridge. When that bridge is absent (in a plain browser) the renderer falls back to an in-memory mock, which is how the UI is
   developed and screenshotted. A paired phone calls the same API, narrowed by a policy table.
 - **A monorepo.** The desktop app, the phone app and two shared pure-TypeScript packages live side by side (see
@@ -297,7 +281,7 @@ Verified facts about the CLI's behaviour that these rules rest on are collected 
 - **MCP servers are listed by name and status only.** MuxCode reads their config only to list server names; their environment,
   headers, arguments and URLs are never shown or sent anywhere.
 - **No telemetry.** MuxCode sends no analytics and has no update check. Network traffic comes from the `claude` CLI, the `grok`
-  CLI, git, Chrome and, if you turn it on, the LAN listener. What the `grok` CLI uploads beyond the conversation isn't known, so a
+  CLI, git and, if you turn it on, the LAN listener. What the `grok` CLI uploads beyond the conversation isn't known, so a
   Grok session never claims to be "Saved locally". Your own opt-outs hold for every grok MuxCode starts: `DISABLE_TELEMETRY=1`,
   `DISABLE_ERROR_REPORTING=1` and a `GROK_TELEMETRY_ENABLED` / `GROK_TELEMETRY_TRACE_UPLOAD` set to `false` in your shell.
 - **A hardened Electron app.** The renderer runs sandboxed with context isolation and a strict content security policy. Main accepts

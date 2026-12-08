@@ -8,7 +8,7 @@
 import type { ChatItem } from '@shared/chat';
 import type { PermissionRequest } from '@shared/models';
 import { asToolItem, requestVerb } from '@shared/permissionRequest';
-import { inputOf, relativePath } from '@shared/transcript/tools';
+import { inputOf } from '@shared/transcript/tools';
 
 // What a request is and what it names — the tool item, the verb, the target — is `@shared/permissionRequest`, the functions the
 // desktop's cards and both inboxes use (docs/REMOTE.md §7). Re-exported so this module stays the approvals' one import.
@@ -43,11 +43,6 @@ export function requestDetail(request: PermissionRequest): string | undefined {
 export function requestCommand(request: PermissionRequest): string {
   const command = inputOf(asToolItem(request)).command;
   return typeof command === 'string' ? command : '';
-}
-
-/** The files a call names, each in full: an agent browser upload, where the target row would truncate all but the first. */
-export function requestPaths(request: PermissionRequest, cwd?: string): string[] {
-  return (request.paths ?? []).map((p) => relativePath(p, cwd));
 }
 
 /** The plan Claude wrote right before ExitPlanMode: the newest non-empty assistant text (the tool input carries no plan). */

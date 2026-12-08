@@ -174,7 +174,7 @@ describe('the main window while a project is out', () => {
     render(<App />);
     fireEvent.contextMenu(document.querySelector(`[data-project-group="${TEMPO}"] [data-sidebar-item="group"]`)!);
     expect(await screen.findByText('Open in New Window')).toBeTruthy();
-    expect(screen.getByText('Its sessions go with it: chats, files, terminals and browsers')).toBeTruthy();
+    expect(screen.getByText('Its sessions go with it: chats, files and terminals')).toBeTruthy();
   });
 
   it('the palette offers to open the project on screen in a new window, or to show the window of one that is out', () => {

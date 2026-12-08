@@ -25,7 +25,7 @@
 // and a Read preview the range, never the file's lines. Main adds those to a COPY of each view it emits (`snapshot`, `content`;
 // ARCHITECTURE §5.8f, src/main/sessions/agentActivity.ts), so this file stays pure and a phone's projection can drop them.
 
-import { siteOf } from '../browser';
+import { siteOf } from '../sites';
 import { ACTIVITY_TEXT_MAX, toolActivityText } from './mission';
 import { testSummary, type TestSummary } from './testSummary';
 import {

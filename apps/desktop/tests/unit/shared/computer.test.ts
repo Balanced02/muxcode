@@ -33,7 +33,7 @@ describe('levels and tools', () => {
     expect(COMPUTER_TOOL_LEVEL.press_keys).toBe('type');
     expect(COMPUTER_TOOL_LEVEL.request_access).toBeNull();
     expect(isComputerTool('mcp__muxcode-computer__click')).toBe(true);
-    expect(isComputerTool('mcp__muxcode-browser__click')).toBe(false);
+    expect(isComputerTool('mcp__claude-in-chrome__computer')).toBe(false);
   });
 
   it('keys an app by bundle id AND team, so an impostor with the same id is another app', () => {

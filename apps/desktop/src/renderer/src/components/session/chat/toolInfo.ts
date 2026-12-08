@@ -25,7 +25,6 @@ export {
   AGENT_TOOLS,
   EDIT_TOOLS,
   TASK_TOOLS,
-  agentBrowserTarget,
   bashOutput,
   chromeTarget,
   hunksToPatch,

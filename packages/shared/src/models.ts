@@ -458,18 +458,17 @@ export interface Conversation {
   segments: Segment[];
   origin: 'app' | 'imported';
   archived?: boolean;             // read-only until restored; the refusal both surfaces say is ARCHIVED_MESSAGE below
-  archivedAt?: number;            // epoch ms, when it was archived; cleared with `archived` by conversations.unarchive. `updatedAt` cannot stand in for it: archiving bumps that too, and so does browser.removeProfile's sweep
+  archivedAt?: number;            // epoch ms, when it was archived; cleared with `archived` by conversations.unarchive. `updatedAt` cannot stand in for it: archiving bumps that too
   initialAccountId?: AccountId;    // account picked at creation; used until the first segment exists
   worktree?: WorktreeInfo;
   titleSource?: 'auto' | 'user';   // §9.4: undefined = 'auto' (SessionManager may update the title); 'user' = renamed, never auto-titled
   effort?: EffortLevel | null;     // requested reasoning effort; undefined/null = the model's default. Clamped per model at use (shared/effort.ts)
   ultracode?: boolean;             // requested session ultracode (workflow orchestration at any effort level, independent of `effort`); persisted app-side, re-applied on every spawn. Needs an xhigh-capable model (shared/effort.ts supportsUltracode)
   chrome?: boolean;                // Claude in Chrome: every spawn passes --chrome (TF 5.13). Only true is stored; set at creation from settings.claudeInChrome
-  browserProfileId?: string;       // the agent browser profile the session drives (§5.19); set at creation from settings.defaultBrowserProfileId
   computer?: boolean;              // computer control for this session (§5.21): the chat's process declares muxcode-computer. Only true is stored; set at creation from settings.computerControl && settings.computerNewSessions
   routineId?: string;              // the routine whose run created it (§5.17); set only in main (RoutineService, and the startup backfill, which gives a gone routine's runs `removed:<name>`). Listed on the Routines page's Runs tab, not in its project's groups
   /**
-   * Other providers' choices (§2e): `model`, `effort`, `ultracode`, `chrome`, `browserProfileId` and `computer` above stay Claude's, so a
+   * Other providers' choices (§2e): `model`, `effort`, `ultracode`, `chrome` and `computer` above stay Claude's, so a
    * round trip through Grok or Copilot keeps the Claude model. Only set keys are stored.
    */
   agentSettings?: {
@@ -493,7 +492,6 @@ export type SessionPhase =
 export interface PermissionRequest {
   requestId: string; toolName: string; displayName?: string; input: unknown; toolUseId: string;
   title?: string; description?: string; decisionReason?: string; blockedPath?: string;
-  paths?: string[];                    // files the call names, each shown in full (an agent browser upload, §5.19); blockedPath joins them
   suggestions?: unknown[];
   requiresUserInteraction?: boolean;   // can_use_tool requires_user_interaction: the card IS the answer (AskUserQuestion, TF 5.5), never auto-allowed
   suppressAlwaysAllowRule?: boolean;   // can_use_tool suppress_always_allow_rule: no lasting rule. Main keeps no suggestions and refuses updatedPermissions (TF 5.5)
@@ -533,8 +531,6 @@ export interface LiveSessionState extends ProviderTagged {
   queuedMessages?: QueuedMessage[];
   /** Claude in Chrome for the running process (TF 5.13); absent when the session doesn't use Chrome and no change is pending. */
   chrome?: ChromeSessionState;
-  /** The agent browser for the running process (§5.19): its profile and the sites approved for this session; absent without one. */
-  browser?: AgentBrowserSessionState;
   /** Computer control for this session (§5.21): the grants, what Claude is doing, whether it holds the one-session lock. No pixels. */
   computer?: ComputerSessionState;
   /**
@@ -550,12 +546,6 @@ export interface LiveSessionState extends ProviderTagged {
 export interface InheritedPermissionMode {
   mode: PermissionMode;
   source: 'user' | 'project';
-}
-
-export interface AgentBrowserSessionState {
-  profileId: string;
-  connected: boolean;              // the running process was started with the muxcode-browser server (false: a change waits for a restart)
-  sites: string[];                 // sites the user allowed for this session ("Allow on <site> for this session")
 }
 
 /** A browser whose Claude in Chrome extension is signed in to the session's claude.ai account (list_connected_browsers, TF 5.13). */
@@ -807,7 +797,6 @@ export interface AppSettings {
   offerShellAliases: boolean;      // default true
   defaultEffort?: EffortLevel | null;   // default null = the model's default; new sessions clamp it to their model
   claudeInChrome?: boolean;        // default false: new sessions start with Claude in Chrome on (Conversation.chrome, TF 5.13)
-  defaultBrowserProfileId?: string;   // new sessions drive this agent browser profile (Conversation.browserProfileId, §5.19); undefined: none
   remoteEnabled?: boolean;         // default false: the remote listener is bound only while this is on (docs/REMOTE.md §4.3, §5.1)
   remoteTailscale?: boolean;       // default false: a phone may reach the listener over Tailscale, from anywhere (docs/REMOTE.md §5.6)
   remotePort?: number;             // default REMOTE_DEFAULT_PORT (7845); the app falls back to an ephemeral port when it is taken (§2.2)

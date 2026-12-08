@@ -55,21 +55,6 @@ describe('filterEvent', () => {
     expect(filterEvent(e, { ...sub, lowData: true })).toBeUndefined();
   });
 
-  it('keeps the in-app browser on the Mac: its view, frames, cursor, favicons and activity never reach a device, lowData or not', () => {
-    const browserEvents: MuxEvent[] = [
-      { type: 'browser.view', view: { conversationId: 'conv-1', chrome: 'running', tabs: [], agentActive: false, follow: true, streaming: false } },
-      { type: 'browser.frame', frame: { conversationId: 'conv-1', tabId: 't1', seq: 1, width: 2, height: 2, viewportWidth: 1, viewportHeight: 1, data: new Uint8Array(4) } },
-      { type: 'browser.cursor', conversationId: 'conv-1', tabId: 't1', cursor: 'pointer' },
-      { type: 'browser.favicon', conversationId: 'conv-1', tabId: 't1', favicon: 'data:image/png;base64,AAAA' },
-      { type: 'browser.activity', activity: { conversationId: 'conv-1', tabs: 2, agentActive: true, agentTool: 'click', agentUrl: 'https://harbor.example.com/', waiting: false } },
-    ];
-    for (const e of browserEvents) {
-      expect(filterEvent(e, sub), e.type).toBeUndefined();
-      expect(filterEvent(e, { ...sub, lowData: true }), e.type).toBeUndefined();
-      expect(filterEvent(e, { focus: 'conv-1', agents: ['conv-1'] }), e.type).toBeUndefined();
-    }
-  });
-
   it('scopes transcripts to the conversations this device asked for', () => {
     expect(filterEvent(items('conv-1', []), sub)).toBeDefined();
     expect(filterEvent(items('conv-2', []), sub)).toBeDefined();

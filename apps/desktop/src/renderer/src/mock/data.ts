@@ -25,7 +25,6 @@ import type {
   WorktreeInfo,
 } from '@shared/models';
 import type { ChatItem } from '@shared/chat';
-import type { BrowserProfile, BrowserProfileStatus } from '@shared/browser';
 import { ACCOUNT_COLORS } from '@shared/accounts';
 import { EFFORT_LEVELS } from '@shared/effort';
 import { NOTIFICATION_DEFAULTS } from '@shared/notifications';
@@ -97,9 +96,6 @@ export const MOCK_GROK_SLASH_COMMANDS = [
   { name: 'login', description: 'Sign in to xAI' },
   { name: 'import-claude', description: "Import Claude Code's settings" },
 ] as const;
-/** Agent browser profiles (§5.19): conv-calendar-import drives "Harbor tools". */
-export const MOCK_BROWSER_PROFILE_IDS = { harborTools: 'bprof-harbor-tools', clientPortal: 'bprof-client-portal' } as const;
-export const MOCK_BROWSER_CONVERSATION_ID = 'conv-calendar-import';
 /** Paired remote devices (remoteMock, docs/REMOTE.md §4.3). Placeholder names, like every other name in here. */
 export const MOCK_REMOTE_DEVICE_IDS = { phone: 'dev-alex-iphone', tablet: 'dev-alex-pixel' } as const;
 /** REMOTE_DEFAULT_PORT, restated rather than imported so the mock stays free of the crypto package. */
@@ -133,9 +129,6 @@ export interface MockData {
   recentRepos: RecentRepo[];
   /** Running/total background sub-agents & workflows per conversation (backgroundMock); surfaced on SessionSummary. */
   backgroundCounts: Map<string, { running: number; total: number }>;
-  /** Agent browser profiles and their Chrome state (browserMock, §5.19). */
-  browserProfiles: BrowserProfile[];
-  browserStatuses: Map<string, BrowserProfileStatus>;
   /** Remote control as Settings › Remote renders it (remoteMock, docs/REMOTE.md §4): the listener, the attempt and the devices. */
   remote: RemoteState;
   /** Computer control (computerMock, plan §6): the helper and permissions, the standing rules and the activity log. */
@@ -328,7 +321,7 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
     conv('conv-availability', P.harbor, 'Availability sync fix', A.claude, 6, { worktree: availabilityWorktree, model: 'fable', effort: 'max' }),
     conv('conv-onboarding-copy', P.harbor, 'Onboarding copy pass', A.client, 2 * 24 * 60, { chrome: true }),
     conv('conv-repeat-rules', P.tempo, 'Weekly repeat rules', A.claude, 1, { effort: 'high' }),
-    conv('conv-calendar-import', P.tempo, 'Import from calendar', A.claude, 24 * 60, { browserProfileId: MOCK_BROWSER_PROFILE_IDS.harborTools }),
+    conv('conv-calendar-import', P.tempo, 'Import from calendar', A.claude, 24 * 60),
     conv('conv-token-sweep', P.tempo, 'Design tokens sweep', A.work, 60),
     conv('conv-pr-review', P.lumen, 'PR review and merge', A.client, 20),
     conv('conv-expo-sdk', P.lumen, 'Expo SDK bump', A.client, 4 * 24 * 60),
@@ -632,18 +625,9 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
     }
   }
 
-  const browserProfiles: BrowserProfile[] = [
-    { id: MOCK_BROWSER_PROFILE_IDS.harborTools, name: 'Harbor tools', color: '#6A9BCC', createdAt: t0 - 9 * DAY, lastUsedAt: t0 - 3 * MIN, showWindow: true },
-    { id: MOCK_BROWSER_PROFILE_IDS.clientPortal, name: 'Client portal', color: '#7FB069', createdAt: t0 - 4 * DAY, showWindow: false },
-  ];
-  const browserStatuses = new Map<string, BrowserProfileStatus>([
-    // The design session's two tabs (browserMock.ts). Harbor tools has Show window on, so its running Chrome has a window, as in main.
-    [MOCK_BROWSER_PROFILE_IDS.harborTools, { profileId: MOCK_BROWSER_PROFILE_IDS.harborTools, state: 'running', tabs: 2, windowVisible: true }],
-  ]);
-  if (conversations.some((c) => c.id === MOCK_BROWSER_CONVERSATION_ID)) {
-    live.set(MOCK_BROWSER_CONVERSATION_ID, baseLive(MOCK_BROWSER_CONVERSATION_ID, {
-      phase: 'idle', pid: 48_402, browser: { profileId: MOCK_BROWSER_PROFILE_IDS.harborTools, connected: true, sites: ['calendar.example.com'] },
-    }));
+  // The design session (computerMock.ts) is running and idle.
+  if (conversations.some((c) => c.id === 'conv-calendar-import')) {
+    live.set('conv-calendar-import', baseLive('conv-calendar-import', { phase: 'idle', pid: 48_402 }));
   }
   // Computer control (`?computer=`, computerMock.ts): Settings' half always, the design session's half when it exists.
   const computer = applyComputerVariant(o.computer ?? 'idle', t0, settings, conversations, live);
@@ -669,6 +653,6 @@ export function createMockData(t0: number, scenario: MockScenario = 'default', o
 
   return {
     scenario, settings, binary, ...(grokBinary ? { grokBinary } : {}), ...(copilotBinary ? { copilotBinary } : {}), ...(codexBinary ? { codexBinary } : {}), git, models, accounts, machineProfiles, usage, projects, conversations, items,
-    discovered, live, changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts, browserProfiles, browserStatuses, remote, computer,
+    discovered, live, changesByCwd, branchByCwd, activity, recentRepos, backgroundCounts, remote, computer,
   };
 }

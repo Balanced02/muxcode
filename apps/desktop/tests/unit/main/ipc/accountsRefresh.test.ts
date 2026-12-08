@@ -5,7 +5,7 @@ import type { Account } from '@shared/models';
 import { createHandlers, type HandlerDeps, type HandlerScope } from '../../../../src/main/ipc/handlers';
 
 const scope: HandlerScope = {
-  owner: 'main', released: false, watches: new Map(), agentWatches: new Map(), browserWatches: new Set(), browserSurfaces: new Map(),
+  owner: 'main', released: false, watches: new Map(), agentWatches: new Map(),
   terminals: new Set(), handlers: undefined,
 };
 

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// Claude in Chrome in the renderer (DESIGN §6.13, TF 5.13) against the mock backend: the toolbar Browser chip's Claude in Chrome status and
-// popover section (browsers, pick one, check again, turn off/on), browser actions named in tool rows with screenshots that open larger, and
+// Claude in Chrome in the renderer (DESIGN §6.13, TF 5.13) against the mock backend: the toolbar Chrome chip's status and its popover
+// (browsers, pick one, check again, turn off/on), browser actions named in tool rows with screenshots that open larger, and
 // Settings' default for new sessions. conv-onboarding-copy is the mock's Chrome session (two connected browsers, a turn with screenshots).
-// The chip's agent browser part is agentBrowserChip.test.tsx. Placeholder data only.
+// Placeholder data only.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AppSettings, LiveSessionState } from '@shared/models';
@@ -37,25 +37,24 @@ async function renderSession(conversationId: string) {
   return view;
 }
 
-/** The chip's aria-label ends with the Claude in Chrome part ("Agent browser: off. Claude in Chrome: connected"). */
-const chromeLabel = () => screen.getByTestId('browser-indicator').getAttribute('aria-label')!.split('. ').at(-1);
+/** The chip's aria-label ("Claude in Chrome: connected"). */
+const chromeLabel = () => screen.getByTestId('chrome-indicator').getAttribute('aria-label');
 
-/** Opens the Browser chip's popover and returns its Claude in Chrome section. */
+/** Opens the Chrome chip's popover and returns its Claude in Chrome section. */
 async function openChromePopover(): Promise<HTMLElement> {
-  const chip = screen.getByTestId('browser-indicator');
+  const chip = screen.getByTestId('chrome-indicator');
   await act(async () => {
     fireEvent.pointerDown(chip, { button: 0, ctrlKey: false });
     fireEvent.click(chip);
   });
-  return within(await screen.findByTestId('browser-popover')).getByTestId('chrome-section');
+  return within(await screen.findByTestId('chrome-popover')).getByTestId('chrome-section');
 }
 
-describe('Claude in Chrome in the toolbar Browser chip', () => {
+describe('Claude in Chrome in the toolbar Chrome chip', () => {
   it('a connected session lists its browsers with the one in use; Use picks another; Check again asks the session', async () => {
     await renderSession(CHROME_CONV);
-    expect(screen.getByTestId('browser-indicator').getAttribute('aria-label')).toContain('Claude in Chrome: connected');
     expect(chromeLabel()).toBe('Claude in Chrome: connected');
-    expect(screen.getByTestId('browser-indicator').textContent).toBe('Chrome');
+    expect(screen.getByTestId('chrome-indicator').textContent).toBe('Chrome');
     const popover = await openChromePopover();
     expect(within(popover).getByRole('switch', { name: 'Claude in Chrome' }).getAttribute('aria-checked')).toBe('true');
     const list = within(popover).getByRole('list', { name: 'Connected browsers' });
@@ -113,7 +112,7 @@ describe('Claude in Chrome in the toolbar Browser chip', () => {
     // A session with no process (conv-expo-sdk): turned on, there is nothing to check until it starts.
     await renderSession('conv-expo-sdk');
     expect(chromeLabel()).toBe('Claude in Chrome: off');
-    expect(screen.getByTestId('browser-indicator').textContent).toBe('Browser');
+    expect(screen.getByTestId('chrome-indicator').getAttribute('data-state-tone')).toBe('off');
     await act(async () => {
       await api.conversations.setChrome('conv-expo-sdk', true);
     });

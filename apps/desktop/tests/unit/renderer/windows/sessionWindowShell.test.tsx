@@ -132,7 +132,7 @@ describe('the session window route gate', () => {
 });
 
 describe('SessionWindowShell', () => {
-  it('is the session without a sidebar: its title, all seven tabs, the right panel, Move back and the palette pill', async () => {
+  it('is the session without a sidebar: its title, all six tabs, the right panel, Move back and the palette pill', async () => {
     renderShell();
     expect(screen.queryByTestId('shell-sidebar')).toBeNull();
     expect(screen.queryByRole('button', { name: /sidebar/i })).toBeNull();
@@ -141,7 +141,7 @@ describe('SessionWindowShell', () => {
     expect(screen.getByTestId('titlebar-account')).toBeTruthy();
     expect(screen.getByTestId('session-window-move-back').textContent).toBe('Move back');
     expect(screen.getByRole('button', { name: 'Open command palette' })).toBeTruthy();
-    expect(screen.getAllByRole('tab').length).toBeGreaterThanOrEqual(7);
+    expect(screen.getAllByRole('tab').length).toBeGreaterThanOrEqual(6);
     await waitFor(() => expect(document.title).toBe('Carer home layout pass · Harbor'));
   });
 

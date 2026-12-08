@@ -48,25 +48,13 @@ describe('what a phone may never reach', () => {
     }
   });
 
-  it('locks out onboarding, shell aliases, the attack primitives and a browser window', () => {
+  it('locks out onboarding, shell aliases and the attack primitives', () => {
     const expected: IpcChannel[] = [
       'setup:scan', 'setup:importCandidates', 'setup:completeOnboarding',
       'accounts:previewShellAlias', 'accounts:installShellAlias',
       'app:openExternal', 'app:copyText', 'app:pickDirectory', 'app:revealPath',
-      'browser:openProfile',
     ];
     for (const ch of expected) expect(ruleFor(ch).mode, ch).toBe('never');
-  });
-
-  it('keeps every in-app browser channel at the Mac, with one reason a phone can show', () => {
-    const control: IpcChannel[] = [
-      'browser:setViewport', 'browser:input', 'browser:clipboard', 'browser:navigate', 'browser:openTab', 'browser:closeTab',
-      'browser:selectTab', 'browser:setFollow', 'browser:answer', 'browser:activities',
-    ];
-    for (const ch of control) {
-      expect(ruleFor(ch).mode, ch).toBe('never');
-      expect(denyReason(ch), ch).toBe('The in-app browser is used at your Mac: its pages are signed in to your sites.');
-    }
   });
 
   it('keeps session windows and the terminals they leave at the Mac, with one reason a phone can show', () => {
@@ -88,11 +76,6 @@ describe('what a phone may never reach', () => {
       'accounts:previewShellAlias', 'accounts:removeAppOwned', 'accounts:submitLoginCode',
       // A test notification rings on the Mac (§5.8b): firing one from a phone would make a room the device is not in chime.
       'app:copyText', 'app:openExternal', 'app:pickDirectory', 'app:revealPath', 'app:testNotification',
-      // A profile window, and the in-app browser that shows it as pixels (ARCHITECTURE §5.19a): the owner's input, tabs and prompts on
-      // pages signed in to their sites, and B9's activity (which names the site the agent is on). A phone neither drives nor watches it,
-      // and its events are dropped in the coalescer too.
-      'browser:activities', 'browser:answer', 'browser:clipboard', 'browser:closeTab', 'browser:input', 'browser:navigate', 'browser:openProfile',
-      'browser:openTab', 'browser:selectTab', 'browser:setFollow', 'browser:setViewport', 'browser:unwatch', 'browser:watch',
       // Computer control (ARCHITECTURE §5.21): set up, widened and looked at only at the Mac — installing the helper in ~/Applications and
       // removing it (which clears its Screen Recording entry) included; a picture of the screen never goes to a phone. Stop, revoking an
       // app and the state stay reachable.
@@ -125,7 +108,7 @@ describe('capabilities', () => {
   it('gates exactly the write channels REMOTE.md §3.2 lists', () => {
     const write = IPC_CHANNELS.filter((ch) => capFor(ch) === 'write');
     expect([...write].sort()).toEqual([
-      'browser:removeProfile', 'conversations:remove', 'files:create', 'files:remove', 'files:rename', 'files:write',
+      'conversations:remove', 'files:create', 'files:remove', 'files:rename', 'files:write',
       'git:commit', 'git:removeWorktree', 'projects:add', 'projects:clone', 'projects:remove', 'projects:update',
       'routines:remove', 'routines:runNow',
     ]);

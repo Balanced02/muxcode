@@ -29,7 +29,6 @@ const CLAUDE_ALIVE: Readonly<Record<string, number>> = {
   canSendNow: 1,             // SEND_NOW_CAPABILITY is a Claude system/init capability
   stopBackgroundAgents: 1,   // stop_task
   setComputer: 1,
-  setBrowserProfile: 2,
   setChrome: 1,
   checkChrome: 1,            // mcp_call
   selectChromeBrowser: 1,    // mcp_call
@@ -305,8 +304,8 @@ describe('SessionManager agent seam (grok design §2)', () => {
 
   it('every agentAlive call sits in a method classified agentAlive (with or without a provider branch)', () => {
     expect(thisCalls('agentAlive')).toEqual(merged(AGENT_ALIVE, AGENT_ALIVE_BRANCH));
-    // The 48 sites the grok design classified (§2), less the helper's own call, and spawnGrok's, spawnCopilot's and spawnCodex's two each: none added or lost without a row here.
-    expect(sum(CLAUDE_ALIVE) - 1 + sum(AGENT_ALIVE) + sum(AGENT_ALIVE_BRANCH)).toBe(55);
+    // The 48 sites the grok design classified (§2), less the helper's own call, and spawnGrok's, spawnCopilot's and spawnCodex's two each, and the two of setBrowserProfile (removed with the agent browser): none added or lost without a row here.
+    expect(sum(CLAUDE_ALIVE) - 1 + sum(AGENT_ALIVE) + sum(AGENT_ALIVE_BRANCH)).toBe(53);
   });
 
   it('every control request is a Claude one: a literal subtype, sent through live.proc or a ClaudeProcess, under its listed guard', () => {

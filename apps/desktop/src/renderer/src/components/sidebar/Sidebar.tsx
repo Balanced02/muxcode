@@ -597,7 +597,7 @@ export function SessionMenuItems({ conversation, onRename, onRemove, onRemoveWor
         <DropdownMenuItem
           icon={AppWindowArrow}
           shortcut={shortcutGlyph('sessionWindow')}
-          description={blocked ?? 'Chat, files, terminals and browser go with it'}
+          description={blocked ?? 'Chat, files and terminals go with it'}
           disabled={!!blocked}
           onSelect={() => void popOutSession(conversation.id)}
         >
@@ -673,7 +673,7 @@ function ProjectWindowMenuItems({ project }: { project: Project }) {
   return (
     <DropdownMenuItem
       icon={AppWindowArrow}
-      description={blocked ?? 'Its sessions go with it: chats, files, terminals and browsers'}
+      description={blocked ?? 'Its sessions go with it: chats, files and terminals'}
       disabled={!!blocked}
       onSelect={() => void popOutProject(project.id)}
     >

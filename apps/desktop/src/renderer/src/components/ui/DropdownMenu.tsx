@@ -40,7 +40,7 @@ export interface DropdownMenuItemProps extends ComponentPropsWithoutRef<typeof R
   destructive?: boolean;
   checked?: boolean;
   /**
-   * A line of explanation under the label (DESIGN §6.20, direction B: "Chat, files, terminals and browser go with it"): 12 px text-3,
+   * A line of explanation under the label (DESIGN §6.20, direction B: "Chat, files and terminals go with it"): 12 px text-3,
    * the item grows to two lines and its icon and shortcut sit on the label's line. Part of the item's accessible description.
    */
   description?: ReactNode;

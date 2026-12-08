@@ -182,7 +182,7 @@ describe('dragging a project’s group header out of the main window', () => {
     const dt = await startDrag(HARBOR);
     const zone = screen.getByTestId('tearoff-drop-zone');
     expect(zone.textContent).toContain('Drop here to open in a new window');
-    expect(zone.textContent).toContain('“Harbor” moves with its sessions: their chats, files, terminals and browsers');
+    expect(zone.textContent).toContain('“Harbor” moves with its sessions: their chats, files and terminals');
     const over = drag(zone, 'dragover', dt);
     expect(over.defaultPrevented).toBe(true);
     expect(dt.dropEffect).toBe('move');
@@ -276,7 +276,7 @@ describe('a project that cannot move (projectPopOutBlocker)', () => {
     expect(item.getAttribute('aria-disabled')).toBe('true');
     expect(item.hasAttribute('data-disabled')).toBe(true);
     expect(within(item).getByText('Wait for the handoff to finish')).toBeTruthy();
-    expect(within(item).queryByText('Its sessions go with it: chats, files, terminals and browsers')).toBeNull();
+    expect(within(item).queryByText('Its sessions go with it: chats, files and terminals')).toBeNull();
     fireEvent.click(item);
     await act(tick);
     expect(popOutProject).not.toHaveBeenCalled();

@@ -11,7 +11,7 @@ const carry = (draft: string): SessionCarry => ({ v: 1, draft, attachments: [{ p
 describe('carry store', () => {
   it('makes room only by dropping a carry that holds nothing; a carry with something in it is never dropped, the new one refused instead', () => {
     const store = createCarryStore(3);
-    const empty: SessionCarry = { v: 1, draft: '  ', attachments: [], hash: '#/s/a', browserDockOpen: true };   // a route and a dock: nothing
+    const empty: SessionCarry = { v: 1, draft: '  ', attachments: [], hash: '#/s/a', terminal: { tabs: [], dockOpen: true } };   // a route and a dock: nothing
     expect(holdsNothing(empty)).toBe(true);
     expect(holdsNothing(carry('x'))).toBe(false);
     expect(holdsNothing({ v: 1, draft: '', attachments: [], commitMessage: 'Tidy' })).toBe(false);
