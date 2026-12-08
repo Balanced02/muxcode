@@ -31,5 +31,8 @@ export default defineConfig({
     // Tests must never inherit a real profile selection (CLAUDE_CONFIG_DIR, CLAUDECODE, ANTHROPIC_*…)
     // from the developer's shell. See docs/ARCHITECTURE.md §0 rule 8.
     setupFiles: ['tests/setup/scrubEnv.ts'],
+    // V8 sizes a worker's heap from the machine's memory (about a quarter of it, up to 4 GB). rendererChunks.test.ts builds the whole
+    // renderer in its worker and ran out at the ~1.75 GB a 7 GB CI runner gets (SIGABRT); 4 GB is what a larger Mac gets anyway.
+    execArgv: ['--max-old-space-size=4096'],
   },
 });
